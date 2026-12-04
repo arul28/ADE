@@ -13977,6 +13977,8 @@ export function createAgentChatService(args: {
     chat: AgentChatIdentity,
     options?: { surface: "cli" },
   ) => void;
+  /** A moved scout imported its transcript here: lets the cloud uploader save it before rest. */
+  onTranscriptImported?: (sessionId: string) => void;
   /** Low-frequency, content-free hook emitted once when a persisted turn reaches a terminal state. */
   onTurnSettled?: (event: AgentChatTurnSettledEvent) => void;
   /**
@@ -65074,6 +65076,7 @@ export function createAgentChatService(args: {
         sessionId: managed.session.id,
         turnId,
         snapshot: managed.claudeSessionQuotaSnapshot,
+        isScout: managed.session.identityKey === "cto" || Boolean(managed.session.botId),
       }),
     }).catch((error) => {
       logger.warn("agent_chat.claude_session_quota_card_failed", {
@@ -82748,13 +82751,14 @@ export function createAgentChatService(args: {
     tail: string;
     routines: CtoAccountCopyRoutine[];
     fallbackChain: AgentChatFallbackChainInput | null;
+    sourceChat: { sessionId: string; eventCount: number } | null;
   }> => {
     const carried = scoutServicesFor(botId).accountCopy?.carriedTail() ?? null;
     const carriedText = (text: string) => carried
       ? [`Earlier, on ${carried.fromName}:`, carried.tail, text].filter((part) => part.length > 0).join("\n")
       : text;
     const cto = (await listBotSessions(botId))[0];
-    if (!cto) return { tail: carriedText(""), routines: [], fallbackChain: pendingCtoFallbackChain(botId) };
+    if (!cto) return { tail: carriedText(""), routines: [], fallbackChain: pendingCtoFallbackChain(botId), sourceChat: null };
     const managed = managedSessions.get(cto.sessionId) ?? ensureManagedSession(cto.sessionId);
     // A chain still waiting for this CTO chat (an older build's list, an
     // earlier move's chain) is its chain: it is taken first, so the copy
@@ -82777,7 +82781,203 @@ export function createAgentChatService(args: {
         ...(item.paused ? { paused: true } : {}),
         ...(item.check ? { check: item.check } : {}),
       }));
-    return { tail, routines, fallbackChain };
+    return {
+      tail,
+      routines,
+      fallbackChain,
+      sourceChat: { sessionId: cto.sessionId, eventCount: managed.eventSequence },
+    };
+  };
+
+  /**
+   * Imports a moved scout's (or project CTO's) conversation transcript onto
+   * this home's scout chat so every client sees the same conversation and the
+   * model reads it directly. Idempotent across retries and round-trip moves
+   * (Local -> Cloud -> Local): each event is deduplicated by its original
+   * `(sourceSessionId, sourceSequence)` provenance and `clientSendId`.
+   */
+  const importMovedBotTranscript = async (importArgs: {
+    botId?: string | null;
+    sourceSessionId: string;
+    handoffId: string;
+    envelopes: AgentChatEventEnvelope[];
+    full: boolean;
+    laneId?: string | null;
+    modelId?: string | null;
+  }): Promise<{ sessionId: string; imported: number; totalEvents: number }> => {
+    const botId = importArgs.botId?.trim() || null;
+    let existing = (await listBotSessions(botId))[0] ?? null;
+    if (!existing) {
+      let laneId = importArgs.laneId?.trim() || "";
+      if (!laneId) {
+        const lanes = await laneService.list({ includeArchived: false, includeStatus: false });
+        laneId = (lanes.find((lane) => lane.laneType === "primary") ?? lanes[0])?.id ?? "";
+      }
+      if (!laneId) throw new Error("No workspace lane is available to hold the moved conversation.");
+      const created = await ensureIdentitySession({
+        identityKey: "cto",
+        ...(botId ? { botId } : {}),
+        laneId,
+        ...(importArgs.modelId ? { modelId: importArgs.modelId } : {}),
+        permissionMode: "full-auto",
+      }, { skipIntro: true });
+      existing = (await getSessionSummary(created.id)) ?? { sessionId: created.id } as AgentChatSessionSummary;
+    }
+    const managed = ensureManagedSession(existing.sessionId);
+    let currentEnvelopes = readFullTranscriptEnvelopesForSessionId(managed.session.id);
+
+    // If a move previously seeded only temporary `cto_copy_tail` / `scout_move_partial`
+    // placeholders (ignoring non-content `session_meta_updated` rows; zero live turns
+    // have run here yet) and the full verbatim transcript has now arrived, replace
+    // the placeholder cleanly — while preserving any real `scout_move_partial` events
+    // that are newer than (absent from) the incoming saved history.
+    const contentEnvelopes = currentEnvelopes.filter((entry) => entry.event.type !== "session_meta_updated");
+    let preservedPartialEnvelopes: AgentChatEventEnvelope[] = [];
+    if (
+      importArgs.full
+      && importArgs.envelopes.length > 0
+      && contentEnvelopes.length > 0
+      && contentEnvelopes.every((entry) => entry.provenance?.providerOrigin === "cto_copy_tail" || entry.provenance?.providerOrigin === "scout_move_partial")
+    ) {
+      preservedPartialEnvelopes = contentEnvelopes.filter((entry) => entry.provenance?.providerOrigin === "scout_move_partial");
+      const chatTranscriptFile = path.join(chatTranscriptsDir, `${managed.session.id}.jsonl`);
+      await flushQueuedTranscriptWrite(chatTranscriptFile);
+      if (fs.existsSync(chatTranscriptFile)) {
+        fs.writeFileSync(chatTranscriptFile, "", "utf8");
+      }
+      managed.eventSequence = 0;
+      managed.recentConversationEntries.length = 0;
+      managed.previewTextBuffer = null;
+      touchEventHistoryRing(managed.session.id, []);
+      currentEnvelopes = [];
+    }
+
+    // Canonical origin keys already present in this session: matches both
+    // native events (created here in an earlier stay) and previously imported
+    // events from any home, preventing duplicates on retries and round-trips.
+    const seenOrigins = new Set<string>();
+    const seenClientSendIds = new Set<string>();
+    const tailFingerprintCounts = new Map<string, number>();
+    for (const entry of currentEnvelopes) {
+      if (typeof entry.sequence === "number") {
+        seenOrigins.add(`${managed.session.id}\u0000${entry.sequence}`);
+      }
+      if (entry.provenance?.sourceSessionId && typeof entry.provenance.sourceSequence === "number") {
+        seenOrigins.add(`${entry.provenance.sourceSessionId}\u0000${entry.provenance.sourceSequence}`);
+      }
+      if (entry.event.type === "user_message" && typeof entry.event.clientSendId === "string" && entry.event.clientSendId.trim()) {
+        seenClientSendIds.add(entry.event.clientSendId.trim());
+      }
+      if (entry.provenance?.providerOrigin === "cto_copy_tail") {
+        const text = entry.event.type === "user_message" || entry.event.type === "text" ? entry.event.text : "";
+        const fp = `${entry.event.type}\u0000${text}`;
+        tailFingerprintCounts.set(fp, (tailFingerprintCounts.get(fp) ?? 0) + 1);
+      }
+    }
+
+    const toAppend: AgentChatEventEnvelope[] = [];
+    for (let index = 0; index < importArgs.envelopes.length; index += 1) {
+      const envelope = importArgs.envelopes[index]!;
+      const originSessionId = envelope.provenance?.sourceSessionId?.trim() || importArgs.sourceSessionId;
+      const originSequence = typeof envelope.provenance?.sourceSequence === "number"
+        ? envelope.provenance.sourceSequence
+        : (typeof envelope.sequence === "number" ? envelope.sequence : index + 1);
+      const originKey = `${originSessionId}\u0000${originSequence}`;
+      if (seenOrigins.has(originKey)) continue;
+      if (envelope.event.type === "user_message" && typeof envelope.event.clientSendId === "string" && envelope.event.clientSendId.trim()) {
+        if (seenClientSendIds.has(envelope.event.clientSendId.trim())) continue;
+        seenClientSendIds.add(envelope.event.clientSendId.trim());
+      }
+      const isSyntheticTail = !importArgs.full && envelope.provenance?.providerOrigin === "cto_copy_tail";
+      if (isSyntheticTail && (envelope.event.type === "user_message" || envelope.event.type === "text")) {
+        const fp = `${envelope.event.type}\u0000${envelope.event.text}`;
+        const remaining = tailFingerprintCounts.get(fp) ?? 0;
+        if (remaining > 0) {
+          tailFingerprintCounts.set(fp, remaining - 1);
+          continue;
+        }
+      }
+      seenOrigins.add(originKey);
+      toAppend.push({
+        ...envelope,
+        sessionId: managed.session.id,
+        provenance: {
+          ...(envelope.provenance ?? {}),
+          providerOrigin: importArgs.full
+            ? "scout_move"
+            : isSyntheticTail
+              ? "cto_copy_tail"
+              : "scout_move_partial",
+          sourceSessionId: originSessionId,
+          sourceSequence: originSequence,
+          crossMachineHandoffId: importArgs.handoffId,
+        },
+      });
+    }
+
+    // Re-append any earlier `scout_move_partial` events that were not covered
+    // by the incoming full snapshot (e.g., newer live turns not yet uploaded to
+    // the account's saved cloud chat) so replacing partial history never drops them.
+    for (const partial of preservedPartialEnvelopes) {
+      const originSessionId = partial.provenance?.sourceSessionId?.trim() || importArgs.sourceSessionId;
+      const originSequence = typeof partial.provenance?.sourceSequence === "number"
+        ? partial.provenance.sourceSequence
+        : (typeof partial.sequence === "number" ? partial.sequence : null);
+      const originKey = originSequence !== null ? `${originSessionId}\u0000${originSequence}` : null;
+      if (originKey && seenOrigins.has(originKey)) continue;
+      if (partial.event.type === "user_message" && typeof partial.event.clientSendId === "string" && partial.event.clientSendId.trim()) {
+        if (seenClientSendIds.has(partial.event.clientSendId.trim())) continue;
+        seenClientSendIds.add(partial.event.clientSendId.trim());
+      }
+      if (originKey) seenOrigins.add(originKey);
+      toAppend.push({
+        ...partial,
+        sessionId: managed.session.id,
+      });
+    }
+
+    if (toAppend.length > 0) {
+      await appendImportedChatEvents(managed, toAppend);
+      const newestImportedAt = toAppend[toAppend.length - 1]?.timestamp;
+      if (newestImportedAt && (!managed.session.lastActivityAt || newestImportedAt > managed.session.lastActivityAt)) {
+        managed.session.lastActivityAt = newestImportedAt;
+      }
+      persistChatState(managed);
+      await flushAllQueuedTranscriptWrites();
+      // Mark onboarding intro done when real conversation history arrived so
+      // opening the moved CTO never fires a first-run intro turn.
+      if (!botId) {
+        const introState = scoutServicesForManaged(managed).state;
+        try {
+          if (introState && !introState.getOnboardingState().completedSteps.includes(CTO_INTRO_ONBOARDING_STEP)) {
+            introState.completeOnboardingStep(CTO_INTRO_ONBOARDING_STEP);
+          }
+        } catch {
+          // Best effort.
+        }
+      }
+      scheduleBotStatus(managed);
+      // Let mounted panes reload the imported history and let the cloud uploader save it right away.
+      emitChatEvent(managed, { type: "session_meta_updated", historyInvalidated: true });
+      try {
+        args.onTranscriptImported?.(managed.session.id);
+      } catch {
+        // Best effort.
+      }
+      logger.info("agent_chat.bot_transcript_imported", {
+        sessionId: managed.session.id,
+        botId,
+        sourceSessionId: importArgs.sourceSessionId,
+        imported: toAppend.length,
+        full: importArgs.full,
+      });
+    }
+
+    return {
+      sessionId: managed.session.id,
+      imported: toAppend.length,
+      totalEvents: currentEnvelopes.length + toAppend.length,
+    };
   };
 
   /** A chain still waiting for the CTO chat here (it could not take it yet), as the copy carries it; null with none. */
@@ -85637,12 +85837,15 @@ export function createAgentChatService(args: {
    * waits for it, then runs itself: by then the session exists, so it takes the
    * reuse path with its own model and effort.
    */
-  const ensureIdentitySession = async (args: EnsureIdentitySessionArgs): Promise<AgentChatSession> => {
+  const ensureIdentitySession = async (
+    args: EnsureIdentitySessionArgs,
+    options?: { skipIntro?: boolean },
+  ): Promise<AgentChatSession> => {
     const botId = typeof args.botId === "string" ? args.botId.trim() : "";
     if (botId && !isBotId(botId)) throw new Error(`Not a scout id: ${botId}`);
     const ensureKey = identityEnsureKey(args);
     const previous = identitySessionEnsures.get(ensureKey) ?? Promise.resolve();
-    const run = previous.catch(() => {}).then(() => ensureIdentitySessionNow(args));
+    const run = previous.catch(() => {}).then(() => ensureIdentitySessionNow(args, options));
     identitySessionEnsures.set(ensureKey, run);
     try {
       const session = await run;
@@ -85680,7 +85883,10 @@ export function createAgentChatService(args: {
     return !readRecentTranscriptEnvelopes(managed).some((envelope) => envelope.event.type === "user_message");
   };
 
-  const ensureIdentitySessionNow = async (args: EnsureIdentitySessionArgs): Promise<AgentChatSession> => {
+  const ensureIdentitySessionNow = async (
+    args: EnsureIdentitySessionArgs,
+    options?: { skipIntro?: boolean },
+  ): Promise<AgentChatSession> => {
     const requestedLaneId = args.laneId.trim();
     if (!requestedLaneId.length) {
       throw new Error("laneId is required to ensure an identity-bound chat session.");
@@ -85840,8 +86046,13 @@ export function createAgentChatService(args: {
         }
         if (!onFallback) await applyCtoAccountChoice(managed, prefs?.instanceId);
       }
-      if (args.identityKey === "cto" && ctoThreadNeedsIntro(managed)) {
-        void seedCtoIntroTurn(managed.session.id).catch(() => {});
+      if (args.identityKey === "cto" && !options?.skipIntro && ctoThreadNeedsIntro(managed)) {
+        void seedCtoIntroTurn(managed.session.id).catch((error: unknown) => {
+          logger.warn("agent_chat.cto_intro_seed_failed", {
+            sessionId: managed.session.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       }
       return ensureManagedSession(managed.session.id).session;
     }
@@ -85927,7 +86138,14 @@ export function createAgentChatService(args: {
     // a model round-trip, and a failed intro is logged, not fatal.
     if (args.identityKey === "cto") {
       adoptCtoFallbackChain(managed);
-      void seedCtoIntroTurn(managed.session.id).catch(() => {});
+      if (!options?.skipIntro) {
+        void seedCtoIntroTurn(managed.session.id).catch((error: unknown) => {
+          logger.warn("agent_chat.cto_intro_seed_failed", {
+            sessionId: managed.session.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
     }
     return managed.session;
   };
@@ -98286,6 +98504,7 @@ ${schedule.prompt}`
     startFreshCtoThread,
     isCtoThreadBusy,
     readCtoAccountCopySources,
+    importMovedBotTranscript,
     replaceCtoRoutines,
     sessionIdentityKeyNow,
     sessionScoutOwnerNow,

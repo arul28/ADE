@@ -260,4 +260,41 @@ describe("asks kept for a resting cloud home", () => {
     const blocked = setup(rows, null, { cloudApi: { sendChatMessage }, stateDir: path.join(file, "state") });
     await expect(blocked.router.port.ask(cloudAsk("r2"))).resolves.toMatchObject({ accepted: false, code: "home_offline" });
   });
+
+  it("uses caller-supplied launchId for chat.startScout and never reuses a cancelled in-flight launch", async () => {
+    const person = { role: "cto" as const, userClient: true, remoteBrain: false };
+    let resolveFirst!: (val: { launchId: string }) => void;
+    const startedIds: string[] = [];
+    const startLaunch = vi.fn((args: { launchId: string }) => {
+      startedIds.push(args.launchId);
+      if (startedIds.length === 1) {
+        return new Promise<{ launchId: string }>((resolve) => { resolveFirst = resolve; });
+      }
+      return Promise.resolve({ launchId: args.launchId });
+    });
+    const pendingHome = cloudHome({ instanceId: null, deviceId: null, machineKey: null });
+    const { router } = setup([{ id: SCOUT, home: pendingHome }], null, { cloudApi: { startLaunch } });
+
+    const first = router.call(
+      { botId: SCOUT, method: "chat.startScout", args: { text: "First try", clientSendId: "c1", launchId: "launch-1" } },
+      person,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(startedIds).toEqual(["launch-1"]);
+
+    // Cancel while startLaunch("launch-1") is still in flight.
+    await expect(router.call({ botId: SCOUT, method: "chat.cancelStart" }, person))
+      .resolves.toMatchObject({ cancelled: true, removed: 1 });
+
+    // Late resolution of the cancelled launch must not poison subsequent launches.
+    resolveFirst({ launchId: "launch-1" });
+    await first;
+
+    const second = await router.call(
+      { botId: SCOUT, method: "chat.startScout", args: { text: "Fresh try", clientSendId: "c2", launchId: "launch-2" } },
+      person,
+    );
+    expect(startedIds).toEqual(["launch-1", "launch-2"]);
+    expect(second).toMatchObject({ started: true, launchId: "launch-2" });
+  });
 });

@@ -93,6 +93,11 @@ import { createBotDeferredQueue, type DeferredAsk, type DeferredAttempt } from "
 import { createBotStatusThrottle } from "./botStatusThrottle";
 import { adoptChatAsBot, BotAdoptError } from "./botAdoptChat";
 import { createBotPushes, type BotNotifyResult, type BotPushNotice } from "./botPush";
+import { proveCloudBotConversationSafe, transferMovedBotTranscript, type BotTranscriptImportSink } from "./botTranscriptTransfer";
+import { resolveBotsStateRoot, resolveMachineAdeLayout } from "../projects/machineLayout";
+import { botMemoryRoot } from "../../../../desktop/src/main/services/cto/botServices";
+import type { CtoAccountCopy, CtoAdoptFromHomeHint } from "../../../../desktop/src/shared/ctoAccountCopy";
+import type { CtoConversationImportResult } from "../../../../desktop/src/main/services/cto/ctoAccountCopyService";
 import { botNoticeLine } from "../../../../desktop/src/shared/botPush";
 import { customNotificationProblem } from "../../../../desktop/src/shared/types/attention";
 import type { PrSummary } from "../../../../desktop/src/shared/types/prs";
@@ -294,9 +299,10 @@ export type BotHostRouter = ReturnType<typeof createBotHostRouter>;
  */
 export const botStartRequestId = (botId: BotId): string => `start-${botId}`;
 
-/** The account queue's message id for a person's first message to a new cloud scout (the same for every resend). */
-function personStartMessageId(botId: BotId): string {
-  return `personstart_${createHash("sha256").update(botId).digest("hex").slice(0, 40)}`;
+/** The account queue's message id for a person's queued start message to a new cloud scout (deterministic per message). */
+function personStartMessageId(botId: BotId, requestId?: string | null): string {
+  const key = requestId && requestId !== `personstart-${botId}` ? `${botId}:${requestId}` : botId;
+  return `personstart_${createHash("sha256").update(key).digest("hex").slice(0, 40)}`;
 }
 
 /** Who a `bots.call` came from, as far as the router needs: the person's own client or not. */
@@ -528,7 +534,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         // there): a rename here is a registry write, which every screen sees.
         const bot = registry.get(botId);
         const name = typeof patch.name === "string" ? patch.name.trim() : "";
-        if (bot?.kind === "bot" && name && name !== bot.name) {
+        if ((bot?.kind === "bot" || bot?.kind === "cto") && name && name !== bot.name) {
           await registry.write([{
             part: "bot",
             botId,
@@ -603,7 +609,17 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       case "adoptAccountCopy": {
         const copy = host.set.accountCopy;
         if (!copy || !("adopt" in copy)) return { restored: false, fromName: null, savedAt: null };
-        return await (copy as { adopt(args: { home?: unknown }): Promise<unknown> }).adopt({ home: args.home });
+        const fromHome = isRecord(args.fromHome) ? (args.fromHome as CtoAdoptFromHomeHint) : null;
+        return await (copy as { adopt(args: { home?: unknown; fromHome?: CtoAdoptFromHomeHint | null }): Promise<unknown> }).adopt({
+          home: args.home,
+          ...(fromHome ? { fromHome } : {}),
+        });
+      }
+      case "flushAccountCopy": {
+        const copy = host.set.accountCopy;
+        if (!copy || !("save" in copy)) return { flushed: false };
+        await (copy as { save(reason: string): Promise<void> }).save("move_out");
+        return { flushed: true };
       }
       case "computerView": {
         // What the scout already has open; starts nothing.
@@ -927,6 +943,101 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   };
 
   /**
+   * Read-only transcript export from a former home: serves `chat.getEventHistory`
+   * / `chat.getEventHistoryPage` for a scout that moved away, ONLY if this
+   * computer already holds that scout's local chat (a local checkout for a
+   * project CTO, or a bots-scope memory folder on disk). Never boots for a
+   * scout this computer never held.
+   */
+  const readFormerHomeHistory = async (
+    botId: BotId,
+    bot: BotSummary,
+    method: "chat.getEventHistory" | "chat.getEventHistoryPage",
+    args: Record<string, unknown>,
+  ): Promise<unknown | null> => {
+    try {
+      let chat: AgentChatService | null = null;
+      let lookupBotId: BotId | null = botId;
+      if (bot.kind === "cto") {
+        const project = localProjectOf(botId, bot);
+        if (project) {
+          const { runtime } = await deps.scopes.get(project.projectId);
+          chat = runtime.agentChatService ?? null;
+          lookupBotId = null;
+        }
+      }
+      if (!chat) {
+        const stateRoot = resolveBotsStateRoot(resolveMachineAdeLayout());
+        if (!fs.existsSync(botMemoryRoot(stateRoot, botId))) return null;
+        const scope = deps.botsScope();
+        const runtime = scope ? (await scope.bootedRuntime() ?? (await scope.runtimeForDelivery?.().catch(() => null) ?? null)) : null;
+        chat = runtime?.agentChatService ?? null;
+        lookupBotId = botId;
+      }
+      if (!chat) return null;
+      const requestedId = typeof args.sessionId === "string" && args.sessionId.trim() ? args.sessionId.trim() : null;
+      const sessions = await chat.listBotSessions(lookupBotId);
+      const sessionId = requestedId
+        ? (sessions.some((row) => row.sessionId === requestedId) ? requestedId : null)
+        : (sessions[0]?.sessionId ?? null);
+      if (!sessionId) return null;
+      if (method === "chat.getEventHistory") {
+        return await chat.getChatEventHistory(sessionId, {
+          ...(typeof args.maxEvents === "number" ? { maxEvents: args.maxEvents } : {}),
+          ...(typeof args.maxBytes === "number" ? { maxBytes: args.maxBytes } : {}),
+        });
+      }
+      return await chat.getChatEventHistoryPage(sessionId, {
+        beforeOffset: Number(args.beforeOffset),
+        ...(typeof args.beforeSequence === "number" ? { beforeSequence: args.beforeSequence } : {}),
+        ...(typeof args.maxBytes === "number" ? { maxBytes: args.maxBytes } : {}),
+      } as Parameters<AgentChatService["getChatEventHistoryPage"]>[1]);
+    } catch (error) {
+      logger.warn("bots.former_home_history_read_failed", { botId, error: errorText(error) });
+      return null;
+    }
+  };
+
+  /** Pulls and imports a moved scout's conversation onto this home's chat service. */
+  const importConversation = async (args: {
+    botId: BotId;
+    chatBotId: BotId | null;
+    copy: CtoAccountCopy;
+    fromHome?: CtoAdoptFromHomeHint | null;
+    laneId?: string | null;
+    importIntoChat: BotTranscriptImportSink;
+  }): Promise<CtoConversationImportResult> => {
+    const bot = registry.get(args.botId);
+    const localDeviceId = deps.localDeviceId();
+    // Never pass this home's own brand-new session id as the former home's
+    // session id: once the new home hosts the scout, `bot.status.sessionId`
+    // switches to the new home's chat before adoption finishes.
+    const statusSessionId = bot?.status?.sessionId
+      && (!localDeviceId || bot.status.homeDeviceId !== localDeviceId)
+      ? bot.status.sessionId
+      : null;
+    return await transferMovedBotTranscript(
+      {
+        cloudApi: deps.cloudApi,
+        machineBridge: deps.machineBridge,
+        localDeviceId: deps.localDeviceId,
+        localMachineKey: deps.localMachineKey,
+        logger,
+      },
+      {
+        botId: args.botId,
+        chatBotId: args.chatBotId,
+        copy: args.copy,
+        fromHome: args.fromHome,
+        statusSessionId,
+        modelId: bot?.brain?.modelId ?? null,
+        laneId: args.laneId ?? null,
+        importIntoChat: args.importIntoChat,
+      },
+    );
+  };
+
+  /**
    * `bots.call` on this brain: one method on a scout hosted HERE, after the
    * policy check. `ask` answers a `BotAskResult`, never throws a refusal.
    */
@@ -940,14 +1051,40 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       // brain's own file, so a page opened again shows it. Wakes nothing.
       return { held: heldStarts(req.botId) };
     }
+    if (req.method === "chat.cancelStart") {
+      const removal = deferred.removePersonStarts(req.botId);
+      if (!removal.ok) {
+        throw new BotCallError(`Couldn't clear queued messages for this ${BRAND.BOT_NOUN} on this computer.`, "cancel_failed");
+      }
+      launchCancelGeneration.set(req.botId, (launchCancelGeneration.get(req.botId) ?? 0) + 1);
+      launchesAsked.delete(req.botId);
+      launchesInFlight.delete(req.botId);
+      if (deferred.read().length === 0) stopDeferredFastSync();
+      return { cancelled: true, removed: removal.removed };
+    }
     const resolution = resolve(req.botId);
     if (resolution.kind === "cloud" && req.method === "chat.startScout") {
       // A new DAEX Cloud scout has no computer to send to yet: this brain
-      // queues its first message (and starts the computer) on the person's behalf.
+      // queues the message (and starts the computer) on the person's behalf.
       const text = isRecord(req.args) && typeof req.args.text === "string" ? req.args.text.trim() : "";
+      const clientSendId = isRecord(req.args) && typeof req.args.clientSendId === "string" && req.args.clientSendId.trim()
+        ? req.args.clientSendId.trim().slice(0, 64)
+        : null;
+      const requestedLaunchId = isRecord(req.args) && typeof req.args.launchId === "string" && req.args.launchId.trim()
+        ? req.args.launchId.trim().slice(0, 64)
+        : null;
       if (!text) throw new BotCallError(`A new ${BRAND.BOT_NOUN}'s first message can't be empty.`, "invalid_params", "params");
-      const delivery = await queuePersonStart(req.botId, text);
-      return { started: true, sessionId: null, delivery };
+      const started = await queuePersonStart(req.botId, text, clientSendId, requestedLaunchId);
+      return { started: true, sessionId: null, delivery: started.delivery, ...(started.launchId ? { launchId: started.launchId } : {}) };
+    }
+    // A scout that moved to another home keeps its old transcript readable on
+    // its former home so the new home can pull the full conversation cleanly.
+    if (
+      (resolution.kind === "machine" || resolution.kind === "cloud")
+      && (req.method === "chat.getEventHistory" || req.method === "chat.getEventHistoryPage")
+    ) {
+      const former = await readFormerHomeHistory(req.botId, resolution.bot, req.method, isRecord(req.args) ? req.args : {});
+      if (former) return former;
     }
     if (resolution.kind !== "local") {
       const message = resolution.kind === "deleted"
@@ -1183,6 +1320,53 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   /* ── Asks waiting for a new cloud computer (`botDeferredQueue.ts`) ── */
 
   /**
+   * While at least one message or ask is waiting on a booting DAEX Cloud
+   * computer, sync the account registry on a short bounded cadence (2s, max
+   * 3 min) instead of waiting up to 30s for the background periodic sync.
+   * Stops immediately when the deferred queue empties or on dispose.
+   */
+  const DEFERRED_FAST_SYNC_MS = 2_000;
+  const DEFERRED_FAST_SYNC_MAX_MS = 3 * 60_000;
+  let deferredSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredSyncRunning = false;
+  let deferredSyncStartedAt = 0;
+
+  const stopDeferredFastSync = (): void => {
+    if (deferredSyncTimer) {
+      clearTimeout(deferredSyncTimer);
+      deferredSyncTimer = null;
+    }
+    deferredSyncStartedAt = 0;
+  };
+
+  const ensureDeferredFastSync = (): void => {
+    if (disposed || deferredSyncTimer || deferredSyncRunning || deferred.read().length === 0) return;
+    if (!deferredSyncStartedAt) deferredSyncStartedAt = now();
+    const tick = async () => {
+      deferredSyncTimer = null;
+      if (disposed || deferred.read().length === 0 || now() - deferredSyncStartedAt > DEFERRED_FAST_SYNC_MAX_MS) {
+        stopDeferredFastSync();
+        return;
+      }
+      deferredSyncRunning = true;
+      try {
+        if (typeof registry.synced === "function") await registry.synced().catch(() => false);
+        await deferred.flush().catch(() => undefined);
+      } finally {
+        deferredSyncRunning = false;
+      }
+      if (!disposed && !deferredSyncTimer && deferred.read().length > 0 && now() - deferredSyncStartedAt <= DEFERRED_FAST_SYNC_MAX_MS) {
+        deferredSyncTimer = setTimeout(() => void tick(), DEFERRED_FAST_SYNC_MS);
+        deferredSyncTimer.unref?.();
+      } else if (!deferredSyncTimer) {
+        stopDeferredFastSync();
+      }
+    };
+    deferredSyncTimer = setTimeout(() => void tick(), DEFERRED_FAST_SYNC_MS);
+    deferredSyncTimer.unref?.();
+  };
+
+  /**
    * Keeps an ask here for later. Accepted only once it is on disk: an ask
    * that can't be kept is refused, so the asker can ask again. `inQueue`: the
    * queue's own entry, tried again; it stays where it is.
@@ -1191,35 +1375,78 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     if (!inQueue && !deferred.keep(entry)) {
       return done(refusal("home_offline", `${BRAND.NAME} couldn't keep the ask on this computer, so nothing was sent. Ask again in a moment.`));
     }
+    ensureDeferredFastSync();
     return { result: { accepted: true, requestId: entry.ask.requestId, delivery: "queued_cloud" }, kept: true };
   };
 
-  const launchesAsked = new Map<BotId, number>();
-  const relaunchAndDefer = async (kept: BotAskArgs | DeferredAsk, bot: BotSummary, inQueue: boolean): Promise<Delivery> => {
+  const launchesAsked = new Map<BotId, { at: number; launchId: string }>();
+  const launchesInFlight = new Map<BotId, Promise<string | null>>();
+  const launchCancelGeneration = new Map<BotId, number>();
+  const relaunchAndDefer = async (
+    kept: BotAskArgs | DeferredAsk,
+    bot: BotSummary,
+    inQueue: boolean,
+    options?: { surfaceLaunchError?: boolean; launchId?: string | null },
+  ): Promise<Delivery & { launchId?: string | null }> => {
     const entry: DeferredAsk = "ask" in kept && "at" in kept ? kept as DeferredAsk : { ask: kept as BotAskArgs, at: now() };
     const stored = keptForLater(entry, inQueue);
     if (!stored.result.accepted) return stored;
-    const last = launchesAsked.get(bot.id) ?? 0;
-    // One launch request per scout per few minutes: the server answers a
-    // second start with the live launch anyway.
-    if (now() - last > 5 * 60_000) {
-      launchesAsked.set(bot.id, now());
-      const api = await deps.cloudApi();
-      if (api) {
-        try {
-          await api.startLaunch({
-            launchId: randomUUID(),
+    const startGen = launchCancelGeneration.get(bot.id) ?? 0;
+    const last = launchesAsked.get(bot.id) ?? null;
+    let activeLaunchId: string | null = last && now() - last.at <= 5 * 60_000 ? last.launchId : null;
+    // One launch request per scout per few minutes: concurrent sends share the
+    // in-flight promise (including cloudApi lookup) so neither starts a second
+    // computer or reports success before confirmation.
+    if (!activeLaunchId) {
+      let pending = launchesInFlight.get(bot.id);
+      if (!pending) {
+        const launchId = options?.launchId || randomUUID();
+        const runPending = (async (): Promise<string | null> => {
+          const api = await deps.cloudApi();
+          if ((launchCancelGeneration.get(bot.id) ?? 0) !== startGen) return null;
+          if (!api) {
+            if (options?.surfaceLaunchError && !inQueue) {
+              throw new BotCallError(`Sign in to ${BRAND.NAME} to start ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
+            }
+            return null;
+          }
+          const started = await api.startLaunch({
+            launchId,
             kind: "bot",
             bot: { botId: bot.id, name: bot.name, projectOrigin: bot.project?.origin ?? null },
           });
-          logger.info("bots.cloud_home_relaunched", { botId: bot.id });
-        } catch (error) {
-          launchesAsked.delete(bot.id);
-          logger.warn("bots.cloud_home_relaunch_failed", { botId: bot.id, error: errorText(error) });
+          const resolvedId = (started && typeof started.launchId === "string" && started.launchId) || launchId;
+          // If the person cancelled while `startLaunch` was in flight, never
+          // cache the cancelled launch id for subsequent fresh sends.
+          if ((launchCancelGeneration.get(bot.id) ?? 0) === startGen) {
+            launchesAsked.set(bot.id, { at: now(), launchId: resolvedId });
+          }
+          logger.info("bots.cloud_home_relaunched", { botId: bot.id, launchId: resolvedId });
+          return resolvedId;
+        })();
+        pending = runPending.finally(() => {
+          if (launchesInFlight.get(bot.id) === pending) launchesInFlight.delete(bot.id);
+        });
+        launchesInFlight.set(bot.id, pending);
+      }
+      try {
+        activeLaunchId = await pending;
+      } catch (error) {
+        const sameGen = (launchCancelGeneration.get(bot.id) ?? 0) === startGen;
+        if (sameGen) launchesAsked.delete(bot.id);
+        logger.warn("bots.cloud_home_relaunch_failed", { botId: bot.id, error: errorText(error) });
+        if (options?.surfaceLaunchError && !inQueue) {
+          if (sameGen) {
+            // Drop this generation's deferred entry so the person gets their
+            // draft back and sees the real reason (never clearing a replacement).
+            deferred.remove(entry.ask.botId, entry.ask.requestId);
+          }
+          if (error instanceof BotCallError) throw error;
+          throw new BotCallError(errorText(error) || `Couldn't start ${bot.name}'s ${BRAND.CLOUD_NAME} computer.`, "launch_failed");
         }
       }
     }
-    return stored;
+    return { ...stored, launchId: activeLaunchId };
   };
 
   /** One try at a kept entry, on a registry change (`deferred.flush`). */
@@ -1229,10 +1456,18 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const ready = resolution.kind === "cloud" && resolution.home.machineKey && resolution.bot.status?.sessionId;
     if (!ready && resolution.kind !== "local") return "kept";
     if (entry.personStart) {
-      // Readied for the person's queued message: a local home takes it as their own first message.
+      // Readied for the person's queued message(s): a local home takes each
+      // message cleanly (never dropping a 2nd message typed while booting).
       const sent = resolution.kind === "local"
-        ? await localHost(entry.ask.botId, resolution).then((host) => startScoutHere(entry.ask.botId, host, entry.ask.text)).then(() => true, () => false)
-        : resolution.kind === "cloud" && await sendPersonStart(resolution.bot, resolution.home, entry.ask.text);
+        ? await localHost(entry.ask.botId, resolution).then(async (host) => {
+            const sessionId = await scoutSessionId(entry.ask.botId, host, { create: true }) as string;
+            await host.chat.sendMessage(
+              { sessionId, text: entry.ask.text.slice(0, BOT_ASK_MAX_TEXT_CHARS), clientSendId: entry.ask.requestId } as never,
+              { routeActiveToSteer: true, awaitDispatch: false } as never,
+            );
+            return true;
+          }).catch(() => false)
+        : resolution.kind === "cloud" && await sendPersonStart(resolution.bot, resolution.home, entry.ask.text, entry.ask.requestId);
       return sent ? "taken" : "kept";
     }
     const { result, kept } = await deliver(entry.ask, entry);
@@ -1275,34 +1510,60 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
    * ask. A home with no chat yet (a new computer) gets it once its home and
    * chat are written; the computer is started meanwhile.
    */
-  const queuePersonStart = async (botId: BotId, text: string): Promise<"queued_cloud"> => {
+  const queuePersonStart = async (
+    botId: BotId,
+    text: string,
+    clientSendId?: string | null,
+    requestedLaunchId?: string | null,
+  ): Promise<{ delivery: "queued_cloud"; launchId: string | null }> => {
     const resolution = resolve(botId);
     if (resolution.kind !== "cloud") throw new BotCallError(`That ${BRAND.BOT_NOUN} doesn't live on ${BRAND.CLOUD_NAME}.`, "bot_not_hosted_here");
     const bot = resolution.bot;
     const sessionId = bot.status?.sessionId ?? null;
     const machineKey = resolution.home.machineKey;
-    const entry: DeferredAsk = { ask: { ...agentStartAsk(botId, text), requestId: `personstart-${botId}` }, at: now(), personStart: true };
+    const trimmedText = text.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS);
+    const requestId = clientSendId
+      ? `personstart-${botId}-${clientSendId}`
+      : `personstart-${botId}-${createHash("sha256").update(trimmedText).digest("hex").slice(0, 16)}`;
+    const entry: DeferredAsk = { ask: { ...agentStartAsk(botId, text), requestId }, at: now(), personStart: true };
     if (!machineKey || !sessionId) {
-      const stored = await relaunchAndDefer(entry, bot, false);
+      const stored = await relaunchAndDefer(entry, bot, false, { surfaceLaunchError: true, launchId: requestedLaunchId });
       if (!stored.result.accepted) throw new BotCallError(stored.result.message, "home_offline");
-      return "queued_cloud";
+      return { delivery: "queued_cloud", launchId: stored.launchId ?? null };
     }
     if (!(await deps.cloudApi())) throw new BotCallError(`Sign in to ${BRAND.NAME} to reach ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
     // Not taken now: kept here and sent when the scout's home or status changes.
-    if (!(await sendPersonStart(bot, resolution.home, text))) {
+    if (!(await sendPersonStart(bot, resolution.home, text, requestId))) {
       const stored = keptForLater(entry, false);
       if (!stored.result.accepted) throw new BotCallError(stored.result.message, "home_offline");
     }
-    return "queued_cloud";
+    return { delivery: "queued_cloud", launchId: null };
   };
 
-  /** The person's queued message (no `origin`, no `botAsk`: theirs) into the scout's cloud chat. True when the queue took it. */
-  const sendPersonStart = async (bot: BotSummary, home: Extract<BotHome, { kind: "cloud" }>, text: string): Promise<boolean> => {
+  /**
+   * The person's queued message (no `origin`, no `botAsk`: theirs) into the
+   * scout's cloud chat via the account queue (`POST /cloud/chats/:m/:c/messages`),
+   * which wakes the cloud computer if asleep and triggers an immediate drain on
+   * it. Peer `callOnMachine(chat.send)` is intentionally not used here because
+   * remote brains (`remoteBrain: true`) are refused `bots.chat.send` by policy.
+   */
+  const sendPersonStart = async (
+    bot: BotSummary,
+    home: Extract<BotHome, { kind: "cloud" }>,
+    text: string,
+    requestId?: string | null,
+  ): Promise<boolean> => {
     const sessionId = bot.status?.sessionId ?? null;
+    if (!home.machineKey || !sessionId) return false;
+    const messageId = personStartMessageId(bot.id, requestId);
+    const trimmed = text.slice(0, BOT_ASK_MAX_TEXT_CHARS);
     const api = await deps.cloudApi();
-    if (!api || !home.machineKey || !sessionId) return false;
+    if (!api) return false;
     try {
-      await api.sendChatMessage(home.machineKey, sessionId, { messageId: personStartMessageId(bot.id), text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS) });
+      await api.sendChatMessage(home.machineKey, sessionId, {
+        messageId,
+        text: trimmed,
+      });
       return true;
     } catch (error) {
       logger.warn("bots.person_start_queue_failed", { botId: bot.id, error: errorText(error) });
@@ -1558,7 +1819,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     };
   };
 
-  // A scout that moved here off DAEX Cloud frees the computer it left (through the account server).
+  // A scout that moved here off DAEX Cloud frees the computer it left (through the account server),
+  // ONLY after its whole conversation is proved readable from this new home or the account.
   const leftComputers = createBotComputerReleaser({
     listBots: () => (registry.available() ? registry.read().bots : []),
     hostsHere: (botId) => {
@@ -1571,6 +1833,57 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       }
     },
     cloudApi: deps.cloudApi,
+    proveConversationSafe: async (bot, computer, api) => {
+      return await proveCloudBotConversationSafe({
+        bot,
+        computer,
+        api,
+        logger,
+        ensureAdoptedAndImported: async (hint) => {
+          const resolution = resolve(bot.id);
+          if (resolution.kind !== "local") return { adopted: false, localEventCount: 0, fullImported: false };
+          const host = await localHost(bot.id, resolution);
+          const copyService = host.set.accountCopy;
+          const chatBotId = host.host === "project" ? null : bot.id;
+          const countLocalEvents = async (): Promise<number> => {
+            const session = (await host.chat.listBotSessions(chatBotId))[0];
+            if (!session) return 0;
+            const history = await host.chat.getChatEventHistory(session.sessionId, { maxEvents: 5 }).catch(() => null);
+            return history?.events?.length ?? 0;
+          };
+          const hasFullImportRecord = (): boolean => {
+            if (!copyService) return false;
+            const taken = copyService.takenRecord();
+            if (!taken) return false;
+            if (bot.home?.chosenAt && taken.forChosenAt !== bot.home.chosenAt) return false;
+            if (taken.transcript !== "full") return false;
+            // Tie full-import proof to the specific former computer/session being checked.
+            if (hint.sessionId && taken.sourceSessionId && taken.sourceSessionId !== hint.sessionId) return false;
+            if (hint.machineKey && taken.sourceMachineKey && taken.sourceMachineKey !== hint.machineKey) return false;
+            return true;
+          };
+          let adopted = Boolean(copyService && copyService.isTakenForCurrentHome());
+          let localEventCount = await countLocalEvents();
+          let fullImported = hasFullImportRecord();
+          if (!adopted || (hint.sessionId && (localEventCount === 0 || !fullImported))) {
+            if (copyService) {
+              const adoptRes = await copyService.adopt({
+                home: bot.home,
+                fromHome: {
+                  machineKey: hint.machineKey,
+                  cloudInstanceId: hint.cloudInstanceId,
+                  sessionId: hint.sessionId,
+                },
+              });
+              adopted = copyService.isTakenForCurrentHome();
+              fullImported = hasFullImportRecord() || adoptRes.transcript === "full";
+            }
+            localEventCount = await countLocalEvents();
+          }
+          return { adopted, localEventCount, fullImported };
+        },
+      });
+    },
     logger,
   });
 
@@ -1586,6 +1899,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   });
   // A move made while this brain was off: checked once at boot as well.
   leftComputers.noteRegistry();
+  // Pre-existing deferred cloud asks on disk also get bounded fast-sync on boot.
+  if (deferred.read().length > 0) ensureDeferredFastSync();
 
   /* ── A call into another project on this machine (`callInProject`) ── */
 
@@ -1763,6 +2078,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     attachBrain,
     ctoInOtherFolder,
     claimCtoFolder,
+    importConversation,
     /** Registry reads for `bots.list`: never throws. */
     list: (): BotRegistryParse => registry.read(),
     /** False on a brain with no account settings store (`bots.list` says so instead of an empty list). */
@@ -1777,6 +2093,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     statusRowKey: (botId: BotId) => ({ scope: BOT_SETTING_SCOPE, key: botSettingKey("status", botId) }),
     dispose(): void {
       disposed = true;
+      stopDeferredFastSync();
       brainHosts.clear();
       brainMovesPending.clear();
       stopRegistry();
@@ -1808,4 +2125,13 @@ export type ScoutsLink = {
   chatTarget: (botId: BotId) => { projectId: string } | null;
   ctoInOtherFolder: (botId: BotId, projectId: string) => { rootPath: string } | null;
   claimCtoFolder: (botId: BotId, projectId: string) => Promise<void>;
+  /** Pulls and imports a moved scout's (or project CTO's) conversation onto this home. */
+  importConversation?: (args: {
+    botId: BotId;
+    chatBotId: BotId | null;
+    copy: CtoAccountCopy;
+    fromHome?: CtoAdoptFromHomeHint | null;
+    laneId?: string | null;
+    importIntoChat: BotTranscriptImportSink;
+  }) => Promise<CtoConversationImportResult>;
 };

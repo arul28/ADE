@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { BOT_ANIMALS, BOT_SKINS, type BotAnimal, type BotLook, type BotSkinId } from "../../../../shared/types/bots";
-import { DEFAULT_CTO_AVATAR_LOOK } from "../../../../shared/types/cto";
+import { botAnimalTrait, botLookTintVar } from "../botTheme";
 import { BotAvatar } from "./BotAvatar";
 import "./botLookPicker.css";
 
@@ -49,8 +49,6 @@ function skinLabel(index: number): string {
   return index === 0 ? "Natural" : `Skin ${index + 1}`;
 }
 
-/** The one accent: the scout page's own (the CTO page's neutral default). */
-const LOOK_ACCENT = DEFAULT_CTO_AVATAR_LOOK.color;
 const ANIMAL_COLUMNS = 6;
 
 export type BotLookEditorProps = {
@@ -66,6 +64,8 @@ export type BotLookEditorProps = {
   autoFocusName?: boolean;
   /** The hero's size: smaller in the new-scout sheet. */
   heroSize?: number;
+  /** Compact studio layout used inside the two-column New Scout dialog. */
+  compact?: boolean;
 };
 
 export function BotLookEditor({
@@ -79,9 +79,11 @@ export function BotLookEditor({
   nameInputId,
   autoFocusName,
   heroSize = 120,
+  compact = false,
 }: BotLookEditorProps) {
   const skin: BotSkinId = look.skin ?? "natural";
   const lookKey = `${look.animal}:${skin}`;
+  const accent = botLookTintVar(look);
   // The signature plays on a change, never on the first draw.
   const firstKeyRef = useRef(lookKey);
   const [playKey, setPlayKey] = useState<string | null>(null);
@@ -94,9 +96,12 @@ export function BotLookEditor({
   const skinIndex = Math.max(0, BOT_SKINS.findIndex((entry) => entry.id === skin));
 
   return (
-    <div className="ade-look" style={{ "--look-accent": LOOK_ACCENT } as React.CSSProperties}>
+    <div
+      className={compact ? "ade-look ade-look--compact" : "ade-look"}
+      style={{ "--look-accent": accent } as React.CSSProperties}
+    >
       <div className="ade-look-hero">
-        <span className="ade-look-halo" aria-hidden style={{ width: heroSize * 1.7, height: heroSize * 1.4 }} />
+        <span className="ade-look-halo" aria-hidden style={{ width: heroSize * 1.85, height: heroSize * 1.5 }} />
         <BotAvatar
           look={{ ...look, skin }}
           size={heroSize}
@@ -121,7 +126,11 @@ export function BotLookEditor({
             if (event.key === "Enter" && onNameSubmit) onNameSubmit();
           }}
         />
-        <div className="ade-look-kind">{botAnimalLabel(look.animal)}</div>
+        <div className="ade-look-kind">
+          <span>{botAnimalLabel(look.animal)}</span>
+          <span className="ade-look-kind-sep" aria-hidden>·</span>
+          <span>{botAnimalTrait(look.animal)}</span>
+        </div>
       </div>
 
       <section className="ade-look-section" aria-labelledby="ade-look-animal-title">
@@ -142,7 +151,7 @@ export function BotLookEditor({
               className: "ade-look-animal",
               content: (
                 <span className="ade-look-animal-art" data-selected={selected ? "true" : undefined}>
-                  <BotAvatar look={{ ...look, animal, skin: "natural" }} size={40} hoverPlays />
+                  <BotAvatar look={{ ...look, animal, skin: "natural" }} size={compact ? 34 : 40} hoverPlays />
                 </span>
               ),
             };
@@ -162,7 +171,7 @@ export function BotLookEditor({
           renderItem={(index) => ({
             label: skinLabel(index),
             className: "ade-look-skin",
-            content: <BotAvatar look={{ ...look, skin: BOT_SKINS[index]!.id }} size={30} />,
+            content: <BotAvatar look={{ ...look, skin: BOT_SKINS[index]!.id }} size={compact ? 26 : 30} />,
           })}
         />
       </section>

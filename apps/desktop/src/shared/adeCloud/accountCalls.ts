@@ -36,6 +36,8 @@ import {
   type CloudCtoCopySummary,
   type CloudJiraIssueResult,
   type CloudJiraSearchResult,
+  type CloudLaunchList,
+  type CloudLaunchRecord,
   type CloudLinearOp,
   type CloudLinearQueryResult,
   type CloudMacViewLink,
@@ -73,7 +75,15 @@ export type AdeCloudAccountCall =
    * A view link for a running DAEX Cloud Mac's screen (`POST /cloud/instances/:id/mac-view`):
    * watch only unless `control`. Starts nothing. Null: an older server without the route.
    */
-  | { call: "macView"; instanceId: string; control?: boolean };
+  | { call: "macView"; instanceId: string; control?: boolean }
+  /** Starts a scout's DAEX Cloud computer (`POST /cloud/launches`, `kind: "bot"`). Works on web with no local brain. */
+  | { call: "botLaunchStart"; launchId: string; botId: string; name: string; projectOrigin?: string | null }
+  /** Reads a launch's live stage progress (`GET /cloud/launches/:id`). */
+  | { call: "botLaunchStatus"; launchId: string }
+  /** Lists active launches on the account (`GET /cloud/launches`), so a reopened page resumes showing progress. */
+  | { call: "activeLaunches" }
+  /** Cancels an in-flight launch (`DELETE /cloud/launches/:id`). */
+  | { call: "cancelLaunch"; launchId: string };
 
 /** What each call answers. Null: an older server without the route (keep today's behavior). */
 export type AdeCloudAccountResults = {
@@ -97,6 +107,10 @@ export type AdeCloudAccountResults = {
   jiraSearch: CloudJiraSearchResult | null;
   jiraIssue: CloudJiraIssueResult | null;
   macView: CloudMacViewLink | null;
+  botLaunchStart: CloudLaunchRecord;
+  botLaunchStatus: CloudLaunchRecord | null;
+  activeLaunches: CloudLaunchList | null;
+  cancelLaunch: CloudLaunchRecord | null;
 };
 
 export type AdeCloudAccountCallName = AdeCloudAccountCall["call"];
@@ -308,6 +322,23 @@ async function dispatch(api: CloudApiClient, call: Record<string, unknown>): Pro
       if (call.control !== undefined && typeof call.control !== "boolean") throw new InvalidCall(`${BRAND.NAME} couldn't read this screen request.`);
       return await api.macView(id(call.instanceId, "computer"), { control: call.control === true });
     }
+    case "botLaunchStart": {
+      if (!isBotId(call.botId)) throw new InvalidCall(`That isn't a ${BRAND.BOT_NOUN}'s id.`);
+      const launchId = id(call.launchId, "launch");
+      const name = required(call.name, 60, "name");
+      const projectOrigin = text(call.projectOrigin, ORIGIN_MAX);
+      return await api.startLaunch({
+        launchId,
+        kind: "bot",
+        bot: { botId: call.botId, name, projectOrigin: projectOrigin ?? null },
+      });
+    }
+    case "botLaunchStatus":
+      return await api.launchStatus(id(call.launchId, "launch"));
+    case "activeLaunches":
+      return await api.activeLaunches();
+    case "cancelLaunch":
+      return await api.cancelLaunch(id(call.launchId, "launch"));
     default:
       throw new InvalidCall(`${BRAND.NAME} doesn't know this account request.`);
   }

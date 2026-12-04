@@ -197,7 +197,11 @@ extension SyncService {
   /// checkout of the project rather than the primary one. Answers what it
   /// restored, or nil when it could not (an older brain without the action,
   /// a machine that is not live, or a refusal): the move still stands.
-  func adoptCtoAccountCopy(home: [String: Any], machineKey: String?) async -> CtoAccountCopyAdoption? {
+  func adoptCtoAccountCopy(
+    home: [String: Any],
+    machineKey: String?,
+    fromHome: [String: Any]? = nil
+  ) async -> CtoAccountCopyAdoption? {
     var projectId: String?
     var rootPath: String?
     if let machineKey, machineKey != focusedMachineKey {
@@ -207,11 +211,13 @@ extension SyncService {
       projectId = repo.markedProjectId
       rootPath = repo.rootPath
     }
+    var args: [String: Any] = ["home": home]
+    if let fromHome { args["fromHome"] = fromHome }
     // Bounded, and never a reason to drop the connection: a home that does not
     // answer simply moved without its copy coming along.
     guard let raw = try? await sendCommand(
       action: "cto.adoptAccountCopy",
-      args: ["home": home],
+      args: args,
       disconnectOnTimeout: false,
       timeoutNanoseconds: 12_000_000_000,
       targetProjectId: projectId,

@@ -7,6 +7,7 @@ import {
   claudeSessionQuotaCardId,
   isClaudeSessionQuotaText,
   parseClaudeSessionQuotaResetAt,
+  sanitizeClaudeSessionQuotaCardForScout,
   snapshotFromClaudeSessionQuotaText,
   utilizationToPercent,
 } from "./claudeSessionQuota";
@@ -96,5 +97,17 @@ describe("claudeSessionQuota", () => {
       Date.parse("2026-08-17T21:10:00.000Z"),
     );
     expect(snapshot.resetsAtMs).not.toBeNull();
+  });
+
+  it("strips legacy fork-local actions and copy when rendered on a scout surface", () => {
+    const legacy = buildClaudeSessionQuotaCard({
+      sessionId: "chat-1",
+      turnId: "turn-1",
+      snapshot: { utilizationPct: 100, resetsAtMs: Date.parse("2026-08-17T23:00:00.000Z") },
+    });
+    const sanitized = sanitizeClaudeSessionQuotaCardForScout(legacy);
+    expect(sanitized.actions).toBeUndefined();
+    expect(sanitized.subtitle).toContain("switch this scout's brain in Settings");
+    expect(sanitized.rows?.[0]?.text).not.toContain("Fork keeps");
   });
 });

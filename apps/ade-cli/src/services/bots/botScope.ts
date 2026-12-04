@@ -75,6 +75,8 @@ export type BotsScopeOptions = {
   hostsHere: (botId: BotId) => boolean;
   localDeviceId: () => string | null;
   localDeviceName?: () => string | null;
+  localMachineKey?: () => string | null;
+  cloudInstanceId?: () => string | null;
   logger: Logger;
   /**
    * The brain's own endpoint. A scout's chat tells its `daex` commands to call
@@ -325,6 +327,7 @@ export class BotsScope implements BotsScopeHandle {
     fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
     const laneId = await this.laneId(runtime);
     this.assertNotDisposed();
+    const needsAdopt = Boolean(set.accountCopy && !set.accountCopy.isTakenForCurrentHome());
     const session = await chat.ensureIdentitySession({
       identityKey: "cto",
       botId,
@@ -332,9 +335,17 @@ export class BotsScope implements BotsScopeHandle {
       ...(bot.brain?.modelId ? { modelId: bot.brain.modelId } : {}),
       ...(bot.brain?.reasoningEffort ? { reasoningEffort: bot.brain.reasoningEffort } : {}),
       permissionMode: "full-auto",
-    });
+    }, needsAdopt ? { skipIntro: true } : undefined);
     this.assertNotDisposed();
     this.sessionBots.set(session.id, botId);
+    // If this computer was offline when the scout moved here (so the mover's
+    // `adoptAccountCopy` call didn't reach it), land its notes, routines and
+    // conversation automatically as soon as this scope hosts it.
+    if (needsAdopt && set.accountCopy) {
+      await set.accountCopy.adopt({}).catch((error: unknown) => {
+        this.options.logger.warn("bots.scope_auto_adopt_failed", { botId, error: errorText(error) });
+      });
+    }
     reportScoutHosted(runtime.productAnalyticsService);
     return set;
   }
@@ -396,6 +407,8 @@ export class BotsScope implements BotsScopeHandle {
       },
       deviceId: this.options.localDeviceId,
       deviceName: this.options.localDeviceName ?? (() => null),
+      ...(this.options.localMachineKey ? { machineKey: this.options.localMachineKey } : {}),
+      ...(this.options.cloudInstanceId ? { cloudInstanceId: this.options.cloudInstanceId } : {}),
       chat: {
         // On a DAEX Cloud home: also what screens show while it rests (tools, models).
         readSources: withRestingCopySources({
@@ -406,6 +419,21 @@ export class BotsScope implements BotsScopeHandle {
           logger: this.options.logger,
         }),
         replaceRoutines: (routines) => chat.replaceCtoRoutines(routines, botId),
+        ...(link.importConversation
+          ? {
+            importConversation: async ({ copy, fromHome }) => {
+              const laneId = await this.laneId(runtime);
+              return await link.importConversation!({
+                botId,
+                chatBotId: botId,
+                copy,
+                fromHome,
+                laneId,
+                importIntoChat: (importArgs) => chat.importMovedBotTranscript(importArgs),
+              });
+            },
+          }
+          : {}),
         startFreshThread: () => chat.startFreshCtoThread(botId),
         threadIsBusy: () => chat.isCtoThreadBusy(botId),
       },

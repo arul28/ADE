@@ -1394,7 +1394,7 @@ function createCtoNamespace(
     ),
     adoptAccountCopy: (args: CtoAdoptAccountCopyArgs) => call<CtoAdoptAccountCopyResult>(
       "cto.adoptAccountCopy",
-      { home: args?.home ?? null },
+      { home: args?.home ?? null, ...(args?.fromHome ? { fromHome: args.fromHome } : {}) },
       unavailableOnHost(`The connected ${BRAND.NAME} host can't take the CTO in yet.`),
       false,
     ),

@@ -34210,6 +34210,7 @@ async function runServe(
           subscribe: router.subscribe,
           ctoInOtherFolder: router.ctoInOtherFolder,
           claimCtoFolder: router.claimCtoFolder,
+          importConversation: router.importConversation,
           chatTarget: (botId) => {
             const scope = router!.chatScope(botId);
             return scope ? { projectId: scope.kind === "project" ? scope.projectId : BOTS_SCOPE_PROJECT_ID } : null;
@@ -34225,6 +34226,8 @@ async function runServe(
         return where?.kind === "local" && where.host === "bots";
       },
       localDeviceId,
+      localMachineKey: thisMachineKey,
+      cloudInstanceId: () => cloudInstanceId || null,
       logger: headlessProjectLogger,
       runtimeSocketPath: socketPath,
     });

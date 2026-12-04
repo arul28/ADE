@@ -75,10 +75,41 @@
   box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--look-accent) 70%, transparent);
 }
 
+.ade-look--compact {
+  --look-cell: 44px;
+  --look-gap: 4px;
+  gap: 16px;
+}
+
+.ade-look--compact .ade-look-hero {
+  padding-top: 10px;
+}
+
+.ade-look--compact .ade-look-name {
+  margin-top: 10px;
+  font-size: 18px;
+}
+
+.ade-look--compact .ade-look-skins {
+  gap: 8px;
+}
+
+.ade-look--compact .ade-look-skin {
+  width: 36px;
+  height: 36px;
+}
+
 .ade-look-kind {
-  margin-top: 2px;
+  margin-top: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--kit-text-3);
-  font-size: 12.5px;
+  font-size: 12px;
+}
+
+.ade-look-kind-sep {
+  opacity: 0.5;
 }
 
 /* ── Sections ── */

@@ -16853,7 +16853,13 @@ const adeBridge = {
      * No plain-IPC fallback: only a brain holds the account vault.
      */
     adoptAccountCopy: async (args: CtoAdoptAccountCopyArgs, pin: OpenProjectBinding | null): Promise<CtoAdoptAccountCopyResult> =>
-      callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "adoptAccountCopy", { args: { home: args?.home ?? null } }, async () => ({ restored: false, fromName: null, savedAt: null })),
+      callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "cto_state",
+        "adoptAccountCopy",
+        { args: { home: args?.home ?? null, ...(args?.fromHome ? { fromHome: args.fromHome } : {}) } },
+        async () => ({ restored: false, fromName: null, savedAt: null }),
+      ),
     getAccountCopyStatus: async (pin: OpenProjectBinding | null): Promise<CtoAccountCopyStatus> =>
       callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "getAccountCopyStatus", {}, async () => ({
         available: false,
