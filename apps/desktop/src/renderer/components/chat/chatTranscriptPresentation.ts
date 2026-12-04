@@ -196,11 +196,11 @@ export function deriveAgentSetupWait(events: readonly AgentChatEventEnvelope[]):
   return null;
 }
 
-function deriveLatestActivity(events: AgentChatEventEnvelope[]): { activity: string; detail?: string } | null {
+function deriveLatestActivity(events: AgentChatEventEnvelope[]): { activity: string; detail?: string; showDetail?: true } | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const evt = events[i]!.event;
     if (evt.type === "activity") {
-      return { activity: evt.activity, detail: evt.detail };
+      return { activity: evt.activity, detail: evt.detail, ...(evt.showDetail ? { showDetail: true as const } : {}) };
     }
     if (evt.type === "done") return null;
     if (evt.type === "status" && evt.turnStatus !== "started") return null;
@@ -384,7 +384,7 @@ export function useTranscriptPresentation({
 }): {
   activeTurnId: string | null;
   activeTurnStartedAt: number | null;
-  latestActivity: { activity: string; detail?: string } | null;
+  latestActivity: { activity: string; detail?: string; showDetail?: true } | null;
   activeProviderRetryActivity: string | null;
   transcriptToolActivity: TranscriptToolActivity;
   turnStartedAtMs: Map<string, number>;

@@ -212,17 +212,17 @@ export function branchVarsFallbackModelIds(availableModels: ModelDescriptor[]): 
   return first ? [first.id] : [];
 }
 
-/**
- * Copilot's model for a chat's helpers (title, lane name, summary), whatever
- * the chat runs (a model, Auto or Copilot Fusion): MAI Code 2 Flash, the
- * cheapest capable model GitHub lists on every Copilot plan (lightweight, low
- * price, half price until May 2027), when this account lists it; else the
- * account's cheapest priced model. Null when the account names no model it
- * may pick (Copilot Free and Student are Auto only, and an admin can turn
- * MAI off): the helper runs on the chat's own model.
- */
+/** MAI Code 2 Flash: the cheapest capable model GitHub lists on every Copilot plan (lightweight, lowest price). */
 export const COPILOT_HELPER_MODEL_ID = "mai-code-2-flash";
 
+/**
+ * Copilot's model for a chat's helpers (title, lane name, summary), whatever
+ * the chat runs (a model, Auto or Copilot Fusion): MAI Code 2 Flash when this
+ * account lists it, else the account's cheapest low-cost model. Null when the
+ * account names no model it may pick (Copilot Free and Student are Auto only,
+ * and an admin can turn MAI off), or when the pick is the chat's own model:
+ * the helper runs on the chat's model then.
+ */
 export function copilotHelperModelId(availableModels: ModelDescriptor[], sessionModelRef: string | null | undefined): string | null {
   const pool = sameProviderHelperPool(availableModels, "copilot")
     .filter((entry) => entry.family === "github-copilot" && !entry.deprecated && entry.providerModelId !== "auto" && backgroundUtilityModelAllowed(entry.id));

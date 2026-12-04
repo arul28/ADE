@@ -40,6 +40,9 @@ struct WorkModelOption: Identifiable, Hashable {
   /// Copilot Auto only: the profiles the machine's Copilot account may pick
   /// (`copilotAutoTiers`). Empty when the brain did not report them.
   var copilotAutoTiers: [AgentChatCopilotAutoTierOption] = []
+  /// Copilot only: "Retiring", its picker group and price band, as desktop's
+  /// picker line says them. Nil for every other provider.
+  var copilotFacts: String? = nil
 
   init(
     id: String,
@@ -946,6 +949,11 @@ func workModelCatalogGroups(
     guard !availableModels.isEmpty else { continue }
 
     var modelsByProvider: [String: [WorkModelOption]] = [:]
+    // Copilot's rows keep the brain's order (Copilot's own picker order:
+    // Fusion, its Powerful, Versatile and Lightweight groups, retiring last).
+    let hostOrder = groupKey == "copilot"
+      ? Dictionary(availableModels.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+      : [:]
     for model in availableModels {
       let providerKey = workModelProviderKey(for: model, topLevelProvider: groupKey)
       let curated = workCuratedModelLookupMatch(for: model, in: curatedModelLookup)
@@ -965,8 +973,8 @@ func workModelCatalogGroups(
       return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
     }.compactMap { providerKey -> WorkModelProvider? in
       let sortedModels = workDeduplicatedModelOptions(modelsByProvider[providerKey, default: []]).sorted { lhs, rhs in
-        let lhsOrder = workModelSortOrder(groupKey: groupKey, providerKey: providerKey, modelId: lhs.id, curatedGroups: curatedGroups)
-        let rhsOrder = workModelSortOrder(groupKey: groupKey, providerKey: providerKey, modelId: rhs.id, curatedGroups: curatedGroups)
+        let lhsOrder = hostOrder[lhs.id] ?? workModelSortOrder(groupKey: groupKey, providerKey: providerKey, modelId: lhs.id, curatedGroups: curatedGroups)
+        let rhsOrder = hostOrder[rhs.id] ?? workModelSortOrder(groupKey: groupKey, providerKey: providerKey, modelId: rhs.id, curatedGroups: curatedGroups)
         if lhsOrder != rhsOrder { return lhsOrder < rhsOrder }
         return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
       }
@@ -1204,6 +1212,7 @@ private func workCatalogModelOption(
   option.contextWindow = model.contextWindow
   option.longContextWindow = model.longContextWindow
   option.copilotAutoTiers = model.copilotAutoTiers ?? []
+  option.copilotFacts = workCopilotModelFacts(model)
   return option
 }
 
@@ -2052,7 +2061,38 @@ private func workDynamicModelOption(
   option.contextWindow = model.contextWindow
   option.longContextWindow = model.longContextWindow
   option.copilotAutoTiers = model.copilotAutoTiers ?? []
+  option.copilotFacts = workCopilotModelFacts(model)
   return option
+}
+
+/// Copilot's own facts for a model, as desktop's picker line says them:
+/// "Retiring", its group and its price band. Nil when the brain sent none.
+private func workCopilotModelFacts(_ model: AgentChatModelInfo) -> String? {
+  workCopilotModelFacts(family: model.family, category: model.copilotCategory, costTier: model.costTier, retiringNote: model.retiringNote)
+}
+
+private func workCopilotModelFacts(_ model: AgentChatModelCatalogModel) -> String? {
+  workCopilotModelFacts(family: model.family, category: model.copilotCategory, costTier: model.costTier, retiringNote: model.retiringNote)
+}
+
+private func workCopilotModelFacts(family: String?, category: String?, costTier: String?, retiringNote: String?) -> String? {
+  guard family == "github-copilot" else { return nil }
+  var parts: [String] = []
+  if retiringNote?.isEmpty == false { parts.append("Retiring") }
+  switch category {
+  case "powerful": parts.append("Powerful")
+  case "versatile": parts.append("Versatile")
+  case "lightweight": parts.append("Lightweight")
+  default: break
+  }
+  switch costTier {
+  case "low": parts.append("Low cost")
+  case "medium": parts.append("Medium cost")
+  case "high": parts.append("High cost")
+  case "very_high": parts.append("Very high cost")
+  default: break
+  }
+  return parts.isEmpty ? nil : parts.joined(separator: " · ")
 }
 
 private func workDynamicModelTier(for modelId: String, curated: WorkModelOption? = nil) -> WorkModelOption.Tier {

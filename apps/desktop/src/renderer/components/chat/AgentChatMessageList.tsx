@@ -2281,8 +2281,8 @@ export function resolveWorkingIndicatorLabel(
   detail?: string | null,
 ): string | null {
   if (!activity) return null;
-  // A generic "working" activity whose detail the provider wrote for people
-  // (a Copilot Fusion pass, a Pi or Muse progress line) says more than the bare verb.
+  // A "working" activity whose detail is written for people (`showDetail`:
+  // a Copilot Fusion pass, Muse's reviewer) says more than the bare verb.
   const said = activity === "working" ? detail?.trim() : "";
   if (said) return said.length > 90 ? `${said.slice(0, 89)}…` : said;
   const label = activityLabel(activity) ?? activity;
@@ -10624,7 +10624,7 @@ function AgentChatMessageListMain({
       latestActivity?.activity ?? null,
       transcriptToolActivity.activeFileEntries,
       transcriptToolActivity.activeEntries,
-      latestActivity?.detail ?? null,
+      latestActivity?.showDetail ? latestActivity.detail : null,
     );
   const workingActivityKind = resolveWorkingIndicatorKind(
     latestActivity?.activity ?? null,

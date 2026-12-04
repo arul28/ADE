@@ -80,6 +80,7 @@ function copilotModelDescriptor(model: CopilotModel, id: string): ModelDescripto
   const efforts = Array.isArray(model.supportedReasoningEfforts)
     ? model.supportedReasoningEfforts.filter((effort): effort is string => typeof effort === "string")
     : [];
+  const retiringNote = copilotRetiringNote(model);
   return {
     id: `github-copilot/${id}`,
     shortId: id,
@@ -102,7 +103,7 @@ function copilotModelDescriptor(model: CopilotModel, id: string): ModelDescripto
     ...((COPILOT_CATEGORIES as readonly unknown[]).includes(model.modelPickerCategory)
       ? { copilotCategory: model.modelPickerCategory as NonNullable<ModelDescriptor["copilotCategory"]> }
       : {}),
-    ...(copilotRetiringNote(model) ? { retiringNote: copilotRetiringNote(model)! } : {}),
+    ...(retiringNote ? { retiringNote } : {}),
     color: "#8250df",
     providerRoute: "copilot-sdk",
     providerModelId: id,
@@ -228,6 +229,12 @@ export function readCopilotModelCatalogCache(): CopilotModelCatalogCache | null 
   } catch {
     return null;
   }
+}
+
+/** The saved model list when it is the current Copilot login's, else null (a terminal `copilot login` to someone else). */
+export async function readCopilotModelCatalogCacheForLogin(env: NodeJS.ProcessEnv = process.env): Promise<CopilotModelCatalogCache | null> {
+  const cache = readCopilotModelCatalogCache();
+  return cache && cache.login === await copilotLoginKey(env) ? cache : null;
 }
 
 /** Save a live model list so the next read (and the next launch) serves it without a Copilot runtime. */

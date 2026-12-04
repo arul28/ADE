@@ -204,13 +204,6 @@ async function untrackedFiles(cwd: string, statusStdout: string, only?: Readonly
 }
 
 /**
- * The turn's diffstat, or `null` when git could not answer.
- *
- * `null` and an empty `files` array mean different things — the first is "ask
- * again", the second is "the turn changed nothing" — so callers that only
- * render on content should check `files.length`, not truthiness.
- */
-/**
  * The summary narrowed to the files an agent reported writing (`paths`,
  * absolute or relative to `cwd`), with totals recounted. A file the agent
  * wrote that git does not list (ignored) stays out: the row shows git's view.
@@ -230,6 +223,13 @@ export function turnDiffSummaryForPaths(summary: TurnDiffSummary, paths: Readonl
   };
 }
 
+/**
+ * The turn's diffstat, or `null` when git could not answer.
+ *
+ * `null` and an empty `files` array mean different things — the first is "ask
+ * again", the second is "the turn changed nothing" — so callers that only
+ * render on content should check `files.length`, not truthiness.
+ */
 export async function collectTurnDiffSummary(args: {
   cwd: string;
   beforeSha: string;

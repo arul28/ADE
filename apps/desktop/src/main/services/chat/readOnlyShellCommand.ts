@@ -175,6 +175,20 @@ function namesAdeData(word: string): boolean {
   if (/(^|[\\/=])\.\.([\\/]|$)/.test(word)) return true;
   return ADE_DIR_ARGUMENT.test(word.replace(ADE_LANE_WORKTREE, "$1lane$2"));
 }
+/**
+ * Whether a PowerShell cmdlet argument may name a provider path (`env:`,
+ * `Env:GITHUB_TOKEN`, `HKCU:\Software`, `Microsoft.PowerShell.Core\Environment::`,
+ * also inside a `a.md,env:X` list or after a `-Path:` colon): `gci env:` reads
+ * every environment variable, a token among them, with no `$` for the
+ * expansion check to catch. A colon left after a `-Name:` and a drive letter
+ * (`C:\repo`) is refused; a native program (`git show HEAD:a.ts`) never
+ * resolves provider paths.
+ */
+function mayNamePowerShellProviderPath(word: string): boolean {
+  return word.replace(/^-[A-Za-z]+:/, "").replace(/^[A-Za-z]:/, "").includes(":");
+}
+/** Programs with their own argument check, which PowerShell runs as native programs. */
+const POWERSHELL_NATIVE_PROGRAMS: ReadonlySet<string> = new Set(["ade", "git", "gh"]);
 /** Options that make a reader run another program: GNU `sort --compress-program=./x`. */
 const PROGRAM_RUNNING_OPTIONS = /^--compress-program/;
 /** Trusted directories a shell wrapper's absolute path may name (`/bin/zsh -lc ...`). */
@@ -417,6 +431,7 @@ function segmentIsReadOnly(words: Segment, dialect: ReadOnlyShellDialect, option
   // ADE's own folder holds the project's secrets; a read that names it, or a
   // path through it (`grep -r . ./.ade`), is refused rather than judged.
   if (args.some(namesAdeData)) return false;
+  if (dialect === "powershell" && !POWERSHELL_NATIVE_PROGRAMS.has(program) && args.some(mayNamePowerShellProviderPath)) return false;
   if (program === "ade") return !args.some((word) => WRITING_OPTIONS.test(word)) && adeCommandIsReadOnly(args);
   if (args.some((word) => WRITING_OPTIONS.test(word))) return false;
   if (program === "git") return gitCommandIsReadOnly(args);

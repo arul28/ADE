@@ -1,6 +1,6 @@
 import { forwardRef, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDown, Check } from "@phosphor-icons/react";
+import { CaretDown } from "@phosphor-icons/react";
 import { usesCodexNamedEffortLabels, type ModelDescriptor } from "../../../../shared/modelRegistry";
 import { harnessEffortTiers, type HarnessPresetBody } from "../../../../shared/harnessPresets";
 import { cn } from "../../ui/cn";
@@ -205,6 +205,10 @@ function reasoningToneKeyForIndex(index: number, total: number): ReasoningToneKe
   if (ratio < 1) return "deep";
   return "max";
 }
+
+/** The effort track and its sliding indicator; Copilot Fusion's profile track uses the same look. */
+const SLIDER_TRACK_CLASS = "ade-reasoning-slider-track relative flex h-9 select-none items-stretch rounded-full bg-black/25 p-[3px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]";
+const SLIDER_THUMB_CLASS = "ade-reasoning-slider-thumb pointer-events-none absolute inset-y-[3px] rounded-full";
 
 /** Where the sliding indicator starts, as a fraction of the track, for a tier. */
 function segmentFraction(index: number, total: number): number {
@@ -630,9 +634,9 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
                 </div>
                 <span className="shrink-0 font-sans text-[10px] leading-none text-muted-fg/50">One model → Several</span>
               </div>
-              <div className="ade-reasoning-slider-track relative flex h-9 select-none items-stretch rounded-full bg-black/25 p-[3px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
+              <div className={SLIDER_TRACK_CLASS}>
                 <div
-                  className="ade-reasoning-slider-thumb pointer-events-none absolute inset-y-[3px] rounded-full"
+                  className={SLIDER_THUMB_CLASS}
                   style={{
                     left: 3,
                     transform: `translateX(${selectedIndex * 100}%)`,
@@ -793,7 +797,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
             </div>
             <div
               data-reasoning-slider-track
-              className="ade-reasoning-slider-track relative flex h-9 touch-none select-none items-stretch rounded-full bg-black/25 p-[3px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]"
+              className={cn(SLIDER_TRACK_CLASS, "touch-none")}
               onPointerDown={handleTrackPointerDown}
               onPointerMove={handleTrackPointerMove}
               onPointerUp={handleTrackPointerUp}
@@ -808,7 +812,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
               <div
                 data-reasoning-slider-thumb
                 className={cn(
-                  "ade-reasoning-slider-thumb pointer-events-none absolute inset-y-[3px] rounded-full",
+                  SLIDER_THUMB_CLASS,
                   activeIndex < 0 && "opacity-0",
                 )}
                 style={{

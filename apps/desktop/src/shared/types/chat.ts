@@ -2316,6 +2316,11 @@ export type AgentChatEvent =
       type: "activity";
       activity: "thinking" | "working" | "editing_file" | "running_command" | "searching" | "reading" | "tool_calling" | "web_searching" | "spawning_agent";
       detail?: string;
+      /**
+       * The detail is written for people (a Copilot Fusion pass, Muse's
+       * reviewer), so the live working line says it instead of the bare verb.
+       */
+      showDetail?: true;
       /** True only for the host-generated, live-only provider retry status. */
       providerRetry?: true;
       turnId?: string;

@@ -1895,9 +1895,9 @@ import type { CopilotRewindListing, CopilotRewindPreview, CopilotRewindResult } 
 import type { CopilotSdkQueueRequest, CopilotSdkQueueResult, CopilotSdkTaskControl, CopilotSdkTaskControlResult } from "./copilotSdkProtocol";
 import { copilotPersonAnswer } from "./copilotSdkProtocol";
 import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
-import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, copilotTurnOwnPaths, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
-import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel } from "./copilotSdkPermissions";
-import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
+import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, copilotTurnOwnPaths, isCopilotFusionPassEvent, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
+import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel, copilotShellRequestReadsOnly } from "./copilotSdkPermissions";
+import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, readCopilotModelCatalogCacheForLogin, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
 import { pinnedToolDownload, pinnedToolInstallGeneration } from "../../../../../ade-cli/src/services/tools/onDemand";
 import { holdToolInstallsWhileRunning } from "../../../../../ade-cli/src/services/tools/inUse";
@@ -2239,7 +2239,7 @@ import {
   policyRefusesMcpServer,
   policyToClaudeToolLists,
 } from "../../../shared/permissionPolicy";
-import { shellCommandIsReadOnly, shellCommandIsReadOnlyOnPlatform, shellInvocationIsReadOnly } from "./readOnlyShellCommand";
+import { shellCommandIsReadOnlyOnPlatform, shellInvocationIsReadOnly } from "./readOnlyShellCommand";
 import {
   claudeBuiltInIsReadOnly,
   claudeToolCallAllowedInPlanMode,
@@ -7965,6 +7965,20 @@ function copilotModelOffersLongContext(descriptor: ModelDescriptor | null | unde
   const saved = readCopilotModelCatalogCache()?.descriptors.find((row) =>
     row.id === descriptor.id || row.providerModelId === descriptor.providerModelId);
   return saved?.supportedContextTiers?.includes("long_context") === true;
+}
+
+type CopilotPickerFacts = Pick<AgentChatModelInfo, "copilotCategory" | "costTier" | "retiringNote">;
+
+/** Copilot's picker group, price band and retirement notice, from the first source that has each. */
+function copilotPickerFacts(...sources: Array<CopilotPickerFacts | null | undefined>): CopilotPickerFacts {
+  const copilotCategory = sources.find((source) => source?.copilotCategory)?.copilotCategory;
+  const costTier = sources.find((source) => source?.costTier)?.costTier;
+  const retiringNote = sources.find((source) => source?.retiringNote)?.retiringNote;
+  return {
+    ...(copilotCategory ? { copilotCategory } : {}),
+    ...(costTier ? { costTier } : {}),
+    ...(retiringNote ? { retiringNote } : {}),
+  };
 }
 
 /** The chat runs Copilot's Auto model (Fusion's profiles apply only there). */
@@ -72470,6 +72484,7 @@ export function createAgentChatService(args: {
           runtime.eventMapperState.turnError = held.message;
           emitChatEvent(managed, held);
         }
+        for (const notice of takeCopilotFusionTurnNotice(runtime.eventMapperState, turnId)) emitChatEvent(managed, notice);
         const endStatus = runtime.interrupted ? "interrupted" : runtime.eventMapperState.turnError ? "failed" : "completed";
         emitChatEvent(managed, { type: "status", turnStatus: endStatus, turnId });
         emitChatEvent(managed, {
@@ -72779,10 +72794,9 @@ export function createAgentChatService(args: {
           current.interrupted = current.interrupted || aborted;
           current.turnSettled?.(aborted);
         }
-        // A Copilot Fusion pass streams its draft and the review into Copilot,
-        // not into the chat (only the committed answer is shown), so its
-        // progress events are the turn's sign of life for the quiet watchdog.
-        if (typeof eventRecord.type === "string" && eventRecord.type.startsWith("assistant.fusion_phase_") && current.activeTurnId) {
+        // A Fusion pass's draft and review reach Copilot, not the chat, so they
+        // are the turn's sign of life for the quiet watchdog.
+        if (current.activeTurnId && isCopilotFusionPassEvent(current.eventMapperState, eventRecord.type)) {
           quietTurns.activity(target.session.id, current.activeTurnId);
         }
         for (const mapped of mapCopilotSdkEvent(event, { turnId: current.activeTurnId, state: current.eventMapperState })) emitChatEvent(target, mapped);
@@ -72872,21 +72886,10 @@ export function createAgentChatService(args: {
         ) {
           return { kind: "approve-once", approvedInteractively: false };
         }
-        // Runtime 1.0.119 sends a shell request it would have run unasked (its
-        // remaining work only reads) to the host marked `readOnly`, which
-        // 1.0.117 never did: keep running those without a card. Only shell
-        // requests: an MCP request's `readOnly` is the tool's own claim.
-        // Copilot's PowerShell parser marks no command read-only (runtime
-        // 1.0.120 on Windows: `git status`, `ls`, `Get-Content` all
-        // `readOnly: false`), so a PowerShell request is judged by DAEX's own
-        // PowerShell reader, as Plan already is: Windows reads run unasked too.
-        const copilotShellReadOnly = request.readOnly === true || prompt?.readOnly === true
-          || (request.shellType === "powershell" && shellCommandIsReadOnly(request.fullCommandText, "powershell"));
+        // A shell request that only reads runs without a card (`copilotShellRequestReadsOnly`).
         if (
           !managedApprovalRequired
-          && kind === "shell"
-          && copilotShellReadOnly
-          && request.hasWriteFileRedirection !== true
+          && copilotShellRequestReadsOnly(request)
           && !permissionPolicyDeniesByFallback(target.session)
         ) {
           return { kind: "approve-once", approvedInteractively: false };
@@ -73473,10 +73476,8 @@ export function createAgentChatService(args: {
           runtime.eventMapperState.premiumRequestCost = premiumDelta;
         }
       }
-      // A multi-pass Copilot Fusion turn says what it ran and what it used.
-      for (const notice of takeCopilotFusionTurnNotice(runtime.eventMapperState, runtime.eventMapperState.premiumRequestCost || null, turnId)) {
-        emitChatEvent(managed, notice);
-      }
+      // A Copilot Fusion turn says what it ran and what it used.
+      for (const notice of takeCopilotFusionTurnNotice(runtime.eventMapperState, turnId)) emitChatEvent(managed, notice);
       runtime.busy = false;
       runtime.activeTurnId = null;
       runtime.turnSettled = undefined;
@@ -87771,7 +87772,7 @@ export function createAgentChatService(args: {
               const baseEnv = userProcessEnv();
               const runtime = resolveCopilotSdkRuntime({ env: baseEnv });
               // A list read never starts the runtime's download.
-              if (runtime.source === "fallback-command") return readCopilotModelCatalogCache()?.descriptors ?? copilotSdkModelDescriptors([]);
+              if (runtime.source === "fallback-command") return (await readCopilotModelCatalogCacheForLogin(baseEnv))?.descriptors ?? copilotSdkModelDescriptors([]);
               return (await refreshCopilotModelCatalog({
                 cliPath: runtime.path,
                 baseDirectory: copilotConfigHome({ env: baseEnv }), baseEnv, logger,
@@ -87779,7 +87780,7 @@ export function createAgentChatService(args: {
             })()
           // Without a probe, serve the account's last real list: a paid plan's
           // models (and their context tiers) must not collapse to Auto.
-          : readCopilotModelCatalogCache()?.descriptors ?? copilotSdkModelDescriptors([]);
+          : (await readCopilotModelCatalogCacheForLogin(userProcessEnv()))?.descriptors ?? copilotSdkModelDescriptors([]);
         // The catalog builds rows from the registry, so the live list must be in it.
         replaceDynamicCopilotModelDescriptors(descriptors);
         return descriptors.map((d, index) => ({
@@ -87791,9 +87792,7 @@ export function createAgentChatService(args: {
           contextWindow: d.contextWindow,
           ...(d.longContextWindow ? { longContextWindow: d.longContextWindow } : {}),
           ...(d.copilotAutoTiers ? { copilotAutoTiers: d.copilotAutoTiers } : {}),
-          ...(d.copilotCategory ? { copilotCategory: d.copilotCategory } : {}),
-          ...(d.costTier ? { costTier: d.costTier } : {}),
-          ...(d.retiringNote ? { retiringNote: d.retiringNote } : {}),
+          ...copilotPickerFacts(d),
         }));
       } catch (error) {
         logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
@@ -88480,9 +88479,7 @@ export function createAgentChatService(args: {
                   ...(descriptor.copilotAutoTiers ?? entry?.info.copilotAutoTiers
                     ? { copilotAutoTiers: descriptor.copilotAutoTiers ?? entry?.info.copilotAutoTiers }
                     : {}),
-                  ...(descriptor.copilotCategory ?? entry?.info.copilotCategory ? { copilotCategory: descriptor.copilotCategory ?? entry?.info.copilotCategory } : {}),
-                  ...(descriptor.costTier ?? entry?.info.costTier ? { costTier: descriptor.costTier ?? entry?.info.costTier } : {}),
-                  ...(descriptor.retiringNote ?? entry?.info.retiringNote ? { retiringNote: descriptor.retiringNote ?? entry?.info.retiringNote } : {}),
+                  ...copilotPickerFacts(descriptor, entry?.info),
                 } : {}),
                 isAvailable: Boolean(entry),
                 connected: providerMeta?.connected ?? Boolean(entry),

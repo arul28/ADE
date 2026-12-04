@@ -199,10 +199,14 @@ renderer or iOS.
     undercounts (a live Critique turn: 31 "premium requests", 76 credits).
     Copilot picks Single, Cascade or Critique per prompt; DAEX cannot force one.
   - **The pass is the working line.** `assistant.fusion_phase_started` is a
-    `working` activity whose detail ("Copilot Fusion: reviewing the first
-    answer (gpt-6-luna)") the working indicator shows, and every
-    `assistant.fusion_phase_*` event counts as the turn's activity for the
-    quiet watchdog, since the held drafts stream nothing to the chat.
+    `working` activity marked `showDetail`, so the working indicator says its
+    detail ("Copilot Fusion: reviewing the first answer (gpt-6-luna)"); other
+    providers' details stay off that line unless they opt in. Every
+    `assistant.fusion_phase_*` event, and any `assistant.*` event while a pass
+    is open, counts as the turn's activity for the quiet watchdog
+    (`isCopilotFusionPassEvent`), since the held drafts stream nothing to the
+    chat. A turn Copilot starts itself (`/after`, `/every`) says its passes and
+    cost too.
   - **Only the committed answer is the reply.** A multi-pass turn streams
     each pass's draft as ordinary `assistant.message` events, and a review can
     reject one; Copilot's saved history keeps only the committed answer
@@ -217,12 +221,25 @@ renderer or iOS.
     `session.auto_tier_switch_failed` restores the last confirmed profile.
   - The phone offers the account's tiers, or Standard alone when its machine
     reported none.
+- **Model picker.** Copilot's rows keep its own order (Auto, or "Copilot
+  Fusion" when the plan offers a Fusion tier, then `modelPickerCategory`
+  Powerful, Versatile and Lightweight, models with a `model_pending_deprecation`
+  notice last). Each row's line names its group and `modelPickerPriceCategory`
+  band ("Low cost" … "Very high cost"), and a retiring model carries a
+  "Retiring" pill with GitHub's notice (`copilotModelsDiscovery.ts`,
+  `withCopilotCatalogOrder`). The phone keeps the same order and says the same
+  facts under the name (`workCopilotModelFacts`). The saved list is served
+  only for the Copilot login it was read under (cache v5 `login`).
 - **Usage meter and account.** The meter asks the pinned runtime for its
   current account (`account.getCurrentAuth`), which signs in as chats do (an
   env or carried token, Copilot's own `copilot login`, else the GitHub CLI's),
   and reads its `copilotUser` record: plan, AI-credit quota, reset date, and
   the GitHub login, which names the account on the usage card. A
-  token is read only when the runtime cannot answer. Reading the GitHub CLI's
+  token is read only when the runtime cannot answer (a failed read is kept 15
+  minutes too, so polls do not start a runtime each time) or when no
+  `copilot login` is saved (the runtime would sign in with the same env token
+  or GitHub CLI login). Signed in with no `copilotUser` record, the card says
+  so for that login rather than reading another account's token. Reading the GitHub CLI's
   token first showed the wrong account whenever `gh` and `copilot login` were
   different people. The SDK's own `account.getQuota` reports the read time as
   `resetDate`, so it is not used.
@@ -230,7 +247,8 @@ renderer or iOS.
   reported (`fileEdits` on `apply_patch` and the like), so another agent's or
   the person's edit in the lane during the turn is not shown as Copilot's. A
   turn that ran a shell or an MCP tool keeps the whole lane diff
-  (`copilotTurnOwnPaths`).
+  (`copilotTurnOwnPaths`), and so does one whose edit tool completed without
+  naming a file (`fileEdits` is experimental).
 - **Helper model.** Titles, lane names and summaries run on MAI Code 2 Flash
   when the account lists it (lightweight, low price band, on every paid plan;
   checked live), else the account's cheapest `low` band model; an Auto-only
@@ -266,8 +284,9 @@ nothing changes for the person. Only `kind: "shell"` counts: an MCP request's
 command read-only (runtime 1.0.120 on Windows, checked live: `git status`,
 `ls` and `Get-Content` arrive `readOnly: false`), so a request with
 `shellType: "powershell"` is judged by DAEX's own PowerShell reader
-(`shellCommandIsReadOnly(…, "powershell")`), as Plan is; `New-Item` and a
-`>` redirection still ask.
+(`copilotShellRequestReadsOnly`); `New-Item`, a `>` redirection and a
+provider path (`gci env:`, `Get-Content env:GITHUB_TOKEN`, `HKCU:\…`, which
+read secrets with no `$` to catch) still ask.
 
 - **Allow for this session** appears only when Copilot can remember it
   (`canOfferSessionApproval` plus a `promptRequest` to scope the rule). The

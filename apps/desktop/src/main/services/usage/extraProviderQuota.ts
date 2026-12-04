@@ -18,6 +18,7 @@ import type {
 } from "../../../shared/types";
 import { boundedAgentReason } from "../../../shared/chatErrorPresentation";
 import { getApiKey } from "../ai/apiKeyStore";
+import { parseCopilotLoggedInUsers } from "../ai/authDetector";
 import { readCopilotCurrentAuth } from "../chat/copilotSdkPool";
 import { openReadOnlyDatabase } from "../projects/readOnlySqlite";
 import { resolveKimiCodeLogin } from "../shared/kimiCodeLogin";
@@ -41,8 +42,9 @@ import type { UsageProviderPollContext, UsageProviderPollResult } from "./usageP
 
 const HTTP_TIMEOUT_MS = 4_000;
 const GH_TOKEN_TTL_MS = 15 * 60_000;
-const SDK_QUOTA_TTL_MS = 15 * 60_000;
-let copilotRuntimeAuthCache: { at: number; auth: unknown; config: string | null } | null = null;
+const RUNTIME_AUTH_TTL_MS = 15 * 60_000;
+/** The Copilot runtime's last account answer; `auth: null` after a failed read, so automatic polls do not start a runtime each time. */
+let copilotRuntimeAuthCache: { at: number; auth: unknown; signIn: string } | null = null;
 
 const CURSOR_USAGE_URL = "https://cursor.com/api/usage-summary";
 const COPILOT_USAGE_URL = "https://api.github.com/copilot_internal/user";
@@ -609,37 +611,50 @@ export async function pollKimiQuota(
  * CLI's. Reading a token here instead names the wrong account whenever the
  * GitHub CLI and `copilot login` are different people. The runtime's
  * `copilotUser` is GitHub's Copilot user record (plan, quota, reset date).
- * Asked at most once per SDK_QUOTA_TTL_MS unless the person refreshes. Only
- * when the runtime cannot answer (not downloaded yet, failed) is a token read.
+ * Asked at most once per RUNTIME_AUTH_TTL_MS unless the person refreshes,
+ * a failed read included. Only when the runtime cannot answer (not downloaded
+ * yet, failed) is a token read.
  */
 async function pollCopilotQuotaFromRuntime(
   context: UsageProviderPollContext,
   resolved: ResolvedIo,
 ): Promise<UsageProviderPollResult | null> {
   const copilotHome = copilotConfigHome({ env: resolved.env, homeDir: resolved.homeDir });
-  // A `copilot login` or logout rewrites config.json; the saved answer is then another account's.
+  // A `copilot login` or logout rewrites config.json, and a token can change: the saved answer is then another account's.
   const config = await resolved.readText(path.join(copilotHome, "config.json"));
+  // With no `copilot login` saved, the runtime signs in with the same env
+  // token or GitHub CLI login the token read below uses: no runtime start.
+  if (!config || parseCopilotLoggedInUsers(config).length === 0) return null;
+  // An env or carried token (a cloud computer's, changed in memory) wins over the saved login.
+  const token = envToken(withCopilotCarriedEnv(resolved.env), ...COPILOT_TOKEN_ENV_KEYS);
+  const signIn = `${token ? sha256Hex(token).slice(0, 16) : "-"}\n${config}`;
   const cached = copilotRuntimeAuthCache;
   let auth: unknown;
-  if (cached && cached.config === config && context.reason !== "user" && resolved.nowMs - cached.at < SDK_QUOTA_TTL_MS) {
+  if (cached && cached.signIn === signIn && context.reason !== "user" && resolved.nowMs - cached.at < RUNTIME_AUTH_TTL_MS) {
     auth = cached.auth;
   } else {
     try {
       auth = await resolved.readCopilotRuntimeAuth(resolved.env, copilotHome);
     } catch (error) {
       console.warn("[usage] copilot runtime account read failed:", error instanceof Error ? error.message : String(error));
-      return null;
+      auth = null;
     }
-    copilotRuntimeAuthCache = { at: resolved.nowMs, auth, config };
+    copilotRuntimeAuthCache = { at: resolved.nowMs, auth, signIn };
   }
+  if (auth == null) return null;
   const authInfo = asRecord(asRecord(auth)?.authInfo);
   // The runtime answered and nobody is signed in: Copilot's chats cannot run either.
   if (!authInfo) return signedOut("copilot");
   const user = asRecord(authInfo.copilotUser);
-  if (!user) return null;
   // The GitHub login Copilot signs in as names the account on the card (the
   // runtime's record carries no email).
-  const login = toOptionalString(authInfo.login) ?? toOptionalString(user.login) ?? null;
+  const login = toOptionalString(authInfo.login) ?? toOptionalString(user?.login) ?? null;
+  if (!user) {
+    // A saved `copilot login` with no Copilot record: a token read could be
+    // another account (the GitHub CLI's). An env, token or GitHub CLI sign-in
+    // is the one the token read below uses, so that read stands in.
+    return authInfo.type === "user" && login ? freshResult("copilot", [], { email: login }, `Copilot sent no account record for ${login}`) : null;
+  }
   const parsed = parseCopilotQuota(user, resolved.nowMs, login);
   return freshResult("copilot", parsed.windows, { email: login, plan: parsed.plan }, "Copilot's account record had no premium quota");
 }

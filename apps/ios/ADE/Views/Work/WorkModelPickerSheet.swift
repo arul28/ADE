@@ -2008,8 +2008,9 @@ struct ModelPickerListRow: View {
       && onPiLogin != nil
   }
 
-  private var piContextLabel: String? {
-    workPiModelContextLabel(for: model)
+  /// The caption under the name: a Pi model's context, or Copilot's facts.
+  private var modelCaption: String? {
+    workPiModelContextLabel(for: model) ?? model.copilotFacts
   }
 
   var body: some View {
@@ -2101,8 +2102,8 @@ struct ModelPickerListRow: View {
             previousVersionTag
           }
         }
-        if let piContextLabel {
-          Text(piContextLabel)
+        if let modelCaption {
+          Text(modelCaption)
             .font(.caption2.weight(.medium))
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
@@ -2135,8 +2136,8 @@ struct ModelPickerListRow: View {
             previousVersionTag
           }
         }
-        if let piContextLabel {
-          Text(piContextLabel)
+        if let modelCaption {
+          Text(modelCaption)
             .font(.caption2.weight(.medium))
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
@@ -2185,7 +2186,7 @@ struct ModelPickerListRow: View {
       model.displayName,
       freeEntry?.badge.label,
       newerVersionName.map { "Previous version. \($0) is the newer version" },
-      piContextLabel,
+      modelCaption,
       lockLine,
       looksAvailable ? "Available" : "Unavailable",
       isSelected ? "Selected" : nil,
@@ -2441,8 +2442,8 @@ struct ModelPickerCurrentModelBar: View {
             .foregroundStyle(ADEColor.textPrimary)
             .lineLimit(1)
         }
-        if let model, let piContextLabel = workPiModelContextLabel(for: model) {
-          Text(piContextLabel)
+        if let model, let modelCaption = workPiModelContextLabel(for: model) ?? model.copilotFacts {
+          Text(modelCaption)
             .font(.caption2.weight(.medium))
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
