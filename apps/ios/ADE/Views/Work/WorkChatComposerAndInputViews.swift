@@ -2581,6 +2581,14 @@ struct WorkCloudLaneApprovalCard: View {
               .frame(maxWidth: .infinity, alignment: .leading)
               .fixedSize(horizontal: false, vertical: true)
           }
+
+          if let detailLine = card.detailLine, !detailLine.isEmpty {
+            Text(detailLine)
+              .font(.caption2)
+              .foregroundStyle(ADEColor.textMuted)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
       }
 
@@ -2624,7 +2632,7 @@ struct WorkCloudLaneApprovalCard: View {
 
       HStack(spacing: 10) {
         if !card.alwaysAllowOptions.isEmpty {
-          Menu {
+          ADEMenu {
             Section(alwaysMenuHeading) {
               ForEach(card.alwaysAllowOptions) { option in
                 Button {

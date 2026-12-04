@@ -18,6 +18,7 @@
  * minutes. See docs/features/apple-device/ade-cloud-iphone.md.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -191,6 +192,15 @@ const withoutProvider = (phone: CloudPhoneSummary | null): CloudPhoneStatusView[
 /** A live phone is read for the computer's keep-awake at most this often (its checks run once a minute). */
 const KEEP_AWAKE_READ_MS = 50_000;
 
+export type CloudPhoneStartApprovalSlot = {
+  counted: () => void;
+  release: () => void;
+};
+
+export type CloudPhoneStartGate = (args: {
+  device?: CloudPhoneDevice | null;
+}) => Promise<CloudPhoneStartApprovalSlot | null>;
+
 export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const fetcher = deps.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   let held: Held | null = null;
@@ -199,6 +209,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const announced = new Set<string>();
   /** One start at a time: a second caller of the same account waits for the same phone. */
   let starting: { account: string | null; phone: Promise<Held> } | null = null;
+  /** Per-call approval gate bound around spend actions so any new session (including retries) asks before starting. */
+  const startApprovalContext = new AsyncLocalStorage<CloudPhoneStartGate>();
   /** Builds (the project, its folder and scheme) that needed the Metal Toolchain: their next start names it. */
   const metalProjects = new Set<string>();
   /** Each project build's last build that worked (by `buildKey`): the same source installs it again, never builds twice. */
@@ -396,44 +408,67 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     // A start that names build tools asks the server itself (it may swap the phone): it waits out another one first.
     while (builds.length && starting) await starting.phone.catch(() => undefined);
     if (!starting) {
-      const starter = (async () => {
-        const client = await provider();
-        // Signed out or switched while this waited: the start is never sent under another account.
-        if (accountOf(client) !== account) throw new CloudPhoneError(`The ${BRAND.NAME} account changed while the cloud iPhone started. Try again.`, "no_account");
-        // Another machine's start for this account is in flight: asked again until it holds the live phone.
-        const startOnce = async (): Promise<CloudPhoneStart> => {
-          const by = Date.now() + START_BUSY_WAIT_MS;
-          for (;;) {
-            try {
-              return await client.phoneStart!({ ...(device ? { device } : {}), ...(needs.length ? { needs } : {}), ...(builds.length ? { builds } : {}), ...(missing ? { missing } : {}) });
-            } catch (error) {
-              if (!(error instanceof CloudProviderError) || error.code !== "phone_starting" || Date.now() + START_BUSY_POLL_MS > by) throw error;
-              await sleep(START_BUSY_POLL_MS);
-            }
-          }
-        };
-        const start = await startOnce().catch(async (error: unknown) => {
-          // The account's running phone (started on another machine) lacks a need: the agent decides to stop it.
-          // With build tools in play the server's sentence already names both what builds and what's lacking.
-          if (!(error instanceof CloudProviderError) || error.code !== "phone_lacks" || !needs[0] || builds.length) throw error;
-          // Name the need it lacks, read from the running phone (the first need when it can't be read).
-          const running = await client.phoneState!().then((state) => state.phone?.provider, () => undefined);
-          throw new CloudPhoneError(lacksSentence((running && cloudPhoneLacks(running, needs)[0]) || needs[0]), "phone_lacks");
-        });
-        const previous = liveRun;
-        const phone = hold(start, client, chatSessionId, origin);
-        deps.logger?.info?.("cloud_phone.held", { phoneId: phone.phoneId, reused: start.reused, minutesLeft: start.minutes.left });
-        // A new phone replaced the one this brain took: that one ended.
-        if (previous && previous !== liveRun && previous.account === phone.account) await settleEnd(previous, true);
-        await waitUntilReady(phone);
-        phone.checkedAt = Date.now();
-        if (liveRun?.phoneId === phone.phoneId) {
-          if (!start.reused) liveRun.lastActivityAt = Date.now();
-          announceStart(liveRun);
+      const gate = startApprovalContext.getStore() ?? null;
+      let approvalSlot: CloudPhoneStartApprovalSlot | null = null;
+      if (gate) {
+        approvalSlot = await gate({ device: device ?? null });
+      }
+      try {
+        // Another caller (or a sibling we waited on inside `gate`) may now hold
+        // a ready phone for this account, or have started one already.
+        if (held && !builds.length && held.renewBy - Date.now() > TOKEN_REFRESH_MARGIN_MS && (!device || held.device === device) && Date.now() - held.checkedAt < READY_TRUST_MS) {
+          return able(held);
         }
-        return phone;
-      })().finally(() => { if (starting?.phone === starter) starting = null; });
-      starting = { account, phone: starter };
+        if (!starting) {
+          const slot = approvalSlot;
+          approvalSlot = null;
+          const starter = (async () => {
+            try {
+              const client = await provider();
+              // Signed out or switched while this waited: the start is never sent under another account.
+              if (accountOf(client) !== account) throw new CloudPhoneError(`The ${BRAND.NAME} account changed while the cloud iPhone started. Try again.`, "no_account");
+              // Another machine's start for this account is in flight: asked again until it holds the live phone.
+              const startOnce = async (): Promise<CloudPhoneStart> => {
+                const by = Date.now() + START_BUSY_WAIT_MS;
+                for (;;) {
+                  try {
+                    return await client.phoneStart!({ ...(device ? { device } : {}), ...(needs.length ? { needs } : {}), ...(builds.length ? { builds } : {}), ...(missing ? { missing } : {}) });
+                  } catch (error) {
+                    if (!(error instanceof CloudProviderError) || error.code !== "phone_starting" || Date.now() + START_BUSY_POLL_MS > by) throw error;
+                    await sleep(START_BUSY_POLL_MS);
+                  }
+                }
+              };
+              const start = await startOnce().catch(async (error: unknown) => {
+                // The account's running phone (started on another machine) lacks a need: the agent decides to stop it.
+                // With build tools in play the server's sentence already names both what builds and what's lacking.
+                if (!(error instanceof CloudProviderError) || error.code !== "phone_lacks" || !needs[0] || builds.length) throw error;
+                // Name the need it lacks, read from the running phone (the first need when it can't be read).
+                const running = await client.phoneState!().then((state) => state.phone?.provider, () => undefined);
+                throw new CloudPhoneError(lacksSentence((running && cloudPhoneLacks(running, needs)[0]) || needs[0]), "phone_lacks");
+              });
+              if (!start.reused) slot?.counted();
+              const previous = liveRun;
+              const phone = hold(start, client, chatSessionId, origin);
+              deps.logger?.info?.("cloud_phone.held", { phoneId: phone.phoneId, reused: start.reused, minutesLeft: start.minutes.left });
+              // A new phone replaced the one this brain took: that one ended.
+              if (previous && previous !== liveRun && previous.account === phone.account) await settleEnd(previous, true);
+              await waitUntilReady(phone);
+              phone.checkedAt = Date.now();
+              if (liveRun?.phoneId === phone.phoneId) {
+                if (!start.reused) liveRun.lastActivityAt = Date.now();
+                announceStart(liveRun);
+              }
+              return phone;
+            } finally {
+              slot?.release();
+            }
+          })().finally(() => { if (starting?.phone === starter) starting = null; });
+          starting = { account, phone: starter };
+        }
+      } finally {
+        approvalSlot?.release();
+      }
     }
     const phone = await starting.phone;
     // Signed out or switched while it started: never hand this phone to another account.
@@ -1255,7 +1290,10 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       if (held && held.account === account && held.renewBy - Date.now() > TOKEN_REFRESH_MARGIN_MS && (!device || held.device === device)) {
         if (Date.now() - held.checkedAt < READY_TRUST_MS) return true;
         const phone = held;
-        const read = await readPhone(phone).catch(() => null);
+        const read = await readPhone(phone).catch((error: unknown) => {
+          deps.logger?.warn?.("cloud_phone.active_check_failed", { stage: "read_phone", error: error instanceof Error ? error.message : String(error) });
+          return null;
+        });
         if (read?.state === "ready" && held === phone && phone.account === (await currentAccount())) {
           phone.checkedAt = Date.now();
           return true;
@@ -1264,13 +1302,24 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         if (read?.state === "ended" && liveRun?.phoneId === phone.phoneId) announceEnd(liveRun, read.end);
       }
       if (starting && starting.account === account) return true;
-      const client = await deps.provider().catch(() => null);
+      const client = await deps.provider().catch((error: unknown) => {
+        deps.logger?.warn?.("cloud_phone.active_check_failed", { stage: "provider", error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
       if (!client || accountOf(client) !== account || !client.phoneState) return false;
-      const state = await client.phoneState().catch(() => null);
+      const state = await client.phoneState().catch((error: unknown) => {
+        deps.logger?.warn?.("cloud_phone.active_check_failed", { stage: "phone_state", error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
       const running = state?.phone;
       if (!running || (running.state !== "ready" && running.state !== "starting")) return false;
       if (device && running.device !== device) return false;
       return true;
+    },
+
+    /** Runs `run` with a start approval gate active for any new phone session created inside `ensure()`. */
+    withStartApproval<T>(gate: CloudPhoneStartGate, run: () => Promise<T>): Promise<T> {
+      return startApprovalContext.run(gate, run);
     },
 
     dispose(): void {

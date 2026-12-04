@@ -184,7 +184,7 @@ describe("ADE Cloud agent actions: approvals", () => {
       },
     } as unknown as CloudAgentActionDeps;
     const bundle = buildCloudAgentActionsBundle(deps);
-    return { actions: bundle.actions, approvePhoneStart: bundle.approvePhoneStart, ran, cards, cardBodies, cardRequests, notices, starts, checks, getLimits: () => limits };
+    return { actions: bundle.actions, approvePhoneStart: bundle.approvePhoneStart, deps, ran, cards, cardBodies, cardRequests, notices, starts, checks, getLimits: () => limits };
   }
 
   const person: CloudApproval = { by: "person" };
@@ -728,6 +728,72 @@ describe("ADE Cloud agent actions: approvals", () => {
       const meta = env.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
       expect(meta.limitNotice).toBeUndefined();
       expect(meta.alwaysAllowOptions.map((o) => o.value)).toEqual(["always_agent", "always_project", "always_all"]);
+    });
+
+    it("saveAlwaysAllowRule refuses fallback overwrites, retries saveWith atomically on limits_changed, and warns at the 100-rule cap", async () => {
+      // 1) Refuses saving over a fallback read so existing server rules are never wiped.
+      const fallbackEnv = setup({ level: "ask", answer: "always_all" });
+      const origRead = fallbackEnv.deps.limits.read;
+      let reads = 0;
+      fallbackEnv.deps.limits.read = async () => {
+        reads += 1;
+        const cur = await origRead();
+        return reads === 1 ? cur : { ...cur, fallback: true };
+      };
+      const writeSpy = vi.fn(fallbackEnv.deps.limits.write);
+      fallbackEnv.deps.limits.write = writeSpy;
+      await fallbackEnv.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+      expect(writeSpy).not.toHaveBeenCalled();
+      expect(fallbackEnv.notices.some((n) => n.includes("couldn't save"))).toBe(true);
+
+      // 2) saveWith retries on limits_changed against the newer snapshot without resurrecting removed rules.
+      let serverRules: CloudAgentAlwaysAllowRule[] = [
+        { id: "chat:linux:old-chat", scope: "chat", os: "linux", target: "old-chat", label: "Old", createdAt: 1 },
+      ];
+      let attempts = 0;
+      const atomicEnv = setup({ level: "ask", answer: "always_all", alwaysAllow: serverRules });
+      atomicEnv.deps.limits.saveWith = async (buildChanges) => {
+        attempts += 1;
+        const changes = buildChanges({ unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", alwaysAllow: serverRules });
+        if (attempts === 1) {
+          // Concurrent removal on another device before retry.
+          serverRules = [];
+          throw Object.assign(new Error("changed"), { code: "limits_changed" });
+        }
+        serverRules = changes?.alwaysAllow ?? serverRules;
+        return { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", alwaysAllow: serverRules };
+      };
+      await atomicEnv.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+      expect(attempts).toBe(2);
+      expect(serverRules.map((r) => r.id)).toEqual(["all:linux"]);
+
+      // 3) At the 100-rule cap, warns clearly instead of silently dropping the new rule.
+      const fullRules: CloudAgentAlwaysAllowRule[] = Array.from({ length: 100 }, (_, i) => ({
+        id: `chat:linux:chat-${i}`, scope: "chat", os: "linux", target: `chat-${i}`, label: `Chat ${i}`, createdAt: i + 1,
+      }));
+      const fullEnv = setup({ level: "ask", answer: "always_all", alwaysAllow: fullRules });
+      await fullEnv.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+      expect(fullEnv.ran).toEqual(["lane_launch"]);
+      expect(fullEnv.notices.some((n) => n.includes("already has 100 rules"))).toBe(true);
+    });
+
+    it("cloud.wake matches project always-allow against the lane's own repo, never the calling brain's repo", async () => {
+      // Calling brain is in github.com/acme/other-repo, while the lane box belongs to github.com/acme/widgets.
+      const otherRepoRule: CloudAgentAlwaysAllowRule = {
+        id: "project:linux:github.com/acme/other-repo",
+        scope: "project",
+        os: "linux",
+        target: "github.com/acme/other-repo",
+        label: "acme/other-repo",
+        createdAt: 1,
+      };
+      const env = setup({ level: "ask", answer: "yes", boxState: "asleep", alwaysAllow: [otherRepoRule] });
+      env.deps.projectOriginUrl = () => "https://github.com/acme/other-repo.git";
+      await env.actions.wake!({ machine: "lane box", approval: agent } as never);
+      // Must NOT match the calling brain's repo rule — must ask with the box's own repo.
+      expect(env.cards).toEqual(['Wake "lane box" on DAEX Cloud']);
+      const meta = env.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+      expect(meta.alwaysAllowOptions.find((o) => o.value === "always_project")?.label).toContain("acme/widgets");
     });
   });
 });

@@ -267,6 +267,14 @@ export type CloudAgentLimitsStore = {
    * failure throws the sentence (an expected error), and nothing is saved.
    */
   save?(changes: Partial<CloudAgentLimits>): Promise<CloudAgentLimits | null>;
+  /**
+   * Atomic read-modify-write against `GET /cloud/limits` + `PUT /cloud/limits`:
+   * computes `changes` from the exact snapshot whose `revision` is sent in
+   * `ifRevision`, so a concurrent removal on another device triggers `409 limits_changed`
+   * instead of being silently overwritten. Returns `null` when signed out or on an
+   * older server without `/cloud/limits`.
+   */
+  saveWith?(buildChanges: (current: CloudAgentLimits) => Partial<CloudAgentLimits> | null): Promise<CloudAgentLimits | null>;
 };
 
 /** The account server's limits routes; null when signed out or with no account service here. */
@@ -351,13 +359,18 @@ export function createCloudAgentLimitsStore(deps: {
       return next;
     },
     async save(changes) {
+      return await this.saveWith(() => changes);
+    },
+    async saveWith(buildChanges) {
       const api = deps.accountApi?.() ?? null;
       if (!api) return null;
       try {
         const current = await api.agentLimits();
         if (!current) return null;
+        const currentLimits = parseAgentLimits(current.limits);
+        const changes = buildChanges(currentLimits);
         // Nothing changed: the stored value is the answer (the server refuses an empty change).
-        if (Object.keys(changes).length === 0) return keepHere({ ...current.limits } as CloudAgentLimits);
+        if (!changes || Object.keys(changes).length === 0) return keepHere(currentLimits);
         const saved = await api.saveAgentLimits({
           limits: changes as CloudAgentLimitsUpdate["limits"],
           ifRevision: current.revision,

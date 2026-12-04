@@ -305,4 +305,39 @@ describe("ADE Cloud iPhone: the phone keeps its cloud computer awake", () => {
     expect(seen).toEqual(awake);
     expect(reads()).toBe(expectedReads);
   });
+
+  it("re-checks the start approval gate when a held phone dies mid-command and retries on a fresh phone", async () => {
+    let starts = 0;
+    const phone: CloudPhoneStart["phone"] = { id: "phone-1", state: "ready", device: "iphone", readyAt: Date.now(), queueUntil: null, endReason: null, stopNotice: null, provider: "revyl" };
+    const client = {
+      account: "account-1",
+      async phoneState(): Promise<CloudPhoneState> {
+        return { access: "on", minutes: { included: 100, used: 0, left: 100 }, phone: starts > 0 ? phone : null, toolchains: [] };
+      },
+      async phoneStart(): Promise<CloudPhoneStart> {
+        starts += 1;
+        return { phone: { ...phone, id: `phone-${starts}` }, reused: false, token: { token: "", expiresAt: Date.now() + 3_600_000 }, minutes: { included: 100, used: 0, left: 100 }, apiBase: "", provider: "revyl" };
+      },
+      async phoneCall(): Promise<{ status: number; type: string; body: Buffer }> {
+        // Simulates the live phone vanishing mid-command (CloudPhoneGoneError → retry in withPhone).
+        return { status: 409, type: "application/json", body: Buffer.from(JSON.stringify({ code: "phone_not_running" })) };
+      },
+    } as unknown as CloudProvider;
+    const service = createCloudPhoneService({
+      provider: async () => client,
+      whyNoProvider: async () => null,
+      fetch: (async () => new Response(null, { status: 204 })) as unknown as typeof fetch,
+    });
+    // First start succeeds without gate (e.g. person started it).
+    await service.start({});
+    expect(starts).toBe(1);
+
+    // Agent runs `look`: held phone dies (410), retry MUST consult gate and stop when declined.
+    const gate = vi.fn(async () => {
+      throw new Error("Start declined on retry");
+    });
+    await expect(service.withStartApproval(gate, () => service.look({}))).rejects.toThrow(/Start declined on retry/);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(starts).toBe(1);
+  });
 });

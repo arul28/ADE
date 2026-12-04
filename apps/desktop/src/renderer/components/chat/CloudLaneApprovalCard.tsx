@@ -207,6 +207,7 @@ export function CloudLaneApprovalComposer({
           <div className="ade-cla-title-copy">
             <div className="ade-cla-question">{card.question}</div>
             {card.specsLine ? <div className="ade-cla-specs">{card.specsLine}</div> : null}
+            {card.detailLine ? <div className="ade-cla-detail">{card.detailLine}</div> : null}
           </div>
         </div>
 
@@ -346,6 +347,7 @@ export function CloudLaneApprovalReceipt({
     </span>
   );
   const subject = subjectFor(card.os);
+  const isWake = /^wake\b/i.test(card.confirmLabel);
 
   if (resolution === null) {
     return (
@@ -353,7 +355,7 @@ export function CloudLaneApprovalReceipt({
         testId="cloud-lane-approval-receipt-open"
         logo={logo}
         state="open"
-        before="Start "
+        before={isWake ? "Wake " : "Start "}
         name={subject}
       />
     );
@@ -361,15 +363,16 @@ export function CloudLaneApprovalReceipt({
   const raw = ownQuestionValue(answers, CLOUD_LANE_APPROVAL_QUESTION_ID);
   const picked = Array.isArray(raw) ? raw[0] : raw;
   const accepted = resolution === "accepted";
+  const verbPast = isWake ? "woke" : "started";
   let after: string;
   if (!accepted) {
     after = resolution === "declined" ? "not now" : "closed";
   } else if (isCloudLaneApprovalAlwaysValue(picked)) {
     const matched = card.alwaysAllowOptions.find((option) => option.value === picked);
     const scope = matched ? matched.label.replace(/^Always allow\s+/i, "") : "always allowed";
-    after = `started and always allowed (${scope})`;
+    after = `${verbPast} and always allowed (${scope})`;
   } else {
-    after = "started once";
+    after = `${verbPast} once`;
   }
   return (
     <CardReceipt

@@ -216,6 +216,7 @@ import { USER_BROWSER_ROUTE_PARAM, isUserBrowserRuntimeMethod } from "./services
 import {
   ctoCallerInitializeParams,
   DESKTOP_CLIENT_NAMES,
+  isCtoRemoteClientName,
   isRemoteBrainCallerClientName,
   parseForeignCallerSessionId,
   isDesktopClientName,
@@ -7445,8 +7446,21 @@ async function runTool(args: {
       // client counts as the person here (web and phone reach cloud.write over
       // sync as the person). A scout, CTO thread, agent, automation, or DAEX
       // MCP app goes through the cloud approval gate (saved always-allow rules,
-      // limits, or a card in its chat). Never taken from the arguments.
-      const callerIsPerson = mayUseUserOnlyActions(session);
+      // limits, or a card in its chat). Exception: machine-local cloud actions
+      // (`cloud.clear_caches`, and file-based `cloud_phone` `installApp`/
+      // `launch`/`runTests`) must run on the selected computer, so a
+      // cross-machine scout asks once via `confirmDestructive` on its home
+      // brain before calling over `CTO_REMOTE_CLIENT_NAME` (with no in-process
+      // `trustedChatSessionId`).
+      const isRemoteApprovedLocalCloudAction =
+        (domain === "cloud" && action === "clear_caches")
+        || (domain === "cloud_phone" && (action === "installApp" || action === "launch" || action === "runTests"));
+      const remoteApprovedByScout = isRemoteApprovedLocalCloudAction
+        && !trustedChatSessionId
+        && isCtoRemoteClientName(session.clientName)
+        && callerIsCto
+        && await callerIsTrustedCto(runtime, session);
+      const callerIsPerson = mayUseUserOnlyActions(session) || remoteApprovedByScout;
       // An outside app on an ADE MCP connection with write access (the runner
       // gives it the operator role) has no chat: it is an unattended agent,
       // held to the agent limits. Read only runs as `agent` and stays a

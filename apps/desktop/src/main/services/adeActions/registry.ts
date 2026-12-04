@@ -4996,6 +4996,9 @@ let cloudPhoneServiceSingleton: CloudPhoneService | null = null;
  */
 const cloudPhoneChatRuntimes = new Map<string, AccountDomainRuntime>();
 const CLOUD_PHONE_CHAT_RUNTIMES_LIMIT = 20;
+// Shared across every `run_ade_action` invocation on this brain so parallel
+// Cloud iPhone calls from the same chat serialize through a single start card.
+const cloudPhoneApprovalLocks = new Map<string, Promise<void>>();
 function rememberCloudPhoneChat(args: unknown, runtime: AccountDomainRuntime): void {
   const id = cloudPhoneCallerChat(args);
   if (!id) return;
@@ -5150,18 +5153,14 @@ function cloudPhoneCallsFor(runtime: AdeRuntime, approvePhoneStart: CloudPhoneSt
   const service = cloudPhoneServiceFor(runtime);
   const broker = runtime.computerUseArtifactBrokerService;
   const proof = broker ? { ingest: (request: Parameters<typeof broker.ingest>[0]) => broker.ingest(request), projectRoot: runtime.projectRoot ?? null } : null;
-  const guard = cloudPhoneAgentGuard(runtime, service, approvePhoneStart);
   const planGuard = cloudPhonePlanGuard(runtime);
   const guarded = <A, R>(run: (args: A) => Promise<R>) => async (args: A): Promise<R> => {
-    const slot = await guard(args);
+    planGuard(args);
+    const gate = cloudPhoneStartGateFor(runtime, service, approvePhoneStart, args);
     rememberCloudPhoneChat(args, runtime);
-    try {
-      const result = await run(args);
-      slot?.counted();
-      return result;
-    } finally {
-      slot?.release();
-    }
+    return gate
+      ? await service.withStartApproval(gate, () => run(args))
+      : await run(args);
   };
   return {
     ...service,
@@ -5212,51 +5211,72 @@ function cloudPhonePlanGuard(runtime: AccountDomainRuntime): (args: unknown) => 
  *   Mac), and enforces `unattendedSpend`, `machinesPerDay` and credits for
  *   full-auto chats, automations and DAEX MCP apps.
  */
-function cloudPhoneAgentGuard(
+function cloudPhoneStartGateFor(
   runtime: AccountDomainRuntime,
   service: CloudPhoneService,
   approvePhoneStart: CloudPhoneStartApprover,
-): (args: unknown) => Promise<{ counted: () => void; release: () => void } | null> {
+  args: unknown,
+): (({ device }: { device?: CloudPhoneDevice | null }) => Promise<{ counted: () => void; release: () => void } | null>) | null {
   const chats = runtime.agentChatService ?? null;
-  const inFlight = new Map<string, Promise<void>>();
-  return async (args) => {
-    const obj = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
-    const rawApproval = obj?.approval;
-    const stamp = rawApproval && typeof rawApproval === "object"
-      ? rawApproval as { by?: unknown; chatSessionId?: unknown; viaAdeMcp?: unknown; automation?: unknown }
-      : null;
-    if (!stamp || stamp.by === "person") return null;
-    const chatSessionId = typeof stamp.chatSessionId === "string" && stamp.chatSessionId.trim() ? stamp.chatSessionId.trim() : null;
+  const obj = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
+  const rawApproval = obj?.approval;
+  const stamp = rawApproval && typeof rawApproval === "object"
+    ? rawApproval as { by?: unknown; chatSessionId?: unknown; viaAdeMcp?: unknown; automation?: unknown }
+    : null;
+  if (!stamp || stamp.by === "person") return null;
+  const chatSessionId = typeof stamp.chatSessionId === "string" && stamp.chatSessionId.trim() ? stamp.chatSessionId.trim() : null;
+  const requestedDevice = isCloudPhoneDevice(obj?.device) ? obj.device : null;
+  const approval: CloudApproval = {
+    by: "agent",
+    chatSessionId,
+    ...(stamp.viaAdeMcp === true ? { viaAdeMcp: true } : {}),
+    ...(stamp.automation === true ? { automation: true } : {}),
+  };
+  return async ({ device: startDevice }) => {
     const level = chatSessionId ? chats?.getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null : null;
     if (level === "plan") throw planModeRefusal();
-    const device = isCloudPhoneDevice(obj?.device) ? obj.device : null;
+    const device = startDevice ?? requestedDevice;
     // Already running: never ask on taps, screenshots, launches, or follow-up calls.
     if (await service.isSessionActive(device)) return null;
-    const approval: CloudApproval = {
-      by: "agent",
-      chatSessionId,
-      ...(stamp.viaAdeMcp === true ? { viaAdeMcp: true } : {}),
-      ...(stamp.automation === true ? { automation: true } : {}),
-    };
     const lockKey = `${chatSessionId ?? "unbound"}:${device ?? "any"}`;
-    // Serialize concurrent calls before the phone boots so two parallel calls
-    // from the same chat never pop duplicate approval cards.
-    while (inFlight.has(lockKey)) {
-      await inFlight.get(lockKey)!.catch(() => undefined);
-      if (await service.isSessionActive(device)) return null;
+    // Serialize concurrent calls across all RPC invocations on this brain from
+    // check through approval AND phone start, with no `await` between exiting
+    // the wait loop and claiming `cloudPhoneApprovalLocks`.
+    while (cloudPhoneApprovalLocks.has(lockKey)) {
+      await cloudPhoneApprovalLocks.get(lockKey)!.catch(() => undefined);
     }
     let releaseLock!: () => void;
     const lockPromise = new Promise<void>((resolve) => { releaseLock = resolve; });
-    inFlight.set(lockKey, lockPromise);
+    cloudPhoneApprovalLocks.set(lockKey, lockPromise);
+    let unlocked = false;
+    const unlock = () => {
+      if (unlocked) return;
+      unlocked = true;
+      if (cloudPhoneApprovalLocks.get(lockKey) === lockPromise) cloudPhoneApprovalLocks.delete(lockKey);
+      releaseLock();
+    };
     try {
-      if (await service.isSessionActive(device)) return null;
-      return await approvePhoneStart({ approval, device });
+      if (await service.isSessionActive(device)) {
+        unlock();
+        return null;
+      }
+      const slot = await approvePhoneStart({ approval, device });
+      // Keep the lock held while `ensure()` boots the phone so a queued
+      // sibling sees `isSessionActive(device) === true` when released.
+      return {
+        counted: () => { slot?.counted(); },
+        release: () => {
+          try {
+            slot?.release();
+          } finally {
+            unlock();
+          }
+        },
+      };
     } catch (error) {
+      unlock();
       if (error instanceof CloudDeclined) throw new CloudPhoneError(error.message, "declined");
       throw error;
-    } finally {
-      if (inFlight.get(lockKey) === lockPromise) inFlight.delete(lockKey);
-      releaseLock();
     }
   };
 }
@@ -5431,7 +5451,10 @@ function buildCloudDomainBundle(runtime: AccountDomainRuntime): { service: Opaqu
           permissionLevel: async (chatSessionId) => (await chatHolding(chatSessionId, agentChatService)).getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
           callerIdentity: async (chatSessionId) => {
             const holder = await chatHolding(chatSessionId, agentChatService);
-            const summary = await holder.getSessionSummary(chatSessionId).catch(() => null);
+            const summary = await holder.getSessionSummary(chatSessionId).catch((error: unknown) => {
+              runtime.logger.warn("cloud.caller_identity_summary_failed", { error: getErrorMessage(error) });
+              return null;
+            });
             const rawBotId = summary?.identityKey === "cto" && typeof summary.botId === "string" ? summary.botId.trim() : "";
             if (rawBotId && isBotId(rawBotId)) {
               const store = runtime.accountSettingsStore;

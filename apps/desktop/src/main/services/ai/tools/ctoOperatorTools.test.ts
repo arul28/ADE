@@ -1511,6 +1511,29 @@ describe("createCtoOperatorTools", () => {
       action: "start",
       callerChatSessionId: "cto-current",
     }));
+
+    // Machine-local cloud actions (`cloud.clear_caches`, `cloud_phone.installApp`) on a remote machine
+    // stay on the selected remote machine so they read its files/caches, and confirm once at home.
+    requestApproval.mockClear();
+    runAction.mockClear();
+    const remoteCaches = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "cloud",
+      action: "clear_caches",
+      purpose: "free disk space on windows",
+    } as never) as any;
+    const remoteInstall = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "cloud_phone",
+      action: "installApp",
+      args: { appPath: "/tmp/App.app" },
+      purpose: "install the iOS Simulator build from windows",
+    } as never) as any;
+    expect(remoteCaches).toMatchObject({ success: true, isThisMachine: false });
+    expect(remoteInstall).toMatchObject({ success: true, isThisMachine: false });
+    expect(requestApproval).toHaveBeenCalledTimes(2);
+    expect(runAction).toHaveBeenNthCalledWith(1, expect.objectContaining({ isThisMachine: false }), expect.objectContaining({ domain: "cloud", action: "clear_caches" }));
+    expect(runAction).toHaveBeenNthCalledWith(2, expect.objectContaining({ isThisMachine: false }), expect.objectContaining({ domain: "cloud_phone", action: "installApp", args: { appPath: "/tmp/App.app" } }));
   });
 
   it("answers a usage summary by default and the full breakdowns only when asked", async () => {

@@ -42,6 +42,7 @@
 import { AdeExpectedError } from "../../../shared/expectedError";
 import {
   ADE_CLOUD_APPROVAL_METADATA_KEY,
+  CLOUD_ALWAYS_ALLOW_MAX_RULES,
   CLOUD_HOURS_UNKNOWN_MESSAGE,
   CLOUD_MACHINE_DEFAULT_NAME,
   CLOUD_MADE_BY_CHAT_METADATA,
@@ -118,7 +119,7 @@ import { CLOUD_TIER_IDS, cloudTier, cloudTierOfMachine, cloudTierOfShape, cloudT
 import { cloudCreditScaleOf, cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { cloudAdsViewOf, cloudPriceNowText, cloudPricingOf } from "../../../shared/cloudAdPriceWords";
 import { CLOUD_MAC_NAME, cloudMacOfferOf, cloudMacProviderRefusal, cloudMacRateText, isCloudMacMachine } from "../../../shared/cloudMac";
-import { cloudLaneLaunchStartRefusal, cloudLaneStartBlock, type CloudLaneLaunchStatus } from "../../../shared/cloudLaneLaunch";
+import { cloudLaneLaunchStartRefusal, cloudLaneStartBlock, type CloudLaneLaunchStatus, type CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
 import type { ChatLaunchArgs, ChatLaunchChatArgs } from "../../../shared/types";
 import { CLOUD_AUTO_SIZE } from "../../../../../account-directory/src/cloud/contract";
 import type { AdeCardPayload } from "../../../shared/adeCard";
@@ -522,30 +523,53 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
       };
       return { counted: () => { release(); countMadeHere(); }, release };
     };
-    const saveAlwaysAllowRule = async (rule: CloudAgentAlwaysAllowRule): Promise<boolean> => {
-      const attempt = async () => {
-        const current = await deps.limits.read().catch(() => CLOUD_DEFAULT_AGENT_LIMITS);
-        const merged = normalizeCloudAlwaysAllowRules([...(current.alwaysAllow ?? []), rule]);
+    const saveAlwaysAllowRule = async (rule: CloudAgentAlwaysAllowRule): Promise<"saved" | "full" | "failed"> => {
+      const mergeRule = (current: CloudAgentLimits): CloudAgentAlwaysAllowRule[] | "full" => {
+        const existing = normalizeCloudAlwaysAllowRules(current.alwaysAllow);
+        const alreadyPresent = existing.some((entry) => entry.id === rule.id);
+        if (!alreadyPresent && existing.length >= CLOUD_ALWAYS_ALLOW_MAX_RULES) return "full";
+        return normalizeCloudAlwaysAllowRules([...existing, rule]);
+      };
+      const attempt = async (): Promise<"saved" | "full"> => {
+        if (deps.limits.saveWith) {
+          let full = false;
+          const saved = await deps.limits.saveWith((current) => {
+            const next = mergeRule(current);
+            if (next === "full") {
+              full = true;
+              return null;
+            }
+            return { alwaysAllow: next };
+          });
+          if (full) return "full";
+          if (saved) return "saved";
+        }
+        const current = await deps.limits.read();
+        // Never overwrite account-wide rules from a stale local fallback copy.
+        if (current.fallback === true) {
+          throw new Error("Could not read authoritative agent limits from your account.");
+        }
+        const merged = mergeRule(current);
+        if (merged === "full") return "full";
         const saved = await deps.limits.save?.({ alwaysAllow: merged });
-        if (saved) return;
+        if (saved) return "saved";
         await deps.limits.write({ ...current, alwaysAllow: merged });
+        return "saved";
       };
       try {
-        await attempt();
-        return true;
+        return await attempt();
       } catch (error) {
         const code = (error as { code?: unknown } | null)?.code;
         if (code === "limits_changed") {
           try {
-            await attempt();
-            return true;
+            return await attempt();
           } catch (retryError) {
             logger.warn?.("cloud.always_allow_save_retry_failed", { error: getErrorMessage(retryError) });
-            return false;
+            return "failed";
           }
         }
         logger.warn?.("cloud.always_allow_save_failed", { error: getErrorMessage(error) });
-        return false;
+        return "failed";
       }
     };
     if (approval.by === "person") return nothing;
@@ -919,10 +943,12 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
         };
       }
       if (newRule) {
-        const saved = await saveAlwaysAllowRule(newRule);
+        const saveResult = await saveAlwaysAllowRule(newRule);
         const summary = describeCloudAlwaysAllowRule(newRule);
-        if (saved) {
+        if (saveResult === "saved") {
           notice(`${BRAND.NAME} saved: always allow ${summary.title.toLowerCase()} to start ${summary.osLabel.toLowerCase()}. Manage anytime in Settings › ${BRAND.CLOUD_NAME}.`);
+        } else if (saveResult === "full") {
+          notice(`Starting this lane once, but your always-allow list already has ${CLOUD_ALWAYS_ALLOW_MAX_RULES} rules. Remove one in Settings › ${BRAND.CLOUD_NAME} before adding another.`);
         } else {
           notice(`Starting this lane once, but ${BRAND.NAME} couldn't save your always-allow choice to your account right now. Check Settings › ${BRAND.CLOUD_NAME}.`);
         }
@@ -1155,6 +1181,7 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
                   ? `Uses ${formatCloudHoursRate(box.hoursRate, words)} while awake.`
                   : "",
             ].filter(Boolean).join(". ");
+        const boxLane = (box as CloudLaneMachine).lane ?? null;
         await approve(approval, {
           action: "spend",
           title: isMac ? `Wake "${name}" (${CLOUD_MAC_NAME})` : `Wake "${name}" on ${BRAND.CLOUD_NAME}`,
@@ -1166,13 +1193,19 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
           ...(isMac ? { macStart: true } : { shape: box.shapeId ?? null }),
           ...(free ? { usesHours: false as const } : {}),
           personPlace: `Run it from a ${BRAND.NAME} chat, or wake it from Settings › ${BRAND.CLOUD_NAME}.`,
-          laneStart: {
-            os: isMac ? "mac" : "linux",
-            projectOrigin: deps.projectOriginUrl?.() ?? null,
-            specsLine,
-            detailLine: null,
-            macOffered: Boolean(cloudMacOfferOf(all.account)),
-          },
+          ...(boxLane
+            ? {
+                laneStart: {
+                  os: isMac ? "mac" : "linux",
+                  // Match project always-allow rules against the lane's own repository,
+                  // never the calling brain's project (a scout may wake another repo's lane).
+                  projectOrigin: boxLane.projectOrigin ?? null,
+                  specsLine,
+                  detailLine: null,
+                  macOffered: Boolean(cloudMacOfferOf(all.account)),
+                },
+              }
+            : {}),
         });
       }
       // An outside agent's wake says so, and the server refuses it on the free plan.
