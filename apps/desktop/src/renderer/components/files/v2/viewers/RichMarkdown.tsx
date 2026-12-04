@@ -18,8 +18,10 @@
 import {
   type CSSProperties,
   type ReactNode,
+  useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -28,15 +30,264 @@ import rehypeSanitize, { defaultSchema, type Options as RehypeSanitizeOptions } 
 import type { Root, Element as HastElement, Text as HastText } from "hast";
 import { cn } from "../../../ui/cn";
 import { openUrlInAdeBrowser } from "../../../../lib/openExternal";
+import { base64ToBytes } from "../../../../lib/base64";
 import { MermaidDiagram } from "../../../shared/MermaidDiagram";
 import { fgTint } from "../../../lanes/laneDesignTokens";
+import type { PinnedFilesApi } from "../pinnedFilesApi";
+import { streamFileBytes } from "../streamBytes";
 
 export type RichMarkdownProps = {
   source: string;
   /** Optional click-anchor hook for tests / external coordination. */
   onSectionClick?: (sectionId: string) => void;
   className?: string;
+  /** Workspace context for resolving repo-relative image links (`![](img.png)`). */
+  workspaceId?: string;
+  filePath?: string;
+  files?: PinnedFilesApi;
 };
+
+/** Cap per-image inline preview size in markdown docs (matches SVG cap in ImageViewer). */
+const MAX_MARKDOWN_IMAGE_BYTES = 25 * 1024 * 1024;
+/** Bound concurrent IPC reads when a markdown doc embeds many screenshots. */
+const MAX_CONCURRENT_IMAGE_READS = 6;
+let activeImageReads = 0;
+const imageReadQueue: Array<() => void> = [];
+
+function runWithImageReadSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeImageReads += 1;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          activeImageReads -= 1;
+          const next = imageReadQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activeImageReads < MAX_CONCURRENT_IMAGE_READS) start();
+    else imageReadQueue.push(start);
+  });
+}
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+};
+
+function inferImageMimeType(path: string, reported?: string | null): string {
+  if (reported && reported.startsWith("image/")) return reported;
+  const dot = path.lastIndexOf(".");
+  if (dot >= 0) {
+    const ext = path.slice(dot + 1).toLowerCase();
+    if (IMAGE_MIME_BY_EXT[ext]) return IMAGE_MIME_BY_EXT[ext];
+  }
+  return "application/octet-stream";
+}
+
+function isExternalHttpUrl(src: string): boolean {
+  return /^https?:\/\//i.test(src.trim());
+}
+
+/**
+ * Resolve a markdown image `src` against the markdown file's repo-relative path.
+ * Returns `null` for external URLs (`http:`, `https:`, `data:`, `blob:`, etc.),
+ * fragment-only references, or paths that traverse above the workspace root.
+ */
+export function resolveMarkdownImageWorkspacePath(
+  src: string,
+  markdownFilePath: string,
+): string | null {
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return null;
+
+  const withoutQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? "";
+  if (!withoutQueryOrHash) return null;
+
+  let decoded = withoutQueryOrHash;
+  try {
+    decoded = decodeURIComponent(withoutQueryOrHash);
+  } catch {
+    // Keep raw path if percent-encoding is malformed.
+  }
+
+  const normalizedSrc = decoded.replace(/\\/g, "/");
+  const normalizedDoc = markdownFilePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const isRepoRootRelative = normalizedSrc.startsWith("/");
+  const baseSegments = isRepoRootRelative
+    ? []
+    : normalizedDoc.split("/").slice(0, -1).filter(Boolean);
+
+  const stack = [...baseSegments];
+  for (const segment of normalizedSrc.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(segment);
+  }
+  return stack.length > 0 ? stack.join("/") : null;
+}
+
+type MarkdownImageContext = {
+  workspaceId?: string;
+  filePath?: string;
+  files?: PinnedFilesApi;
+};
+
+function MarkdownImage({
+  src,
+  alt,
+  context,
+}: {
+  src: string;
+  alt: string;
+  context: MarkdownImageContext;
+}) {
+  const resolvedWorkspacePath = useMemo(
+    () =>
+      context.files && context.workspaceId && context.filePath != null
+        ? resolveMarkdownImageWorkspacePath(src, context.filePath)
+        : null,
+    [context.filePath, context.files, context.workspaceId, src],
+  );
+  const [workspaceState, setWorkspaceState] = useState<
+    | { status: "idle" }
+    | { status: "loading" }
+    | { status: "ready"; objectUrl: string }
+    | { status: "error"; reason: string }
+  >(() => (resolvedWorkspacePath ? { status: "loading" } : { status: "idle" }));
+  const [externalFailed, setExternalFailed] = useState(false);
+
+  useEffect(() => {
+    setExternalFailed(false);
+  }, [src]);
+
+  useEffect(() => {
+    const files = context.files;
+    const workspaceId = context.workspaceId;
+    if (!resolvedWorkspacePath || !files || !workspaceId) {
+      setWorkspaceState({ status: "idle" });
+      return undefined;
+    }
+
+    let cancelled = false;
+    let createdObjectUrl: string | null = null;
+    setWorkspaceState({ status: "loading" });
+
+    void runWithImageReadSlot(async () => {
+      if (cancelled) return;
+      const payload = await files.readFile({ workspaceId, path: resolvedWorkspacePath });
+      if (cancelled) return;
+      const mimeType = inferImageMimeType(resolvedWorkspacePath, payload.mimeType);
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (payload.encoding === "base64" && !payload.isPartial && payload.content) {
+        bytes = base64ToBytes(payload.content);
+      } else if (mimeType === "image/svg+xml" && payload.encoding === "utf-8" && !payload.isPartial) {
+        bytes = new TextEncoder().encode(payload.content);
+      } else {
+        if (payload.size > MAX_MARKDOWN_IMAGE_BYTES) {
+          throw new Error("Image is too large for inline preview");
+        }
+        bytes = await streamFileBytes(files, workspaceId, resolvedWorkspacePath, {
+          isCancelled: () => cancelled,
+          maxBytes: MAX_MARKDOWN_IMAGE_BYTES,
+        });
+      }
+      if (cancelled) return;
+      createdObjectUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+      setWorkspaceState({ status: "ready", objectUrl: createdObjectUrl });
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      const reason = error instanceof Error && error.message ? error.message : "Image not found";
+      setWorkspaceState({ status: "error", reason });
+    });
+
+    return () => {
+      cancelled = true;
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+        createdObjectUrl = null;
+      }
+    };
+  }, [context.files, context.workspaceId, resolvedWorkspacePath]);
+
+  if (resolvedWorkspacePath) {
+    if (workspaceState.status === "ready") {
+      return (
+        <img
+          src={workspaceState.objectUrl}
+          alt={alt}
+          loading="lazy"
+          className="my-3 max-w-full rounded-md border border-fg/[0.06] bg-black/30"
+          style={{ height: "auto", maxHeight: 360 }}
+        />
+      );
+    }
+    if (workspaceState.status === "error") {
+      return (
+        <span
+          className="my-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-fg/[0.08] px-2.5 py-1.5 text-[11.5px] text-fg/60"
+          style={{ background: fgTint(3) }}
+          title={workspaceState.reason}
+        >
+          <span className="truncate">{alt || resolvedWorkspacePath}</span>
+          <span className="shrink-0 text-fg/40">({resolvedWorkspacePath})</span>
+        </span>
+      );
+    }
+    return (
+      <span
+        className="my-2 inline-flex items-center rounded-md border border-fg/[0.06] px-2.5 py-1.5 text-[11px] text-fg/45"
+        style={{ background: fgTint(2) }}
+      >
+        Loading {alt || resolvedWorkspacePath}…
+      </span>
+    );
+  }
+
+  if (externalFailed && isExternalHttpUrl(src)) {
+    return (
+      <a
+        href={src}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="my-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-fg/[0.08] px-2.5 py-1.5 text-[11.5px] text-violet-200/95 underline underline-offset-2 transition-colors hover:text-violet-100"
+        style={{ background: fgTint(3) }}
+        onClick={(event) => {
+          event.preventDefault();
+          openUrlInAdeBrowser(src);
+        }}
+      >
+        <span className="truncate">{alt || src}</span>
+      </a>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      className="my-3 max-w-full rounded-md border border-fg/[0.06] bg-black/30"
+      style={{ height: "auto", maxHeight: 360 }}
+      onError={() => {
+        if (isExternalHttpUrl(src)) setExternalFailed(true);
+      }}
+    />
+  );
+}
 
 const headingAttrs = Object.fromEntries(
   ["h1", "h2", "h3", "h4", "h5", "h6"].map((tag) => [
@@ -145,8 +396,10 @@ function rehypeSectionAnchors() {
    ────────────────────────────────────────────────────────────────────────── */
 function buildComponents({
   onSectionClick,
+  imageContext,
 }: {
   onSectionClick?: (sectionId: string) => void;
+  imageContext: MarkdownImageContext;
 }): Components {
   const headerStyle: CSSProperties = {
     color: "var(--color-fg)",
@@ -310,14 +563,7 @@ function buildComponents({
     },
     img: ({ src, alt }) => {
       const srcStr = typeof src === "string" ? src : "";
-      return (
-        <img
-          src={srcStr}
-          alt={alt ?? ""}
-          className="my-3 max-w-full rounded-md border border-fg/[0.06] bg-black/30"
-          style={{ height: "auto", maxHeight: 360 }}
-        />
-      );
+      return <MarkdownImage src={srcStr} alt={alt ?? ""} context={imageContext} />;
     },
   } satisfies Components;
 }
@@ -326,10 +572,17 @@ export function RichMarkdown({
   source,
   onSectionClick,
   className,
+  workspaceId,
+  filePath,
+  files,
 }: RichMarkdownProps) {
+  const imageContext = useMemo<MarkdownImageContext>(
+    () => ({ workspaceId, filePath, files }),
+    [workspaceId, filePath, files],
+  );
   const components = useMemo(
-    () => buildComponents({ onSectionClick }),
-    [onSectionClick],
+    () => buildComponents({ onSectionClick, imageContext }),
+    [onSectionClick, imageContext],
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
 

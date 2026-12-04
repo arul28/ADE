@@ -243,6 +243,11 @@ export function parseAttentionItem(input: unknown): AttentionItem | null {
 
 export function attentionItemNavigationRequest(item: AttentionItem): AppNavigationRequest {
   if (item.destination.kind === "session") {
+    const accountMachineKey = item.machine.accountMachineKey?.trim() ?? "";
+    const projectId = item.project.canonicalId?.trim() || item.project.projectId?.trim() || "";
+    const ownership = accountMachineKey && projectId
+      ? { accountMachineKey, projectId }
+      : null;
     return {
       target: {
         kind: "work",
@@ -251,6 +256,7 @@ export function attentionItemNavigationRequest(item: AttentionItem): AppNavigati
         envelope: null,
         event: null,
         offset: null,
+        ...(ownership ? { ownership } : {}),
       },
       source: "attention",
     };

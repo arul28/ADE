@@ -1686,21 +1686,63 @@ function AppNavigationBridge() {
       return true;
     };
 
+    const currentSessionPin = (): OpenProjectBinding | null => {
+      const live = useAppStore.getState().projectBinding ?? null;
+      const refPin = tabCopyPinRef.current;
+      // After a main-driven project switch (`IPC.projectBindingChanged`),
+      // Zustand updates before React re-renders `tabCopyPinRef.current`.
+      if (live && live.key !== refPin?.key) return live;
+      return refPin ?? live;
+    };
+    const getLocalSession = async (sessionId: string) => {
+      const pin = currentSessionPin();
+      if (!pin) return null;
+      return (await window.ade?.sessions?.get?.(sessionId, pin).catch(() => null)) ?? null;
+    };
+    // A tab switch, cold-start window, or background `ensureProject` can land a
+    // beat after `IPC.appNavigate`. Retry briefly before calling the chat
+    // missing — mirrors `waitForLane`, and stops as soon as either this tab or
+    // another connected machine finds the session.
+    const waitForLocalSession = async (sessionId: string, isCancelled: () => boolean) => {
+      for (let attempt = 0; attempt < 6 && !isCancelled(); attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, attempt === 0 ? 150 : 500));
+        if (isCancelled()) return null;
+        const session = await getLocalSession(sessionId);
+        if (session) return session;
+      }
+      return null;
+    };
+
     if (target.kind === "chat" || target.kind === "work") {
       if (target.sessionId && target.savedCopy && !options.forceLocal) {
         return await openFromSavedCopy(target.sessionId, target.laneId);
       }
       if (target.sessionId && !options.forceLocal) {
-        const tabPin = tabCopyPinRef.current;
-        const localSession = tabPin
-          ? await window.ade?.sessions?.get?.(target.sessionId, tabPin).catch(() => null)
-          : null;
+        const sessionId = target.sessionId;
+        let found = Boolean(await getLocalSession(sessionId))
+          || readOtherMachinesNow().hasSession(sessionId);
         // Work lists the chats of every connected machine, so a chat that one
         // of them holds opens there like a local one.
-        const sessionId = target.sessionId;
-        const onOtherMachine = !localSession
-          && (await onOtherMachines((other) => (other.hasSession(sessionId) ? true : null))) === true;
-        if (!localSession && !onOtherMachine) {
+        if (!found && mayWaitForOtherMachines) {
+          let cancelled = false;
+          found = await new Promise<boolean>((resolve) => {
+            let pending = 2;
+            const finish = (hit: boolean) => {
+              if (cancelled) return;
+              if (hit) {
+                cancelled = true;
+                resolve(true);
+                return;
+              }
+              pending -= 1;
+              if (pending === 0) resolve(false);
+            };
+            void waitForLocalSession(sessionId, () => cancelled).then((session) => finish(Boolean(session)));
+            void onOtherMachines((other) => (other.hasSession(sessionId) ? true : null))
+              .then((hit) => finish(hit === true));
+          });
+        }
+        if (!found) {
           const handled = await resolvePortableFallback("chat", target, options);
           if (handled) return true;
         }
