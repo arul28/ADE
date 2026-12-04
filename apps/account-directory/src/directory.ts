@@ -26,6 +26,7 @@ import { ACCOUNT_PROJECTS_CURSOR_FIELD } from "./accountProjects/contract";
 import { deleteMachineCopies, readAccountProjectsCursor } from "./accountProjects/store";
 import { dropAccountLanes } from "./accountLanes/routes";
 import { logCloud, reportCloudFailure } from "./cloud/store";
+import { jsonWithEtag } from "./cloud/http";
 import { computerStateOf } from "./cloud/projectOverview";
 import type { CloudComputerState, CloudUpdateChannel } from "./cloud/contract";
 import {
@@ -615,7 +616,9 @@ function machineRecord(row: MachineRow, now: number): MachineRecord {
   };
 }
 
-function onlineWindowMs(env: Env): number {
+type MachineListEnv = Pick<Env, "DB" | "ONLINE_WINDOW_MS">;
+
+function onlineWindowMs(env: Pick<Env, "ONLINE_WINDOW_MS">): number {
   const configured = Number(env.ONLINE_WINDOW_MS);
   return Number.isFinite(configured) && configured >= 0
     ? Math.trunc(configured)
@@ -1413,7 +1416,7 @@ async function readHeartbeatWipedDeviceIds(userId: string, ownDeviceId: string, 
 }
 
 export async function buildAccountMachineListPayload(
-  env: Env,
+  env: MachineListEnv,
   userId: string,
   now: number,
 ): Promise<{
@@ -1453,8 +1456,6 @@ export async function buildAccountMachineListPayload(
   return { machines, forgotten, ...(wipes.length > 0 ? { wipes } : {}) };
 }
 
-const directoryEtagEncoder = new TextEncoder();
-
 async function handleList(
   request: Request,
   env: Env,
@@ -1466,23 +1467,7 @@ async function handleList(
   const now = Date.now();
   const payload = await buildAccountMachineListPayload(env, userId, now);
   const dbDurationMs = performance.now() - dbStartedAt;
-  const serialized = JSON.stringify(payload);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", directoryEtagEncoder.encode(serialized)));
-  let hex = "";
-  for (let i = 0; i < 12; i += 1) hex += digest[i]!.toString(16).padStart(2, "0");
-  const etag = `"${hex}"`;
-  const ifNoneMatch = request.headers.get("if-none-match")?.trim();
-  if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`)) {
-    return withServerTiming(new Response(null, { status: 304, headers: { etag, "cache-control": "no-store" } }), authDurationMs, dbDurationMs);
-  }
-  return withServerTiming(
-    new Response(serialized, {
-      status: 200,
-      headers: { "content-type": "application/json", "cache-control": "no-store", etag },
-    }),
-    authDurationMs,
-    dbDurationMs,
-  );
+  return withServerTiming(await jsonWithEtag(request, payload), authDurationMs, dbDurationMs);
 }
 
 /** Most forgotten machines one list answer names, newest first. */
@@ -1493,7 +1478,7 @@ const MAX_FORGOTTEN_LISTED = 100;
  * computers". One indexed read; a failure leaves the list as it was.
  */
 async function forgottenMachines(
-  env: Env,
+  env: Pick<Env, "DB">,
   userId: string,
 ): Promise<Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>> {
   try {
@@ -1941,7 +1926,7 @@ type CloudTruthRow = { machine_key: string; status: string; status_changed_at: n
  * the provider put to sleep sends no last heartbeat, so `last_seen_at` alone
  * reads it online for minutes after it went to rest.
  */
-async function cloudComputerTruth(env: Env, userId: string): Promise<Map<string, CloudTruthRow>> {
+async function cloudComputerTruth(env: Pick<Env, "DB">, userId: string): Promise<Map<string, CloudTruthRow>> {
   try {
     const rows = (await env.DB.prepare(`
       select machine_key, status, status_changed_at, idle_deleting_at from cloud_computers

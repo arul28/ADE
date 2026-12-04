@@ -3392,15 +3392,21 @@ async function handleSnapshot(
     lastSeenAt: row.last_seen_at,
   }));
   const includeMessages = snapshotIncludesMessages(url);
-  // Deterministic ETag for conditional polling (`If-None-Match` -> 304).
+  // Deterministic ASCII ETag for conditional polling (`If-None-Match` -> 304).
+  // Hash with SHA-256 so non-ASCII machine names (e.g. curly apostrophe in
+  // macOS default computer names), quotes, or large fleets never violate
+  // HTTP ByteString header rules.
   const machineTag = machines
     .map((m) => `${m.machineKey}:${m.online ? 1 : 0}:${m.lastSeenAt}:${m.name}`)
     .sort()
     .join("|");
-  const etag = `"att-${since}-${responseRevision}-${itemsTruncated ? 1 : 0}-${includeMessages ? 1 : 0}-${machineTag.length}:${machineTag}"`;
+  const tagDigest = (await sha256Hex(
+    `${since}|${responseRevision}|${itemsTruncated ? 1 : 0}|${includeMessages ? 1 : 0}|${machineTag}`,
+  )).slice(0, 24);
+  const etag = `"att-${since}-${responseRevision}-${tagDigest}"`;
   const ifNoneMatch = request?.headers.get("if-none-match")?.trim();
   if (since >= headRevision && ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`)) {
-    return new Response(null, { status: 304, headers: { etag } });
+    return new Response(null, { status: 304, headers: { etag, "cache-control": "no-store" } });
   }
   const presenceByMachine = new Map(
     machines.map((machine) => [

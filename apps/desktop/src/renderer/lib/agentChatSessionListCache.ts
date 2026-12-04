@@ -93,22 +93,6 @@ export async function listAgentChatSessionsCached(
   return promise;
 }
 
-export function seedAgentChatSessionListCache(
-  args: AgentChatListArgs | undefined,
-  pin: OpenProjectBinding | null,
-  value: AgentChatSessionSummary[],
-  ttlMs = DEFAULT_TTL_MS,
-): void {
-  if (!pin) return;
-  const key = cacheKey(args, pin);
-  const existing = chatSessionListCache.get(key);
-  if (existing?.promise) return;
-  chatSessionListCache.set(key, {
-    value,
-    expiresAt: Date.now() + ttlMs,
-  });
-}
-
 export function invalidateAgentChatSessionListCache(scope?: {
   projectRoot?: string | null;
   laneId?: string | null;

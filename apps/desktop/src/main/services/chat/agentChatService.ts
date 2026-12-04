@@ -82895,7 +82895,6 @@ export function createAgentChatService(args: {
     if (!row || !isChatToolType(row.toolType)) return false;
     const liveSession = managedSessions.get(trimmed)?.session ?? null;
     if (liveSession?.identityKey || liveSession?.sideChatParentSessionId) return true;
-    if (liveSession) return false;
     const persisted = readPersistedStateReadOnly(trimmed);
     return Boolean(persisted?.identityKey || persisted?.sideChatParentSessionId);
   };

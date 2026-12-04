@@ -148,8 +148,8 @@ const FREE_RULES_SQL = `not ${PAID_RULES_SQL}`;
 
 type Ctx = { now: number; waitUntil: CloudWaitUntil };
 
-/** Refuses the free plan to `userId`: its hours go to 0 now while it runs on the free plan's rules. */
-async function refuse(env: CloudEnv, account: AccountRow, hash: string, platform: string | null, { now, waitUntil }: Ctx): Promise<void> {
+/** Refuses the free plan to `userId`: its hours go to 0 now while it runs on the free plan's rules. Returns true when `cloud_accounts` changed. */
+async function refuse(env: CloudEnv, account: AccountRow, hash: string, platform: string | null, { now, waitUntil }: Ctx): Promise<boolean> {
   const result = await env.DB.prepare(`
     update cloud_accounts set free_refused_at = ?, included_milli = case when ${FREE_RULES_SQL} then 0 else included_milli end, updated_at = ?
     where user_id = ? and free_refused_at is null
@@ -162,18 +162,21 @@ async function refuse(env: CloudEnv, account: AccountRow, hash: string, platform
       // Abuse-shaped: many accounts made on one computer to get free hours again.
       reportCloudFailure("cloud.free_plan.many_accounts_one_computer", { userId: account.user_id, accounts: seen?.accounts }, "cloud-free-plan");
     }
+    return true;
   }
+  return false;
 }
 
-/** An account refused before now holds a computer of its own: the free plan's hours come back for this period. */
-async function restore(env: CloudEnv, account: AccountRow, platform: string | null, { now, waitUntil }: Ctx): Promise<void> {
-  await env.DB.prepare(`
+/** An account refused before now holds a computer of its own: the free plan's hours come back for this period. Returns true when `cloud_accounts` changed. */
+async function restore(env: CloudEnv, account: AccountRow, platform: string | null, { now, waitUntil }: Ctx): Promise<boolean> {
+  const result = await env.DB.prepare(`
     update cloud_accounts set free_refused_at = null, included_milli = case when ${FREE_RULES_SQL} and free_github_hold is null then ? else included_milli end,
       warned_zero_at = null, hours_restored_at = case when warned_zero_at is not null then ? else hours_restored_at end, updated_at = ?
     where user_id = ? and free_refused_at is not null
   `).bind(FREE_INCLUDED_MILLI, now, now, account.user_id).run();
   logCloud("cloud.free_plan.restored", { userId: account.user_id, platform });
   captureCloudFreePlan(env, waitUntil, account.user_id, "restored", platform, now);
+  return (result.meta.changes ?? 0) > 0;
 }
 
 /**
@@ -181,7 +184,8 @@ async function restore(env: CloudEnv, account: AccountRow, platform: string | nu
  * this file). `use` is a create, copy or wake; `read` is anything else. Runs
  * before the request's own hours check, so a claim or refusal counts at once
  * (the request reads the account after). Never throws: a failure here is
- * logged and the request goes on as it would have.
+ * logged and the request goes on as it would have. Returns true when
+ * `cloud_accounts` was updated so callers know to reload `account`.
  */
 export async function settleFreePlanComputer(
   env: CloudEnv,
@@ -189,34 +193,35 @@ export async function settleFreePlanComputer(
   signal: CloudComputerSignal,
   moment: "read" | "use",
   ctx: Ctx,
-): Promise<void> {
+): Promise<boolean> {
   // Without the secret, stored ids would be keyed with a public constant, and setting it later would orphan every claim.
   if (signal?.kind === "id" && isProduction(env) && !env.CLOUD_CHAT_MASTER_KEY?.trim()) {
     reportCloudFailure("cloud.free_plan.no_key", { userId: account.user_id }, "cloud-free-plan");
-    return;
+    return false;
   }
   try {
-    await settle(env, account, signal, moment, ctx);
+    return await settle(env, account, signal, moment, ctx);
   } catch (error) {
     reportCloudFailure("cloud.free_plan.settle_failed", { userId: account.user_id, message: error instanceof Error ? error.message : "unknown" }, "cloud-free-plan");
+    return false;
   }
 }
 
-async function settle(env: CloudEnv, account: AccountRow, signal: CloudComputerSignal, moment: "read" | "use", ctx: Ctx): Promise<void> {
+async function settle(env: CloudEnv, account: AccountRow, signal: CloudComputerSignal, moment: "read" | "use", ctx: Ctx): Promise<boolean> {
   const freeRules = accountRules(account) === "free";
   if (!signal) {
     if (moment === "use" && freeRules && account.free_refused_at == null) {
       const claim = await env.DB.prepare("select 1 as held from cloud_free_plan_claims where user_id = ?").bind(account.user_id).first();
       if (!claim) captureCloudFreePlan(env, ctx.waitUntil, account.user_id, "unclaimed_use", null, ctx.now);
     }
-    return;
+    return false;
   }
   if (signal.kind === "unreadable") {
     if (moment === "use") {
       logCloud("cloud.free_plan.id_unreadable", { userId: account.user_id, platform: signal.platform });
       captureCloudFreePlan(env, ctx.waitUntil, account.user_id, "id_unreadable", signal.platform, ctx.now);
     }
-    return;
+    return false;
   }
   const hash = await serverComputerHash(env, signal.clientHash);
   let view = await readClaims(env, account.user_id, hash);
@@ -228,15 +233,15 @@ async function settle(env: CloudEnv, account: AccountRow, signal: CloudComputerS
   }
   // This account holds a claim: its own computer (a reinstall, a sign-in again) or another one (a shared computer).
   if (view.own) {
-    if (moment === "use" && account.free_refused_at != null) await restore(env, account, signal.platform, ctx);
-    return;
+    if (moment === "use" && account.free_refused_at != null) return restore(env, account, signal.platform, ctx);
+    return false;
   }
   if (view.holder && view.holder !== account.user_id) return refuse(env, account, hash, signal.platform, ctx);
   // Unclaimed computer, account without a claim. Paid accounts don't use free hours, so they claim nothing.
-  if (!freeRules) return;
+  if (!freeRules) return false;
   // A read never claims or restores, not even for a refused account: the computer id is the
   // client's word (decision 5), so only something that spends hours may move the free plan.
-  if (moment === "read") return;
+  if (moment === "read") return false;
   await env.DB.prepare(`
     insert into cloud_free_plan_claims (computer_hash, user_id, claimed_at, platform) values (?, ?, ?, ?)
     on conflict do nothing
@@ -248,11 +253,12 @@ async function settle(env: CloudEnv, account: AccountRow, signal: CloudComputerS
   }
   // Lost a race: another account took this computer at the same moment.
   if (!view.own) {
-    if (view.holder && view.holder !== account.user_id) await refuse(env, account, hash, signal.platform, ctx);
-    return;
+    if (view.holder && view.holder !== account.user_id) return refuse(env, account, hash, signal.platform, ctx);
+    return false;
   }
   // Claimed this computer, or another one at the same moment: either way the account holds a claim now.
-  if (account.free_refused_at != null) await restore(env, account, signal.platform, ctx);
+  if (account.free_refused_at != null) return restore(env, account, signal.platform, ctx);
+  return false;
 }
 
 /**

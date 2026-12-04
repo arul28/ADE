@@ -84,7 +84,7 @@ export async function readTranscriptTailSnapshot(
   tailStartOffset: number;
 }> {
   try {
-    const size = typeof knownSize === "number" && Number.isFinite(knownSize) && knownSize >= 0
+    const size = typeof knownSize === "number" && Number.isFinite(knownSize) && knownSize > 0
       ? knownSize
       : await readHistoryFileSize(transcriptPath);
     const start = Math.max(0, size - Math.max(1_024, maxBytes));

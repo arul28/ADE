@@ -863,7 +863,7 @@ function PrsReaderProvider({
       setDetailReviewThreads([]);
       setDetailDeployments([]);
     };
-    const applySnapshotPrefill = (snapshot: PrSnapshotHydration) => {
+    const applySnapshotPrefill = (snapshot: PrSnapshotHydration, options?: { preserveSecondary?: boolean }) => {
       snapshotForRequest = snapshot;
       mergeDetailSnapshots([snapshot]);
       detailSnapshotStatePrIdRef.current = prId;
@@ -875,7 +875,7 @@ function PrsReaderProvider({
       setDetailReviews(snapshot.reviews);
       setDetailComments(snapshot.comments);
       setDetailBusy(false);
-      clearSecondaryDetail();
+      if (!options?.preserveSecondary) clearSecondaryDetail();
     };
     const cachedDetailAgeMs = Date.now() - (detailLoadedAtByPrIdRef.current[prId] ?? 0);
     const hasFreshDetailCache =
@@ -1059,13 +1059,13 @@ function PrsReaderProvider({
     // so live PR data never waits behind a sequential snapshot IPC round trip.
     setDetailBusy(true);
     startProgressivePrimaryFetch({ background: true });
-    startSecondaryDetailFetch();
+    startSecondaryDetailFetch({ reset: true });
     const listSnapshots = window.ade.prs.listSnapshots;
     if (typeof listSnapshots === "function") {
       void listSnapshots({ prId }, detailPin).then((snapshots) => {
         if (cancelled || selectedPrIdRef.current !== prId || liveDetailApplied) return;
         const snapshot = snapshots[0];
-        if (snapshot) applySnapshotPrefill(snapshot);
+        if (snapshot) applySnapshotPrefill(snapshot, { preserveSecondary: true });
       }).catch(() => {
         // Live fetches are already in flight.
       });

@@ -482,8 +482,8 @@ export function createFileSearchIndexService() {
     let fileSize = args.entry.size;
     if (fileSize === null) {
       try {
-        const stat = await nonAsarFs.promises.stat(absPath);
-        if (!stat.isFile()) return [];
+        const stat = await nonAsarFs.promises.lstat(absPath);
+        if (stat.isSymbolicLink() || !stat.isFile()) return [];
         fileSize = stat.size;
         args.entry.size = stat.size;
         args.entry.mtimeMs = stat.mtimeMs;
@@ -642,18 +642,9 @@ export function createFileSearchIndexService() {
     const verifiedRegularFiles = Array.isArray(listed) ? [] : listed.verifiedRegularFiles;
     const unverifiedPaths = Array.isArray(listed) ? listed : listed.unverifiedPaths;
 
-    for (const raw of verifiedRegularFiles) {
-      const relPath = normalizeGitRelPath(raw);
-      if (!relPath || !isSearchableRelPath(relPath, index.includeIgnored)) continue;
-      setFileEntry(index, relPath, null);
-      addAncestorDirectories(index, relPath, false);
-      visitedFiles += 1;
-      if (visitedFiles >= MAX_INDEXED_FILES) return;
-      if (visitedFiles % 1_000 === 0) {
-        await cooperativeYield();
-      }
-    }
-
+    // Index unverified (untracked/modified/unmerged) files first so repos with
+    // >MAX_INDEXED_FILES clean tracked files never starve newly created files
+    // out of quick-open.
     for (const raw of unverifiedPaths) {
       const isDirectory = raw.endsWith("/");
       const relPath = normalizeRelative(raw).replace(/\/+$/, "");
@@ -681,6 +672,18 @@ export function createFileSearchIndexService() {
       visitedFiles += 1;
       if (visitedFiles >= MAX_INDEXED_FILES) return;
       if (visitedFiles % YIELD_EVERY_FILES === 0) {
+        await cooperativeYield();
+      }
+    }
+
+    for (const raw of verifiedRegularFiles) {
+      const relPath = normalizeGitRelPath(raw);
+      if (!relPath || !isSearchableRelPath(relPath, index.includeIgnored)) continue;
+      setFileEntry(index, relPath, null);
+      addAncestorDirectories(index, relPath, false);
+      visitedFiles += 1;
+      if (visitedFiles >= MAX_INDEXED_FILES) return;
+      if (visitedFiles % 1_000 === 0) {
         await cooperativeYield();
       }
     }

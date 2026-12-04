@@ -915,6 +915,39 @@ export function createConflictService({
     return pending;
   };
 
+  const compareCommits = async (
+    shaA: string,
+    shaB: string,
+    gitMemo?: SweepGitMemo,
+  ): Promise<{
+    merge: Pick<Awaited<ReturnType<typeof runGitMergeTree>>, "exitCode" | "conflicts">;
+    aTouched: Set<string>;
+    bTouched: Set<string>;
+  }> => {
+    const mergeBase = await readMergeBaseMemoized(shaA, shaB, gitMemo);
+    // When one commit is an ancestor of the other (fast-forward or identical
+    // tips), a 3-way merge cannot conflict and has zero overlap files.
+    if (mergeBase === shaA || mergeBase === shaB) {
+      return {
+        merge: { exitCode: 0, conflicts: [] },
+        aTouched: new Set<string>(),
+        bTouched: new Set<string>(),
+      };
+    }
+    const [merge, aTouched, bTouched] = await Promise.all([
+      runGitMergeTree({
+        cwd: projectRoot,
+        mergeBase,
+        branchA: shaA,
+        branchB: shaB,
+        timeoutMs: 60_000,
+      }),
+      readTouchedFilesMemoized(mergeBase, shaA, gitMemo),
+      readTouchedFilesMemoized(mergeBase, shaB, gitMemo),
+    ]);
+    return { merge, aTouched, bTouched };
+  };
+
   const predictLaneVsBase = async (
     lane: LaneSummary,
     shaMemo?: Map<string, Promise<string>>,
@@ -923,23 +956,11 @@ export function createConflictService({
     const laneHead = await readHeadSha(lane.worktreePath, "HEAD", shaMemo);
     const baseHead = await readHeadSha(projectRoot, compareBaseForLane(lane), shaMemo);
     if (reuseCurrentPrediction(lane.id, null, laneHead, baseHead)) return;
-    const mergeBase = await readMergeBaseMemoized(baseHead, laneHead, gitMemo);
-    // When one commit is an ancestor of the other (fast-forward or identical
-    // tips), a 3-way merge cannot conflict and has zero overlap files.
-    const fastForward = mergeBase === baseHead || mergeBase === laneHead;
-    const [merge, baseTouched, laneTouched] = fastForward
-      ? [{ exitCode: 0, conflicts: [] as Array<{ path: string; conflictType: "content" | "add_add" | "modify_delete" | "rename" | "other"; markerPreview?: string }> }, new Set<string>(), new Set<string>()]
-      : await Promise.all([
-          runGitMergeTree({
-            cwd: projectRoot,
-            mergeBase,
-            branchA: baseHead,
-            branchB: laneHead,
-            timeoutMs: 60_000,
-          }),
-          readTouchedFilesMemoized(mergeBase, baseHead, gitMemo),
-          readTouchedFilesMemoized(mergeBase, laneHead, gitMemo),
-        ]);
+    const { merge, aTouched: baseTouched, bTouched: laneTouched } = await compareCommits(
+      baseHead,
+      laneHead,
+      gitMemo,
+    );
     const overlap = uniqueSorted(Array.from(laneTouched).filter((file) => baseTouched.has(file)));
     const conflicts = merge.conflicts.map((conflict) => ({
       path: conflict.path,
@@ -973,21 +994,7 @@ export function createConflictService({
         ? [laneA, laneB, laneAHead, laneBHead]
         : [laneB, laneA, laneBHead, laneAHead];
     if (reuseCurrentPrediction(leftLane.id, rightLane.id, leftSha, rightSha)) return;
-    const mergeBase = await readMergeBaseMemoized(laneAHead, laneBHead, gitMemo);
-    const fastForward = mergeBase === laneAHead || mergeBase === laneBHead;
-    const [merge, aTouched, bTouched] = fastForward
-      ? [{ exitCode: 0, conflicts: [] as Array<{ path: string; conflictType: "content" | "add_add" | "modify_delete" | "rename" | "other"; markerPreview?: string }> }, new Set<string>(), new Set<string>()]
-      : await Promise.all([
-          runGitMergeTree({
-            cwd: projectRoot,
-            mergeBase,
-            branchA: laneAHead,
-            branchB: laneBHead,
-            timeoutMs: 60_000,
-          }),
-          readTouchedFilesMemoized(mergeBase, laneAHead, gitMemo),
-          readTouchedFilesMemoized(mergeBase, laneBHead, gitMemo),
-        ]);
+    const { merge, aTouched, bTouched } = await compareCommits(laneAHead, laneBHead, gitMemo);
     const overlap = uniqueSorted(Array.from(aTouched).filter((file) => bTouched.has(file)));
     const conflicts = merge.conflicts.map((conflict) => ({
       path: conflict.path,

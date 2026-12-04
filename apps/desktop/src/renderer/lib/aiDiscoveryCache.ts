@@ -156,7 +156,7 @@ export function seedAiStatusCache(args: {
     value: args.status,
     timestamp: Date.now(),
     inFlight: null,
-    includesOpenCodeInventory: existing?.includesOpenCodeInventory ?? false,
+    includesOpenCodeInventory: false,
     inFlightIncludesOpenCodeInventory: false,
   });
 }

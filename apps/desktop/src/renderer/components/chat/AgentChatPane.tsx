@@ -649,7 +649,7 @@ import {
   invalidateAgentChatSessionListCache,
   listAgentChatSessionsCached,
 } from "../../lib/agentChatSessionListCache";
-import { getAgentChatSlashCommandsCached, peekAgentChatSlashCommandsCache, seedAgentChatSlashCommandsCache } from "../../lib/agentChatSlashCommandsCache";
+import { getAgentChatSlashCommandsCached, peekAgentChatSlashCommandsCache } from "../../lib/agentChatSlashCommandsCache";
 import {
   AI_STATUS_CACHE_INVALIDATED_EVENT,
   AI_STATUS_CACHE_UPDATED_EVENT,
@@ -657,11 +657,11 @@ import {
   getAiStatusCached,
   invalidateAiDiscoveryCache,
   peekAiStatusCached,
-  seedAiStatusCache,
   type AiStatusCacheInvalidatedEventDetail,
   type AiStatusCacheUpdatedEventDetail,
 } from "../../lib/aiDiscoveryCache";
-import { getProjectConfigCached, onProjectConfigChanged, seedProjectConfigCache } from "../../lib/projectConfigCache";
+import { getProjectConfigCached, onProjectConfigChanged } from "../../lib/projectConfigCache";
+import { readChatHistoryWithRemoteOpenBundle } from "./remoteChatOpenBundle";
 import {
   buildOptimisticChatLaunchSnapshot,
   chatLaunchStore,
@@ -2444,14 +2444,11 @@ export function clearAgentChatSessionViewCacheForSessions(
 // `chatSendStarts.ts`). The entries carry no copy key, so this computer's own
 // chats go too: they are read again on their next open, which a rare account
 // change can afford.
-const openBundleUnsupportedPinKeys = new Set<string>();
-
 registerAccountOwnedCache("agentChatSessionViews", () => {
   // Release first: a release flushes buffered events into the cache.
   releaseAllRetainedChatSessions();
   agentChatSessionViewCacheBySessionId.clear();
   lastLockedSessionSummaryById.clear();
-  openBundleUnsupportedPinKeys.clear();
 });
 
 /**
@@ -9891,7 +9888,12 @@ export function AgentChatPane({
     const { runtimePin, catalogPin, runtimeProjectRoot, boundRuntimeKey } = scope;
     // A resting DAEX Cloud computer is answered from the account server; never
     // send live AI status or 6-provider model probes until the computer wakes.
+    // Clear the previous machine's auth/model state so a signed-out chat on
+    // another machine cannot block Send on a sleeping cloud chat.
     if (isAccountAnsweredPin(scope.statusPin) || isAccountAnsweredPin(runtimePin)) {
+      setAiStatus(null);
+      setProviderConnections(null);
+      setAvailableModelIds(keepEmptyArray);
       return [];
     }
     if (options?.force === true) {
@@ -10701,71 +10703,18 @@ export function AgentChatPane({
       try {
         if (typeof agentChatApiRef.current.getEventHistory === "function") {
           const resolvedPin = chatApiPin(historyPin, isBoundScopePaneRef.current);
-          const readSnapshot = (resumeFrom: typeof resume) => withChatPin(resolvedPin, async (chatPin) => {
-            // On a live remote/awake-cloud pin, try the single-RTT `chat.openBundle`
-            // on non-resume opens to fetch history + AI status + project config +
-            // slash commands together; older brains fall back to `getEventHistory`.
-            if (
-              !resumeFrom
-              && chatPin?.kind === "remote"
-              && !isAccountAnsweredPin(chatPin)
-              && typeof agentChatApiRef.current.openBundle === "function"
-              && !openBundleUnsupportedPinKeys.has(chatPin.key)
-            ) {
-              try {
-                const bundle = await agentChatApiRef.current.openBundle({
-                  sessionId,
-                  ...(laneId ? { laneId } : {}),
-                  maxEvents: INITIAL_SELECTED_CHAT_HISTORY_EVENTS,
-                  maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
-                  includeAiStatus: !peekAiStatusCached(projectRoot, chatPin),
-                  includeProjectConfig: Boolean(projectRoot),
-                  includeSlashCommands: !peekAgentChatSlashCommandsCache({
-                    projectRoot,
-                    sessionId,
-                  }, chatPin),
-                }, chatPin);
-                if (bundle?.history) {
-                  if (bundle.aiStatus) {
-                    seedAiStatusCache({
-                      projectRoot,
-                      pin: chatPin,
-                      status: bundle.aiStatus as Awaited<ReturnType<typeof window.ade.ai.getStatus>>,
-                    });
-                  }
-                  if (bundle.projectConfig && projectRoot) {
-                    seedProjectConfigCache({
-                      projectRoot,
-                      pin: chatPin,
-                      value: bundle.projectConfig as Awaited<ReturnType<typeof window.ade.projectConfig.get>>,
-                    });
-                  }
-                  if (bundle.slashCommands) {
-                    seedAgentChatSlashCommandsCache(
-                      {
-                        projectRoot,
-                        sessionId,
-                      },
-                      chatPin,
-                      bundle.slashCommands,
-                    );
-                  }
-                  return bundle.history;
-                }
-              } catch (bundleError) {
-                const msg = bundleError instanceof Error ? bundleError.message : String(bundleError);
-                if (/unsupported|unknown action|not found|not allowed/i.test(msg)) {
-                  openBundleUnsupportedPinKeys.add(chatPin.key);
-                }
-              }
-            }
-            return agentChatApiRef.current.getEventHistory({
+          const readSnapshot = (resumeFrom: typeof resume) => withChatPin(resolvedPin, (chatPin) =>
+            readChatHistoryWithRemoteOpenBundle({
+              api: agentChatApiRef.current,
+              chatPin,
               sessionId,
+              laneId,
+              projectRoot,
               maxEvents: INITIAL_SELECTED_CHAT_HISTORY_EVENTS,
               maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
-              ...(resumeFrom ? { afterOffset: resumeFrom.offset, historyGeneration: resumeFrom.generation } : {}),
-            }, chatPin);
-          });
+              resumeFrom,
+            }),
+          );
           // Diagnostics: the last read's ask and answer, for a probe of a chat
           // open (counts only; each read replaces the previous pair).
           markChatHistoryRead("asked", { resume: resume !== null });
@@ -12322,21 +12271,18 @@ export function AgentChatPane({
     // than the primary catch-up — fire it immediately and only once.
     const adopted = adoptRetainedSession(readableSessionId);
     const restoredFromCache = applyCachedSessionView(readableSessionId);
-    const refreshOptions = { force: !restoredFromCache };
+    // When `adopted` is true alongside a cached view, run one forced reconcile
+    // immediately instead of two back-to-back history reads on the same tick.
+    const singleForceReconcile = restoredFromCache && adopted;
+    const initialRefreshOptions = { force: !restoredFromCache || singleForceReconcile };
     // `mergeChatHistorySnapshot` dedupes, so this can never blank the view.
-    const reconcileDelayMs = adopted ? 0 : 650;
+    const reconcileDelayMs = 650;
     if (!lockedSingleSessionMode) {
       // Re-read the selected transcript on every tab switch so the selected
       // chat can recover from any background event loss instead of relying
-      // solely on the in-memory background buffer. When `adopted` is true
-      // (`reconcileDelayMs === 0`), run one forced reconcile instead of two
-      // back-to-back history reads on the same tick.
-      if (restoredFromCache && adopted) {
-        void loadHistory(readableSessionId, { force: true });
-        return;
-      }
-      void loadHistory(readableSessionId, refreshOptions);
-      if (!restoredFromCache) return;
+      // solely on the in-memory background buffer.
+      void loadHistory(readableSessionId, initialRefreshOptions);
+      if (!restoredFromCache || singleForceReconcile) return;
       const refreshHandle = window.setTimeout(() => {
         void loadHistory(readableSessionId, { force: true });
       }, reconcileDelayMs);
@@ -12350,20 +12296,14 @@ export function AgentChatPane({
     const hydrateDelayMs = isTileActive
       ? 0
       : 220 + (stableSessionDelayOffset(readableSessionId) % 260);
-    if (restoredFromCache && adopted) {
-      const handle = window.setTimeout(() => {
-        void loadHistory(readableSessionId, { force: true });
-      }, hydrateDelayMs);
-      return () => window.clearTimeout(handle);
-    }
     const handle = window.setTimeout(() => {
-      void loadHistory(readableSessionId, refreshOptions);
+      void loadHistory(readableSessionId, initialRefreshOptions);
     }, hydrateDelayMs);
     let refreshHandle: number | null = null;
-    if (restoredFromCache) {
+    if (restoredFromCache && !singleForceReconcile) {
       refreshHandle = window.setTimeout(() => {
         void loadHistory(readableSessionId, { force: true });
-      }, Math.max(reconcileDelayMs, hydrateDelayMs + reconcileDelayMs));
+      }, hydrateDelayMs + reconcileDelayMs);
     }
     return () => {
       window.clearTimeout(handle);

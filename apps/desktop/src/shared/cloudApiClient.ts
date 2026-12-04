@@ -230,31 +230,21 @@ type RequestOptions = {
 
 const ETAG_CACHE_MAX = 32;
 
-function jwtSubjectScope(token: string): string {
+function jwtSubjectScope(token: string): string | null {
   const parts = token.split(".");
-  if (parts.length < 2 || !parts[1]) return token.slice(0, 24);
+  if (parts.length < 2 || !parts[1]) return null;
   try {
-    const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
     const decoded = typeof atob === "function"
       ? atob(padded)
       : Buffer.from(padded, "base64").toString("utf8");
     const parsed = JSON.parse(decoded) as { sub?: unknown };
-    return typeof parsed.sub === "string" && parsed.sub.trim() ? parsed.sub.trim() : token.slice(0, 24);
+    return typeof parsed.sub === "string" && parsed.sub.trim() ? parsed.sub.trim() : null;
   } catch {
-    return token.slice(0, 24);
+    return null;
   }
 }
-
-export type CloudBootstrapResult = {
-  machines: {
-    machines: Array<Record<string, unknown>>;
-    forgotten: Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>;
-    wipes?: Array<Record<string, unknown>>;
-  };
-  account: CloudAccountState;
-  instances: { data: CloudInstance[] } | null;
-  instancesError?: boolean;
-};
 
 export function createCloudApiClient(options: CloudApiClientOptions) {
   const fetcher: CloudApiFetch = options.fetch ?? ((input, init) => fetch(input, init));
@@ -272,6 +262,7 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     // treats a call without it as an older build (no `pricing`, the old ad rules).
     const headers: Record<string, string> = { accept: "application/json", ...cloudClientHeaders(), ...init.headers };
     let conditionalKey: string | null = null;
+    let conditionalCached: { etag: string; value: unknown } | undefined;
     if (!init.anonymous) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_resolve, reject) => {
@@ -285,10 +276,14 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       if (!token) throw new CloudApiError(`Sign in to ${BRAND.NAME} to use ${BRAND.CLOUD_NAME}.`, "unauthorized", 401);
       headers.authorization = `Bearer ${token}`;
       if (init.conditional && method === "GET" && !init.rawResponse) {
-        conditionalKey = `${jwtSubjectScope(token)}\0${path}`;
-        const cached = etagCache.get(conditionalKey);
-        if (cached && !headers["if-none-match"]) {
-          headers["if-none-match"] = cached.etag;
+        const subject = jwtSubjectScope(token);
+        if (subject) {
+          conditionalKey = `${subject}\0${path}`;
+          const cached = etagCache.get(conditionalKey);
+          if (cached && !headers["if-none-match"]) {
+            conditionalCached = cached;
+            headers["if-none-match"] = cached.etag;
+          }
         }
       }
       let machineKey: string | null = null;
@@ -319,9 +314,15 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     } catch (error) {
       throw noAnswer(error);
     }
-    if (response.status === 304 && conditionalKey) {
-      const cached = etagCache.get(conditionalKey);
-      if (cached) return cached.value as T;
+    if (response.status === 304 && conditionalKey && conditionalCached) {
+      // Refresh LRU position so active conditional polls stay hot even if evicted while in flight.
+      etagCache.delete(conditionalKey);
+      etagCache.set(conditionalKey, conditionalCached);
+      if (etagCache.size > ETAG_CACHE_MAX) {
+        const oldest = etagCache.keys().next().value;
+        if (oldest !== undefined) etagCache.delete(oldest);
+      }
+      return conditionalCached.value as T;
     }
     if (response.ok && init.rawResponse) return response as unknown as T;
     // A success whose body never arrived is no answer, not an empty one (an
@@ -657,13 +658,6 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     },
 
     /* ---- ADE without a computer: reads (never wake) ---- */
-    /** Batched machines + account + instances bootstrap in 1 Worker call; null from an older server. */
-    bootstrap: (args?: { includeInstances?: boolean }) =>
-      orNullOn404(() => request<CloudBootstrapResult>(
-        "GET",
-        args?.includeInstances === false ? `${CLOUD_PATHS.bootstrap}?instances=0` : CLOUD_PATHS.bootstrap,
-        { conditional: true },
-      )),
     /** One project's whole ADE Cloud view. Null from an older server: read the separate lists as before. */
     projectOverview: (origin: string) =>
       orNullOn404(() => request<CloudProjectOverview>("GET", `${CLOUD_PATHS.projectsOverview}?origin=${encodeURIComponent(origin)}`, { conditional: true })),

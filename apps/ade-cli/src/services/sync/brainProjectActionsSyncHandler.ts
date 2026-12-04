@@ -652,6 +652,19 @@ export function createBrainProjectActionsSyncHandler(
     accountAuthorizationRetainedOwnerId = null;
     return { userId: null, expiresAtMs: null, retained: false, ownerUnknown: false };
   };
+  // Share periodic account-lease checks across sockets within one poll window
+  // so N connected peers do not invoke `getAccessToken()` N times per beat.
+  // Keyed on `accountAuthorizationGeneration` so a freshly authorized peer
+  // account can never read a stale lease from before the account change.
+  let cachedPeriodicLease: {
+    atMs: number;
+    generation: number;
+    value: { userId: string | null; ownerUnknown: boolean };
+  } | null = null;
+  let periodicLeaseInFlight: {
+    generation: number;
+    promise: Promise<{ userId: string | null; ownerUnknown: boolean }>;
+  } | null = null;
   const applyExplicitAccountUserId = (userId: string | null): void => {
     if (accountAuthorizationInitialized && accountAuthorizationUserId === userId) return;
     accountAuthorizationInitialized = true;
@@ -659,6 +672,8 @@ export function createBrainProjectActionsSyncHandler(
     accountAuthorizationGeneration += 1;
     accountAuthorizationContinuityUserId = null;
     accountAuthorizationContinuityUntilMs = 0;
+    cachedPeriodicLease = null;
+    periodicLeaseInFlight = null;
     pairingStore.revokeAccountOwnedExcept(userId);
   };
   /**
@@ -778,29 +793,35 @@ export function createBrainProjectActionsSyncHandler(
   // for a ping/pong cycle twelve times per minute while no project host existed.
   const heartbeatIntervalMs = Math.max(5_000, Math.floor(args.heartbeatIntervalMs ?? 60_000));
   const pollIntervalMs = Math.max(100, Math.floor(args.pollIntervalMs ?? 1_500));
-  // Share periodic account-lease checks across sockets within one poll window
-  // so N connected peers do not invoke `getAccessToken()` N times per beat.
-  let cachedPeriodicLease: { atMs: number; value: { userId: string | null; ownerUnknown: boolean } } | null = null;
-  let periodicLeaseInFlight: Promise<{ userId: string | null; ownerUnknown: boolean }> | null = null;
   const getPeriodicAccountLeaseUserId = async (): Promise<{
     userId: string | null;
     ownerUnknown: boolean;
   }> => {
     const nowMs = Date.now();
-    if (cachedPeriodicLease && nowMs - cachedPeriodicLease.atMs < pollIntervalMs) {
+    const generation = accountAuthorizationGeneration;
+    if (
+      cachedPeriodicLease
+      && cachedPeriodicLease.generation === generation
+      && nowMs - cachedPeriodicLease.atMs < pollIntervalMs
+    ) {
       return cachedPeriodicLease.value;
     }
-    if (!periodicLeaseInFlight) {
-      periodicLeaseInFlight = getAccountLeaseUserId()
+    if (!periodicLeaseInFlight || periodicLeaseInFlight.generation !== generation) {
+      const promise = getAccountLeaseUserId()
         .then((value) => {
-          cachedPeriodicLease = { atMs: Date.now(), value };
+          if (accountAuthorizationGeneration === generation) {
+            cachedPeriodicLease = { atMs: Date.now(), generation, value };
+          }
           return value;
         })
         .finally(() => {
-          periodicLeaseInFlight = null;
+          if (periodicLeaseInFlight?.promise === promise) {
+            periodicLeaseInFlight = null;
+          }
         });
+      periodicLeaseInFlight = { generation, promise };
     }
-    return await periodicLeaseInFlight;
+    return await periodicLeaseInFlight.promise;
   };
   const authTimeoutMs = Math.max(1_000, Math.floor(args.authTimeoutMs ?? BRAIN_SYNC_AUTH_TIMEOUT_MS));
   const pairFailures = createPairFailureTracker();

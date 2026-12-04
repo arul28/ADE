@@ -1,7 +1,7 @@
 import { adsOnHere, countStoredFirstProof, firstMessageRoom, freeSmallWayOut, messageTurnIds, nextProofDayAt, noRoomOf, noteActivityReport, noteOutsideAgentWork, proofDayFull, readWakePrice, syncComputerPrice, wakeRateMilli, type ProofAnswer } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
-import { buildAccountMachineListPayload, type Env as DirectoryEnv } from "../directory";
+import { buildAccountMachineListPayload } from "../directory";
 import { accountTokenStaleResponse, refuseSignedOutMachine } from "../machineGrants";
 import { liveUsedWithPhones } from "./credits";
 import { handleCloudWakeRequest, isCloudWakeRequest, type MacTimedWake } from "../cloudWake";
@@ -2928,7 +2928,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   if (blocked && path === CLOUD_PATHS.bootstrap) {
     const nowBlocked = Date.now();
     const [machines, accountState] = await Promise.all([
-      buildAccountMachineListPayload(env as unknown as DirectoryEnv, caller.userId, nowBlocked),
+      buildAccountMachineListPayload(env, caller.userId, nowBlocked),
       buildAccountState(env, caller.userId, nowBlocked, request),
     ]);
     return await jsonWithEtag(request, {
@@ -2966,8 +2966,13 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   let preloadedAccount: Awaited<ReturnType<typeof loadAccount>> | undefined;
   if (freePlanMoment || startsComputerElsewhere(request.method, path)) {
     preloadedAccount = await loadAccount(env, caller.userId, now);
-    if (freePlanMoment) await settleFreePlanComputer(env, preloadedAccount, readComputerSignal(request), freePlanMoment, ctx);
-    await settleFreePlanGithub(env, preloadedAccount, ctx);
+    const computerChanged = freePlanMoment
+      ? await settleFreePlanComputer(env, preloadedAccount, readComputerSignal(request), freePlanMoment, ctx)
+      : false;
+    const githubChanged = await settleFreePlanGithub(env, preloadedAccount, ctx);
+    // If either settle updated `cloud_accounts` (e.g. `included_milli`,
+    // `free_refused_at`, or `free_github_hold`), reload fresh in `buildAccountState`.
+    if (computerChanged || githubChanged) preloadedAccount = undefined;
   }
   if (path === CLOUD_PATHS.account) {
     return request.method === "GET"
@@ -2978,12 +2983,24 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
     if (request.method !== "GET") return notFound();
     const includeInstances = url.searchParams.get("instances") !== "0";
     const [machines, accountState, instancesResult] = await Promise.all([
-      buildAccountMachineListPayload(env as unknown as DirectoryEnv, caller.userId, now),
+      buildAccountMachineListPayload(env, caller.userId, now),
       buildAccountState(env, caller.userId, now, request, { account: preloadedAccount }),
       includeInstances && provider
         ? buildInstancesPayload(env, caller.userId, provider)
             .then((value) => ({ ok: true as const, value }))
-            .catch(() => ({ ok: false as const, value: null }))
+            .catch((error: unknown) => {
+              if (error instanceof CloudProviderError) {
+                if (error.status === 401 || error.status === 403 || error.status >= 500 || error.status === 0) {
+                  reportCloudFailure("cloud.provider_call_failed", { code: error.code, status: error.status, route: "bootstrap" });
+                }
+              } else {
+                reportCloudFailure("cloud.bootstrap_instances_failed", {
+                  userId: caller.userId,
+                  message: error instanceof Error ? error.message : "unknown",
+                });
+              }
+              return { ok: false as const, value: null };
+            })
         : Promise.resolve({ ok: true as const, value: null }),
     ]);
     return await jsonWithEtag(request, {

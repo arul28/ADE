@@ -819,12 +819,13 @@ export function createFileService({
       timeoutMs: 15_000,
       maxOutputBytes: 64 * 1024 * 1024,
     };
-    // `--stage` reads `.git/index` directly (with file mode so symlinks 120000
-    // and submodules 160000 are excluded without Node `lstatSync`); `-t` with
-    // `--deleted --modified --others` uses git's multi-threaded C stat pass to
-    // isolate the small set of paths that changed or are untracked on disk.
+    // `-v --stage` reads `.git/index` directly with both status tag (`H` normal
+    // tracked vs `S`/`s` skip-worktree or `h` assume-unchanged) and file mode
+    // (excluding symlinks 120000 and submodules 160000 without Node `lstatSync`);
+    // `-t` with `--deleted --modified --others` uses git's multi-threaded C stat
+    // pass to isolate the small set of paths that changed or are untracked on disk.
     const [stageResult, statusResult] = await Promise.all([
-      runGit(["ls-files", "-z", "--stage"], gitOpts),
+      runGit(["ls-files", "-z", "-v", "--stage"], gitOpts),
       runGit(["ls-files", "-z", "-t", "--deleted", "--modified", "--others", "--exclude-standard"], gitOpts),
     ]);
     // A cut-off list would silently drop files; walk instead.
@@ -857,15 +858,19 @@ export function createFileService({
 
     const verifiedRegularFiles: string[] = [];
     for (const record of stageResult.stdout.split("\0")) {
-      if (!record) continue;
+      if (record.length < 10) continue;
       const tab = record.indexOf("\t");
-      if (tab < 8) continue;
-      const mode = record.slice(0, 6);
+      if (tab < 10) continue;
+      const tag = record[0];
+      const mode = record.slice(2, 8);
       if (mode !== "100644" && mode !== "100755") continue;
       const relPath = record.slice(tab + 1);
       if (!relPath || deletedPaths.has(relPath)) continue;
       const stage = record[tab - 1];
-      if (stage !== "0" || modifiedPaths.has(relPath)) {
+      // Route non-`H` entries (`S`/`s` skip-worktree, `h` assume-unchanged, etc.),
+      // unmerged stages, and modified entries through `lstatSync` verification so
+      // sparse-checkout missing files are never indexed without existing on disk.
+      if (tag !== "H" || stage !== "0" || modifiedPaths.has(relPath)) {
         addUnverified(relPath);
         continue;
       }

@@ -103,22 +103,52 @@ function ensureSyntheticProject(projectDir: string): { projectId: string; bigCha
   return meta;
 }
 
+async function openSocket(url: string): Promise<import("ws").default> {
+  const ws = new WebSocket(url);
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", reject);
+  });
+  return ws;
+}
+
 async function openWsWithRetry(url: string, attempts = 20): Promise<import("ws").default> {
   let lastError: unknown;
   for (let i = 0; i < attempts; i += 1) {
     try {
-      const ws = new WebSocket(url);
-      await new Promise<void>((resolve, reject) => {
-        ws.once("open", () => resolve());
-        ws.once("error", reject);
-      });
-      return ws;
+      return await openSocket(url);
     } catch (error) {
       lastError = error;
       await new Promise((r) => setTimeout(r, 250));
     }
   }
   throw lastError;
+}
+
+type ParsedEnvelope = ReturnType<typeof parseSyncEnvelopeFrame>;
+
+function sendAndWait(
+  ws: import("ws").default,
+  envelope: Record<string, unknown>,
+  matchTypes: ReadonlySet<string>,
+  timeoutMs: number,
+  label: string,
+  onSend?: () => void,
+): Promise<ParsedEnvelope> {
+  return new Promise<ParsedEnvelope>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
+    const onMessage = (data: Buffer, isBinary: boolean) => {
+      const parsed = parseSyncEnvelopeFrame(isBinary ? data : data.toString("utf8"));
+      if (matchTypes.has(parsed.type)) {
+        clearTimeout(timer);
+        ws.off("message", onMessage);
+        resolve(parsed);
+      }
+    };
+    ws.on("message", onMessage);
+    onSend?.();
+    ws.send(encodeSyncEnvelope({ ...envelope, compressionCodec: "none" } as Parameters<typeof encodeSyncEnvelope>[0]));
+  });
 }
 
 async function pairDesktop(syncPort: number, name: string): Promise<DesktopPairedMachineCredentials> {
@@ -133,16 +163,9 @@ async function pairDesktop(syncPort: number, name: string): Promise<DesktopPaire
   const deviceId = `perf-${name}-${randomUUID()}`;
   const siteId = randomUUID().replace(/-/g, "");
   const ws = await openWsWithRetry(`ws://127.0.0.1:${syncPort}/`);
-  const result = await new Promise<any>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("pairing timed out")), 20_000);
-    ws.on("message", (data: Buffer, isBinary: boolean) => {
-      const parsed = parseSyncEnvelopeFrame(isBinary ? data : data.toString("utf8"));
-      if (parsed.type === "pairing_result") {
-        clearTimeout(timer);
-        resolve(parsed.payload);
-      }
-    });
-    ws.send(encodeSyncEnvelope({
+  const pairEnvelope = await sendAndWait(
+    ws,
+    {
       type: "pairing_request",
       requestId: "pair",
       payload: {
@@ -150,10 +173,13 @@ async function pairDesktop(syncPort: number, name: string): Promise<DesktopPaire
         peer: { deviceId, deviceName: `ADE perf ${name}`, platform: "macOS", deviceType: "desktop", siteId, dbVersion: 0 },
         dpopPublicKey,
       },
-      compressionCodec: "none",
-    }));
-  });
+    },
+    new Set(["pairing_result"]),
+    20_000,
+    "pairing",
+  );
   ws.close();
+  const result = pairEnvelope.payload as { ok?: boolean; secret?: string; deviceId?: string } | undefined;
   if (!result?.ok || !result.secret) throw new Error(`pairing failed: ${JSON.stringify(result)}`);
 
   const now = new Date().toISOString();
@@ -170,30 +196,21 @@ async function pairDesktop(syncPort: number, name: string): Promise<DesktopPaire
     createdAt: now,
     updatedAt: now,
   };
-  const probe = new WebSocket(`ws://127.0.0.1:${syncPort}/`);
-  await new Promise<void>((resolve, reject) => {
-    probe.once("open", () => resolve());
-    probe.once("error", reject);
-  });
-  const hello = await new Promise<any>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("hello timed out")), 20_000);
-    probe.on("message", (data: Buffer, isBinary: boolean) => {
-      const parsed = parseSyncEnvelopeFrame(isBinary ? data : data.toString("utf8"));
-      if (parsed.type === "hello_ok" || parsed.type === "hello_error") {
-        clearTimeout(timer);
-        resolve(parsed);
-      }
-    });
-    probe.send(encodeSyncEnvelope({
+  const probe = await openSocket(`ws://127.0.0.1:${syncPort}/`);
+  const hello = await sendAndWait(
+    probe,
+    {
       type: "hello",
       requestId: "hello",
       payload: buildDesktopPairedHello(credentials),
-      compressionCodec: "none",
-    }));
-  });
+    },
+    new Set(["hello_ok", "hello_error"]),
+    20_000,
+    "hello",
+  );
   probe.close();
   if (hello.type !== "hello_ok") throw new Error(`paired hello failed: ${JSON.stringify(hello.payload)}`);
-  const brain = hello.payload.brain;
+  const brain = (hello.payload as { brain: { deviceId: string; siteId: string; deviceName: string; platform: string; deviceType: string } }).brain;
   credentials.hostIdentity = {
     deviceId: brain.deviceId,
     siteId: brain.siteId,
@@ -244,10 +261,16 @@ class WireRpcMeter {
       if (etag) params[CONDITIONAL_ACTION_IF_NONE_MATCH_PARAM] = etag;
     }
     return this.client.call("ade/actions/call", params).then((raw) => {
-      if (!conditional || !cacheKey || !raw || typeof raw !== "object") return raw as T;
-      const reply = raw as Record<string, unknown>;
-      if (reply.notModified === true) this.notModifiedCount += 1;
-      return (conditional.cache.resolve(conditional.targetId, cacheKey, reply) ?? reply) as T;
+      if (raw && typeof raw === "object") {
+        const reply = raw as Record<string, unknown>;
+        if (reply.ok === false || reply.isError === true) {
+          throw new Error(`Action ${domain}.${name} failed: ${String(reply.error ?? reply.message ?? JSON.stringify(reply))}`);
+        }
+        if (!conditional || !cacheKey) return raw as T;
+        if (reply.notModified === true) this.notModifiedCount += 1;
+        return (conditional.cache.resolve(conditional.targetId, cacheKey, reply) ?? reply) as T;
+      }
+      return raw as T;
     });
   }
 }
@@ -284,33 +307,26 @@ async function measureIdleChatter(
   let framesIn = 0;
   let framesOut = 0;
   try {
-    ws = new WebSocket(endpoint);
-    await new Promise<void>((resolve, reject) => {
-      ws!.once("open", () => resolve());
-      ws!.once("error", reject);
-    });
-    const sendEnv = (env: any) => {
+    ws = await openSocket(endpoint);
+    const sendEnv = (env: Record<string, unknown>) => {
       framesOut += 1;
-      ws!.send(encodeSyncEnvelope({ ...env, compressionCodec: "none" }));
+      ws!.send(encodeSyncEnvelope({ ...env, compressionCodec: "none" } as Parameters<typeof encodeSyncEnvelope>[0]));
     };
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("idle hello timeout")), 15_000);
-      ws!.on("message", (data: Buffer, isBinary: boolean) => {
-        const parsed = parseSyncEnvelopeFrame(isBinary ? data : data.toString("utf8"));
-        if (parsed.type === "hello_ok") {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      sendEnv({
+    await sendAndWait(
+      ws,
+      {
         type: "hello",
         requestId: "idle-hello",
         payload: {
           ...buildDesktopPairedHello(credentials),
           projectId,
         },
-      });
-    });
+      },
+      new Set(["hello_ok"]),
+      15_000,
+      "idle hello",
+      () => { framesOut += 1; },
+    );
     // Subscribe to roster so we capture real steady-state roster + heartbeat chatter.
     sendEnv({ type: "roster_subscribe", requestId: "idle-roster", payload: {} });
     // Let initial snapshot settle for 1.5s, then reset counters for clean steady-state idle measurement.
@@ -398,20 +414,29 @@ async function main(): Promise<void> {
       }
     }
     if (!probe) throw new Error("Failed to bootstrap paired runtime client.");
-    const registryProject = probe.projects.find((p: any) =>
-      path.resolve(String(p.rootPath ?? "")).toLowerCase() === path.resolve(projectDir).toLowerCase()
-    ) ?? probe.projects[0];
+    const resolvedProjectDir = path.resolve(projectDir);
+    const matchesProjectRoot = (candidate: unknown): boolean => {
+      const resolved = path.resolve(String(candidate ?? ""));
+      if (resolved === resolvedProjectDir) return true;
+      return process.platform !== "linux" && resolved.toLowerCase() === resolvedProjectDir.toLowerCase();
+    };
+    const registryProject = probe.projects.find((p: Record<string, unknown>) => matchesProjectRoot(p.rootPath)) ?? probe.projects[0];
     const projectId = String(registryProject?.projectId ?? registryProject?.id ?? "");
     if (!projectId) throw new Error(`Synthetic project not found in projects.list: ${JSON.stringify(probe.projects)}`);
     // Warm project runtime once so cold DB boot doesn't skew profile 1 vs profile 4, and probe bundle support.
     await probe.meter.action(projectId, "lane", "list", { includeArchived: false, includeStatus: false });
     let supportsOpenBundle = false;
     try {
-      const bundleProbe: any = await probe.meter.action(projectId, "chat", "openBundle", {
-        sessionId: synth.bigChatId,
-        maxEvents: 10,
-        maxBytes: 16 * 1024,
-      });
+      const bundleProbe = await probe.meter.action<{ ok?: boolean; isError?: boolean; result?: { history?: unknown } }>(
+        projectId,
+        "chat",
+        "openBundle",
+        {
+          sessionId: synth.bigChatId,
+          maxEvents: 10,
+          maxBytes: 16 * 1024,
+        },
+      );
       supportsOpenBundle = Boolean(bundleProbe && bundleProbe.ok !== false && bundleProbe.isError !== true && bundleProbe.result?.history);
     } catch {
       supportsOpenBundle = false;
@@ -447,6 +472,7 @@ async function main(): Promise<void> {
               laneId: targetLaneId || undefined,
               maxEvents: 1000,
               maxBytes: 256 * 1024,
+              includeSessions: true,
               includeAiStatus: true,
               includeSlashCommands: true,
               includeProjectConfig: true,

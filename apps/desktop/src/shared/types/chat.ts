@@ -51,7 +51,7 @@ import {
 import type { AgentChatStopMode as CanonicalAgentChatStopMode } from "../chatStopModes";
 import type { ClaudeContextCategoryKind } from "../claudeContextUsage";
 export type { AgentChatClaudeUsageArgs, ClaudeUsageReport } from "../claudeUsageReport";
-import type { CursorCloudServiceTier } from "./config";
+import type { AiSettingsStatus, CursorCloudServiceTier, ProjectConfigSnapshot } from "./config";
 import type { ExternalSessionProvider } from "./externalSessions";
 import { BRAND } from "../brand";
 import type { SessionToolUse } from "../sessionToolUse";
@@ -8342,7 +8342,7 @@ export type AgentChatOpenBundleResult = {
   history: AgentChatEventHistorySnapshot;
   summary?: AgentChatSessionSummary | null;
   sessions?: AgentChatSessionSummary[];
-  aiStatus?: unknown;
-  projectConfig?: unknown;
+  aiStatus?: AiSettingsStatus;
+  projectConfig?: ProjectConfigSnapshot;
   slashCommands?: AgentChatSlashCommand[];
 };

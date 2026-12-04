@@ -1,4 +1,5 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
+import { isProfileProvider } from "../../../shared/providerCapabilities";
 import { ACCOUNT_SCOPE_ALL, splitAccountDeviceSettingKey } from "../../../shared/accountSettingsScope";
 import {
   askBeforeSettingChange,
@@ -1888,9 +1889,10 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       const includeAiStatus = record.includeAiStatus === true;
       const includeProjectConfig = record.includeProjectConfig === true;
       const includeSlashCommands = record.includeSlashCommands === true;
-      const provider = typeof record.provider === "string" && record.provider.trim() ? record.provider.trim() : undefined;
+      const rawProvider = typeof record.provider === "string" && record.provider.trim() ? record.provider.trim() : undefined;
+      const provider = rawProvider && isProfileProvider(rawProvider) ? rawProvider : undefined;
 
-      const historyPromise = Promise.resolve(
+      const historyPromise = Promise.resolve().then(() =>
         agentChatService.getChatEventHistory(sessionId, {
           ...(maxEvents !== undefined ? { maxEvents } : {}),
           ...(maxBytes !== undefined ? { maxBytes } : {}),
@@ -1899,23 +1901,23 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
         }),
       );
       const summaryPromise = includeSummary && typeof agentChatService.getSessionSummary === "function"
-        ? Promise.resolve(agentChatService.getSessionSummary(sessionId)).catch(() => null)
+        ? Promise.resolve().then(() => agentChatService.getSessionSummary(sessionId)).catch(() => null)
         : Promise.resolve(undefined);
       const sessionsPromise = includeSessions && typeof agentChatService.listSessions === "function"
-        ? Promise.resolve(agentChatService.listSessions(laneId)).catch(() => undefined)
+        ? Promise.resolve().then(() => agentChatService.listSessions(laneId)).catch(() => undefined)
         : Promise.resolve(undefined);
       const aiStatusPromise = includeAiStatus && typeof runtime.aiIntegrationService?.getStatus === "function"
-        ? Promise.resolve(runtime.aiIntegrationService.getStatus({ force: false })).catch(() => undefined)
+        ? Promise.resolve().then(() => runtime.aiIntegrationService!.getStatus({ force: false })).catch(() => undefined)
         : Promise.resolve(undefined);
       const projectConfigPromise = includeProjectConfig && typeof runtime.projectConfigService?.get === "function"
-        ? Promise.resolve(runtime.projectConfigService.get()).catch(() => undefined)
+        ? Promise.resolve().then(() => runtime.projectConfigService!.get()).catch(() => undefined)
         : Promise.resolve(undefined);
       const slashCommandsPromise = includeSlashCommands && typeof agentChatService.getSlashCommands === "function"
-        ? Promise.resolve(
+        ? Promise.resolve().then(() =>
             agentChatService.getSlashCommands({
               sessionId,
               ...(laneId ? { laneId } : {}),
-              ...(provider ? { provider: provider as never } : {}),
+              ...(provider ? { provider } : {}),
             }),
           ).catch(() => undefined)
         : Promise.resolve(undefined);

@@ -7585,9 +7585,13 @@ export function createPrService({
 
   // Runs and checks move while the pull's record does not, so they are only
   // joined and shared for 5 s, never kept while the pull is quiet.
+  // Include a caller-provided `headSha` in the shared key so a stale SHA never
+  // poisons the cache for a fresh commit or an unhinted lookup.
   const getActionRunsByCoords = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    return await readCache.readShared(repo, Number(coords.githubPrNumber), "actionRuns", () => getActionRunsByCoordsUncached(coords));
+    const providedHeadSha = asString(coords.headSha).trim();
+    const cacheKey = providedHeadSha ? `actionRuns:${providedHeadSha}` : "actionRuns";
+    return await readCache.readShared(repo, Number(coords.githubPrNumber), cacheKey, () => getActionRunsByCoordsUncached(coords));
   };
 
   const getActionRunsByCoordsUncached = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {

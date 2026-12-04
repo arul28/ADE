@@ -1129,7 +1129,6 @@ type CachedMobileCommandWaiter = {
 type CachedMobileCommand = {
   commandId: string;
   action: string;
-  argsKey: string;
   argsFingerprint: string;
   ack: SyncCommandAckPayload;
   result: SyncCommandResultPayload | null;
@@ -3141,7 +3140,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       mobileCommandResultCache.set(key, {
         commandId: command.commandId,
         action: command.action,
-        argsKey: argsFingerprint,
         argsFingerprint,
         ack: command.ack,
         result: replayResult,
@@ -7381,7 +7379,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       const record: CachedMobileCommand = {
         commandId,
         action: payload.action,
-        argsKey: commandArgsFingerprint,
         argsFingerprint: commandArgsFingerprint,
         ack,
         result: null,

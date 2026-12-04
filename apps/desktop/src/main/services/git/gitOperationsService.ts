@@ -900,10 +900,14 @@ export function createGitOperationsService({
         // save a sequential git spawn RTT on every lane open.
         const upstreamPromise = refs
           ? null
-          : runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
-              cwd: lane.worktreePath,
-              timeoutMs: 10_000,
-            }).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+          : Promise.resolve()
+              .then(() =>
+                runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
+                  cwd: lane.worktreePath,
+                  timeoutMs: 10_000,
+                }),
+              )
+              .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
         // The refs actually read: without HEAD when its branch has no commits.
         let walkedRefs = refs;
         let out: string;
