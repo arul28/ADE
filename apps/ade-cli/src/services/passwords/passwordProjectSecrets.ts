@@ -13,6 +13,7 @@ import {
   SIGN_IN_CONFIG_SECRET_NAMES,
   type PasswordItemSecret,
   type PasswordItemSummary,
+  type PasswordSecretCopies,
   type PasswordSecretSecret,
 } from "../../../../desktop/src/shared/types/passwords";
 import { isDeviceId, newDeviceSecretId, type DeviceSecret, type DeviceSecretStore } from "./passwordDeviceSecrets";
@@ -93,6 +94,8 @@ export type ProjectSecretsContext = {
   /** Open the account's items; throws when signed out or off. */
   ensureOpened: () => Promise<{ accountId: string; opened: Opened }>;
   writeItem: (id: string, secret: PasswordItemSecret | null) => Promise<void>;
+  /** Several of them as one step: all or none. */
+  writeItems: (writes: ReadonlyArray<readonly [id: string, secret: PasswordItemSecret | null]>) => Promise<void>;
   vaultKey: (accountId: string) => Promise<{ key: Buffer }>;
   /** Which items this computer knows the relay holds, and which writes it has not sent yet. */
   cacheView: (accountId: string) => Promise<{ items: ReadonlyArray<{ id: string; deleted: boolean }>; pending: ReadonlyArray<{ id: string; deleted: boolean }> }>;
@@ -218,7 +221,120 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
     return secret;
   }
 
+  /**
+   * The writes that leave one secret with a copy for each of these projects,
+   * and none of its other copies. Pure: a caller writes them as one step.
+   * `held` is every secret in the place it is kept (the account, or this
+   * computer), `elsewhere` the other place's.
+   */
+  function planCopies(
+    input: { name: string; value: string; copies: PasswordSecretCopies; notes?: string; updatedAt: string; newId: () => string },
+    held: ReadonlyMap<string, PasswordSecretSecret>,
+    elsewhere: readonly ProjectSecretEntry[],
+  ): Array<[id: string, secret: PasswordSecretSecret | null]> {
+    const scopes = [...new Set(input.copies.projectScopes)];
+    if (scopes.length === 0) throw new Error("Pick at least one project.");
+    if (scopes.length > 1 && scopes.includes(null)) throw new Error("Pick every project, or some of them.");
+    const changing = new Map<string, PasswordSecretSecret>();
+    for (const id of new Set(input.copies.ids)) {
+      const secret = held.get(id);
+      if (!secret || secret.name !== input.name) throw new Error("That secret changed. Close this and try again.");
+      changing.set(id, secret);
+    }
+    const source = changing.values().next().value;
+    const value = input.value || source?.value;
+    if (!value) throw new Error(`${input.name} needs a value.`);
+    const copyGroup = scopes.length > 1 ? newPasswordItemId() : null;
+
+    const ids = new Map<string | null, string>();
+    const spare = new Set(changing.keys());
+    for (const scope of scopes) {
+      const own = [...changing].find(([id, secret]) => spare.has(id) && secret.projectScope === scope);
+      if (!own) continue;
+      ids.set(scope, own[0]);
+      spare.delete(own[0]);
+    }
+    for (const scope of scopes) {
+      if (ids.has(scope)) continue;
+      const taken = [...held].find(([, secret]) => secret.name === input.name && secret.projectScope === scope);
+      if (changing.size > 0) {
+        // A change never writes over a value another save made for that project.
+        if (taken || elsewhere.some((entry) => entry.name === input.name && entry.projectScope === scope)) {
+          throw new Error(`A project you picked already has its own ${input.name}. Delete that one first.`);
+        }
+        // Move a copy that is going away rather than delete one and make another.
+        const moved = spare.values().next().value;
+        if (moved !== undefined) spare.delete(moved);
+        ids.set(scope, moved ?? input.newId());
+      } else {
+        ids.set(scope, taken?.[0] ?? input.newId());
+      }
+    }
+    return [
+      ...[...ids].map(([projectScope, id]): [string, PasswordSecretSecret] => {
+        const before = held.get(id);
+        return [id, {
+          kind: "secret",
+          name: input.name,
+          value,
+          projectScope,
+          notes: input.notes ?? before?.notes ?? source?.notes ?? "",
+          ...(copyGroup ? { copyGroup } : {}),
+          createdAt: before?.createdAt ?? source?.createdAt ?? input.updatedAt,
+          updatedAt: input.updatedAt,
+        }];
+      }),
+      ...[...spare].map((id): [string, null] => [id, null]),
+    ];
+  }
+
   return {
+    /**
+     * Save one secret for exactly these projects (`PasswordSecretCopies`), as
+     * one step. Each project has its own copy, so every reader (older apps
+     * included) finds it as it always did.
+     */
+    saveSecretCopies: (input: { name: string; value: string; notes?: string; deviceOnly?: boolean; copies: PasswordSecretCopies }): Promise<PasswordItemSummary> => oneAtATime(async () => {
+      const name = input.name.trim();
+      if (!SECRET_NAME_PATTERN.test(name)) throw new Error(SECRET_NAME_RULE);
+      const ids = input.copies.ids;
+      const onDevice = ids.filter(isDeviceId).length;
+      if (onDevice > 0 && onDevice < ids.length) throw new Error("Those copies are kept in different places. Change them one at a time.");
+      const deviceOnly = ids.length > 0 ? onDevice > 0 : input.deviceOnly === true || SIGN_IN_CONFIG_SECRET_NAMES.has(name);
+      const plan = { name, value: input.value, copies: input.copies, notes: input.notes, updatedAt: ctx.now().toISOString() };
+      const firstSaved = (writes: Array<[string, PasswordSecretSecret | null]>) => writes[0] as [string, PasswordSecretSecret];
+      if (deviceOnly) {
+        // For a change only: whether a project has its own in the account (untouched either way).
+        const account = ids.length > 0 ? accountEntries(await openAccount().catch(() => null)) : [];
+        let writes: Array<[string, PasswordSecretSecret | null]> = [];
+        await device.update((items) => {
+          writes = planCopies({ ...plan, newId: newDeviceSecretId }, new Map(items.map(({ id, ...secret }) => [id, secret])), account);
+          const touched = new Set(writes.map(([id]) => id));
+          return [
+            ...items.filter((item) => !touched.has(item.id)),
+            ...writes.flatMap(([id, secret]) => (secret ? [{ ...secret, id }] : [])),
+          ];
+        });
+        logger.info("passwords.secret_copies_saved", { count: writes.length, deviceOnly: true });
+        return summarizePasswordItem(...firstSaved(writes), true);
+      }
+      const { opened } = await ctx.ensureOpened();
+      const held = new Map([...opened].filter((entry): entry is [string, PasswordSecretSecret] => entry[1].kind === "secret"));
+      const writes = planCopies({ ...plan, newId: newPasswordItemId }, held, deviceEntries(await device.read()));
+      await ctx.writeItems(writes);
+      // As in `saveSecret`: saved to the account on purpose, so this
+      // computer's own copies, which would keep winning over it here, go.
+      if (ids.length === 0 && input.deviceOnly === false) {
+        const scopes = new Set(input.copies.projectScopes);
+        await device.update((items) => {
+          const kept = items.filter((item) => !(item.name === name && scopes.has(item.projectScope)));
+          return kept.length === items.length ? undefined : kept;
+        });
+      }
+      logger.info("passwords.secret_copies_saved", { count: writes.length });
+      return summarizePasswordItem(...firstSaved(writes));
+    }),
+
     /** The secrets one project sees, by name (see `secretsForScope` for which wins). */
     async secretsForProject(projectScope: ProjectScopeKeys): Promise<Map<string, ProjectSecretEntry>> {
       return secretsForScope(await allEntries(), projectScope);

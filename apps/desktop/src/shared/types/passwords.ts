@@ -35,6 +35,13 @@ export type PasswordSecretSecret = {
   /** The project it belongs to (its account repo scope key), or null for every project. */
   projectScope: string | null;
   notes: string;
+  /**
+   * Set when one save wrote this secret for several projects: a random id, the
+   * same on each project's copy, new at every such save. Copies that share it
+   * hold the same value. Any other save of one copy drops it (older apps too),
+   * so a copy changed by itself stands alone again.
+   */
+  copyGroup?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -72,6 +79,8 @@ export type PasswordItemSummary = {
   hasTotp: boolean;
   /** Secrets only. */
   projectScope: string | null;
+  /** Secrets only: the copies one save made for several projects share it (`PasswordSecretSecret.copyGroup`). */
+  copyGroup?: string;
   /**
    * Secrets only: kept on this computer and never synced. It shows only on the
    * computer that holds it.
@@ -119,6 +128,23 @@ export type PasswordSecretSaveInput = {
   notes?: string;
   /** Keep it on this computer only, never synced. Fixed when the secret is made. */
   deviceOnly?: boolean;
+  /**
+   * Save it for exactly these projects, as one step: all of them or none.
+   * Only with a brain that says `PasswordsStatus.secretsForSeveralProjects`;
+   * an older one would save `projectScope` alone.
+   */
+  copies?: PasswordSecretCopies;
+};
+
+export type PasswordSecretCopies = {
+  /** The projects' keys, or `[null]` for every project. */
+  projectScopes: Array<string | null>;
+  /**
+   * A change: every copy the person is changing. Those for a project that is
+   * not in `projectScopes` are deleted. An empty `value` keeps the first one's.
+   * Empty for a new secret.
+   */
+  ids: string[];
 };
 
 /**
@@ -144,6 +170,8 @@ export type PasswordsStatus = {
   cloudEnabled: boolean | null;
   /** Saved items this computer can open, or null when it can't open them now. */
   itemCount: number | null;
+  /** This brain takes `PasswordSecretSaveInput.copies`. */
+  secretsForSeveralProjects?: boolean;
 };
 
 /** A `.env` file the person picked, read on this computer. */

@@ -65,7 +65,8 @@ secrets), **New** and the ⋯ menu; results as toasts.
   code, **Change password**, **Delete**. Authenticator keys accept `otpauth://`.
 - **Secrets**: grouped by project ("Every project" first) with Show, Copy,
   change, delete and **Export .env**; a **This computer** tag on device-only ones;
-  **Keep on this computer only** is under More options.
+  **Keep on this computer only** is under More options. A secret can be for
+  several picked projects: one row, changed and deleted as one.
 - **Activity**: this computer's recorded uses (sign-ins, `daex secrets exec`),
   sealed locally, at most 500 rows.
 
@@ -114,6 +115,12 @@ A secret is for **every project** (`projectScope: null`) or **one project**
 remote). A project's commands get every-project secrets, then the project's own
 over them; within each, device-only over synced. A **this computer only** secret
 (`deviceOnly`, ids `dev_…`) never syncs.
+
+A secret for **several projects** is one copy per project, written in one step
+(`saveSecret` with `copies`, `saveSecretCopies`), so every reader finds it as
+before. The copies share a random `copyGroup`, new at each such save; any other
+save of one copy drops it, and that copy is its own row again. Adding a project
+that has its own secret of that name is refused.
 
 `daex secrets` (`project_secret`, `projectSecretService`): `list`, `set`
 (`--storage device`), `delete`, `request` (the private secret card), `exec`.

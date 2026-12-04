@@ -1,31 +1,59 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
+import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
+import { BRAND } from "../../../shared/brand";
+import { AdeExpectedError } from "../../../shared/expectedError";
 import type { AdeUsageModelPrice } from "../../../shared/types/usage";
 import { isRecord, writeTextAtomic } from "../shared/utils";
 import type { TokenPrice } from "./usagePricing";
 
 /**
- * Prices the user set and model ids they mapped onto another model, kept on
- * this machine in its ADE home. The ledger worker is a fresh
- * process per scan and reads the file when it starts; the brain re-reads it
- * when a setter writes it.
+ * Prices the user set and model ids they mapped onto another model. The list
+ * belongs to the account: one row every computer reads. The file in this
+ * machine's ADE home is its local copy (and the whole list when signed out).
+ * The ledger worker is a fresh process per scan and reads the file when it
+ * starts; the brain re-reads it when a setter or the account writes it.
  */
 /** Under the machine's ADE home, so an isolated runtime (`ADE_HOME`) keeps its own prices. */
 function priceOverridesPath(): string {
   return path.join(resolveMachineAdeDir(), "usage-price-overrides.json");
 }
 const PRICE_OVERRIDES_FORMAT_VERSION = 1;
+/** The account's row, under the `all` scope. */
+const PRICE_OVERRIDES_ACCOUNT_KEY = "usage.modelPrices";
+/** The account store never uploads a larger value (`MAX_UPLOAD_VALUE_CHARS`). */
+const MAX_ACCOUNT_ROW_CHARS = 16_000;
 
 /** USD per million tokens, as the user typed them. */
 export type UsagePriceOverride = AdeUsageModelPrice;
 
-export type UsagePriceOverridesFile = {
+type PriceOverridesList = {
   version: 1;
   prices: Record<string, UsagePriceOverride>;
   /** `from` model id → the model its usage counts as. */
   aliases: Record<string, string>;
 };
+
+export type UsagePriceOverridesFile = PriceOverridesList & {
+  /** The account this list came from; absent when this computer made it. */
+  accountUserId?: string;
+  /** The list this computer had before an account's replaced it. */
+  own?: PriceOverridesList;
+};
+
+/** The account's copy of the list, as the brain reaches it. */
+export type AccountPriceOverrides = {
+  /** Null when signed out. */
+  userId(): string | null;
+  /** False until this computer knows whether the account has a list. */
+  ready(): boolean;
+  read(scope: string, key: string): unknown;
+  write(scope: string, key: string, value: unknown, options: { expectedAccountUserId: string }): boolean;
+};
+
+let account: AccountPriceOverrides | null = null;
+const changeListeners = new Set<() => void>();
 
 type LoadedPriceOverrides = { prices: Map<string, TokenPrice>; aliases: Map<string, string>; file: UsagePriceOverridesFile };
 
@@ -81,7 +109,10 @@ export function normalizePriceOverride(value: unknown): UsagePriceOverride | nul
 function loadPriceOverrides(): LoadedPriceOverrides {
   let file = emptyPriceOverridesFile();
   try {
-    file = parsePriceOverridesFile(JSON.parse(fs.readFileSync(priceOverridesPath(), "utf8")) as unknown);
+    const raw = JSON.parse(fs.readFileSync(priceOverridesPath(), "utf8")) as unknown;
+    file = parsePriceOverridesFile(raw);
+    if (isRecord(raw) && typeof raw.accountUserId === "string") file.accountUserId = raw.accountUserId;
+    if (isRecord(raw) && isRecord(raw.own)) file.own = parsePriceOverridesFile(raw.own);
   } catch {
     // No file, or an unreadable one: no overrides.
   }
@@ -133,8 +164,62 @@ export function applyUsageModelAlias(model: string): string {
   return current;
 }
 
+function savePriceOverridesFile(file: UsagePriceOverridesFile): void {
+  writeTextAtomic(priceOverridesPath(), `${JSON.stringify(file, null, 2)}\n`);
+  loadedPriceOverrides = null;
+}
+
+const listOf = ({ version, prices, aliases }: PriceOverridesList): PriceOverridesList => ({ version, prices, aliases });
+
+/** `list` as the account's copy here, keeping aside the list this computer made itself. */
+function asAccountFile(list: PriceOverridesList, userId: string, before: UsagePriceOverridesFile): UsagePriceOverridesFile {
+  const own = before.accountUserId ? before.own : listOf(before);
+  return { ...listOf(list), accountUserId: userId, ...(own ? { own } : {}) };
+}
+
+/** The account's list, or undefined when it has none this build can read. */
+function readAccountList(from: AccountPriceOverrides): PriceOverridesList | undefined {
+  const row = from.read(ACCOUNT_SCOPE_ALL, PRICE_OVERRIDES_ACCOUNT_KEY);
+  if (!isRecord(row) || row.version !== PRICE_OVERRIDES_FORMAT_VERSION) return undefined;
+  return JSON.stringify(row).length <= MAX_ACCOUNT_ROW_CHARS ? parsePriceOverridesFile(row) : undefined;
+}
+
 /**
- * Writes one change to the overrides file and reloads it. `price: null`
+ * Brings this computer's file up to the account's list, and tells the usage
+ * service when the prices changed. An account with no list changes nothing
+ * here, except that another account's list goes away.
+ */
+export function syncAccountPriceOverrides(): void {
+  const userId = account?.userId();
+  if (!account || !userId) return;
+  const file = loadPriceOverrides().file;
+  const list = readAccountList(account);
+  let next: UsagePriceOverridesFile;
+  if (list) next = asAccountFile(list, userId, file);
+  else if (file.accountUserId && file.accountUserId !== userId) next = file.own ?? emptyPriceOverridesFile();
+  else return;
+  if (JSON.stringify(next) === JSON.stringify(file)) return;
+  const changed = JSON.stringify(listOf(next)) !== JSON.stringify(listOf(file));
+  savePriceOverridesFile(next);
+  if (changed) for (const listener of [...changeListeners]) listener();
+}
+
+/** The brain's account store. The list is read from it at once. */
+export function linkAccountPriceOverrides(link: AccountPriceOverrides): void {
+  account = link;
+  syncAccountPriceOverrides();
+}
+
+/** Hears prices that arrived from the account, not ones set here. */
+export function onAccountPriceOverridesChanged(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+
+/**
+ * Writes one change to the account's list and the overrides file, and reloads it. `price: null`
  * removes a model's price; `mapTo: null` removes its mapping. Mapping a model
  * drops its own price: its usage is priced as the target from then on.
  *
@@ -153,7 +238,10 @@ export function updateUsagePriceOverrides(change: {
   const normalized = change.price ? normalizePriceOverride(change.price) : null;
   if (change.price && !normalized) throw new Error("A price needs input and output rates in USD per million tokens.");
   const target = change.mapTo?.trim() ?? "";
-  const file = loadPriceOverrides().file;
+  const before = loadPriceOverrides().file;
+  const userId = account?.userId() ?? null;
+  const accountList = account && userId ? readAccountList(account) : undefined;
+  const file: UsagePriceOverridesFile = accountList ?? loadPriceOverrides().file;
   for (const key of keys) {
     if (change.price !== undefined) {
       if (normalized) file.prices[key] = normalized;
@@ -167,7 +255,21 @@ export function updateUsagePriceOverrides(change: {
       }
     }
   }
-  writeTextAtomic(priceOverridesPath(), `${JSON.stringify(file, null, 2)}\n`);
-  loadedPriceOverrides = null;
+  const list = listOf(file);
+  const fits = JSON.stringify(list).length <= MAX_ACCOUNT_ROW_CHARS;
+  if (accountList && !fits) {
+    throw new AdeExpectedError("You have too many custom prices to save another. Remove one first.", "user");
+  }
+  // Two lists stay on this computer: one made here that is too long for the
+  // account, and one saved before the account answered, which could replace a
+  // list this computer has not read yet.
+  if (account && userId && fits && (accountList || account.ready())) {
+    if (!account.write(ACCOUNT_SCOPE_ALL, PRICE_OVERRIDES_ACCOUNT_KEY, list, { expectedAccountUserId: userId })) {
+      throw new AdeExpectedError(`${BRAND.NAME} couldn't save this price to your account. Try again.`, "user");
+    }
+    savePriceOverridesFile(asAccountFile(list, userId, before));
+  } else {
+    savePriceOverridesFile(file);
+  }
   return readUsagePriceOverrides();
 }

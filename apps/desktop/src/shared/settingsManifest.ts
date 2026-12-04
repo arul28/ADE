@@ -209,7 +209,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   { id: "account", label: "Account", group: "you" },
   { id: "stats", label: "Usage", description: "What you use and spend, and the most agents may spend.", group: "you" },
   { id: "notifications", label: "Notifications", description: `What ${BRAND.NAME} tells you about running work, and where.`, group: "you" },
-  { id: "appearance", label: "Appearance", description: `How ${BRAND.NAME} looks on this computer.`, group: "you" },
+  { id: "appearance", label: "Appearance", description: `How ${BRAND.NAME} looks.`, group: "you" },
   { id: "keyboard", label: "Keyboard", description: "Shortcuts, Quick slots and screen capture.", group: "you" },
 
   { id: "chat", label: "Chat", description: "How chats read, and what the composer does.", group: "agents" },
@@ -272,6 +272,8 @@ export type SettingEntry = {
    * its nav, search and palette must not offer an anchor it never draws.
    */
   webOnly?: true;
+  /** Read and saved through an open project, so it has no card in Settings with none open. */
+  needsProject?: true;
   /** Only macOS has this capability; elsewhere nav, search and the palette never offer it. */
   macOnly?: true;
 };
@@ -843,13 +845,25 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Speed & spend",
   },
   {
+    id: "chat.send-with-enter",
+    label: "Send with Enter",
+    keywords: ["enter", "return", "send", "new line", "composer", "shift enter"],
+    tab: "chat",
+    anchor: "send-with-enter",
+    scope: "account",
+    needsProject: true,
+    web: "hidden",
+    group: "Composer",
+  },
+  {
     id: "chat.prompt-suggestions",
     label: "Next prompt suggestions",
     keywords: ["suggest", "suggestion", "next prompt", "autocomplete", "tab", "follow up", "placeholder", "composer", "codex"],
     tab: "chat",
     anchor: "prompt-suggestions-codex",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     // The setting is the host's project configuration, which the hosted client cannot write.
     web: "hidden",
     group: "Composer",
@@ -904,8 +918,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "opencode", "turn end", "question", "classifier", "bonus"],
     tab: "chat",
     anchor: "smart-decisions",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -915,8 +930,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "needs you", "question", "waiting", "cli", "status line", "turn end"],
     tab: "chat",
     anchor: "smart-chat-status",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -926,8 +942,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "terminal", "shell", "waiting", "prompt", "privacy"],
     tab: "chat",
     anchor: "smart-plain-terminals",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -937,8 +954,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "settle", "done", "finished", "idle"],
     tab: "chat",
     anchor: "smart-settle-nudge",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -948,8 +966,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "model hint", "effort", "suggest", "model", "opencode", "composer"],
     tab: "chat",
     anchor: "model-hint",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -959,8 +978,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "command palette", "cmd k", "suggested", "commands"],
     tab: "chat",
     anchor: "smart-palette",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -970,8 +990,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "emoji", "lane", "icon"],
     tab: "chat",
     anchor: "smart-lane-emoji",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -987,13 +1008,36 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Agent behavior",
   },
   {
+    id: "chat.agent-questions",
+    label: "Let agents ask you questions",
+    keywords: ["ask", "question", "approval", "permission", "claude", "codex"],
+    tab: "chat",
+    anchor: "agent-questions",
+    // Follows the account per repository (an `ai.chat.*` row).
+    scope: "account-repo",
+    web: "hidden",
+    group: "Agent behavior",
+  },
+  {
+    id: "chat.pi-extensions",
+    label: "Use your Pi extensions",
+    keywords: ["pi", "extensions", "tools"],
+    tab: "chat",
+    anchor: "pi-extensions",
+    // Follows the account per repository (an `ai.chat.*` row).
+    scope: "account-repo",
+    web: "hidden",
+    group: "Agent behavior",
+  },
+  {
     id: "chat.claude-mods",
     label: "Show what Claude mods draw",
     keywords: ["mods", "plugins", "claude code", "band", "status line", "pane", "toast"],
     tab: "chat",
     anchor: "claude-mods",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     // The setting is the host's project configuration, which the hosted client cannot write.
     web: "hidden",
     group: "Agent behavior",
@@ -1471,8 +1515,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["background work", "jobs", "cron", "wakeup", "loop", "schedule", "pause"],
     tab: "notifications",
     anchor: "scheduled-work",
-    // `.ade/local.yaml` of the project on the machine that runs its chats.
-    scope: "machine-repo",
+    // Pauses every project on every computer.
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Scheduled work",
   },
@@ -1717,6 +1762,17 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["pull request", "transcript", "attach", "review"],
     tab: "lanes-git",
     anchor: "pr-chat-transcripts",
+    // Follows the account per repository (`projectConfigAccountLayer.ts`).
+    scope: "account-repo",
+    web: "machine",
+    group: "Pull requests",
+  },
+  {
+    id: "lanes-git.pr-check-interval",
+    label: "Check pull requests every",
+    keywords: ["pull request", "poll", "refresh", "interval", "github", "minutes"],
+    tab: "lanes-git",
+    anchor: "pr-check-interval",
     // Follows the account per repository (`projectConfigAccountLayer.ts`).
     scope: "account-repo",
     web: "machine",
@@ -2216,6 +2272,7 @@ export const LEGACY_TAB_ANCHORS: Readonly<Record<string, string>> = {
   diagnostics: "diagnostics",
   "session-lifecycle": "session-lifecycle",
   "project-location": "project-location",
+  "project-agents": "budget-cap",
 };
 
 export function legacyTabAnchor(value: string | null | undefined): string | null {

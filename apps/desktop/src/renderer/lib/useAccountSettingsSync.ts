@@ -11,6 +11,7 @@ import { useEffect } from "react";
 
 import { rootAppStoreApi } from "../state/appStore";
 import { fetchAccountStatus, subscribeAccountStatus } from "./account";
+import { subscribeAppZoom } from "./appZoom";
 import { registerAccountSettingsSync } from "./accountSettingsFlush";
 import { compactStoredHarnessPresetLogos } from "./harnessLogoCompaction";
 import { isWebClientMode } from "./webClientMode";
@@ -18,7 +19,27 @@ import {
   ACCOUNT_SYNCED_SETTINGS,
   SCREEN_SETTINGS,
   startAccountSettingsSync,
+  type AccountSyncedState,
+  type AccountSyncedStore,
 } from "./accountSettingsSync";
+import { onCaptureGestureEnabledChanged } from "../components/capture/captureGestureLocalSettings";
+import { subscribeIssueTopBarPreferences } from "../components/issues/issueTopBarPreferences";
+import { subscribeAppearanceSchedule } from "../theme/appearanceSchedule";
+
+/** The root store, plus the screen settings that are kept beside it. */
+const screenStore: AccountSyncedStore<AccountSyncedState> = {
+  getState: rootAppStoreApi.getState,
+  subscribe: (listener) => {
+    const stops = [
+      rootAppStoreApi.subscribe(listener),
+      subscribeAppearanceSchedule(listener),
+      subscribeIssueTopBarPreferences(listener),
+      onCaptureGestureEnabledChanged(listener),
+      subscribeAppZoom(listener),
+    ];
+    return () => stops.forEach((stop) => stop());
+  },
+};
 
 // ---------------------------------------------------------------------------
 // App wiring
@@ -79,7 +100,7 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
       })
       .catch(() => undefined);
     const stop = startAccountSettingsSync({
-      store: rootAppStoreApi,
+      store: isWebClientMode() ? rootAppStoreApi : screenStore,
       readsBrainCopy,
       settings: isWebClientMode() ? ACCOUNT_SYNCED_SETTINGS : [...ACCOUNT_SYNCED_SETTINGS, ...SCREEN_SETTINGS],
       getApi: () => window.ade?.accountSettings ?? null,

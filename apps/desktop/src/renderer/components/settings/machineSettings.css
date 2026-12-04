@@ -116,8 +116,6 @@
 
 /* Branch names: the same field as Start from, as wide as that row's two controls. */
 /* A row's name, where its value applies, and the + or × that adds or ends a difference. */
-.ade-nl-title { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; max-width: 100%; }
-.ade-nl-place { font-size: 12px; font-weight: 400; color: var(--kit-text-3); white-space: nowrap; }
 .ade-nl-pattern { width: calc(240px + 8px + 150px); max-width: 100%; }
 /* A branch or pattern inside the field and its menu, in the face branch names read in. */
 .ade-nl-mono { font-family: var(--font-mono); font-size: 11px; }

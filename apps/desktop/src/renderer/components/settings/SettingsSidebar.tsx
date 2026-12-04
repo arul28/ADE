@@ -40,6 +40,7 @@ import {
   type SettingsTab,
   type SettingsTabId,
 } from "./settingsManifest";
+import { SettingsRowIcon, type SettingsTone } from "./primitives/SettingsRows";
 import "./settingsSidebar.css";
 
 const TAB_ICONS: Record<SettingsTabId, PhosphorIcon> = {
@@ -66,6 +67,33 @@ const TAB_ICONS: Record<SettingsTabId, PhosphorIcon> = {
   apple: DeviceMobile,
   android: DeviceMobile,
   advanced: Wrench,
+};
+
+/** Each page's colour, from the tones settings rows already use, so a page is found by shape and colour. */
+const TAB_TONES: Record<SettingsTabId, SettingsTone> = {
+  general: "slate",
+  "ade-cloud": "blue",
+  "ade-mcp": "violet",
+  account: "blue",
+  stats: "orange",
+  notifications: "red",
+  appearance: "pink",
+  keyboard: "slate",
+  chat: "green",
+  agents: "violet",
+  integrations: "amber",
+  passwords: "amber",
+  browser: "teal",
+  projects: "blue",
+  location: "blue",
+  "lanes-git": "green",
+  sharing: "teal",
+  deleted: "slate",
+  machines: "blue",
+  storage: "teal",
+  apple: "slate",
+  android: "green",
+  advanced: "slate",
 };
 
 /** Tour targets kept stable across page moves. */
@@ -119,12 +147,14 @@ export function SettingsSidebar({
   // `tabs` changes when what this client can reach does (a project opens,
   // DAEX Cloud turns on), so results follow it.
   const results = useMemo(
-    () => (search ? searchSettingsEntries(search).slice(0, MAX_RESULTS) : []),
+    () => (search
+      ? searchSettingsEntries(search).filter((entry) => tabs.some((tab) => tab.id === entry.tab)).slice(0, MAX_RESULTS)
+      : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [search, tabs],
   );
-  // A provider found by search is every computer's, whichever machine's page is open.
-  const openEntry = (entry: SettingEntry) => onOpen(entry.tab, entry.anchor, entry.tab === "agents" ? null : undefined);
+  // Both of these pages open on every computer, whichever machine's page is open.
+  const openEntry = (entry: SettingEntry) => onOpen(entry.tab, entry.anchor, entry.tab === "agents" || entry.tab === "machines" ? null : undefined);
 
   const activeFamily = tabs.find((tab) => tab.id === activeTab)?.family;
   // Pages of one family share a row, named by the family.
@@ -207,7 +237,7 @@ export function SettingsSidebar({
                     // Providers and Your computers open on every computer.
                     onClick={() => onOpen(tab.id, undefined, isMachineSettingsTab(tab.id) ? null : undefined)}
                   >
-                    <Icon size={16} aria-hidden />
+                    <SettingsRowIcon icon={<Icon size={14} weight="bold" />} tone={TAB_TONES[tab.id]} />
                     <span>{tab.family ?? tab.label}</span>
                   </button>
                 );

@@ -7,12 +7,13 @@
  * secret value included — live no longer than the dialog itself. Closing it
  * unmounts the component and the value is gone from the renderer.
  */
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { CaretRight, Eye, EyeSlash, FileText, Key, Password, ShieldWarning } from "@phosphor-icons/react";
 import { SECRET_NAME_PATTERN, SECRET_NAME_RULE, type PasswordItemSummary, type PasswordsProject, type PasswordsStatus } from "../../../../shared/types/passwords";
 import { Dialog } from "../../ui/dialog";
 import { Banner } from "../../ui/notice";
-import { errorText, personCheckDeclined, scopeLabel } from "./passwordsFormat";
+import { errorText, groupScope, personCheckDeclined, rowScopes, scopeLabel, secretCopiesFor } from "./passwordsFormat";
+import { SecretProjectsList } from "./SecretProjectsList";
 import { BRAND } from "../../../../shared/brand";
 
 
@@ -264,24 +265,37 @@ export function NewLoginDialog({
 export function NewSecretDialog({
   projects,
   defaultScope,
+  several,
+  existing,
   onClose,
   onSaved,
 }: {
   projects: readonly PasswordsProject[];
   /** The open project's, when it is one of `projects`; else every project. */
   defaultScope: string | null;
+  /** This computer's brain can save for several projects (`PasswordsStatus.secretsForSeveralProjects`). */
+  several: boolean;
+  /** Names already saved, by scope (null: every project), to say what is replaced. */
+  existing: ReadonlyMap<string | null, ReadonlySet<string>>;
   onClose: () => void;
   onSaved: (item: PasswordItemSummary) => void;
 }) {
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
-  const [scope, setScope] = useScopeChoice(defaultScope);
+  // The open project until the person picks, also when the projects arrive after the dialog opened.
+  const [chosen, setChosen] = useState<Array<string | null> | null>(null);
+  const picked = chosen ?? [defaultScope];
   const [moreOpen, setMoreOpen] = useState(false);
   const [deviceOnly, setDeviceOnly] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const replaceNotes = useMemo(() => {
+    const wanted = name.trim();
+    const note = deviceOnly ? `Has its own ${wanted}. Saving here uses this one instead on this computer.` : `Has its own ${wanted}. Saving here replaces it.`;
+    return new Map([...existing].flatMap(([scope, names]) => (names.has(wanted) ? [[scope, note] as const] : [])));
+  }, [name, existing, deviceOnly]);
 
   const submit = async () => {
     if (saving) return;
@@ -295,10 +309,20 @@ export function NewSecretDialog({
       setError("Enter the value.");
       return;
     }
+    if (picked.length === 0) {
+      setError("Pick at least one project.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const saved = await window.ade.passwords.saveSecret({ name: trimmed, value, projectScope: scope, deviceOnly });
+      const saved = await window.ade.passwords.saveSecret({
+        name: trimmed,
+        value,
+        projectScope: picked[0]!,
+        deviceOnly,
+        ...(picked.length > 1 ? { copies: { projectScopes: picked, ids: [] } } : {}),
+      });
       setValue("");
       onSaved(saved);
     } catch (err) {
@@ -347,7 +371,17 @@ export function NewSecretDialog({
           <span>Value</span>
           <SecretField value={value} onChange={setValue} placeholder="Value" />
         </div>
-        <ProjectSelect value={scope} onChange={setScope} projects={projects} />
+        {several ? (
+          <SecretProjectsList
+            picked={picked}
+            onChange={setChosen}
+            projects={projects}
+            first={[defaultScope]}
+            notes={replaceNotes}
+          />
+        ) : (
+          <ProjectSelect value={picked[0] ?? null} onChange={(scope) => setChosen([scope])} projects={projects} />
+        )}
         <button
           type="button"
           className="ade-pw-more"
@@ -489,25 +523,55 @@ export function ImportEnvDialog({
 /**
  * Change a saved item's one secret part: a login's password or a secret's
  * value. Only that is sent; the brain keeps the rest of the item as it is.
+ * A secret's projects can change too, with or without a new value: the brain
+ * carries the saved value over, so it never comes here.
  */
 export function ChangeValueDialog({
   item,
+  copies,
+  secrets,
+  projects,
+  several,
   onClose,
   onSaved,
 }: {
   item: PasswordItemSummary;
+  /** Every copy the row shows; a login is just itself. */
+  copies: readonly PasswordItemSummary[];
+  /** Every saved secret, to keep one project's own value from being written over. */
+  secrets: readonly PasswordItemSummary[];
+  projects: readonly PasswordsProject[];
+  /** This computer's brain can save for several projects (`PasswordsStatus.secretsForSeveralProjects`). */
+  several: boolean;
   onClose: () => void;
   onSaved: (item: PasswordItemSummary) => void;
 }) {
   const isLogin = item.kind === "login";
   const noun = isLogin ? "password" : "value";
+  const pickProjects = !isLogin && several;
+  // As the dialog opened: a sync that lands while it is open changes nothing in it.
+  const [before] = useState(() => rowScopes(copies, projects));
+  const [picked, setPicked] = useState<Array<string | null>>(before);
+  const projectsChanged = picked.length !== before.length || picked.some((scope) => !before.includes(scope));
+  const taken = useMemo(() => {
+    const ids = new Set(copies.map((copy) => copy.id));
+    return new Set(secrets
+      .filter((secret) => secret.title === item.title && !ids.has(secret.id))
+      .map((secret) => groupScope(secret.projectScope, projects))
+      .filter((scope) => !before.includes(scope)));
+  }, [copies, secrets, projects, item.title, before]);
+  const takenNotes = useMemo(() => new Map([...taken].map((scope) => [scope, `Has its own ${item.title}`] as const)), [taken, item.title]);
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const submit = async () => {
     if (saving) return;
-    if (!value) {
+    if (pickProjects && picked.length === 0) {
+      setError("Pick at least one project.");
+      return;
+    }
+    if (!value && !projectsChanged) {
       setError(`Enter the new ${noun}.`);
       return;
     }
@@ -516,7 +580,13 @@ export function ChangeValueDialog({
     try {
       const saved = isLogin
         ? await window.ade.passwords.saveLogin({ id: item.id, password: value })
-        : await window.ade.passwords.saveSecret({ id: item.id, name: item.title, value, projectScope: item.projectScope });
+        : await window.ade.passwords.saveSecret({
+            id: item.id,
+            name: item.title,
+            value,
+            projectScope: item.projectScope,
+            ...(copies.length > 1 || projectsChanged ? { copies: secretCopiesFor(copies, picked, secrets, projects) } : {}),
+          });
       setValue("");
       onSaved(saved);
     } catch (err) {
@@ -540,7 +610,7 @@ export function ChangeValueDialog({
       size="md"
       dismissible={!saving}
       actions={[
-        { label: saving ? "Saving…" : `Change ${noun}`, variant: "solid", onClick: () => void submit(), disabled: saving, busy: saving },
+        { label: saving ? "Saving…" : pickProjects ? "Save" : `Change ${noun}`, variant: "solid", onClick: () => void submit(), disabled: saving, busy: saving },
         { label: "Cancel", variant: "secondary", onClick: onClose, disabled: saving },
       ]}
     >
@@ -550,8 +620,18 @@ export function ChangeValueDialog({
       >
         <div className="ade-pw-field">
           <span>{isLogin ? "New password" : "New value"}</span>
-          <SecretField value={value} onChange={setValue} placeholder={isLogin ? "New password" : "New value"} autoFocus />
+          <SecretField value={value} onChange={setValue} placeholder={isLogin ? "New password" : pickProjects ? "Leave empty to keep the saved value" : "New value"} autoFocus />
         </div>
+        {pickProjects ? (
+          <SecretProjectsList
+            picked={picked}
+            onChange={setPicked}
+            projects={projects}
+            first={before}
+            notes={takenNotes}
+            locked={taken}
+          />
+        ) : null}
         {error ? (
           <Banner layout="inline" model={{ id: "passwords-change-value-error", tone: "error", title: error, report: false }} />
         ) : null}

@@ -20,7 +20,8 @@ import {
   StorageMeter,
   TapRingsArt,
 } from "./deviceSettingsCards";
-import { ModernSection } from "./primitives";
+import { ModernRow, ModernRows, ModernSection } from "./primitives";
+import { SharedSettingsButton } from "./where/SharedSettingsButton";
 import { AppleMachineSection } from "./devices/AppleMachineSection";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { useSettingsMachines } from "./machines/settingsMachinesContext";
@@ -75,6 +76,13 @@ export function AppleDevicesSection() {
   return (
     <div className="ade-as">
       <AppleMachineSection />
+      <SharedSettingsButton group="apple" setting="Display and recordings" only="mac">
+        {(button) => (
+          <ModernRows>
+            <ModernRow title="Display and recordings" hint="Everything below, on the Macs you choose." control={button} />
+          </ModernRows>
+        )}
+      </SharedSettingsButton>
       <ModernSection
         group="Apple Development"
         anchor="apple-realistic-body"

@@ -1,5 +1,5 @@
 /** How Settings › Passwords & Secrets words things: scopes, counts, items and errors. */
-import { PASSWORDS_PERSON_CHECK_DECLINED, type PasswordItemSummary, type PasswordsProject } from "../../../../shared/types/passwords";
+import { PASSWORDS_PERSON_CHECK_DECLINED, type PasswordItemSummary, type PasswordSecretCopies, type PasswordsProject } from "../../../../shared/types/passwords";
 import { ipcErrorMessage } from "../../../lib/format";
 
 /** The project a secret's key belongs to: its own key, or one of its repository's earlier addresses. */
@@ -39,6 +39,58 @@ export function secretCopiesToDelete(
       && other.projectScope !== null
       && groupScope(other.projectScope, projects) === group))
     .sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0));
+}
+
+/** A secret as the page shows it: one copy, or the copies one save made for several projects. */
+export type SecretRow = { item: PasswordItemSummary; copies: PasswordItemSummary[] };
+
+/**
+ * Copies that one save made for several projects (`copyGroup`) are one row.
+ * Nothing else is: the same name in two projects is often two values.
+ */
+export function secretRows(secrets: readonly PasswordItemSummary[]): SecretRow[] {
+  const rows = new Map<string, SecretRow>();
+  for (const item of secrets) {
+    const key = item.copyGroup ? `${item.copyGroup} ${item.deviceOnly} ${item.title}` : item.id;
+    const row = rows.get(key);
+    if (row) row.copies.push(item);
+    else rows.set(key, { item, copies: [item] });
+  }
+  return [...rows.values()];
+}
+
+/** The projects a row's copies are for, each once (`groupScope`). */
+export function rowScopes(copies: readonly PasswordItemSummary[], projects: readonly PasswordsProject[]): Array<string | null> {
+  return [...new Set(copies.map((copy) => groupScope(copy.projectScope, projects)))];
+}
+
+/**
+ * What to save when `copies` should now be for `picked`. A project that stays
+ * keeps the key its copy is under. One that goes takes its other copies of the
+ * name along, as a delete does (`secretCopiesToDelete`).
+ */
+export function secretCopiesFor(
+  copies: readonly PasswordItemSummary[],
+  picked: ReadonlyArray<string | null>,
+  items: readonly PasswordItemSummary[],
+  projects: readonly PasswordsProject[],
+): PasswordSecretCopies {
+  const stays = copies.filter((copy) => picked.includes(groupScope(copy.projectScope, projects)));
+  const goes = copies.filter((copy) => !stays.includes(copy));
+  const held = new Set(stays.map((copy) => groupScope(copy.projectScope, projects)));
+  return {
+    projectScopes: [...stays.map((copy) => copy.projectScope), ...picked.filter((scope) => !held.has(scope))],
+    ids: [...new Set([
+      ...copies.map((copy) => copy.id),
+      ...goes.flatMap((copy) => secretCopiesToDelete(copy, items, projects).map((other) => other.id)),
+    ])],
+  };
+}
+
+/** "web", "web and api", "web, api and ios". */
+export function scopeNames(scopes: ReadonlyArray<string | null>, projects: readonly PasswordsProject[]): string {
+  const names = scopes.map((scope) => (scope === null ? "every project" : scopeLabel(scope, projects)));
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 /** "Every project", or one project, as the person reads it. */

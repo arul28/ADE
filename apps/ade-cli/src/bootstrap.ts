@@ -219,6 +219,7 @@ import {
   createUsageTrackingService,
   type UsageTrackingHost,
 } from "../../desktop/src/main/services/usage/usageTrackingService";
+import { linkAccountPriceOverrides, syncAccountPriceOverrides } from "../../desktop/src/main/services/usage/usagePriceOverrides";
 import { createBudgetCapService } from "../../desktop/src/main/services/usage/budgetCapService";
 import { installedSpendCapAccount } from "../../desktop/src/main/services/usage/spendCapAccount";
 import { getSharedTurnUsageLedger } from "../../desktop/src/main/services/usage/turnUsageLedger";
@@ -1214,6 +1215,8 @@ export async function createAdeRuntime(args: {
   /** Disable project-oriented push/deep-link events for machine-scoped runtimes. */
   publishPushEvents?: boolean;
   syncRuntime?: AdeRuntimeSyncOptions;
+  /** The account settings of a runtime that does not sync (personal chats, scouts): a provider turned off on this computer is off there too. */
+  computerSettings?: () => AccountSettingsStore | null;
   /** The brain's way to another machine, for moving a chat there. */
   crossMachineHandoffTransport?: () => CrossMachineHandoffTransport | null;
   /** The brain's way to let go of what a chat holds on other machines when its turn ends. */
@@ -1933,6 +1936,17 @@ export async function createAdeRuntime(args: {
       accountVaultStore,
       passwordService,
     } = accountRuntimeLifecycle;
+    const computerSettings = accountSettingsStore || embeddedRuntime ? null : resolvedArgs.computerSettings?.() ?? null;
+    if (computerSettings) {
+      projectConfigService.setAccountSettingsStore({
+        backend: () => computerSettings,
+        accountUserId: () => accountAuthService.getStatus().userId ?? null,
+        readOriginUrl: () => null,
+        computer: () => isAdeCloudComputer() ? DAEX_CLOUD_WHERE_KEY : readSyncDeviceId(),
+        computerOnly: true,
+        statePath: path.join(paths.adeDir, "account-settings-move.state.json"),
+      });
+    }
     if (accountSettingsStore) {
       // Features this machine's actions find go on the account under its own key.
       teardown.push(addFeatureFoundSink(createFeatureFoundRecorder({
@@ -2103,6 +2117,7 @@ export async function createAdeRuntime(args: {
         backend: () => accountStoreForRules,
         accountUserId: () => accountAuthService.getStatus().userId ?? null,
         readOriginUrl: readProjectOrigin,
+        computer: () => isAdeCloudComputer() ? DAEX_CLOUD_WHERE_KEY : readSyncDeviceId(),
         statePath: path.join(paths.adeDir, "account-settings-move.state.json"),
       });
       const ruleStore = createAutomationRuleAccountStore({
@@ -4264,6 +4279,31 @@ export async function createAdeRuntime(args: {
       ptyService.setMovedAwayCliLock((sessionId) => chatServiceForCliAccounts.getCliMoveLock(sessionId));
     }
     applyFastModePolicyRef = () => agentChatService?.applyFastModePolicy();
+    // "Pause all scheduled work" is one switch for the account: another
+    // computer, or another project here, can turn it on or off.
+    if (accountSettingsStore) {
+      let pausedSeen: boolean | null = null;
+      const followScheduledWorkPause = (): void => {
+        try {
+          const paused = projectConfigService.get().effective.ai?.chat?.scheduledWorkPaused === true;
+          if (paused === pausedSeen) return;
+          pausedSeen = paused;
+          void agentChatService?.refreshScheduledWork().catch(() => {});
+        } catch (error) {
+          logger.warn("agent_chat.scheduled_work_pause_read_failed", { error: error instanceof Error ? error.name : "unknown" });
+        }
+      };
+      teardown.push(accountSettingsStore.startPeriodicSync(undefined, followScheduledWorkPause));
+      teardown.push(accountSettingsStore.onLocalChange((_scope, key) => {
+        // After the save that wrote it has finished.
+        if (key === "ai.chat.scheduledWorkPaused") setImmediate(followScheduledWorkPause);
+      }));
+      // A switch made in this project's file while signed out was not seen here.
+      teardown.push(accountAuthService.onSignedIn(() => {
+        pausedSeen = null;
+        followScheduledWorkPause();
+      }));
+    }
     teardown.push(() => {
       agentChatService?.forceDisposeAll?.();
       // The Pi workers just stopped may still be saving a refreshed sign-in,
@@ -5241,6 +5281,17 @@ export async function createAdeRuntime(args: {
       },
     );
     usageTrackingServiceRef = usageTrackingService;
+    // Model prices a person typed follow the account.
+    if (accountSettingsStore) {
+      const store = accountSettingsStore;
+      linkAccountPriceOverrides({
+        userId: accountRuntimeLifecycle.getAccountUserId,
+        ready: () => !store.hasRelay() || store.health().lastSyncedAt !== null,
+        read: store.get,
+        write: store.set,
+      });
+      teardown.push(store.startPeriodicSync(undefined, () => syncAccountPriceOverrides()));
+    }
     // Detaches this project. The shared poller keeps running for the scopes
     // that are still open and shuts down only with the last one.
     teardown.push(() => usageTrackingService.dispose());

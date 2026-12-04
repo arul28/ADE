@@ -328,11 +328,9 @@ export function SettingsPage({
     if (page?.provider) nextParams.set("provider", page.provider);
     if (page?.from) nextParams.set("from", page.from);
     if (page?.addAccount) nextParams.set("add", "1");
-    // One integration's page belongs to the Integrations tab only.
-    if (next !== "integrations") {
-      nextParams.delete("integration");
-      nextParams.delete("mcpServer");
-    }
+    // So does one integration's page; a setting on one opens it by its hash.
+    nextParams.delete("integration");
+    nextParams.delete("mcpServer");
     // The machine travels with Machines pages only. Account and Project pages
     // have no machine, and a stale one in the URL would mislead the next link.
     // Appearance describes this computer's own screen, so it never carries one.

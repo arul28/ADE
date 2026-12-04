@@ -112,6 +112,8 @@ Agent-focused command-line interface for DAEX.
     $ daex scouts list | show | ask | create        DAEX Scouts: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
+    $ daex settings list <words>                    Settings you can change by name, and what each accepts
+    $ daex settings get|set|reset <id> [value]      Read or change one; --on "<computer>" where it can differ per computer
     $ daex settings find <words>                    Where a DAEX setting or page is, as a link the chat shows as a chip
     $ daex update status | check | install | dismiss Read auto-update state and drive install
     $ daex tools status | ensure | gc               Inspect and populate the pinned agent-CLI cache
@@ -1067,6 +1069,8 @@ Agent-focused command-line interface for DAEX.
     $ daex scouts list | show | ask | create        DAEX Scouts: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
+    $ daex settings list <words>                    Settings you can change by name, and what each accepts
+    $ daex settings get|set|reset <id> [value]      Read or change one; --on "<computer>" where it can differ per computer
     $ daex settings find <words>                    Where a DAEX setting or page is, as a link the chat shows as a chip
     $ daex update status | check | install | dismiss Read auto-update state and drive install
     $ daex tools status | ensure | gc               Inspect and populate the pinned agent-CLI cache
@@ -1386,6 +1390,8 @@ Agent-focused command-line interface for DAEX.
     $ daex scouts list | show | ask | create        DAEX Scouts: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
+    $ daex settings list <words>                    Settings you can change by name, and what each accepts
+    $ daex settings get|set|reset <id> [value]      Read or change one; --on "<computer>" where it can differ per computer
     $ daex settings find <words>                    Where a DAEX setting or page is, as a link the chat shows as a chip
     $ daex update status | check | install | dismiss Read auto-update state and drive install
     $ daex tools status | ensure | gc               Inspect and populate the pinned agent-CLI cache
@@ -2446,8 +2452,19 @@ DAEX browser
 ## daex settings --help
 DAEX settings
 
-  Find where a DAEX setting or page is, as a link the chat shows as a chip.
-  Changing a setting is the person's, in the app.
+  Read and change DAEX settings. A change that shares chats, spends money,
+  deletes work or changes the computer asks the person in this chat first.
+  Sign-ins and keys have their own cards: `daex secrets request`,
+  `daex integrations connect` and `daex mcp servers add`.
+
+    $ daex settings list notifications               Settings with these words, and what each accepts
+    $ daex settings get appearance.theme             One setting, and where it applies
+    $ daex settings set appearance.theme dark --on "Mac Studio"
+    $ daex settings set lanes-git.new-lane-branch-pattern "arul/{slug}"
+                                                     Every computer, except the ones with their own
+    $ daex settings set lanes-git.new-lane-branch-pattern "mac/{slug}" --on "Mac Studio"
+    $ daex settings reset lanes-git.new-lane-branch-pattern --on "Mac Studio"
+    $ daex settings set <id> <value> --everywhere    Every computer you have now, for one that is per computer
 
     $ daex settings find <words> --text              Matching settings and pages, with links
     $ daex settings actions --text                   Raw settings service actions

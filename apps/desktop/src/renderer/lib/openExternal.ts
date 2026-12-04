@@ -243,7 +243,7 @@ export function navigateUrlInAdeBrowser(
 /* ── Link routing preference ──────────────────────────────────────────────── */
 
 /**
- * The machine-local `browser.linkOpenMode` value, cached here rather than in the
+ * This computer's `browser.linkOpenMode` value, cached here rather than in the
  * app store.
  *
  * A link click has to answer "in-app or external" synchronously — there is no
@@ -255,6 +255,8 @@ let linkOpenMode: BrowserLinkOpenMode = "in-app";
 let linkOpenModeLoad: Promise<void> | null = null;
 /** The open project, which the preference is saved in (from the window's binding). */
 let linkOpenModeProjectKey: string | null = null;
+/** The preference can also come from the account: another computer may change it. */
+let watchingAccountLinkMode = false;
 
 export function getLinkOpenMode(): BrowserLinkOpenMode {
   return linkOpenMode;
@@ -273,6 +275,10 @@ function followLinkOpenModeProject(projectKey: string | null): void {
   linkOpenModeProjectKey = projectKey;
   linkOpenModeLoad = null;
   linkOpenMode = "in-app";
+  if (!watchingAccountLinkMode && typeof window !== "undefined" && window.ade?.accountSettings?.onChanged) {
+    watchingAccountLinkMode = true;
+    window.ade.accountSettings.onChanged(() => void refreshLinkOpenMode(true));
+  }
   void refreshLinkOpenMode();
 }
 

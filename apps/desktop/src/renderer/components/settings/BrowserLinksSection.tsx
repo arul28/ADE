@@ -9,25 +9,37 @@ import { saveProjectLocalConfig } from "../../lib/projectLocalConfig";
 import { useThisComputerCopyPin } from "./ProjectCopyScope";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { WhereButton } from "./where/WhereButton";
+import { usePlacedSetting } from "./where/usePlacedSetting";
 
 const OPTIONS: ReadonlyArray<{ value: BrowserLinkOpenMode; label: string; hint: string; icon: Icon }> = [
   { value: "in-app", label: `In ${BRAND.NAME}`, hint: `A tab in the ${BRAND.NAME} browser, beside your work.`, icon: AppWindow },
   { value: "external", label: "In system browser", hint: `Your default browser, outside ${BRAND.NAME}.`, icon: Globe },
 ];
 
+const parseMode = (row: unknown): BrowserLinkOpenMode | undefined =>
+  row === "in-app" || row === "external" ? row : undefined;
+
 /**
  * Where links clicked inside ADE open.
  *
- * Machine-local (`.ade/local.yaml`): which browser a link lands in is a
- * property of the machine you are sitting at, not of the repository, so this
- * never travels to a teammate. It is read from and saved to this computer's
- * copy of the project.
+ * It starts as this computer's choice for this project, never a teammate's.
+ * The "where" button gives the same choice to the person's other computers,
+ * or to all their projects.
  */
 export function BrowserLinksSection() {
   const pin = useThisComputerCopyPin();
   const [mode, setMode] = useState<BrowserLinkOpenMode>("in-app");
+  // The saved choice; `mode` also shows one that is being saved.
+  const [saved, setSaved] = useState<BrowserLinkOpenMode | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const flash = useSavedFlash();
+
+  const placed = usePlacedSetting({ setting: "browser.linkOpenMode", value: saved, pin, parse: parseMode, acrossProjects: true });
+
+  // The choice may come from another of the person's computers.
+  const [accountChanges, setAccountChanges] = useState(0);
+  useEffect(() => window.ade?.accountSettings?.onChanged?.(() => setAccountChanges((count) => count + 1)), []);
 
   useEffect(() => {
     if (!pin) return undefined;
@@ -39,7 +51,9 @@ export function BrowserLinksSection() {
       ?.get(pin)
       .then((snapshot) => {
         if (cancelled) return;
-        setMode(snapshot.effective.browser?.linkOpenMode ?? "in-app");
+        const current = snapshot.effective.browser?.linkOpenMode ?? "in-app";
+        setMode(current);
+        setSaved(current);
       })
       .catch(() => {
         // An unreadable config leaves the in-app default showing, which is what
@@ -48,7 +62,7 @@ export function BrowserLinksSection() {
     return () => {
       cancelled = true;
     };
-  }, [pin]);
+  }, [pin, accountChanges]);
 
   const handleChange = async (next: BrowserLinkOpenMode) => {
     const previous = mode;
@@ -63,10 +77,28 @@ export function BrowserLinksSection() {
       // the next click has to obey the choice that was just made.
       setLinkOpenMode(next);
       void refreshLinkOpenMode(true);
-      flash.flash();
+      try {
+        if (placed?.others.length) await placed.follow(next, placed.others.map((computer) => computer.id));
+        flash.flash();
+      } catch {
+        flash.fail("Saved here. Your other computers kept their old choice.");
+      }
+      setSaved(next);
     } catch (error) {
       setMode(previous);
       flash.fail(plainErrorText(error, `${BRAND.NAME} couldn't save the link setting.`));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changePlace = async (change: Promise<void>) => {
+    setBusy(true);
+    try {
+      await change;
+      flash.flash();
+    } catch (error) {
+      flash.fail(plainErrorText(error, `${BRAND.NAME} couldn't save where this applies.`));
     } finally {
       setBusy(false);
     }
@@ -78,7 +110,26 @@ export function BrowserLinksSection() {
       anchor="link-open-mode"
       title="Open links"
       hint={<>Clicks open where you pick below. {modifierKeyLabel}-click: system browser. Shift-click: {BRAND.NAME}.</>}
-      actions={<SavedFlash state={flash.state} />}
+      actions={(
+        <>
+          <SavedFlash state={flash.state} />
+          {placed && saved ? (
+            <WhereButton
+              setting="Open links"
+              computers={placed.computers}
+              on={placed.on}
+              locked={[placed.thisComputerId]}
+              onToggle={(id, on) => void changePlace(placed.toggle(id, on, saved))}
+              project={{
+                name: placed.projectName,
+                all: placed.allProjects,
+                onChange: (all) => void changePlace(placed.setAllProjects(all, saved)),
+              }}
+              disabled={busy}
+            />
+          ) : null}
+        </>
+      )}
     >
       <div role="radiogroup" aria-label="Open links" className="ade-modern-choices" style={{ opacity: busy ? 0.7 : 1 }}>
         {OPTIONS.map((option) => {

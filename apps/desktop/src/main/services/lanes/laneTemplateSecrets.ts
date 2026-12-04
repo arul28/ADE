@@ -40,6 +40,26 @@ function mapSecrets(template: LaneTemplate, edit: (place: string, value: string)
   return walk(template, undefined, "") as LaneTemplate;
 }
 
+/** Stands in for a key or password where an agent reads a template. */
+const HIDDEN_TEMPLATE_SECRET = "[hidden]";
+
+/** The template as an agent may read it. */
+export function hideLaneTemplateSecrets(template: LaneTemplate): LaneTemplate {
+  return mapSecrets(template, (_place, value) => (value.trim() ? HIDDEN_TEMPLATE_SECRET : value));
+}
+
+/** A template saved by a caller that saw hidden values keeps the real ones, each only in its own place. */
+export function restoreHiddenLaneTemplateSecrets(template: LaneTemplate, before: LaneTemplate | null): LaneTemplate {
+  const known = new Map<string, string>();
+  if (before) {
+    mapSecrets(before, (place, value) => {
+      known.set(place, value);
+      return value;
+    });
+  }
+  return mapSecrets(template, (place, value) => (value === HIDDEN_TEMPLATE_SECRET ? known.get(place) ?? "" : value));
+}
+
 export function createLaneTemplateSecrets(filePath: string): LaneTemplateSecrets {
   // A missing file holds nothing. Any other failure throws, so a save never
   // replaces a damaged file.

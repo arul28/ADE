@@ -809,4 +809,82 @@ describe("accountSettingsSync (renderer)", () => {
     await settle();
     expect(api.set).not.toHaveBeenCalled();
   });
+
+  describe("settings computers share", () => {
+    const THEME = "appearance.theme";
+    const setting: AccountSyncedSetting<FakeState> = { ...DEVICE_SETTINGS[0]!, key: THEME, canShare: (value) => value !== "custom" };
+    const own = `device.this-mac.${THEME}`;
+    const other = `device.other-mac.${THEME}`;
+
+    /** One computer against an account that keeps what is written to it. */
+    async function start(group: unknown) {
+      const at = (second: number) => new Date(Date.parse("2030-01-01T00:00:00.000Z") + second * 1000).toISOString();
+      const rows = [row(own, "dark", at(0)), row(other, "sepia", at(0)), ...(group === undefined ? [] : [row("share.look", group, at(0))])];
+      const api = createApi(rows);
+      let writes = 0;
+      const write = (key: string, value: unknown) => {
+        rows.splice(0, rows.length, ...rows.filter((entry) => entry.key !== key), row(key, value, at((writes += 1))));
+      };
+      api.set.mockImplementation(async (args: { key: string; value: unknown }) => {
+        write(args.key, args.value);
+        return { ok: true as const, value: null };
+      });
+      const { store, state } = createStore({ theme: "dark" });
+      const stop = startAccountSettingsSync(baseOptions({
+        store,
+        settings: [setting],
+        getApi: () => api,
+        isSignedIn: () => true,
+        getAccountUserId: () => "user-a",
+        getLocalDeviceId: () => "this-mac",
+      }));
+      const idle = async () => { for (let pass = 0; pass < 4; pass += 1) await settle(); };
+      await idle();
+      api.set.mockClear();
+      const written = () => api.set.mock.calls.map(([args]) => `${args.key}=${args.value}`);
+      return { api, state, stop, idle, write, written };
+    }
+
+    it.each([
+      { name: "nobody shares", group: undefined, theme: "light", writes: [`${own}=light`] },
+      { name: "both share", group: ["other-mac", "this-mac"], theme: "light", writes: [`${own}=light`, `${other}=light`] },
+      { name: "this computer is not in the group", group: ["other-mac", "third"], theme: "light", writes: [`${own}=light`] },
+      { name: "the row is not a list", group: { "other-mac": true, "this-mac": true }, theme: "light", writes: [`${own}=light`] },
+      { name: "the row has bad ids", group: [7, "", "a b", "other-mac", "this-mac"], theme: "light", writes: [`${own}=light`, `${other}=light`] },
+      { name: "the other computer can't use the value", group: ["other-mac", "this-mac"], theme: "custom", writes: [`${own}=custom`] },
+    ])("a person's change goes to the right computers: $name", async ({ group, theme, writes }) => {
+      const { state, stop, idle, written } = await start(group);
+      state.setTheme(theme);
+      await idle();
+      expect(written()).toEqual(writes);
+      stop();
+    });
+
+    it("never sends on a value that came from the account", async () => {
+      const { api, state, stop, idle, write, written } = await start(["other-mac", "this-mac"]);
+      write(own, "light");
+      (api as unknown as { emitChanged: () => void }).emitChanged();
+      await idle();
+      expect(state.theme).toBe("light");
+      // Another window of this app applied the next one first, so here it looks like a local change.
+      write(own, "midnight");
+      state.setTheme("midnight");
+      await idle();
+      expect(written()).toEqual([]);
+      stop();
+    });
+
+    it("sends a change later when it could not be sent, as the account it was made on", async () => {
+      const { api, state, stop, idle, written } = await start(["other-mac", "this-mac"]);
+      api.list.mockImplementationOnce(async () => ({ ok: false as const, unavailable: true, message: "offline" }));
+      state.setTheme("light");
+      await idle();
+      expect(written()).toEqual([]);
+      timers[0]?.();
+      await idle();
+      expect(written()).toEqual([`${own}=light`, `${other}=light`]);
+      expect(api.set.mock.calls.every(([args]) => args.expectedAccountUserId === "user-a")).toBe(true);
+      stop();
+    });
+  });
 });

@@ -32285,9 +32285,10 @@ async function runServe(
       );
     });
   }).catch(() => undefined);
-  const personalChatScope = createPersonalChatScope(
-    runtimeProfile ? { runtimeProfile } : undefined,
-  );
+  const personalChatScope = createPersonalChatScope({
+    ...(runtimeProfile ? { runtimeProfile } : {}),
+    computerSettings: () => (syncEnabled ? machineAccountStoresForRecords().settings : null),
+  });
   // Fixed for this process: an embedded runtime, a development build and a
   // brain with sync off never open a store for it. Every other gate (an
   // account with ADE Cloud, its switch, a synced vault) is checked on each pass.

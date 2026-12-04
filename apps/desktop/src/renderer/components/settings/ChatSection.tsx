@@ -32,6 +32,7 @@ import { DictationSection } from "./DictationSection";
 import { VoiceConversationSection } from "./VoiceConversationSection";
 import { LaunchPromptSection } from "./LaunchPromptSection";
 import { FastModeSection } from "./FastModeSection";
+import { ChatAgentsSection } from "./ChatAgentsSection";
 import { ClaudeModsSection } from "./ClaudeModsSection";
 import { PromptSuggestionsSection } from "./PromptSuggestionsSection";
 import { SmartDecisionsSection } from "./SmartDecisionsSection";
@@ -203,11 +204,11 @@ export function ChatSection() {
             {noProject ? (
               <ProjectSettingsNotice
                 group="Agent behavior"
-                title="Project chat settings"
-                detail="Next prompt suggestions, Smart decisions and Claude mods are saved in each project."
+                title="More chat settings"
+                detail="Send with Enter, next prompt suggestions, Smart decisions, agents and Claude mods show here once a project is open."
               />
             ) : (
-              // Saved in each copy of the project: the block reads the picked copy.
+              // Read and saved through a copy of the open project.
               <ProjectCopyBlock page="chat">
                 {/* The project's AI preferences follow the account; a
                     different value the copy's computer had when they moved shows here. */}
@@ -221,6 +222,8 @@ export function ChatSection() {
 
                   {/* Jev's calls about chats, and its model hint in the composer. */}
                   <SmartDecisionsSection />
+
+                  <ChatAgentsSection />
 
                   <ClaudeModsSection />
                 </React.Fragment>

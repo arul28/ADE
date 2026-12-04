@@ -93,7 +93,7 @@ import { normalizeAutomationAgentLimits } from "../../../shared/automationLimits
 import { normalizeWebhookTriggerConfig } from "../../../shared/automationWebhooks";
 import type { AutomationRuleAccountStore } from "../automations/automationRuleAccountStore";
 import { createAutomationRuleAccountSync, type AutomationRuleAccountSync, type CloudHomesView } from "../automations/automationRuleAccountSync";
-import { createProjectConfigAccountLayer, type ProjectConfigAccountBackend, type ProjectConfigAccountLayer } from "./projectConfigAccountLayer";
+import { createProjectConfigAccountLayer, type ProjectConfigAccountBackend, type ProjectConfigAccountLayer, type ProjectSettingReach } from "./projectConfigAccountLayer";
 import { BRAND } from "../../../shared/brand";
 import { normalizeBudgetCapConfig } from "../../../shared/spendCap";
 
@@ -3663,7 +3663,7 @@ export function createProjectConfigService({
     return snapshot.validation;
   };
 
-  const saveCandidate = (candidate: ProjectConfigCandidate, options: { divert?: boolean } = {}): ProjectConfigSnapshot => {
+  const saveCandidate = (candidate: ProjectConfigCandidate, options: { divert?: boolean; chosen?: readonly string[] } = {}): ProjectConfigSnapshot => {
     // `candidate.shared` is accepted and ignored. Callers round-trip the
     // snapshot's (always empty) shared layer; nothing is ever written back to
     // `.ade/ade.yaml`, which this service no longer reads.
@@ -3689,7 +3689,7 @@ export function createProjectConfigService({
     const keyed = withoutNewPlaintextKeys(candidateLocal);
     // A changed setting that follows the account goes there; the file keeps
     // the account's values for older ADE processes on this computer.
-    const routing = accountLayer ? accountLayer.routeSave(keyed, readLocalFileConfig()) : { local: keyed, refused: [], commit: () => {} };
+    const routing = accountLayer ? accountLayer.routeSave(keyed, readLocalFileConfig(), { fromFile: options.divert === false, chosen: options.chosen }) : { local: keyed, refused: [], commit: () => {} };
     if (routing.refused.length > 0) {
       // Writing only the file would look saved, but the account's value
       // wins on the next read. Fail the save so the person can try again.
@@ -3742,6 +3742,8 @@ export function createProjectConfigService({
       backend: () => ProjectConfigAccountBackend | null;
       accountUserId: () => string | null;
       readOriginUrl: () => string | null;
+      computer?: () => string | null;
+      computerOnly?: boolean;
       statePath: string;
     } | null): void {
       accountLayer = args
@@ -3934,6 +3936,16 @@ export function createProjectConfigService({
 
     save(candidate: ProjectConfigCandidate): ProjectConfigSnapshot {
       return saveCandidate(candidate);
+    },
+
+    /** Save a change to the one setting a person named (`path`), also when this project already had that value. */
+    saveChosen(candidate: ProjectConfigCandidate, path: readonly string[]): ProjectConfigSnapshot {
+      return saveCandidate(candidate, { chosen: path });
+    },
+
+    /** Which projects and computers a save of the setting at `path` changes now. */
+    settingReach(path: readonly string[]): ProjectSettingReach {
+      return accountLayer?.reach(path) ?? "project-here";
     },
 
     /**

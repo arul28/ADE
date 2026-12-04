@@ -3,6 +3,7 @@ import { ArrowElbowDownRight, CaretDown, Warning } from "@phosphor-icons/react";
 import {
   type LaneBuildOutputSummary,
   type MaintenanceRunReport,
+  type StorageLifecyclePolicy,
   type StorageLifecycleRunReport,
 } from "../../../../shared/types/storage";
 import type { LaneCleanupConfig, LaneFreeUpSpaceMode } from "../../../../shared/types";
@@ -22,6 +23,10 @@ import { CleanupRunChart, type RunColumn } from "./healthCharts";
 import { useStorageBytes } from "../storage/useStorageBytes";
 import { captureLaneSetupAnalytics } from "../../../lib/laneSetupAnalytics";
 import type { HealthData } from "./useHealthData";
+import { confirmDialog } from "../../ui/dialog";
+import { useSettingsMachineScope } from "../SettingsMachineScope";
+import { WhereButton } from "../where/WhereButton";
+import { usePlacedSetting, type PlacedSetting } from "../where/usePlacedSetting";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
 
@@ -394,6 +399,48 @@ function stripUnset(value: LaneCleanupConfig): LaneCleanupConfig {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry != null)) as LaneCleanupConfig;
 }
 
+/** A whole policy, as the account keeps it; the brain ignores a row with a missing rule. */
+function parsePolicyRow(row: unknown): StorageLifecyclePolicy | undefined {
+  if (!row || typeof row !== "object") return undefined;
+  const policy = resolveLaneCleanupPolicy(row as LaneCleanupConfig);
+  return Object.entries(policy).every(([key, value]) => (row as Record<string, unknown>)[key] === value) ? policy : undefined;
+}
+
+const deletesLanes = (policy: StorageLifecyclePolicy) => policy.deleteArchivedAfterDays > 0;
+const freesLanes = (policy: StorageLifecyclePolicy) => policy.freeUpSpaceMode === "auto" && policy.freeUpSpaceAfterDays > 0;
+
+/** `next` removes lanes that `before` would have kept, or removes them sooner. */
+function removesMore(before: StorageLifecyclePolicy, next: StorageLifecyclePolicy): boolean {
+  const sooner = (was: number, now: number) => now > 0 && (was <= 0 || now < was);
+  const deletes = deletesLanes(next);
+  const frees = freesLanes(next);
+  return (deletes && sooner(before.deleteArchivedAfterDays, next.deleteArchivedAfterDays))
+    || (deletes && next.deleteLocalBranchOnAutoDelete && !before.deleteLocalBranchOnAutoDelete)
+    || (frees && (!freesLanes(before) || sooner(before.freeUpSpaceAfterDays, next.freeUpSpaceAfterDays)))
+    || ((deletes || frees) && sooner(before.archiveIdleAfterDays, next.archiveIdleAfterDays));
+}
+
+/** Asks before rules that delete or free lanes reach other computers, and says what will happen there. */
+function confirmRulesElsewhere(policy: StorageLifecyclePolicy, names: readonly string[], project: string, change: boolean): Promise<boolean> {
+  const where = new Intl.ListFormat("en").format(names);
+  const after = (days: number) => `after ${days === 1 ? "1 day" : `${days} days`} on ${where}.`;
+  const lines = [
+    policy.archiveIdleAfterDays > 0 ? `Idle merged lanes are archived ${after(policy.archiveIdleAfterDays)}` : null,
+    freesLanes(policy) ? `Folders of archived lanes are removed ${after(policy.freeUpSpaceAfterDays)}` : null,
+    deletesLanes(policy)
+      ? `Archived lanes${policy.deleteLocalBranchOnAutoDelete ? " and their local branches" : ""} are deleted ${after(policy.deleteArchivedAfterDays)}`
+      : null,
+  ].filter((line) => line !== null);
+  return confirmDialog({
+    title: change ? `Change the cleanup rules on ${where} too?` : `Use these cleanup rules on ${where}?`,
+    message: `Only for lanes in ${project}.`,
+    children: <ul className="list-disc space-y-1 pl-5">{lines.map((line) => <li key={line}>{line}</li>)}</ul>,
+    confirmLabel: change ? "Change there too" : "Use these rules",
+    cancelLabel: change ? "Only this computer" : "Cancel",
+    destructive: true,
+  });
+}
+
 const FREE_UP_MODES = [
   { value: "ask", label: "Ask me" },
   { value: "auto", label: "Automatically" },
@@ -425,6 +472,8 @@ function CleanupRules({
   onChange,
   onOpenArchive,
   chats,
+  where,
+  placed,
 }: {
   value: LaneCleanupConfig;
   effectiveValue: LaneCleanupConfig;
@@ -436,12 +485,16 @@ function CleanupRules({
   onChange: (value: LaneCleanupConfig) => void;
   onOpenArchive?: () => void;
   chats?: React.ReactNode;
+  /** Which computers these rules apply to. */
+  where?: React.ReactNode;
+  /** The rules are one whole set from the account: no rule of its own to reset. */
+  placed: boolean;
 }) {
   const shown = resolveLaneCleanupPolicy({ ...effectiveValue, ...stripUnset(value) });
   const reset = (...keys: Array<keyof LaneCleanupConfig>) =>
     onChange({ ...value, ...Object.fromEntries(keys.map((key) => [key, undefined])) });
   const ruleProps = (...keys: Array<keyof LaneCleanupConfig>) => ({
-    overridden: keys.some((key) => value[key] != null),
+    overridden: !placed && keys.some((key) => value[key] != null),
     onReset: () => reset(...keys),
   });
   const setDays = (key: DayKey) => (days: number) => onChange({ ...value, [key]: days });
@@ -489,7 +542,7 @@ function CleanupRules({
       group="Cleanups"
       title="Automatic cleanup"
       hint={`${BRAND.NAME} only cleans up lanes whose work is safe: never the main checkout, never a lane with uncommitted or unpushed work, an open PR, or anything running.`}
-      actions={<span className="ade-cleanup-status" aria-live="polite">{status}</span>}
+      actions={<><span className="ade-cleanup-status mr-1.5" aria-live="polite">{status}</span>{where}</>}
     >
       <div className="ade-cleanup-group" id="lane-storage-rules" data-settings-anchor="lane-storage-rules">
         <h3 className="ade-cleanup-group-title">Lanes</h3>
@@ -594,6 +647,33 @@ export function HealthCleanupHistory({ data }: { data: HealthData }) {
   return <CleanupHistory runs={runs} loading={data.storage.loading && !data.storage.snapshot} />;
 }
 
+/** Which computers use this computer's cleanup rules for this project. */
+function CleanupWhere({ placed, policy, busy }: { placed: PlacedSetting<StorageLifecyclePolicy>; policy: StorageLifecyclePolicy; busy: boolean }) {
+  const [saving, setSaving] = React.useState(false);
+  const toggle = async (id: string, on: boolean) => {
+    const name = placed.computers.find((computer) => computer.id === id)?.name ?? "that computer";
+    if (on && (deletesLanes(policy) || freesLanes(policy)) && !await confirmRulesElsewhere(policy, [name], placed.projectName, false)) return;
+    setSaving(true);
+    try {
+      await placed.toggle(id, on, policy);
+    } catch (err) {
+      showToast({ tone: "error", title: `Couldn't change the cleanup rules on ${name}`, message: plainErrorText(err, "Try again in a moment.") });
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <WhereButton
+      setting="Automatic cleanup"
+      computers={placed.computers}
+      on={placed.on}
+      locked={[placed.thisComputerId]}
+      onToggle={(id, on) => void toggle(id, on)}
+      disabled={busy || saving}
+    />
+  );
+}
+
 /**
  * The lane cleanup rules. `chats` is the chat row drawn inside the section;
  * `onOpenArchive` opens the Archive view.
@@ -608,14 +688,41 @@ export function HealthCleanupRules({
   onOpenArchive?: () => void;
 }) {
   const [busy, setBusy] = React.useState(false);
-  const pending = React.useRef<{ timer: ReturnType<typeof setTimeout>; value: LaneCleanupConfig } | null>(null);
+  const pending = React.useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    value: LaneCleanupConfig;
+    persist: (value: LaneCleanupConfig) => Promise<void>;
+  } | null>(null);
   const { savePolicy, setPolicy, loadStorage } = data;
 
+  const { pin, isThisMachine } = useSettingsMachineScope();
   const effectivePolicy = data.storage.effectivePolicy;
-  const save = React.useCallback(async (next: LaneCleanupConfig) => {
+  const inForce = React.useMemo(() => resolveLaneCleanupPolicy(effectivePolicy), [effectivePolicy]);
+  const placed = usePlacedSetting({
+    setting: "laneCleanup",
+    value: data.storage.policyReady ? inForce : undefined,
+    pin: isThisMachine ? pin : null,
+    parse: parsePolicyRow,
+  });
+
+  // Save here, then on the ticked computers. Rules that would remove more
+  // lanes there ask first; "Only this computer" leaves the others as they are.
+  const persist = React.useCallback(async (next: LaneCleanupConfig) => {
+    const saved = resolveLaneCleanupPolicy(await savePolicy(next));
+    if (!placed || placed.others.length === 0) return;
+    const names = placed.others.map((computer) => computer.name);
+    if (removesMore(inForce, saved) && !await confirmRulesElsewhere(saved, names, placed.projectName, true)) return;
+    try {
+      await placed.follow(saved, placed.others.map((computer) => computer.id));
+    } catch (err) {
+      showToast({ tone: "error", title: "The other computers kept their old cleanup rules", message: plainErrorText(err, "Try again in a moment.") });
+    }
+  }, [inForce, placed, savePolicy]);
+
+  const save = React.useCallback(async (next: LaneCleanupConfig, write: (value: LaneCleanupConfig) => Promise<void>) => {
     setBusy(true);
     try {
-      await savePolicy(next);
+      await write(next);
       captureRuleSwitches(effectivePolicy, next);
       void loadStorage({ force: true, silent: true });
     } catch (err) {
@@ -623,7 +730,7 @@ export function HealthCleanupRules({
     } finally {
       setBusy(false);
     }
-  }, [effectivePolicy, loadStorage, savePolicy]);
+  }, [effectivePolicy, loadStorage]);
 
   // Rules save shortly after each change (a custom day count changes on blur
   // or Enter, not per keystroke), debounced so quick changes write once.
@@ -634,19 +741,20 @@ export function HealthCleanupRules({
     if (pending.current) clearTimeout(pending.current.timer);
     pending.current = {
       value: next,
+      persist,
       timer: setTimeout(() => {
         pending.current = null;
-        void save(next);
+        void save(next, persist);
       }, 600),
     };
-  }, [save, setPolicy]);
+  }, [persist, save, setPolicy]);
 
   React.useEffect(() => () => {
     const queued = pending.current;
     if (!queued) return;
     clearTimeout(queued.timer);
     pending.current = null;
-    void savePolicy(queued.value).catch((error: unknown) => console.warn("lane_cleanup_rules.unmount_save_failed", error));
+    void queued.persist(queued.value).catch((error: unknown) => console.warn("lane_cleanup_rules.unmount_save_failed", error));
   }, [savePolicy]);
 
   const snapshot = data.storage.snapshot;
@@ -683,6 +791,8 @@ export function HealthCleanupRules({
       buildOutput={snapshot.lifecycle?.buildOutput ?? null}
       freeUpDueCount={snapshot.lifecycle?.freeUpDueCount ?? 0}
       busy={busy}
+      placed={placed?.hasRowHere ?? false}
+      where={placed ? <CleanupWhere placed={placed} policy={inForce} busy={busy} /> : undefined}
       onChange={commit}
       onOpenArchive={onOpenArchive}
       chats={chats}

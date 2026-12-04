@@ -4744,15 +4744,15 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
       if (raw.branchFallback !== null && !isRecord(raw.branchFallback)) throw new Error("lanes.setNewLaneDefaults branchFallback must be an object or null.");
       defaults.branchFallback = raw.branchFallback as NewLaneDefaultsPatch["branchFallback"];
     }
+    if (raw.startProjects !== undefined) {
+      if (raw.startProjects !== "all" && raw.startProjects !== "this") throw new Error('lanes.setNewLaneDefaults startProjects must be "all" or "this".');
+      defaults.startProjects = raw.startProjects;
+    }
     return await args.laneService.setNewLaneDefaults({ defaults });
   });
-  register("lanes.setComputerBranchNames", { viewerAllowed: true }, async (payload) => {
-    if (payload.naming !== null && !isRecord(payload.naming)) throw new Error("lanes.setComputerBranchNames requires naming, or null to follow the project.");
-    return await args.laneService.setComputerBranchNames({
-      computer: typeof payload.computer === "string" ? payload.computer : "",
-      naming: payload.naming as SetComputerBranchNamesArgs["naming"],
-    });
-  });
+  // Checked by the lane service, which also takes the older one-computer shape.
+  register("lanes.setComputerBranchNames", { viewerAllowed: true }, async (payload) =>
+    args.laneService.setComputerBranchNames(payload as SetComputerBranchNamesArgs));
   // The template reads above shipped without their writes, so a remote client
   // could list templates and "save" one into nothing.
   register("lanes.saveTemplate", { viewerAllowed: true, queueable: true }, async (payload) => {

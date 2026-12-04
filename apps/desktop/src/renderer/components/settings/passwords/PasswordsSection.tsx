@@ -48,7 +48,7 @@ import {
   NewSecretDialog,
   ResetPasswordsDialog,
 } from "./PasswordDialogs";
-import { errorText, groupScope, loginHint, personCheckDeclined, plural, projectForScope, scopeLabel, secretCopiesToDelete } from "./passwordsFormat";
+import { errorText, groupScope, loginHint, personCheckDeclined, plural, projectForScope, rowScopes, scopeLabel, scopeNames, secretCopiesToDelete, secretRows, type SecretRow } from "./passwordsFormat";
 import { subscribeLaneEnvImport, takeLaneEnvImport, type LaneEnvImportRequest } from "./laneEnvImport";
 import "./passwords.css";
 import { BRAND } from "../../../../shared/brand";
@@ -70,7 +70,7 @@ type DialogState =
   | { kind: "new-login" }
   | { kind: "new-secret" }
   | { kind: "import-env"; file: PasswordEnvFile | PasswordLaneEnvPreview; laneEnv?: LaneEnvImportRequest }
-  | { kind: "change-value"; item: PasswordItemSummary }
+  | { kind: "change-value"; row: SecretRow }
   | { kind: "reset" }
   | null;
 
@@ -96,12 +96,14 @@ function MenuButton({
   icon,
   ariaLabel,
   variant = "plain",
+  disabled,
   children,
 }: {
   label?: string;
   icon: ReactNode;
   ariaLabel: string;
-  variant?: "plain" | "primary" | "icon";
+  variant?: "plain" | "primary" | "icon" | "link";
+  disabled?: boolean;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -112,7 +114,8 @@ function MenuButton({
       <button
         ref={anchorRef}
         type="button"
-        className={variant === "icon" ? "ade-pw-icon-btn" : "ade-modern-btn"}
+        className={variant === "icon" ? "ade-pw-icon-btn" : variant === "link" ? "ade-pw-link" : "ade-modern-btn"}
+        disabled={disabled}
         data-tone={variant === "primary" ? "primary" : undefined}
         aria-label={ariaLabel}
         aria-haspopup="menu"
@@ -256,6 +259,7 @@ function PasswordsSectionBody() {
     () => items.filter((item) => item.kind === "secret").sort((a, b) => a.title.localeCompare(b.title)),
     [items],
   );
+  const rows = useMemo(() => secretRows(secrets), [secrets]);
   const openProjectScope = projects.find((project) => project.rootPath === openProjectRoot)?.scope ?? null;
   // Projects to offer: this computer's, then any a saved secret is for.
   const knownProjects = useMemo(() => {
@@ -312,26 +316,34 @@ function PasswordsSectionBody() {
     refreshStatus();
   }, [loadItems, refreshStatus]);
 
-  const removeItem = async (item: PasswordItemSummary) => {
+  const removeItem = async ({ item, copies: shown }: SecretRow) => {
     const noun = item.kind === "secret" ? "secret" : item.kind === "passkey" ? "passkey" : "login";
     const where = item.deviceOnly ? "from this computer" : "on every computer";
+    const scopes = item.kind === "secret" ? rowScopes(shown, projects) : [];
+    const forWhom = scopes.length > 1 ? ` for ${scopeNames(scopes, projects)},` : "";
     const confirmed = await confirmDialog({
       title: `Delete ${item.title}?`,
       message: item.kind === "secret"
-        ? `This ${noun} is deleted ${where}, and commands that use it stop getting a value. This can't be undone.`
+        ? `This ${noun} is deleted${forWhom} ${where}, and commands that use it stop getting a value. This can't be undone.`
         : `This ${noun} is deleted ${where}. This can't be undone.`,
       confirmLabel: "Delete",
       destructive: true,
     });
     if (!confirmed) return;
-    const copies = secretCopiesToDelete(item, secrets, projects);
+    const copies = [...new Set(shown.flatMap((copy) => secretCopiesToDelete(copy, secrets, projects)))];
+    const left = new Set(copies);
     try {
-      for (const copy of copies) await window.ade.passwords.remove({ id: copy.id });
+      for (const copy of copies) {
+        await window.ade.passwords.remove({ id: copy.id });
+        left.delete(copy);
+      }
       showToast({ tone: "success", title: `Deleted ${item.title}` });
       await loadItems();
       refreshStatus();
     } catch (err) {
-      showToast({ tone: "error", title: `Couldn't delete ${item.title}`, message: errorText(err, "Try again in a moment.") });
+      const still = scopes.length > 1 && left.size ? `Still saved for ${scopeNames(rowScopes([...left], projects), projects)}. ` : "";
+      showToast({ tone: "error", title: `Couldn't delete ${item.title}`, message: `${still}${errorText(err, "Try again in a moment.")}` });
+      await loadItems().catch(() => undefined);
     }
   };
 
@@ -408,7 +420,7 @@ function PasswordsSectionBody() {
       ? `Sign in to ${BRAND.NAME} to use it`
       : !enabled
         ? (isCloud ? `Off for ${BRAND.CLOUD_NAME} computers` : "Off on this computer")
-        : `${plural(logins.length, "login")} · ${plural(secrets.length, "secret")}`;
+        : `${plural(logins.length, "login")} · ${plural(rows.length, "secret")}`;
 
   return (
     <div className="ade-pw-page">
@@ -508,7 +520,7 @@ function PasswordsSectionBody() {
             <div className="kit-seg ade-pw-tabs" role="tablist" aria-label="Passwords & Secrets">
               {([
                 ["logins", "Logins", logins.length],
-                ["secrets", "Secrets", secrets.length],
+                ["secrets", "Secrets", rows.length],
                 ["activity", "Activity", null],
               ] as const).map(([id, label, count]) => (
                 <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
@@ -523,19 +535,19 @@ function PasswordsSectionBody() {
                 logins={logins}
                 onNew={() => setDialog({ kind: "new-login" })}
                 onImport={() => csvInputRef.current?.click()}
-                onChange={(item) => setDialog({ kind: "change-value", item })}
-                onDelete={(item) => void removeItem(item)}
+                onChange={(item) => setDialog({ kind: "change-value", row: { item, copies: [item] } })}
+                onDelete={(item) => void removeItem({ item, copies: [item] })}
               />
             ) : tab === "secrets" ? (
               <SecretsView
-                secrets={secrets}
+                secrets={rows}
                 projects={knownProjects}
                 exporting={busy === "export"}
                 onNew={() => setDialog({ kind: "new-secret" })}
                 onImport={() => void chooseEnvFile()}
                 onExport={(scope) => void exportSecrets(scope)}
-                onChange={(item) => setDialog({ kind: "change-value", item })}
-                onDelete={(item) => void removeItem(item)}
+                onChange={(row) => setDialog({ kind: "change-value", row })}
+                onDelete={(row) => void removeItem(row)}
               />
             ) : (
               <ActivityView uses={uses} items={items} />
@@ -566,6 +578,8 @@ function PasswordsSectionBody() {
         <NewSecretDialog
           projects={knownProjects}
           defaultScope={openProjectScope}
+          several={status?.secretsForSeveralProjects === true}
+          existing={existingByScope}
           onClose={() => setDialog(null)}
           onSaved={(saved) => void handleSaved(saved)}
         />
@@ -595,7 +609,15 @@ function PasswordsSectionBody() {
         />
       ) : null}
       {dialog?.kind === "change-value" ? (
-        <ChangeValueDialog item={dialog.item} onClose={() => setDialog(null)} onSaved={(saved) => void handleSaved(saved)} />
+        <ChangeValueDialog
+          item={dialog.row.item}
+          copies={dialog.row.copies}
+          secrets={secrets}
+          projects={knownProjects}
+          several={status?.secretsForSeveralProjects === true}
+          onClose={() => setDialog(null)}
+          onSaved={(saved) => void handleSaved(saved)}
+        />
       ) : null}
       {dialog?.kind === "reset" ? (
         <ResetPasswordsDialog
@@ -744,28 +766,40 @@ function SecretsView({
   onChange,
   onDelete,
 }: {
-  secrets: PasswordItemSummary[];
+  secrets: SecretRow[];
   projects: PasswordsProject[];
   exporting: boolean;
   onNew: () => void;
   onImport: () => void;
   onExport: (scope: string | null) => void;
-  onChange: (item: PasswordItemSummary) => void;
-  onDelete: (item: PasswordItemSummary) => void;
+  onChange: (row: SecretRow) => void;
+  onDelete: (row: SecretRow) => void;
 }) {
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
-  const groups = useMemo(() => {
-    const byScope = new Map<string | null, PasswordItemSummary[]>();
-    for (const secret of secrets) {
-      if (query && !`${secret.title} ${scopeLabel(secret.projectScope, projects)}`.toLowerCase().includes(query)) continue;
-      const scope = groupScope(secret.projectScope, projects);
-      const list = byScope.get(scope) ?? [];
-      list.push(secret);
-      byScope.set(scope, list);
+  const { groups, shared } = useMemo(() => {
+    const byScope = new Map<string | null, SecretRow[]>();
+    const several: SecretRow[] = [];
+    for (const row of secrets) {
+      const scopes = rowScopes(row.copies, projects);
+      if (query && !`${row.item.title} ${scopes.map((scope) => scopeLabel(scope, projects)).join(" ")}`.toLowerCase().includes(query)) continue;
+      if (scopes.length > 1) {
+        several.push(row);
+        continue;
+      }
+      const list = byScope.get(scopes[0]!) ?? [];
+      list.push(row);
+      byScope.set(scopes[0]!, list);
     }
-    return [...byScope.entries()].sort(([a], [b]) => (a === null ? -1 : b === null ? 1 : scopeLabel(a, projects).localeCompare(scopeLabel(b, projects))));
+    return {
+      groups: [...byScope.entries()].sort(([a], [b]) => (a === null ? -1 : b === null ? 1 : scopeLabel(a, projects).localeCompare(scopeLabel(b, projects)))),
+      shared: several,
+    };
   }, [secrets, projects, query]);
+  const sharedScopes = useMemo(
+    () => rowScopes(shared.flatMap((row) => row.copies), projects).sort((a, b) => scopeLabel(a, projects).localeCompare(scopeLabel(b, projects))),
+    [shared, projects],
+  );
 
   if (secrets.length === 0) {
     return (
@@ -780,7 +814,7 @@ function SecretsView({
         )}
       >
         Agents run commands with your secrets in the environment (<code>ade secrets exec</code>) and see only masked output.
-        Save a secret for every project, or for one.
+        Save a secret for every project, or for the ones you pick.
       </EmptyHero>
     );
   }
@@ -798,7 +832,23 @@ function SecretsView({
           spellCheck={false}
         />
       </label>
-      {groups.length === 0 ? <p className="ade-pw-nomatch">No secret matches that.</p> : null}
+      {groups.length === 0 && shared.length === 0 ? <p className="ade-pw-nomatch">No secret matches that.</p> : null}
+      {shared.length > 0 ? (
+        <div className="ade-pw-group">
+          <header className="ade-pw-group-head">
+            <span className="ade-pw-group-name">Several projects</span>
+            <span className="ade-pw-group-count">{shared.length}</span>
+            <MenuButton label="Export .env" icon={<DownloadSimple size={12} />} ariaLabel="Export one project's secrets" variant="link" disabled={exporting}>
+              {(close) => sharedScopes.map((scope) => (
+                <MenuItem key={scope ?? ""} icon={<FileText size={14} />} onClick={() => { close(); onExport(scope); }}>{scopeLabel(scope, projects)}</MenuItem>
+              ))}
+            </MenuButton>
+          </header>
+          <div className="ade-pw-rows">
+            {shared.map((row) => <SecretRowView key={row.item.id} row={row} projects={projects} onChange={onChange} onDelete={onDelete} />)}
+          </div>
+        </div>
+      ) : null}
       {groups.map(([scope, list]) => (
         <div key={scope ?? "every"} className="ade-pw-group">
           <header className="ade-pw-group-head">
@@ -815,31 +865,46 @@ function SecretsView({
             </button>
           </header>
           <div className="ade-pw-rows">
-            {list.map((secret) => (
-              <div key={secret.id} className="ade-pw-row">
-                <span className="ade-pw-row-name">{secret.title}</span>
-                <span className="ade-pw-row-value"><RevealValue key={`${secret.id}:${secret.updatedAt}`} itemId={secret.id} field="value" label={secret.title} /></span>
-                <span className="ade-pw-row-meta">
-                  {secret.deviceOnly ? (
-                    <span className="kit-tag" title="Kept on this computer only, never synced"><Desktop size={10} weight="bold" /> This computer</span>
-                  ) : (
-                    <span className="ade-pw-row-synced" title="Synced to every computer you sign in to"><CloudArrowUp size={12} /></span>
-                  )}
-                  <span className="ade-pw-row-time">{relativeWhen(secret.updatedAt)}</span>
-                </span>
-                <span className="ade-pw-row-actions">
-                  <button type="button" className="ade-pw-icon-btn" aria-label={`Change ${secret.title}`} title="Change value" onClick={() => onChange(secret)}>
-                    <PencilSimple size={13} />
-                  </button>
-                  <button type="button" className="ade-pw-icon-btn" data-tone="danger" aria-label={`Delete ${secret.title}`} title="Delete" onClick={() => onDelete(secret)}>
-                    <Trash size={13} />
-                  </button>
-                </span>
-              </div>
-            ))}
+            {list.map((row) => <SecretRowView key={row.item.id} row={row} projects={projects} onChange={onChange} onDelete={onDelete} />)}
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+function SecretRowView({ row, projects, onChange, onDelete }: {
+  row: SecretRow;
+  projects: PasswordsProject[];
+  onChange: (row: SecretRow) => void;
+  onDelete: (row: SecretRow) => void;
+}) {
+  const secret = row.item;
+  const scopes = rowScopes(row.copies, projects);
+  const names = scopeNames(scopes, projects);
+  return (
+    <div className="ade-pw-row">
+      <span className="ade-pw-row-name">
+        {secret.title}
+        {scopes.length > 1 ? <span className="ade-pw-row-projects" title={names} data-ph-mask="">{scopes.length} projects: {names}</span> : null}
+      </span>
+      <span className="ade-pw-row-value"><RevealValue key={`${secret.id}:${secret.updatedAt}`} itemId={secret.id} field="value" label={secret.title} /></span>
+      <span className="ade-pw-row-meta">
+        {secret.deviceOnly ? (
+          <span className="kit-tag" title="Kept on this computer only, never synced"><Desktop size={10} weight="bold" /> This computer</span>
+        ) : (
+          <span className="ade-pw-row-synced" title="Synced to every computer you sign in to"><CloudArrowUp size={12} /></span>
+        )}
+        <span className="ade-pw-row-time">{relativeWhen(secret.updatedAt)}</span>
+      </span>
+      <span className="ade-pw-row-actions">
+        <button type="button" className="ade-pw-icon-btn" aria-label={`Change ${secret.title}`} title="Change" onClick={() => onChange(row)}>
+          <PencilSimple size={13} />
+        </button>
+        <button type="button" className="ade-pw-icon-btn" data-tone="danger" aria-label={`Delete ${secret.title}`} title="Delete" onClick={() => onDelete(row)}>
+          <Trash size={13} />
+        </button>
+      </span>
     </div>
   );
 }

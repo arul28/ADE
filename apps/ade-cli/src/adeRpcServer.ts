@@ -7474,13 +7474,15 @@ async function runTool(args: {
     if ((domain === "settings" && (action === "set" || action === "reset")) || (domain === "lane" && action === "deleteTemplate")) {
       // Who asks is stamped here, never taken from the arguments. Only the
       // desktop is the person; an agent's shell can look like a terminal.
-      // Removing a template from a shell with no chat works as it always has.
+      // Removing a template from a shell with no chat works as it always has,
+      // but an outside app on DAEX MCP is an agent with nobody to ask.
       if (argsList || hasScalarArg) {
         throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `${domain}.${action} requires object arguments.`);
       }
       const { approval: _ignoredApproval, ...settingArgs } = rawObjectArgs;
       const chatSessionId = stampedChatSessionIdOf(session, callerCtx);
-      const callerIsPerson = mayUseUserOnlyActions(session) || (domain === "lane" && !chatSessionId);
+      const callerIsPerson = mayUseUserOnlyActions(session)
+        || (domain === "lane" && !chatSessionId && !isVerifiedAdeMcpWriteRun(session, callerCtx));
       if (!callerIsPerson && chatSessionId && (domain === "lane" || settingValueSpec(String(settingArgs.id ?? ""))?.ask)) {
         ensureAskUserAllowed(session);
       }
@@ -7569,6 +7571,14 @@ async function runTool(args: {
         ...(safeAnalyticsArgs.event === "ade_project_opened"
           ? { dedupeKey: `${surface}_project_opened:${runtime.projectId}` }
           : { dedupeKey }),
+      };
+    }
+    if (domain === "lane" && (action === "listTemplates" || action === "getTemplate") && mayUseUserOnlyActions(session)) {
+      // The template editor shows and saves the keys and passwords everyone else reads as hidden.
+      transformScopedResult = (value) => {
+        const templates = runtime.laneTemplateService?.listTemplates() ?? [];
+        if (Array.isArray(value)) return templates;
+        return isRecord(value) ? templates.find((template) => template.id === value.id) ?? value : value;
       };
     }
     if (!callerIsCto && domain === "chat" && action === "listCliChildSessions") {

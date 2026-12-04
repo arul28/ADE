@@ -164,7 +164,7 @@ import type {
 } from "../shared/types/remoteMcp";
 import type { ProviderCompactionSettings } from "../shared/compactionSettings";
 import type { ProviderInstanceSettingsPatch } from "../shared/types/providerInstances";
-import type { PasswordItemSummary, PasswordsStatus } from "../shared/types/passwords";
+import type { PasswordItemSummary, PasswordSecretSaveInput, PasswordsStatus } from "../shared/types/passwords";
 import type {
   ApiCredentialGetArgs,
   ApiCredentialListArgs,
@@ -5744,7 +5744,9 @@ let MOCK_NEW_LANE_DEFAULTS = {
   branchNames: {
     everywhere: { branchPattern: "ade/{slug}" } as any,
     computers: [] as Array<{ computer: string; naming: any }>,
+    projects: "all" as "all" | "this",
   },
+  startProjects: "all" as "all" | "this",
 };
 
 // ── Rebase Needs (all urgency categories) ─────────────────────
@@ -7561,6 +7563,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           });
           return { ok: true as const, value: null };
         },
+        remove: async (args: { scope: string; key: string }) => {
+          rows.delete(rowKey(args.scope, args.key));
+          return { ok: true as const, value: null };
+        },
         sync: async () => ({ ok: true as const, value: null }),
       };
     })(),
@@ -8099,6 +8105,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         machineKind: "desktop",
         cloudEnabled,
         itemCount: enabled ? items.length : null,
+        secretsForSeveralProjects: true,
       });
       return {
         status: async () => status(),
@@ -8140,7 +8147,28 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           else items.push(saved);
           return saved;
         },
-        saveSecret: async (args: { id?: string; name: string; projectScope: string | null; deviceOnly?: boolean }) => {
+        saveSecret: async (args: PasswordSecretSaveInput) => {
+          if (args.copies) {
+            const { projectScopes, ids } = args.copies;
+            const deviceOnly = items.find((item) => ids.includes(item.id))?.deviceOnly ?? args.deviceOnly === true;
+            for (const id of ids) items.splice(items.findIndex((item) => item.id === id), 1);
+            const stamp = Date.now();
+            const copies = projectScopes.map((projectScope, index): PasswordItemSummary => ({
+              id: `pw-secret-${stamp}-${index}`,
+              kind: "secret",
+              title: args.name,
+              sites: [],
+              username: null,
+              hasPassword: true,
+              hasTotp: false,
+              projectScope,
+              ...(projectScopes.length > 1 ? { copyGroup: `pw-group-${stamp}` } : {}),
+              deviceOnly,
+              updatedAt: new Date(stamp).toISOString(),
+            }));
+            items.push(...copies);
+            return copies[0]!;
+          }
           const saved: PasswordItemSummary = {
             id: args.id ?? `pw-secret-${items.length + 1}`,
             kind: "secret",
@@ -8168,7 +8196,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         importSecrets: async (args: { entries: Array<{ name: string }> }) => ({ imported: args.entries.map((entry) => entry.name), replaced: [] }),
         exportSecrets: async () => ({ filePath: "~/Downloads/ade-secrets.env", secretCount: items.filter((item) => item.kind === "secret").length }),
         chooseEnvFile: async () => null,
-        projects: async () => [{ scope: "repo:github.com/ade/preview", name: "preview", rootPath: "/preview" }],
+        projects: async () => ["preview", "website", "mobile"].map((name) => ({ scope: `repo:github.com/ade/${name}`, name, rootPath: `/${name}` })),
         sync: async () => undefined,
       };
     })(),
@@ -8837,7 +8865,13 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         account: null,
         checkedAt: now,
       }),
-      updateConfig: resolvedArg(undefined),
+      updateConfig: async (config: any) => {
+        const ai = BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective.ai;
+        BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective = {
+          ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective,
+          ai: { ...ai, ...config, chat: { ...ai?.chat, ...config?.chat } },
+        };
+      },
       getProviderContextInventory: async (args: GetProviderContextInventoryArgs) => browserMockProviderContextInventory(args),
       opencodeAuthMethods: resolved({ methods: {} }),
       opencodeOAuthStart: resolvedArg({ url: "", method: "auto", instructions: "" } as any),
@@ -9633,22 +9667,19 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       getTemplate: resolvedArg(null),
       getNewLaneDefaults: async () => MOCK_NEW_LANE_DEFAULTS,
       setNewLaneDefaults: async (args: { defaults: any }) => {
-        const defaults = { ...MOCK_NEW_LANE_DEFAULTS.defaults, ...args.defaults };
+        const { startProjects = MOCK_NEW_LANE_DEFAULTS.startProjects, ...patch } = args.defaults;
+        const defaults = { ...MOCK_NEW_LANE_DEFAULTS.defaults, ...patch };
         MOCK_NEW_LANE_DEFAULTS = {
           ...MOCK_NEW_LANE_DEFAULTS,
+          startProjects,
           defaults,
           branchPrefix: renderLaneBranchPrefix(defaults.branchPattern, MOCK_NEW_LANE_DEFAULTS.branchUser),
         };
         MOCK_NEW_LANE_DEFAULTS = { ...MOCK_NEW_LANE_DEFAULTS, branchNames: { ...MOCK_NEW_LANE_DEFAULTS.branchNames, everywhere: defaults } };
         return MOCK_NEW_LANE_DEFAULTS;
       },
-      setComputerBranchNames: async ({ computer, naming }: { computer: string; naming: any }) => {
-        const { everywhere, computers } = MOCK_NEW_LANE_DEFAULTS.branchNames;
-        const at = computers.findIndex((entry) => entry.computer === computer);
-        const next = naming === null
-          ? computers.filter((entry) => entry.computer !== computer)
-          : at < 0 ? [...computers, { computer, naming }] : computers.map((entry, index) => index === at ? { computer, naming } : entry);
-        MOCK_NEW_LANE_DEFAULTS = { ...MOCK_NEW_LANE_DEFAULTS, branchNames: { everywhere, computers: next } };
+      setComputerBranchNames: async (branchNames: any) => {
+        MOCK_NEW_LANE_DEFAULTS = { ...MOCK_NEW_LANE_DEFAULTS, branchNames };
         return MOCK_NEW_LANE_DEFAULTS;
       },
       getDefaultTemplate: resolvedArg(null),
@@ -12797,13 +12828,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     projectConfig: {
       get: resolved(BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT),
       validate: resolvedArg({ ok: true, issues: [] as any[] }),
-      // Keeps the lane cleanup rules a save writes, so Settings → Disk space →
-      // Rules shows them after its reload in the preview.
+      // Keeps the lane cleanup rules and pull request settings a save writes,
+      // so Settings shows them after its reload in the preview.
       save: async (args: any) => {
-        if (args?.local && "laneCleanup" in args.local) {
-          const laneCleanup = args.local.laneCleanup ?? {};
-          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local, laneCleanup };
-          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective, laneCleanup };
+        for (const part of ["laneCleanup", "github"]) {
+          if (!args?.local || !(part in args.local)) continue;
+          const saved = { [part]: args.local[part] ?? {} };
+          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local, ...saved };
+          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective, ...saved };
         }
         return BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT;
       },

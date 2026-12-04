@@ -56,6 +56,7 @@ import { addUserScene, removeUserScene, userSceneUrl } from "../../scene/userSce
 import { backdropThemeFromScene } from "../../scene/scenePalette";
 import { MiniChrome, SANS_FONT_LABELS, UserSceneThumb, gradientSceneBackground } from "./appearanceArt";
 import { AppearanceScheduleSettings } from "./AppearanceScheduleSettings";
+import { SharedSettingsButton } from "./where/SharedSettingsButton";
 import "./AppearanceSection.css";
 import { AdeWordmark } from "../ui/AdeWordmark";
 import { BRAND } from "../../../shared/brand";
@@ -189,6 +190,18 @@ export function AppearanceSection() {
       <div className="ade-appearance">
        <div className="ade-ap-layout">
         <div className="ade-ap-main">
+          <SharedSettingsButton group="look" setting="This look">
+            {(button) => (
+              <div className="ade-ap-rowcard">
+                <div>
+                  <div className="ade-ap-rowtitle">Use this look on</div>
+                  <div className="ade-ap-rowhint">Theme, background, schedule, fonts and motion. Zoom and terminal text stay on each computer.</div>
+                </div>
+                {button}
+              </div>
+            )}
+          </SharedSettingsButton>
+
           <ModernSection group="Theme" anchor="theme" title="Mode" hint="Light, dark, or follow your system.">
             <ModeCards />
           </ModernSection>
@@ -226,7 +239,7 @@ export function AppearanceSection() {
             group="Background"
             anchor="schedule"
             title="Schedule"
-            hint="Change the whole look by time of day: theme, mode, background and fonts. Only on this computer."
+            hint="Change the whole look by time of day: theme, mode, background and fonts."
           >
             <AppearanceScheduleSettings />
           </ModernSection>

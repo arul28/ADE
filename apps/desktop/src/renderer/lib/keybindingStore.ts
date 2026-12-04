@@ -11,7 +11,8 @@ import { isWebClientMode } from "./webClientMode";
  * different chords, and a project opened from another machine is still typed
  * on this one. So the overrides live in this renderer's storage, beside
  * Appearance and Quick slots, and every project reads the same set. The hosted
- * client keeps them in the browser for the same reason.
+ * client keeps them in the browser for the same reason. The account keeps a copy
+ * of this computer's list (`SCREEN_SETTINGS`), so an agent can change it.
  *
  * Before this, overrides lived in each project's database behind
  * `window.ade.keybindings`. The first read on a computer with nothing saved yet

@@ -602,10 +602,16 @@ Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
 Two tabs with the same `family` share one row; the page's title line switches
 between them.
 
-**Where a setting applies.** A new choice applies everywhere, and a setting
-that can differ lists its exceptions under itself (`settingExceptions.tsx`;
-branch names is the first). A project's own value beats a computer's, and "this
-project on that computer" beats both.
+**Where a setting applies.** Everywhere, unless the button beside it says
+otherwise (`settings/where/WhereButton.tsx`). The button picks computers and,
+where it makes sense, all projects or only this one. Computers left out keep
+their own value on their own line. A project's value beats a computer's, and
+"this project on that computer" beats both (`shared/settingPlaces.ts`).
+
+- **The look and shortcuts** start on one computer. Ticking another copies them
+  there, and later changes reach both (`shared/settingSharing.ts`).
+- **Chat settings and model prices** are the same everywhere.
+- **Turning a provider off** changes only the computer whose page is open.
 
 - **No Save button.** Controls persist on change and flash "Saved".
 - **Search** filters cards by `data-settings-anchor`; Cmd-K has one entry per

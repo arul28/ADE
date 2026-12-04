@@ -3,7 +3,7 @@ import { CaretUpDown, Desktop, GitBranch, Plus, UserCircle } from "@phosphor-ico
 import { useSettingsMachineScope } from "./SettingsMachineScope";
 import { ModernRow, ModernRows, ModernSection, SavedFlash, SettingsTextField, useSavedFlash } from "./primitives";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
-import { saveComputerBranchNames, saveNewLaneDefaults, useNewLaneDefaultsState } from "../../lib/newLaneDefaultsCache";
+import { saveBranchNames, saveNewLaneDefaults, useNewLaneDefaultsState } from "../../lib/newLaneDefaultsCache";
 import { Banner } from "../ui/notice";
 import { laneStartSentence, sameLaneStart, type LaneStart } from "../../../shared/laneStart";
 import {
@@ -20,19 +20,21 @@ import type {
   LaneBranchVarConfig,
   NewLaneDefaultsPatch,
   NewLaneDefaultsSnapshot,
+  NewLaneProjects,
   NewLaneSettingsScope,
+  SetComputerBranchNamesArgs,
 } from "../../../shared/types";
 import { SAMPLE_LANE_NAME, sampleBranchForPattern, sampleBranchPieces } from "../lanes/branchVarDisplay";
 import { useBranchVarsAutosave } from "./useBranchVarsAutosave";
 import { BranchPreviewBar, BranchVarsEditor } from "./BranchVarsEditor";
-import { AddComputerException, ExceptionPlace, RemoveException, exceptionComputerId } from "./settingExceptions";
-import { useIntegrationScopes } from "./integrations/useIntegrationScopes";
+import { WhereButton, useWhereComputers } from "./where/WhereButton";
 import { startSourceBranch } from "../lanes/laneStartOptions";
 import { LaneStartBranchField, LaneStartOnSwitch } from "../lanes/LaneStartPicker";
 import { ComposerPopover, PopItem } from "../lanes/createLaneComposerChips";
 import { useLaneStartMenuData } from "../lanes/useLaneStartMenuData";
 import { captureLaneSetupAnalytics } from "../../lib/laneSetupAnalytics";
 import "./machineSettings.css";
+import "./newLanes.css";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 
@@ -104,13 +106,16 @@ export function NewLaneSettingsSection() {
   // The branch menu's data, read the way the New lane dialog reads it.
   const { lanes, branches, branchesLoading, pullRequests, gitUserName } = useLaneStartMenuData(pin);
 
-  const save = useCallback(async (next: LaneStart) => {
+  const projectName = useProjectName(snapshot);
+  const save = useCallback(async (next: LaneStart, projects?: NewLaneProjects) => {
     if (!snapshot) return;
     setPending(next);
+    // A branch belongs to its project. An older machine can't share a start.
+    const startProjects = snapshot.startProjects && (next.from === "branch" ? "this" : projects ?? snapshot.startProjects);
     try {
       // Only the start: the brain merges, so a template picked since this
       // snapshot was read is kept.
-      await saveNewLaneDefaults({ projectRoot, pin, defaults: { start: next } });
+      await saveNewLaneDefaults({ projectRoot, pin, defaults: { start: next, ...(startProjects ? { startProjects } : {}) } });
       captureLaneSetupAnalytics({ action: "start_default_changed", outcome: `start_${next.from}` });
       flash();
     } catch (error) {
@@ -158,15 +163,25 @@ export function NewLaneSettingsSection() {
         </span>
         <span className="ade-nl-meta-end">
           <SavedFlash state={saveState} />
-          <ScopeChip scope={snapshot.scope} />
+          {snapshot.startProjects ? null : <ScopeChip scope={snapshot.scope} />}
         </span>
       </div>
 
-      <ModernSection size="step" group="New lanes" anchor="new-lane-start" title="Branch">
+      <ModernSection size="step" group="New lanes" anchor="new-lane-start" title="Start from">
         <ModernRows>
           <ModernRow
-            title="Start from"
-            hint={sourceBranch ? laneStartSentence(start, sourceBranch, "New lanes") : undefined}
+            title={snapshot.startProjects ? (
+              <WhereButton
+                setting="Start from"
+                // A branch belongs to its project, so there is nothing to choose.
+                disabled={pending !== null || start.from === "branch"}
+                project={{
+                  name: projectName,
+                  all: snapshot.startProjects === "all",
+                  onChange: (all) => void save(start, all ? "all" : "this"),
+                }}
+              />
+            ) : "New lanes"}
             control={(
               <div className="ade-nl-start">
                 <LaneStartBranchField
@@ -186,23 +201,35 @@ export function NewLaneSettingsSection() {
               </div>
             )}
           >
-            {sourceBranch ? null : (
+            {sourceBranch ? (
+              <div className="ade-ap-rowhint">{laneStartSentence(start, sourceBranch, "New lanes")}</div>
+            ) : (
               <Banner
                 layout="inline"
                 model={{
                   id: "new-lane-start-no-branch",
                   tone: "warning",
-                  title: "The primary lane has no branch checked out.",
+                  title: "The main checkout has no branch checked out.",
                   detail: "New lanes can't start from it until it's on a branch.",
                 }}
               />
             )}
           </ModernRow>
-          <BranchNameRows snapshot={snapshot} flash={flash} fail={fail} />
+        </ModernRows>
+      </ModernSection>
+
+      <ModernSection size="step" group="New lanes" anchor="new-lane-branch-pattern" title="Branch names">
+        <ModernRows>
+          <BranchNameRows snapshot={snapshot} projectName={projectName} flash={flash} fail={fail} />
         </ModernRows>
       </ModernSection>
     </>
   );
+}
+
+function useProjectName(snapshot: NewLaneDefaultsSnapshot | null): string {
+  const name = useAppStore((state) => state.project?.displayName?.trim());
+  return name || snapshot?.scope.repo?.split("/").pop() || "this project";
 }
 
 /** The fields of a branch-names change; null clears one. */
@@ -216,88 +243,155 @@ function applyBranchNamesPatch(naming: LaneBranchNaming, patch: BranchNamesPatch
   return next;
 }
 
+type ComputerNaming = SetComputerBranchNamesArgs["computers"][number];
+
+/** Computers that name branches the same way, as one line. */
+function branchNameLines(computers: readonly ComputerNaming[]): Array<{ ids: string[]; naming: LaneBranchNaming }> {
+  const lines = new Map<string, { ids: string[]; naming: LaneBranchNaming }>();
+  for (const { computer, naming } of computers) {
+    const key = JSON.stringify(naming);
+    const line = lines.get(key);
+    if (line) line.ids.push(computer);
+    else lines.set(key, { ids: [computer], naming });
+  }
+  return [...lines.values()];
+}
+
+/** `id` gets `naming` as its own; null gives it the shared names again. */
+function moveComputer(
+  current: SetComputerBranchNamesArgs,
+  id: string,
+  naming: LaneBranchNaming | null,
+  known: readonly string[],
+): SetComputerBranchNamesArgs {
+  const others = current.computers.filter((entry) => entry.computer !== id);
+  const computers = naming ? [...others, { computer: id, naming }] : others;
+  const follows = known.some((entry) => !computers.some(({ computer }) => computer === entry));
+  if (!naming || follows) return { ...current, computers };
+  // Nobody is left on the shared names, so this line becomes them: new
+  // computers then get names the person can see.
+  const key = JSON.stringify(naming);
+  return { ...current, everywhere: naming, computers: computers.filter((entry) => JSON.stringify(entry.naming) !== key) };
+}
+
 /**
- * Settings → Lanes → New lanes → Branch names: the project's pattern, then a
- * line for each computer that names its branches differently.
+ * Settings → Lanes → New lanes → Branch names: the names the computers share,
+ * then a line for each group of computers that differs.
  */
 function BranchNameRows({
   snapshot,
+  projectName,
   flash,
   fail,
 }: {
   snapshot: NewLaneDefaultsSnapshot;
+  projectName: string;
   flash: () => void;
   fail: (message: string) => void;
 }) {
   const { pin } = useSettingsMachineScope();
   const projectRoot = useAppStore(selectActiveProjectRoot);
-  const { machines } = useIntegrationScopes();
-  const computers = snapshot.branchNames?.computers ?? [];
+  const { computers } = useWhereComputers();
+  const names = snapshot.branchNames;
   // `defaults` is what the machine we asked uses, which may be its own names.
-  const everywhere = snapshot.branchNames?.everywhere ?? snapshot.defaults;
-  const saveFor = (computer: string, naming: LaneBranchNaming | null) =>
-    saveComputerBranchNames({ projectRoot, pin, change: { computer, naming } });
-  const change = (computer: string, naming: LaneBranchNaming | null) => {
-    void saveFor(computer, naming).then(flash, (error) => fail(plainErrorText(error, `${BRAND.NAME} couldn't save the branch names.`)));
+  const everywhere = names?.everywhere ?? snapshot.defaults;
+  const known = computers.map((computer) => computer.id);
+  const own = names?.computers ?? [];
+  const shared = known.filter((id) => !own.some((entry) => entry.computer === id));
+  // A computer that left the account keeps its names but has no line.
+  const lines = branchNameLines(own.filter((entry) => known.includes(entry.computer)));
+  const showShared = shared.length > 0 || lines.length === 0;
+  const patternOf = new Map(own.map(({ computer, naming }) => [computer, naming.branchPattern]));
+  const notes = Object.fromEntries(known.map((id) => [id, patternOf.get(id) ?? everywhere.branchPattern]));
+
+  const save = (change: (current: SetComputerBranchNamesArgs) => SetComputerBranchNamesArgs) =>
+    saveBranchNames({ projectRoot, pin, change });
+  const change = (next: (current: SetComputerBranchNamesArgs) => SetComputerBranchNamesArgs) => {
+    void save(next).then(flash, (error) => fail(plainErrorText(error, `${BRAND.NAME} couldn't save the branch names.`)));
   };
+  const project = names && snapshot.startProjects ? {
+    name: projectName,
+    all: names.projects === "all",
+    onChange: (all: boolean) => change((current) => ({ ...current, projects: all ? "all" : "this" })),
+  } : undefined;
+  const hasWhere = Boolean(project) || (Boolean(names) && computers.length > 1);
 
   return (
     <>
-      <BranchPatternRow
-        anchor="new-lane-branch-pattern"
-        title="Branch names"
-        label="Branch names"
-        place={computers.length ? "Everywhere else" : null}
-        naming={everywhere}
-        user={snapshot.branchUser ?? null}
-        // An older brain answers without `branchPrefix` and ignores a saved
-        // pattern while reporting success, so the row can't be edited there.
-        supported={snapshot.branchPrefix !== undefined}
-        movedFromOldDefault={snapshot.branchPatternMovedFromOldDefault === true}
-        save={async (patch) => {
-          await saveNewLaneDefaults({ projectRoot, pin, defaults: patch });
-        }}
-        flash={flash}
-        fail={fail}
-        action={snapshot.branchNames ? (
-          <AddComputerException
-            setting="Branch names"
-            machines={machines}
-            taken={computers.map((entry) => entry.computer)}
-            onAdd={(computer) => change(computer, everywhere)}
-          />
-        ) : null}
-      />
-      {computers.map(({ computer, naming }) => {
-        const name = machines.find((machine) => exceptionComputerId(machine) === computer)?.name ?? "that computer";
-        return (
-          <BranchPatternRow
-            key={computer}
-            title={<ExceptionPlace computer={computer} machines={machines} />}
-            label={`Branch names on ${name}`}
-            naming={naming}
-            user={snapshot.branchUser ?? null}
-            supported
-            movedFromOldDefault={false}
-            save={async (patch) => {
-              await saveFor(computer, applyBranchNamesPatch(naming, patch));
-            }}
-            flash={flash}
-            fail={fail}
-            action={<RemoveException place={name} onRemove={() => change(computer, null)} />}
-          />
-        );
-      })}
+      {showShared ? (
+        <BranchPatternRow
+          where={(flush) => hasWhere ? (
+            <WhereButton
+              setting="Branch names"
+              computers={names ? computers : undefined}
+              on={shared}
+              locked={shared.length === 1 ? shared : undefined}
+              notes={notes}
+              onToggle={(id, on) => {
+                flush();
+                change((current) => moveComputer(current, id, on ? null : current.everywhere, known));
+              }}
+              project={project}
+            />
+          ) : "New lanes"}
+          label="Branch names"
+          naming={everywhere}
+          user={snapshot.branchUser ?? null}
+          // An older brain answers without `branchPrefix` and ignores a saved
+          // pattern while reporting success, so the row can't be edited there.
+          supported={snapshot.branchPrefix !== undefined}
+          movedFromOldDefault={snapshot.branchPatternMovedFromOldDefault === true}
+          save={async (patch) => {
+            if (names) await save((current) => ({ ...current, everywhere: applyBranchNamesPatch(current.everywhere, patch) }));
+            else await saveNewLaneDefaults({ projectRoot, pin, defaults: patch });
+          }}
+          flash={flash}
+          fail={fail}
+        />
+      ) : null}
+      {lines.map(({ ids, naming }, index) => (
+        <BranchPatternRow
+          key={ids[0]}
+          where={(flush) => (
+            <WhereButton
+              setting="Branch names"
+              computers={computers}
+              on={ids}
+              notes={notes}
+              onToggle={(id, on) => {
+                flush();
+                change((current) => {
+                  // The line as saved now: an edit may have landed since it was drawn.
+                  const line = current.computers.find((entry) => entry.computer === ids[0])?.naming ?? naming;
+                  return moveComputer(current, id, on ? line : null, known);
+                });
+              }}
+              project={!showShared && index === 0 ? project : undefined}
+            />
+          )}
+          label={`Branch names on ${computers.filter((computer) => ids.includes(computer.id)).map((computer) => computer.name).join(", ")}`}
+          naming={naming}
+          user={snapshot.branchUser ?? null}
+          supported
+          movedFromOldDefault={false}
+          save={(patch) => save((current) => ({
+            ...current,
+            computers: current.computers.map((entry) => ids.includes(entry.computer)
+              ? { ...entry, naming: applyBranchNamesPatch(entry.naming, patch) }
+              : entry),
+          }))}
+          flash={flash}
+          fail={fail}
+        />
+      ))}
     </>
   );
 }
 
 /** One place's pattern, picked from a few common ones or typed as a custom pattern. */
 function BranchPatternRow({
-  anchor,
-  title,
+  where,
   label,
-  place,
   naming,
   user,
   supported,
@@ -305,14 +399,11 @@ function BranchPatternRow({
   save,
   flash,
   fail,
-  action,
 }: {
-  anchor?: string;
-  title: ReactNode;
-  /** What the control is called; `title` may be a computer. */
+  /** The computers and projects this pattern is for. `flush` saves a variable edit that still waits. */
+  where: (flush: () => void) => ReactNode;
+  /** What the control is called. */
   label: string;
-  /** Where this value applies, when other places differ. */
-  place?: string | null;
   naming: LaneBranchNaming;
   user: string | null;
   supported: boolean;
@@ -320,7 +411,6 @@ function BranchPatternRow({
   save: (patch: BranchNamesPatch) => Promise<void>;
   flash: () => void;
   fail: (message: string) => void;
-  action?: ReactNode;
 }) {
   // A brain from before patterns sends none; it names branches `ade/`.
   const saved = naming.branchPattern ?? LEGACY_LANE_BRANCH_PATTERN;
@@ -335,6 +425,9 @@ function BranchPatternRow({
   // renders: one save at a time. A pattern asked for meanwhile (an insert
   // chip right after a blur) saves when the current one ends.
   const savingRef = useRef(false);
+  // A queued save compares with what the one before it saved.
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
   const queuedPatternRef = useRef<{ pattern: string; vars?: Record<string, LaneBranchVarConfig> } | null>(null);
   // The variable whose tab is open; a click on its token in the preview opens it too.
   const [selectedVar, setSelectedVar] = useState<string | null>(null);
@@ -349,6 +442,7 @@ function BranchPatternRow({
     varsDraft,
     varsProblem,
     changeVar: changeVarFor,
+    flushVars,
     preparePatternVarsPatch,
     markVarsSaved,
   } = useBranchVarsAutosave({
@@ -376,7 +470,7 @@ function BranchPatternRow({
       return;
     }
     const varsPatch = preparePatternVarsPatch(pattern, vars);
-    const patternUnchanged = pattern === saved && !movedFromOldDefault;
+    const patternUnchanged = pattern === savedRef.current && !movedFromOldDefault;
     if (patternUnchanged && !varsPatch) return;
     const invalid = laneBranchPatternProblem(pattern);
     if (invalid) {
@@ -392,6 +486,7 @@ function BranchPatternRow({
         branchPattern: pattern,
         ...(varsPatch ? { branchVars: varsPatch.branchVars } : {}),
       });
+      savedRef.current = pattern;
       if (varsPatch) markVarsSaved(varsPatch.key);
       if (!patternUnchanged) {
         captureLaneSetupAnalytics({ action: "branch_pattern_changed", outcome: patternKind(pattern) });
@@ -437,17 +532,7 @@ function BranchPatternRow({
   };
   const insertable = INSERTABLE_BRANCH_VARS.filter((entry) => !draft.includes(`{${entry.name}}`));
 
-  return (
-    <ModernRow
-      anchor={anchor}
-      title={(
-        <span className="ade-nl-title">
-          {title}
-          {place ? <span className="ade-nl-place">{place}</span> : null}
-          {action}
-        </span>
-      )}
-      hint={!supported
+  const hint = !supported
         ? `The machine that owns this project needs a newer ${BRAND.NAME} to change branch names.`
         : error || (custom && problem)
         ? <span className="ade-nl-warn">{error ?? problem}</span>
@@ -464,7 +549,11 @@ function BranchPatternRow({
               New lanes start with {renderLaneBranchPrefix(DEFAULT_LANE_BRANCH_PATTERN, null)}. Choose the {renderLaneBranchPrefix(LEGACY_LANE_BRANCH_PATTERN, null)} preset to keep the old names.
             </span>
           ) : null}
-        </>}
+        </>;
+
+  return (
+    <ModernRow
+      title={where(flushVars)}
       control={(
         <div className="ade-nl-pattern">
           <ComposerPopover
@@ -539,6 +628,7 @@ function BranchPatternRow({
         </div>
       )}
     >
+      <div className="ade-ap-rowhint">{hint}</div>
       {custom && supported ? (
         <div className="ade-nl-custom-stack">
           <div className="ade-nl-pattern-line">

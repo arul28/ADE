@@ -46,7 +46,7 @@ export function isSettingAvailable(entry: SettingEntry): boolean {
     // a project-scoped setting has nowhere to write, so it is hidden here as
     // it is on the web client with no bound machine.
     if (standaloneSettingsResolver?.() ?? false) {
-      return entry.webOnly !== true && entry.scope !== "account-repo" && entry.scope !== "machine-repo";
+      return entry.webOnly !== true && entry.needsProject !== true && entry.scope !== "account-repo" && entry.scope !== "machine-repo";
     }
     return entry.webOnly !== true;
   }

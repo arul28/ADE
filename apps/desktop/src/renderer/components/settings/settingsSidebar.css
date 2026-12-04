@@ -1,4 +1,4 @@
-/* The settings sidebar: plain rows, one selected, nothing coloured. */
+/* The settings sidebar: plain rows, one selected, each page with its own tone. */
 .ade-settings-nav {
   display: flex;
   flex: 1;
@@ -111,18 +111,20 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 6px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 7px;
   font-size: 13px;
   transition: background 100ms ease, color 100ms ease;
 }
 
-.ade-settings-nav-row > svg {
-  flex-shrink: 0;
+.ade-settings-nav-row > .ade-settings-row-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
 }
 
-.ade-settings-nav-row > span {
+.ade-settings-nav-row > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

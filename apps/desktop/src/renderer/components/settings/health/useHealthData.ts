@@ -116,7 +116,7 @@ export function useHealthData(
     const request = ++storageRequest.current;
     setStorage((current) => ({
       ...current,
-      loading: !(opts.silent || opts.force) && current.snapshot == null,
+      loading: !(opts.silent || opts.force) && (current.snapshot == null || !current.policyReady),
       refreshing: Boolean(opts.silent || opts.force),
       error: null,
     }));
@@ -236,8 +236,10 @@ export function useHealthData(
     setReportState({ report: next, loading: false, checking: false, error: null, available: true });
   }, []);
 
-  const savePolicy = React.useCallback(async (next: LaneCleanupConfig) => {
-    await saveProjectLocalConfig((current) => ({ ...current.local, laneCleanup: next }), pin);
+  /** Saves the rules and gives the ones now in force. */
+  const savePolicy = React.useCallback(async (next: LaneCleanupConfig): Promise<LaneCleanupConfig> => {
+    const saved = await saveProjectLocalConfig((current) => ({ ...current.local, laneCleanup: next }), pin);
+    return saved.effective.laneCleanup ?? EMPTY_POLICY;
   }, [pin]);
 
   const setPolicy = React.useCallback((next: LaneCleanupConfig) => {
@@ -252,6 +254,10 @@ export function useHealthData(
   React.useEffect(() => {
     if (shownMachine.current !== machineKey) {
       shownMachine.current = machineKey;
+      // With no pin the loads below return at once, so drop the old machine's reads here.
+      storageRequest.current += 1;
+      diagnosticsRequest.current += 1;
+      reportRequest.current += 1;
       setStorage(emptyStorage(wantStorage));
       setDiagnostics(EMPTY_DIAGNOSTICS);
       setReportState(emptyReport(reportAvailable, wantReport));

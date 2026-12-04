@@ -2,7 +2,46 @@ import React from "react";
 import { isMacPlatform, modifierChordLabel } from "../../lib/platform";
 import { promptSearchShortcutLabel } from "../chat/chatPromptHistory";
 import { useAppStore, useRootAppStore } from "../../state/appStore";
+import { noteProjectConfigSaved } from "../../lib/projectConfigCache";
+import { onlineCopyPin, ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "./ProjectCopyScope";
+import { isStandaloneSettings } from "./settingsManifest";
+import { useChatConfigToggle } from "./useChatConfigToggle";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
+
+/** Reads the same copy of the project as the rest of this page. */
+function SendWithEnterRow() {
+  const copy = useProjectCopyPage(settingsCopyScope("chat"));
+  if (!copy.page || !onlineCopyPin(copy)) return null;
+  return (
+    <ProjectCopyScopeProvider page={copy.page}>
+      <SendWithEnterControl />
+    </ProjectCopyScopeProvider>
+  );
+}
+
+function SendWithEnterControl() {
+  const { onWeb, status, saving, enabled, save } = useChatConfigToggle("sendOnEnter", { defaultOn: true });
+  if (onWeb) return null;
+  return (
+    <ModernRow
+      anchor="send-with-enter"
+      title="Send with Enter"
+      hint={status === "failed"
+        ? "Couldn't load this setting."
+        : enabled
+          ? "Shift+Enter adds a line."
+          : `Enter adds a line. ${modifierChordLabel("Enter")} sends.`}
+      control={(
+        <SettingsToggle
+          label="Send with Enter"
+          checked={enabled}
+          disabled={status !== "loaded" || saving}
+          onChange={(value) => void save(value).then(noteProjectConfigSaved)}
+        />
+      )}
+    />
+  );
+}
 
 /** What the composer does with a launch prompt, and the small composer helpers. */
 export function LaunchPromptSection() {
@@ -20,6 +59,7 @@ export function LaunchPromptSection() {
       hint="Your earlier prompts, and what happens to a prompt when you send it."
     >
       <ModernRows>
+        {isStandaloneSettings() ? null : <SendWithEnterRow />}
         <ModernRow
           anchor="prompt-history"
           title="Prompt history"

@@ -135,21 +135,35 @@ export async function saveNewLaneDefaults(args: {
   defaults: NewLaneDefaultsPatch;
 }): Promise<NewLaneDefaultsSnapshot> {
   const value = await window.ade.lanes.setNewLaneDefaults({ defaults: args.defaults }, requirePin(args.pin));
+  // The save may be for every project.
+  markAllStale();
   cache.set(cacheKey(args.projectRoot, args.pin), { value, args: { projectRoot: args.projectRoot, pin: args.pin } });
   notify();
   return value;
 }
 
-/** One computer's own branch names; null gives it the project's again. */
-export async function saveComputerBranchNames(args: {
+let branchNamesSave: Promise<unknown> = Promise.resolve();
+
+/**
+ * Changes the branch names of every computer at once. One save at a time, each
+ * from what the one before it left, so two quick changes both stay.
+ */
+export function saveBranchNames(args: {
   projectRoot?: string | null;
   pin: OpenProjectBinding | null;
-  change: SetComputerBranchNamesArgs;
-}): Promise<NewLaneDefaultsSnapshot> {
-  const value = await window.ade.lanes.setComputerBranchNames(args.change, requirePin(args.pin));
-  cache.set(cacheKey(args.projectRoot, args.pin), { value, args: { projectRoot: args.projectRoot, pin: args.pin } });
-  notify();
-  return value;
+  change: (current: SetComputerBranchNamesArgs) => SetComputerBranchNamesArgs;
+}): Promise<void> {
+  const save = branchNamesSave.then(async () => {
+    const key = cacheKey(args.projectRoot, args.pin);
+    const current = cache.get(key)?.value?.branchNames;
+    if (!current) throw new Error("The branch names aren't loaded yet. Try again.");
+    const value = await window.ade.lanes.setComputerBranchNames(args.change(current), requirePin(args.pin));
+    markAllStale();
+    cache.set(key, { value, args: { projectRoot: args.projectRoot, pin: args.pin } });
+    notify();
+  });
+  branchNamesSave = save.catch(() => undefined);
+  return save;
 }
 
 /** Reads the defaults on mount (once per machine) and follows later saves. */

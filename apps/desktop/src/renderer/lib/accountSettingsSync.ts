@@ -57,8 +57,11 @@ import { isPageHidden, observePageVisibility } from "./pageVisibility";
 import { getIssueTopBarPreferences, setIssueTopBarVisible } from "../components/issues/issueTopBarPreferences";
 import { formatScheduleText, parseScheduleText } from "../../shared/appearanceScheduleText";
 import { captureGestureBridgeAvailable, readCaptureGestureEnabled, writeCaptureGestureEnabled } from "../components/capture/captureGestureLocalSettings";
-import { lookFromState, newSlotId, readAppearanceSchedule, updateAppearanceSchedule } from "../theme/appearanceSchedule";
+import { isApplyingScheduledLook, lookFromState, newSlotId, readAppearanceSchedule, updateAppearanceSchedule } from "../theme/appearanceSchedule";
 import { getAppZoom, setAppZoom } from "./appZoom";
+import { readKeybindingsSnapshot, sanitizeKeybindingOverrides, writeKeybindingOverrides } from "./keybindingStore";
+import { computersSharingWith, sharedSettingGroup, sharedSettingRowKey, SHORTCUTS_SETTING_KEY } from "../../shared/settingSharing";
+import { BUILTIN_THEME_IDS, canonicalThemeId } from "../../shared/theme/library";
 import { BRAND } from "../../shared/brand";
 
 /** How often a signed-in machine reconciles with the account. */
@@ -102,6 +105,8 @@ export type AccountSyncedSetting<State = AccountSyncedState> = {
    * local until the device id is known.
    */
   perDevice?: boolean;
+  /** Whether another computer can use this value: a custom theme is only on this one. */
+  canShare?: (value: unknown) => boolean;
   read: (state: State) => unknown;
   apply: (state: State, value: unknown) => void;
 };
@@ -143,18 +148,30 @@ function ownPref<Value extends string | number | boolean>(
   key: string,
   read: (state: AppState) => Value,
   apply: (state: AppState, value: Value) => void,
+  canShare?: (value: unknown) => boolean,
 ): AccountSyncedSetting {
-  return pref(key, read, (state, value: unknown) => {
-    if (typeof value === typeof read(state)) apply(state, value as Value);
-  }, "account", { perDevice: true });
+  return {
+    ...pref(key, read, (state, value: unknown) => {
+      if (typeof value === typeof read(state)) apply(state, value as Value);
+    }, "account", { perDevice: true }),
+    ...(canShare ? { canShare } : {}),
+  };
 }
+
+/** Themes every computer has. */
+const isBuiltInTheme = (theme: string): boolean => theme === "system" || BUILTIN_THEME_IDS.includes(canonicalThemeId(theme));
+
+/** A picture is `image:<id>`; only the ones that ship with the app are on every computer. */
+const PICTURE_PREFIX = "image:";
 
 /** How this computer's screen looks. Never synced by a page in a browser: it borrows the host's id. */
 export const SCREEN_SETTINGS: readonly AccountSyncedSetting[] = [
   ownPref<string>("appearance.theme", (state) => state.themeFollowsSystem ? "system" : state.themeId, (state, value) => {
+    // A theme that isn't on this computer leaves the one it has.
+    if (!isBuiltInTheme(value) && !state.customThemes.some((theme) => theme.id === value)) return;
     state.setThemeFollowsSystem(value === "system");
     if (value !== "system") state.setTheme(value);
-  }),
+  }, (value) => isBuiltInTheme(String(value))),
   ownPref<string>("appearance.schedule", () => {
     const schedule = readAppearanceSchedule();
     return formatScheduleText(schedule.enabled ? schedule.slots.map(({ start, look }) => ({ start, theme: look.followsSystem ? "system" : look.themeId })) : []);
@@ -168,18 +185,37 @@ export const SCREEN_SETTINGS: readonly AccountSyncedSetting[] = [
         const own = schedule.slots.find((slot) => slot.start === start);
         const look = own?.look ?? lookFromState(state);
         const followsSystem = theme === "system";
-        return { id: newSlotId(), name: "", ...own, start, look: { ...look, followsSystem, themeId: followsSystem ? look.themeId : theme } };
+        const same = own && own.look.followsSystem === followsSystem && (followsSystem || own.look.themeId === theme);
+        // A new id makes a changed slot due now, if it is the one in charge.
+        const id = same ? own.id : newSlotId();
+        return { name: "", ...own, id, start, look: { ...look, followsSystem, themeId: followsSystem ? look.themeId : theme } };
       }),
     });
-  }),
+  }, (value) => parseScheduleText(String(value))?.every(({ theme }) => isBuiltInTheme(theme)) ?? false),
   ownPref("captureGesture.enabled", () => readCaptureGestureEnabled(), (_state, enabled) => {
     writeCaptureGestureEnabled(enabled);
     if (captureGestureBridgeAvailable()) void window.ade.captureGesture?.updateSettings({ enabled }).catch(() => undefined);
   }),
-  ownPref<string>("appearance.background", (state) => state.interfacePreferences.scene.mode, (state, value) => {
+  ownPref<string>("appearance.background", (state) => {
+    const { mode, imageId } = state.interfacePreferences.scene;
+    return mode === "image" && imageId ? `${PICTURE_PREFIX}${imageId}` : mode;
+  }, (state, value) => {
     const { scene } = state.interfacePreferences;
-    state.setInterfacePreferences({ scene: { ...scene, mode: value as typeof scene.mode, choiceMade: true } });
-  }),
+    const picture = value.startsWith(PICTURE_PREFIX) ? { imageId: value.slice(PICTURE_PREFIX.length) } : null;
+    const mode = picture ? "image" : value as typeof scene.mode;
+    state.setInterfacePreferences({ scene: { ...scene, ...picture, mode, choiceMade: true } });
+  }, (value) => !String(value).startsWith(PICTURE_PREFIX) || String(value).startsWith(`${PICTURE_PREFIX}ade:`)),
+  {
+    ...pref("appearance.backgroundStyle", (state) => {
+      const { showImage, texture, dim, matchTheme, shuffleEvery } = state.interfacePreferences.scene;
+      return { showImage, texture, dim, matchTheme, shuffleEvery };
+    }, (state, value: unknown) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return;
+      const { scene } = state.interfacePreferences;
+      const { showImage, texture, dim, matchTheme, shuffleEvery } = { ...scene, ...value } as typeof scene;
+      state.setInterfacePreferences({ scene: { ...scene, showImage, texture, dim, matchTheme, shuffleEvery } });
+    }, "account", { perDevice: true }),
+  },
   ownPref<string>("appearance.interfaceFont", (state) => state.interfacePreferences.sansFont, (state, value) => {
     state.setInterfacePreferences({ sansFont: value as AppState["interfacePreferences"]["sansFont"] });
   }),
@@ -187,6 +223,10 @@ export const SCREEN_SETTINGS: readonly AccountSyncedSetting[] = [
     state.setInterfacePreferences({ monoFont: value as AppState["interfacePreferences"]["monoFont"] });
   }),
   ownPref("appearance.reduceMotion", (state) => state.interfacePreferences.reduceMotion, (state, reduceMotion) => state.setInterfacePreferences({ reduceMotion })),
+  // `daex settings set keyboard.shortcuts.*` changes this same row.
+  pref(SHORTCUTS_SETTING_KEY, () => readKeybindingsSnapshot().overrides, (_state, value: unknown) => {
+    if (Array.isArray(value)) writeKeybindingOverrides(sanitizeKeybindingOverrides(value));
+  }, "account", { perDevice: true }),
   ownPref("appearance.focusGridMaxChats", (state) => state.interfacePreferences.focusGridMaxChats ?? 0, (state, value) => state.setInterfacePreferences({ focusGridMaxChats: value || null })),
   ...(["linear", "github", "jira"] as const).map((provider) =>
     ownPref(`topBar.${provider}`, () => getIssueTopBarPreferences()[provider], (_state, visible) => setIssueTopBarVisible(provider, visible))),
@@ -613,6 +653,9 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     return seen;
   };
 
+  /** Marks an edit that the computers sharing this setting haven't been sent yet. */
+  const shareMark = (userId: string | null, key: string): string => dirtyKey(userId, `share:${key}`);
+
   // Existing values are not dirty edits. After a successful sync, hydrate
   // still uploads any key the account has never stored, so a first sign-in
   // does not leave this machine's preferences stranded locally.
@@ -643,7 +686,6 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     for (const scope of scopes) {
       const result = await api.list({ scope });
       if (!isCurrentIdentity() || !result.ok) return;
-      const state = options.store.getState();
       for (const row of result.value) {
         const entry = byTarget.get(stampKey(row.scope, row.key));
         if (!entry) continue;
@@ -656,7 +698,8 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
         if (stamp && Date.parse(row.updatedAt) <= Date.parse(stamp)) continue;
         applying = true;
         try {
-          entry.apply(state, row.value);
+          // Read for each row: two rows can change parts of one object.
+          entry.apply(options.store.getState(), row.value);
         } finally {
           applying = false;
         }
@@ -795,10 +838,91 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     return await push(entry, entry.read(options.store.getState()));
   };
 
+  /** The row of every other computer that shares this setting. False when one is still owed. */
+  const writeSharedCopies = async (
+    entry: AccountSyncedSetting<State>,
+    value: unknown,
+    rows: readonly AccountSettingRow[],
+    isCurrent: () => boolean,
+  ): Promise<boolean> => {
+    const group = sharedSettingGroup(entry.key);
+    const api = options.getApi();
+    if (!group || !api || entry.canShare?.(value) === false) return true;
+    const owner = realAccountUserId();
+    const valueOf = (key: string | null) => rows.find((row) => row.scope === ACCOUNT_SCOPE_ALL && row.key === key)?.value;
+    let saved = true;
+    for (const computer of computersSharingWith(valueOf(sharedSettingRowKey(group)), options.getLocalDeviceId?.() ?? null)) {
+      const key = accountDeviceSettingKey(computer, entry.key);
+      if (!key || sameValue(valueOf(key), value)) continue;
+      if (!isCurrent()) return false;
+      const result = await api.set({
+        scope: ACCOUNT_SCOPE_ALL,
+        key,
+        value,
+        ...(owner ? { expectedAccountUserId: owner } : {}),
+      }).catch(() => null);
+      if (result?.ok !== true) saved = false;
+    }
+    return saved;
+  };
+
+  /** One at a time, so a later change reads what an earlier one saved. */
+  let sharing: Promise<void> = Promise.resolve();
+
+  /**
+   * A person's change to a setting computers can share: this computer's row,
+   * then the others'. A value the account already holds for this computer came
+   * from there (another window applied it first), so it goes no further.
+   */
+  const pushShared = (entry: AccountSyncedSetting<State>, retry = false): void => {
+    const userIdAtStart = accountUserId;
+    const generationAtStart = identityGeneration;
+    const own = dirtyKey(userIdAtStart, entry.key);
+    const mark = shareMark(userIdAtStart, entry.key);
+    // Held until it is sent, so a pull can't put the old value back.
+    dirtyKeys.add(own);
+    markDirtyKey(mark);
+    const isCurrent = (): boolean =>
+      !stopped
+      && identityGeneration === generationAtStart
+      && resolveAccountUserId() === userIdAtStart
+      && accountUserId === userIdAtStart;
+    sharing = sharing.then(async () => {
+      const api = options.getApi();
+      const target = targetFor(entry);
+      // No mark: an earlier one in this line already sent the latest value.
+      if (!api || !target || !userIdAtStart || !isCurrent() || !dirtyKeys.has(mark)) return;
+      const listed = await api.list({ scope: ACCOUNT_SCOPE_ALL }).catch(() => null);
+      if (!isCurrent() || !listed?.ok) return;
+      const value = entry.read(options.store.getState());
+      const held = listed.value.find((row) => row.scope === target.scope && row.key === target.key);
+      let done = !retry && held !== undefined && sameValue(held.value, value);
+      if (done) {
+        stamps[stampKey(target.scope, target.key)] = held!.updatedAt;
+        persistStamps();
+        dirtyKeys.delete(own);
+      } else {
+        const saved = await push(entry, value, own);
+        if (!saved.ok || !isCurrent()) return;
+        done = await writeSharedCopies(entry, value, listed.value, isCurrent);
+      }
+      // Changed again meanwhile: the next one in line sends that.
+      if (done && sameValue(entry.read(options.store.getState()), value)) dirtyKeys.delete(mark);
+      persistDirtyKeys();
+    }).catch(() => undefined);
+  };
+
   const flushDirty = (): void => {
     if (!options.isSignedIn() || !accountUserId || !options.getApi()) return;
     const state = options.store.getState();
     for (const entry of settings) {
+      const signedOutMark = shareMark(null, entry.key);
+      if (dirtyKeys.has(shareMark(accountUserId, entry.key)) || dirtyKeys.has(signedOutMark)) {
+        dirtyKeys.delete(signedOutMark);
+        dirtyKeys.delete(dirtyKey(null, entry.key));
+        pushShared(entry, true);
+        continue;
+      }
       const accountDirtyKey = dirtyKey(accountUserId, entry.key);
       const signedOutDirtyKey = dirtyKey(null, entry.key);
       if (!dirtyKeys.has(accountDirtyKey) && !dirtyKeys.has(signedOutDirtyKey)) continue;
@@ -818,6 +942,8 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
       if (
         dirtyKeys.has(dirtyKey(accountUserId, entry.key))
         || dirtyKeys.has(dirtyKey(null, entry.key))
+        || dirtyKeys.has(shareMark(accountUserId, entry.key))
+        || dirtyKeys.has(shareMark(null, entry.key))
       ) {
         return true;
       }
@@ -832,7 +958,9 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
       const value = entry.read(state);
       if (sameValue(value, lastSeen.get(entry.key))) continue;
       lastSeen.set(entry.key, value);
-      void push(entry, value);
+      // A schedule changing the look on time isn't a choice to send anywhere.
+      if (entry.perDevice && sharedSettingGroup(entry.key) && !isApplyingScheduledLook()) pushShared(entry);
+      else void push(entry, value);
     }
   };
 

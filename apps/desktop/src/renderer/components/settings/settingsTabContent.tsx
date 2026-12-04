@@ -889,7 +889,8 @@ function MachineTabContent({
     : sections
   // Standalone Settings has no project, so a section whose settings are all
   // project-scoped would render an empty card that never loads. Drop it.
-  ).filter((section) => !standalone || sectionHasAvailableEntries(
+  // The web client hides sections the same way: a heading with no card is noise.
+  ).filter((section) => !(standalone || isWebClientMode()) || sectionHasAvailableEntries(
     section.entryIds === "tab" ? settingsEntryIdsForTab(tab) : section.entryIds,
   ));
   // Sections that cannot reach this machine are simply not there: another

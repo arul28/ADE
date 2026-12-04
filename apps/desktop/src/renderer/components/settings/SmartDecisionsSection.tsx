@@ -33,8 +33,8 @@ const STATUS_SETTLE_MS = 61_000;
  * "Smart decisions (OpenCode Jev)": one master switch, then, while it is on,
  * one switch per group of things Jev decides (`shared/jevSettings.ts`), each
  * with its own options under it. On the Chat page because they act on chats
- * and the composer. Saved to this project's `.ade/local.yaml` on the machine
- * this settings page is scoped to, and read from that machine's Jev.
+ * and the composer. The same in every project on every computer; only the Zen
+ * credit is one computer's own.
  *
  * Jev needs no sign-in: OpenCode's free allowance answers first and the ADE
  * bonus after it. An OpenCode Zen sign-in only adds the optional step between

@@ -254,6 +254,7 @@ import {
   parseChatLaunchQueueMessageArgs,
 } from "../chat/chatLaunchArgs";
 import { resolveLaneOverlayContext } from "../lanes/laneOverlayContext";
+import { hideLaneTemplateSecrets } from "../lanes/laneTemplateSecrets";
 import { appendDiffTruncationNotice, MAX_DIFF_SIDE_TEXT_BYTES } from "../diffs/diffService";
 import { isPathInside } from "../shared/pathCompare";
 import { getMachineProviderInstanceStore, resolveChatInstanceId } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
@@ -375,6 +376,7 @@ import { CloudPhoneError, createCloudPhoneService, type CloudPhoneService } from
 import { cloudPhoneCallerChat } from "../adeCloud/cloudPhoneRun";
 import { captureError, markReportedToSentry } from "../../../shared/sentry/capture";
 import { CLOUD_ACCESS_REFUSED } from "../adeCloud/cloudProvider";
+import { CLOUD_MACHINE_KEY_METADATA } from "../../../shared/cloudMachineOfInstance";
 import { cloudAccessDepsFor, cloudAccessEnabled, cloudNoProviderSentence, cloudServerFor, cloudVaultFromStore, getCloudProvider, requireCloudProvider, type CloudAccessDeps } from "../adeCloud/cloudAccess";
 import type { CloudSavedChatList, CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import type { CloudSignInVaults } from "../adeCloud/cloudSignInStore";
@@ -2778,7 +2780,11 @@ function settingCardChatInput(runtime: AdeRuntime): SettingValuesDeps["requestCh
 
 /** Settings by name (`shared/settingValues.ts`), through the services Settings uses. */
 /** The open project's display name, through the same rules as the app's rename. */
-function projectNameSetting(runtime: AdeRuntime, accountUserId: () => string | null): SettingValuesDeps["projectName"] {
+function projectNameSetting(
+  runtime: AdeRuntime,
+  accountUserId: () => string | null,
+  accountChanged: () => void,
+): SettingValuesDeps["projectName"] {
   const root = runtime.projectRoot;
   const store = runtime.accountSettingsStore;
   if (!root || !store) return null;
@@ -2800,10 +2806,16 @@ function projectNameSetting(runtime: AdeRuntime, accountUserId: () => string | n
   return {
     get: async () => {
       const scope = accountRepoScopeKey(readGitOriginUrl(root));
-      const { byScope, byRoot } = await names.read({ scopes: scope ? [scope] : [], roots: [root] });
+      const { byScope, byRoot, clearedScopes } = await names.read({ scopes: scope ? [scope] : [], roots: [root] });
+      // Cleared on the account: a name kept on this computer doesn't come back.
+      if (scope && clearedScopes?.includes(scope)) return null;
       return (scope ? byScope[scope] : null) ?? byRoot[root] ?? null;
     },
-    set: (name) => names.set({ rootPath: root, name: name ?? "" }),
+    set: async (name) => {
+      const result = await names.set({ rootPath: root, name: name ?? "" });
+      if (result.saved === "account") accountChanged();
+      return result;
+    },
   };
 }
 
@@ -2811,6 +2823,9 @@ function buildSettingsDomainService(runtime: AdeRuntime) {
   const accountUserId = () => {
     const status = runtime.accountAuthService?.getStatus();
     return status?.signedIn ? status.userId?.trim() || null : null;
+  };
+  const accountChanged = () => {
+    runtime.eventBuffer?.push({ timestamp: new Date().toISOString(), category: "runtime", payload: { type: "account_settings_changed" } });
   };
   return createSettingValuesService({
     account: runtime.accountSettingsStore ?? null,
@@ -2833,6 +2848,14 @@ function buildSettingsDomainService(runtime: AdeRuntime) {
       if (result.state !== "ok") throw new AdeExpectedError(result.message ?? "Your computers can't be listed right now. Try again soon.", "environment");
       return result.machines;
     },
+    cloudMachineKeys: async () => {
+      try {
+        const instances = await (await getCloudProvider(cloudAccessDeps(runtime)))?.listInstances() ?? [];
+        return instances.flatMap((instance) => instance.metadata[CLOUD_MACHINE_KEY_METADATA] ?? []);
+      } catch {
+        return [];
+      }
+    },
     projectConfig: runtime.projectConfigService ?? null,
     lanes: runtime.laneService && runtime.laneTemplateService
       ? {
@@ -2842,23 +2865,23 @@ function buildSettingsDomainService(runtime: AdeRuntime) {
           listTemplates: () => runtime.laneTemplateService!.listTemplates(),
         }
       : null,
-    notifications: buildAttentionDomainService(runtime) as unknown as SettingValuesDeps["notifications"],
-    shortcuts: runtime.keybindingsService ?? null,
+    // Without a publisher that service only sends; it has no preferences.
+    notifications: runtime.pushPublisherService
+      ? buildAttentionDomainService(runtime) as unknown as SettingValuesDeps["notifications"]
+      : null,
     keepAwake: buildKeepAwakeDomainService(runtime) as unknown as SettingValuesDeps["keepAwake"],
     terminalShell: runtime.ptyService ?? null,
     android: buildAndroidDomainService(runtime) as unknown as SettingValuesDeps["android"],
     sessions: buildSessionDomainService(runtime) as unknown as SettingValuesDeps["sessions"],
     app: runtime.desktopAppSettings ?? null,
-    projectName: projectNameSetting(runtime, accountUserId),
+    projectName: projectNameSetting(runtime, accountUserId, accountChanged),
     repository: () => {
       const own = runtime.projectRoot ? accountRepoScopeKey(readGitOriginUrl(runtime.projectRoot)) : null;
       return own ? repositoryKeysOnThisComputer(own, accountUserId()) : null;
     },
     continueChats: { get: () => resolveContinueAfterRestart(), set: (enabled) => writeSavedContinueAfterRestart(enabled) },
     requestChatInput: settingCardChatInput(runtime),
-    accountChanged: () => {
-      runtime.eventBuffer?.push({ timestamp: new Date().toISOString(), category: "runtime", payload: { type: "account_settings_changed" } });
-    },
+    accountChanged,
   });
 }
 
@@ -3019,9 +3042,12 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
       const context = await resolveLaneOverlayContextForRuntime(runtime, requireNonEmptyString(args?.laneId, "laneId"));
       return context.overrides;
     },
-    listTemplates: () => runtime.laneTemplateService?.listTemplates() ?? [],
-    getTemplate: (args?: { templateId?: string }) =>
-      runtime.laneTemplateService?.getTemplate(requireNonEmptyString(args?.templateId, "templateId")) ?? null,
+    // Keys and passwords stay hidden here; the RPC server gives the desktop the real ones.
+    listTemplates: () => (runtime.laneTemplateService?.listTemplates() ?? []).map(hideLaneTemplateSecrets),
+    getTemplate: (args?: { templateId?: string }) => {
+      const template = runtime.laneTemplateService?.getTemplate(requireNonEmptyString(args?.templateId, "templateId"));
+      return template ? hideLaneTemplateSecrets(template) : null;
+    },
     getDefaultTemplate: () => runtime.laneTemplateService?.getDefaultTemplateId() ?? null,
     setDefaultTemplate: (args?: { templateId?: string | null }) => {
       requireService(runtime.laneTemplateService, "Lane template service not available.").setDefaultTemplateId(args?.templateId ?? null);
@@ -3045,7 +3071,7 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
       const templates = requireService(runtime.laneTemplateService, "Lane template service not available.");
       const templateId = requireNonEmptyString(args?.templateId, "templateId");
       const name = templates.getTemplate(templateId)?.name ?? templateId;
-      const answer = await askBeforeSettingChange(settingCardChatInput(runtime), args?.approval ?? { by: "person" }, {
+      const answer = await askBeforeSettingChange(settingCardChatInput(runtime), args?.approval ?? { by: "agent", chatSessionId: null }, {
         key: `delete-template\n${templateId}`,
         title: `Remove the lane template "${name}"?`,
         reason: "It goes away on every computer that has this project.",

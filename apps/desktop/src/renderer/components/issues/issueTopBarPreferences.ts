@@ -58,12 +58,14 @@ export function setIssueTopBarVisible(provider: keyof IssueTopBarPreferences, vi
   emit();
 }
 
+export function subscribeIssueTopBarPreferences(subscriber: () => void): () => void {
+  window.addEventListener(CHANGE_EVENT, subscriber);
+  return () => window.removeEventListener(CHANGE_EVENT, subscriber);
+}
+
 export function useIssueTopBarPreferences(): IssueTopBarPreferences {
   return useSyncExternalStore(
-    (subscriber) => {
-      window.addEventListener(CHANGE_EVENT, subscriber);
-      return () => window.removeEventListener(CHANGE_EVENT, subscriber);
-    },
+    subscribeIssueTopBarPreferences,
     () => current,
     () => DEFAULTS,
   );

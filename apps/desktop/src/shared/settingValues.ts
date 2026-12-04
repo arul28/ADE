@@ -139,6 +139,7 @@ const CHAT: SettingValueSpec[] = [
   spec("agents.dictation", "Voice input", toggle, account("voiceInputEnabled")),
   spec("chat.voice-conversations", "Voice conversations", toggle, account("codexVoice", "enabled")),
   spec("chat.fast-mode", "Fast mode", toggle, account(FAST_MODE_SETTING_KEY), { ask: "money" }),
+  spec("chat.send-with-enter", "Send with Enter", toggle, chatConfig("sendOnEnter")),
   spec("chat.prompt-suggestions", "Next prompt suggestions", toggle, chatConfig("promptSuggestionsEnabled")),
   spec("chat.prompt-suggestions.codex", "Next prompt suggestions in Codex chats", toggle, chatConfig("codexPromptSuggestionsEnabled"), { entryId: "chat.prompt-suggestions" }),
   spec("chat.smart-decisions", "Smart decisions", toggle, chatConfig("smartDecisionsEnabled")),
@@ -148,6 +149,8 @@ const CHAT: SettingValueSpec[] = [
   spec("chat.smart-palette", "Command palette suggestions", toggle, chatConfig("smartPaletteEnabled")),
   spec("chat.smart-lane-emoji", "Lane emoji", toggle, chatConfig("smartLaneEmojiEnabled")),
   spec("chat.model-hint", "Model and effort hint", choice("model_and_effort", "effort_only", "off"), chatConfig("modelHintMode")),
+  spec("chat.agent-questions", "Let agents ask you questions", toggle, chatConfig("autoAllowAskUser"), { ask: "reach" }),
+  spec("chat.pi-extensions", "Use your Pi extensions", toggle, chatConfig("piExtensionsEnabled"), { ask: "reach" }),
   spec("chat.claude-mods", "Show what Claude mods draw", toggle, chatConfig("claudePluginUiEnabled")),
   spec("chat.jev-zen-credit", "Use my OpenCode Zen credit", toggle, chatConfig("jevZenCreditEnabled"), { ask: "money" }),
   spec("chat.continue-after-restart", "Continue chats after restarts", toggle, { in: "service", service: "continue-chats", part: "enabled" }),
@@ -160,6 +163,7 @@ const LANES: SettingValueSpec[] = [
   spec("lanes-git.new-lane-start.on", "New lanes start on", choice("remote", "local"), { in: "service", service: "lanes", part: "start-on" }, { entryId: "lanes-git.new-lane-start" }),
   spec("lanes-git.lane-templates", "Template for new lanes", { type: "text", max: 200, none: "none" }, { in: "service", service: "lanes", part: "template" }),
   spec("lanes-git.pr-chat-transcripts", "PR chat transcripts", toggle, project("github", "prTranscriptGists", "enabled"), { ask: "publishing" }),
+  spec("lanes-git.pr-check-interval", "Check pull requests every, seconds", number(30, 300), project("github", "prPollingIntervalSeconds")),
   spec("location.project-name", "Project name", { type: "text", max: 80, none: "default" }, { in: "service", service: "project-name", part: "name" }),
   spec("integrations.jira-projects", "Jira projects for this project", {
     type: "text",
@@ -184,7 +188,7 @@ const CLEANUP: SettingValueSpec[] = [
 ];
 
 const COMPUTER: SettingValueSpec[] = [
-  spec("storage.session-lifecycle", "Settle chats when the lane's PR merges", toggle, { in: "service", service: "sessions", part: "autoSettleLaneSessionsOnPrMerge" }),
+  spec("storage.session-lifecycle", "Settle chats when the lane's PR merges", toggle, { in: "service", service: "sessions", part: "autoSettleLaneSessionsOnPrMerge" }, { ask: "data" }),
   spec("storage.session-lifecycle.stop", "Stop a lane's servers and shells when it settles", toggle, { in: "service", service: "sessions", part: "releaseLaneResourcesOnSettle" }, { entryId: "storage.session-lifecycle", ask: "computer" }),
   spec("general.keep-awake", "Keep this computer awake", { type: "choice", values: KEEP_AWAKE_LEVELS }, { in: "service", service: "keep-awake", part: "level" }, { ask: "computer" }),
   spec("behaviour.terminal-shell", "Default terminal shell", { type: "text", max: 200, none: "automatic" }, { in: "service", service: "terminal-shell", part: "shell" }),
@@ -192,11 +196,11 @@ const COMPUTER: SettingValueSpec[] = [
 
 const APP: SettingValueSpec[] = [
   spec("general.browser-settings", "Browser tabs per project", number(BUILT_IN_BROWSER_TAB_LIMIT_MIN, BUILT_IN_BROWSER_TAB_LIMIT_MAX), app("browser.tabLimit")),
-  spec("general.browser-settings.downloads", "Browser download folder", { type: "text", max: 1_000, none: "default" }, app("browser.downloadDir"), { entryId: "general.browser-settings" }),
+  spec("general.browser-settings.downloads", "Browser download folder", { type: "text", max: 1_000, none: "default" }, app("browser.downloadDir"), { entryId: "general.browser-settings", ask: "computer" }),
   spec("general.browser-settings.search", "Browser search engine", { type: "choice", values: BUILT_IN_BROWSER_SEARCH_ENGINES.map((engine) => engine.id) }, app("browser.searchEngine"), { entryId: "general.browser-settings" }),
   spec("general.auto-updates", "Install updates automatically", toggle, app("updates.automatic"), { ask: "computer" }),
   spec("general.auto-updates.idle", "Update only when no agent is working", toggle, app("updates.onlyWhenIdle"), { entryId: "general.auto-updates", ask: "computer" }),
-  spec("general.quit-confirmation", "Ask before quitting", toggle, app("quit.ask")),
+  spec("general.quit-confirmation", "Ask before quitting", toggle, app("quit.ask"), { ask: "computer" }),
   spec("keyboard.quick-prompt", "Quick prompt", toggle, app("quickPrompt.enabled"), { ask: "computer" }),
   spec("keyboard.quick-prompt.key", "Quick prompt key", { type: "text", max: 64, example: "a key, like Alt+Space" }, app("quickPrompt.key"), { entryId: "keyboard.quick-prompt", ask: "computer" }),
   spec("general.capture-gesture", "Capture with a key gesture", toggle, computer("captureGesture.enabled"), { ask: "computer" }),
