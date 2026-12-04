@@ -1010,23 +1010,22 @@ describe("prPollingService", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-24T12:00:00.000Z"));
     let after: Partial<PrSummary> = {};
-    let prs: PrSummary[] = [];
-    const read = () => {
+    let prs = ["slept", "replayed", "new-event", "event-during-read"].map((id, index) =>
+      createSummary({ id, githubPrNumber: index + 1, checksStatus: "passing" }));
+    const read = (prIds?: string[]) => {
       const now = new Date().toISOString();
-      prs = ["slept", "replayed", "new-event", "event-during-read"].map((id, index) =>
-        createSummary({ id, githubPrNumber: index + 1, checksStatus: "passing", lastSyncedAt: now, updatedAt: now, ...after }));
+      prs = prs.map((pr) => !prIds || prIds.includes(pr.id) ? { ...pr, lastSyncedAt: now, updatedAt: now, ...after } : pr);
       return prs;
     };
-    read();
     let duringRead = () => {};
     const events: PrEventPayload[] = [];
     const service = createPrPollingService({
       logger: createLogger() as any,
       prService: {
         listAll: () => prs,
-        refresh: async () => {
+        refresh: async (args?: { prIds?: string[] }) => {
           duringRead();
-          return read();
+          return read(args?.prIds);
         },
         getHotRefreshDelayMs: () => null,
         getHotRefreshPrIds: () => [],
@@ -1049,13 +1048,17 @@ describe("prPollingService", () => {
       service.reconcilePrs(["event-during-read"]);
     };
     service.poke();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(announced()).toEqual(["new-event checks_failing", "event-during-read checks_failing"]);
 
-    // Watching again: the next change is news for every PR.
+    service.poke();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(announced()).toEqual([]);
+
+    // Every PR is read again: the next change is news for each.
     after = { checksStatus: "failing", state: "closed" };
     service.poke();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(announced()).toEqual(["slept closed", "replayed closed", "new-event closed", "event-during-read closed"]);
     service.dispose();
   });

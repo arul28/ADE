@@ -316,7 +316,8 @@ export function createPrPollingService({
   let lastPrFingerprint = "";
   const lastFingerprintByPrId = new Map<string, string>();
   const pendingTargetedPrIds = new Set<string>();
-  const pendingNewsPrIds = new Set<string>();
+  /** When a new event last named each PR. */
+  const newsAtMsByPrId = new Map<string, number>();
 
   const lastByPrId = new Map<
     string,
@@ -342,9 +343,9 @@ export function createPrPollingService({
    * is a baseline: checks and reviews that changed while nobody watched are
    * remembered, not announced. A PR GitHub just sent an event about is news.
    */
-  const isFirstReadAfterGap = (previousSyncedAtMs: number): boolean =>
+  const isFirstReadAfterGap = (prId: string, previousSyncedAtMs: number): boolean =>
     Date.now() - readingSinceMs <= PR_NEWS_MAX_AGE_MS
-    && previousSyncedAtMs < readingSinceMs - PR_NEWS_MAX_AGE_MS;
+    && Math.max(previousSyncedAtMs, newsAtMsByPrId.get(prId) ?? 0) < readingSinceMs - PR_NEWS_MAX_AGE_MS;
 
   const schedule = (delayMs: number) => {
     if (timer) clearTimeout(timer);
@@ -377,7 +378,7 @@ export function createPrPollingService({
       const normalized = String(prId ?? "").trim();
       if (!normalized) continue;
       pendingTargetedPrIds.add(normalized);
-      if (!options.late) pendingNewsPrIds.add(normalized);
+      if (!options.late) newsAtMsByPrId.set(normalized, Date.now());
     }
     scheduleImmediatePoll();
   };
@@ -468,9 +469,6 @@ export function createPrPollingService({
       }
       lastReadAtMs = Date.now();
       const prs = prService.listAll();
-      // Taken with the list, so an event that arrived during the read counts.
-      const newsPrIds = new Set(pendingNewsPrIds);
-      pendingNewsPrIds.clear();
       try {
         await onPullRequestsSnapshot?.({ prs, polledAt });
       } catch (error) {
@@ -560,7 +558,7 @@ export function createPrPollingService({
             prChanged,
           });
         }
-        const isBaseline = prev != null && !newsPrIds.has(pr.id) && isFirstReadAfterGap(prev.syncedAtMs);
+        const isBaseline = prev != null && isFirstReadAfterGap(pr.id, prev.syncedAtMs);
         const shouldNotifyStatusKind = (kind: PrNotificationKind): boolean => {
           if (pr.state !== "open" && pr.state !== "draft") return false;
           if (!prev || isBaseline) return false;
@@ -642,6 +640,7 @@ export function createPrPollingService({
           lastByPrId.delete(prId);
           lastFingerprintByPrId.delete(prId);
           lastPolledAtByPrId.delete(prId);
+          newsAtMsByPrId.delete(prId);
         }
       }
 

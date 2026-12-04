@@ -4402,16 +4402,20 @@ export function createPrService({
       [projectId, ...filter.params, event.github_pr_number],
     );
     const linked = getRowForRepoPr(event.repo_owner, event.repo_name, Number(event.github_pr_number));
-    let newest: { state: string; atMs: number } | null = null;
+    let newest: { state: string; atMs: number; isLinked: boolean } | null = null;
     for (const saved of [projected, linked]) {
+      const isLinked = saved === linked;
       if (!saved?.state) continue;
       // GitHub never reopens a merged PR, so no event undoes a merge and no
       // saved state outweighs one.
       if (saved.state === "merged" && event.state !== "merged") return "merged";
       if (event.state === "merged" && saved.state !== "merged") continue;
-      const atMs = parseIsoMs(saved.updated_at);
-      if (!newest || atMs > newest.atMs) newest = { state: saved.state, atMs };
+      // A linked row holds when a read of GitHub ended, so the PR can have changed just before.
+      const atMs = parseIsoMs(saved.updated_at) - (isLinked ? 60_000 : 0);
+      if (!newest || atMs > newest.atMs) newest = { state: saved.state, atMs, isLinked };
     }
+    // The linked row agrees: the list row may still need this event.
+    if (newest?.isLinked && newest.state === event.state) return null;
     return newest && newest.atMs > parseIsoMs(event.updated_at) ? newest.state : null;
   };
 
@@ -4435,7 +4439,11 @@ export function createPrService({
       maxPages: 5,
       stopWhenUpdatedBeforeMs: sinceMs,
     });
-    upsertGithubPrProjectionsFromRawPulls(repo, rawPulls);
+    // A refresh can save a newer state while the pages load.
+    upsertGithubPrProjectionsFromRawPulls(repo, rawPulls.filter((rawPull) => {
+      const projection = projectionFromRawPull(rawPull, "snapshot", null, repo);
+      return !projection || !savedStateNewerThanEvent(projection);
+    }));
     invalidateGithubSnapshotCache();
     scheduleCoalescedPrsUpdated();
   };
