@@ -134,8 +134,8 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
   `apps/desktop/dist/web-client`) and dev-server proxies.
 - `apps/desktop/scripts/check-webclient-entry.mjs`: the first-load guard (no
   eager Monaco/graph/terminal/Markdown chunks; entry ≤ 1000 KB, and ≤ 900 KB in
-  CI's `build` job, so pull requests that each pass can't block a deploy
-  together). Over the limit, it prints the largest startup modules and the
+  CI's `build` job, so pull requests that each pass are unlikely to block a
+  deploy together). Over the limit, it prints the largest startup modules and packages and the
   imports that bring each one in (`vite.startupReport.ts`).
 - `webclient/public/_headers` (CSP, caching), `_redirects` (SPA fallback),
   `_worker.js` + `_routes.json` (a removed chunk 404s with `no-store`, and

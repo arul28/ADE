@@ -7,8 +7,8 @@ const defaultOutputDir = path.resolve(scriptDir, "../dist/web-client");
 // Written by vite.startupReport.ts during the build.
 const startupReportPath = path.resolve(scriptDir, "../dist/web-client-startup.json");
 const hardLimitKilobytes = 1000;
-// CI sets a lower limit than the deploy's, so pull requests that are each under
-// it can't add up to a blocked deploy. It can only lower the limit.
+// CI sets a lower limit than the deploy's, so pull requests that each pass are
+// unlikely to add up to a blocked deploy. It can only lower the limit.
 const maxRawKilobytes = readLimitKilobytes(process.env.ADE_WEBCLIENT_STARTUP_LIMIT_KB);
 const forbiddenChunkName = /monaco|graph|terminal|markdown|xterm|katex|pdf/i;
 
