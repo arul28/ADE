@@ -22,11 +22,12 @@ ADE is now DAEX. Existing projects, chats and the `ade` command keep working.
 - Quick prompt, chats and alerts in the MacBook notch, one page per setting, account-wide spend cap, sign out and wipe another computer (#2883, #2886, #2975, #2957, #2808, #2788).
 - Faster project switches, renamed repositories and folders keep their lanes and chats, browser and cloud wake fixes (#2715, #2939, #2947, #2863, #2944, #2859).
 - Saved items and Apple Passwords in secret and sign-in cards; agents know DAEX Cloud runs Windows; screens reconnect by themselves and share one set of controls; faster settings sync; a faster web client; scout fixes (#2953, #2961, #2955, #2967, #2973, #2974, #2964, #2958, #2969, #2965).
+- Project rename and move, `daex/` branches, a new Usage menu, pinned chats first, low-memory warnings, notification and markdown image fixes (#2761, #2760, #2980, #2631, #2861, #2981, #2987).
 - SDK: bring your own ChatGPT or Cursor plan (#2773).
 
 ### iOS
 
-- Scouts tab, connected apps, lane sharing, spend caps, comments on part of a reply, dev servers at phone size, answers for sleeping cloud chats (#2901, #2887, #2798, #2808, #2665, #2963).
+- Scouts tab, connected apps, lane sharing, spend caps, comments on part of a reply, dev servers at phone size, answers for sleeping cloud chats, awake cloud lanes (#2901, #2887, #2798, #2808, #2665, #2963, #2983).
 
 ## [1.2.137] - 2026-11-26
 
