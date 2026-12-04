@@ -958,9 +958,14 @@ describe("ensureRuntimeCatalogDescriptors", () => {
     const second = descriptorsFromAgentChatModelCatalog(catalog, undefined, "machine-a");
     expect(second.models.find((model) => model.id === id)?.contextWindow).toBe(424242);
   });
+});
+
+describe("runtime catalog Copilot freshness", () => {
+  beforeEach(() => {
+    resetModelPickerRuntimeCatalogForTests();
+  });
 
   it("keeps Copilot stale when a refresh returns no Copilot models or the host marks the catalog stale", () => {
-    resetModelPickerRuntimeCatalogForTests();
     rememberRuntimeCatalog({
       fetchedAt: "2026-05-18T00:00:00.000Z",
       stale: false,
@@ -996,6 +1001,14 @@ describe("ensureRuntimeCatalogDescriptors", () => {
         }],
       }],
     } as unknown as AgentChatModelCatalog);
+
+    // An unprobed force response flagged stale by the host never marks Copilot
+    // fresh, and does not drop unrelated providers' freshness TTLs.
+    rememberRuntimeCatalog(copilotCatalog(false), { mode: "force", refreshProvider: "opencode" });
+    expect(runtimeCatalogProviderIsFresh("opencode")).toBe(true);
+    rememberRuntimeCatalog(copilotCatalog(true), { mode: "force", refreshProvider: "copilot" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(false);
+    expect(runtimeCatalogProviderIsFresh("opencode")).toBe(true);
 
     rememberRuntimeCatalog(copilotCatalog(false), { mode: "force", refreshProvider: "copilot" });
     expect(runtimeCatalogProviderIsFresh("copilot")).toBe(true);

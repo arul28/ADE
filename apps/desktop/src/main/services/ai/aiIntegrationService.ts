@@ -154,7 +154,7 @@ import { resolveCopilotSdkRuntime } from "./acpExecutables";
 import { ACP_PROVIDER_IDS } from "../../../shared/acpProviderMetadata";
 import { copilotConfigHome } from "../shared/providerConfigHomes";
 import { acquireCopilotSdkConnection, releaseCopilotSdkConnection } from "../chat/copilotSdkPool";
-import { COPILOT_MODELS_TTL_MS, copilotLoginKey, readCopilotModelCatalogCache, refreshCopilotModelCatalog, type CopilotModelCatalogCache } from "../chat/copilotModelsDiscovery";
+import { COPILOT_MODELS_TTL_MS, copilotLoginKey, invalidateCopilotModelCatalogCache, isCopilotModelCatalogCacheFresh, readCopilotModelCatalogCache, refreshCopilotModelCatalog, type CopilotModelCatalogCache } from "../chat/copilotModelsDiscovery";
 import { resolveAdeCacheFile } from "../shared/adeCacheFile";
 import { buildFreeModelsStatus } from "./freeModelsStatus";
 import { writeTextAtomic } from "../shared/utils";
@@ -1009,8 +1009,6 @@ const COPILOT_MODELS_FAILURE_BACKOFF_MS = 15 * 60_000;
 let copilotModelsLoginGeneration = 0;
 /** Copilot's own login at the last model read (`copilotLoginKey`); undefined before the first. */
 let copilotModelsLogin: string | null | undefined;
-/** When Copilot's login last changed here; older saved caches cannot replace the invalidated list. */
-let copilotModelsInvalidatedAt = 0;
 
 type AiStatusPhaseTiming = {
   name: string;
@@ -1253,11 +1251,19 @@ export function createAiIntegrationService(args: {
     // `copilot login` in a terminal moves no generation, so the login itself
     // is compared too.
     const copilotLogin = await copilotLoginKey(process.env);
-    if (copilotModelsLoginGeneration !== providerLoginGeneration("copilot") || (copilotModelsLogin !== undefined && copilotModelsLogin !== copilotLogin)) {
+    const loginGenChanged = copilotModelsLoginGeneration !== providerLoginGeneration("copilot");
+    const terminalLoginChanged = copilotModelsLogin !== undefined && copilotModelsLogin !== copilotLogin;
+    if (loginGenChanged || terminalLoginChanged) {
       copilotModelsLoginGeneration = providerLoginGeneration("copilot");
       copilotModelsFailedAt = 0;
-      copilotModelsInvalidatedAt = Date.now();
-      if (copilotModelsCache) copilotModelsCache = { ...copilotModelsCache, savedAt: 0 };
+      copilotModelsRequest = null;
+      copilotModelsCache = null;
+      // A terminal `copilot login` bypasses `noteProviderLoginChanged`, so
+      // invalidate the shared cache unless another path already populated a
+      // list for the new login.
+      if (terminalLoginChanged && readCopilotModelCatalogCache()?.login !== copilotLogin) {
+        invalidateCopilotModelCatalogCache();
+      }
     }
     copilotModelsLogin = copilotLogin;
     // Pick up a fresher list that chat.modelCatalog discovered in the same process.
@@ -1265,23 +1271,27 @@ export function createAiIntegrationService(args: {
     if (
       latestCopilotCache
       && latestCopilotCache.login === copilotLogin
-      && latestCopilotCache.savedAt > copilotModelsInvalidatedAt
       && (!copilotModelsCache || latestCopilotCache.savedAt > copilotModelsCache.savedAt)
     ) {
       copilotModelsCache = latestCopilotCache;
     }
     // A list read under another login is that account's: never serve it, not
     // even while the new read runs or after it fails.
+    let clearedStaleLogin = loginGenChanged || terminalLoginChanged;
     if (copilotModelsCache && copilotModelsCache.login !== copilotLogin) {
       copilotModelsCache = null;
+      clearedStaleLogin = true;
+    }
+    if (clearedStaleLogin && !copilotModelsCache) {
       replaceDynamicCopilotModelDescriptors([]);
     }
     let available = getAvailableModels(auth);
     if (copilotExecutable.source !== "fallback-command") {
-      const cached = copilotModelsCache;
-      if (!cached || Date.now() - cached.savedAt >= COPILOT_MODELS_TTL_MS) {
+      if (!isCopilotModelCatalogCacheFresh(copilotModelsCache, COPILOT_MODELS_TTL_MS)) {
         if (!copilotModelsRequest && Date.now() - copilotModelsFailedAt >= COPILOT_MODELS_FAILURE_BACKOFF_MS) {
-          copilotModelsRequest = (async () => {
+          const genAtStart = copilotModelsLoginGeneration;
+          const loginAtStart = copilotLogin;
+          const request = (async () => {
             const baseEnv = { ...process.env };
             const refreshed = await refreshCopilotModelCatalog({
               cliPath: copilotExecutable.path,
@@ -1289,12 +1299,23 @@ export function createAiIntegrationService(args: {
               baseEnv,
               logger,
             });
-            copilotModelsCache = refreshed;
-            replaceDynamicCopilotModelDescriptors(refreshed.descriptors);
+            if (
+              copilotModelsLoginGeneration === genAtStart
+              && copilotModelsLogin === loginAtStart
+              && isCopilotModelCatalogCacheFresh(refreshed, COPILOT_MODELS_TTL_MS)
+            ) {
+              copilotModelsCache = refreshed;
+              replaceDynamicCopilotModelDescriptors(refreshed.descriptors);
+            }
             return refreshed.descriptors;
-          })().finally(() => { copilotModelsRequest = null; });
-          void copilotModelsRequest.catch((error) => {
-            copilotModelsFailedAt = Date.now();
+          })().finally(() => {
+            if (copilotModelsRequest === request) copilotModelsRequest = null;
+          });
+          copilotModelsRequest = request;
+          void request.catch((error) => {
+            if (copilotModelsLoginGeneration === genAtStart && copilotModelsLogin === loginAtStart) {
+              copilotModelsFailedAt = Date.now();
+            }
             logger.warn("ai.copilot_sdk_model_discovery_failed", { error: error instanceof Error ? error.message : String(error) });
           });
         }
