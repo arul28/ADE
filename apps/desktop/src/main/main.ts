@@ -5828,8 +5828,16 @@ app.whenReady().then(async () => {
         // Clicking it opens the chat, through the same protocol dispatcher
         // an `ade://` click from outside the app goes through.
         notification.on("click", () => {
+          const machineKey = ipcBridge?.getLocalMachineIdentity().machineKey?.trim() ?? "";
+          const ownershipProjectId = chatNoticeFolderId ?? projectId;
+          const ownership = machineKey && ownershipProjectId
+            ? { accountMachineKey: machineKey, projectId: ownershipProjectId }
+            : undefined;
           handleDeeplinkUrl(
-            buildDeeplink({ kind: "session", sessionId: args.sessionId }, { form: "ade" }),
+            buildDeeplink(
+              { kind: "session", sessionId: args.sessionId, ...(ownership ? { ownership } : {}) },
+              { form: "ade" },
+            ),
             args.source,
             (request) => {
               if (dispatchAppNavigationForProjectRoot) {
@@ -8100,8 +8108,16 @@ app.whenReady().then(async () => {
     // computer's projects: open it there, not in whatever project the front
     // window shows (whose copy does not have it).
     const projectRoot = localDesktopAlertProjectRoot(alert);
+    const machineKey = ipcBridge?.getLocalMachineIdentity().machineKey?.trim() ?? "";
+    const ownershipProjectId = alert.canonicalProjectId?.trim() || alert.projectId?.trim() || "";
+    const ownership = machineKey && ownershipProjectId
+      ? { accountMachineKey: machineKey, projectId: ownershipProjectId }
+      : undefined;
     handleDeeplinkUrl(
-      buildDeeplink({ kind: "session", sessionId: alert.sessionId }, { form: "ade" }),
+      buildDeeplink(
+        { kind: "session", sessionId: alert.sessionId, ...(ownership ? { ownership } : {}) },
+        { form: "ade" },
+      ),
       "notification:attention",
       (request) => {
         if (!projectRoot) {
@@ -11874,8 +11890,20 @@ app.whenReady().then(async () => {
       return;
     }
 
-    const projectRoot = item.project.rootPath?.trim() ?? "";
-    if (projectRoot && fs.existsSync(projectRoot)) {
+    const rawProjectRoot = item.project.rootPath?.trim() ?? "";
+    // A folder that is gone is not an answer: an open context whose project
+    // moved keeps its old path, and returning that dead path here would stop
+    // the search before the moved project's own id is tried.
+    const existingFolder = (root: string | null | undefined): string | null =>
+      root && fs.existsSync(root) ? root : null;
+    const projectRoot = existingFolder(rawProjectRoot)
+      ?? existingFolder(item.project.canonicalId?.trim()
+        ? resolveLinkProjectRoot(item.project.canonicalId.trim(), rawProjectRoot || null)
+        : null)
+      ?? existingFolder(item.project.projectId?.trim()
+        ? resolveLinkProjectRoot(item.project.projectId.trim(), rawProjectRoot || null)
+        : null);
+    if (projectRoot) {
       const delivered = await deliverAppNavigationToProject(projectRoot, request);
       if (!delivered.ok) {
         throw new Error(delivered.message);

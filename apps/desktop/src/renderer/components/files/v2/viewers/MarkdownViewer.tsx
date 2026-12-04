@@ -45,7 +45,13 @@ export function MarkdownViewer(props: ViewerProps) {
           <Suspense fallback={<div className="px-6 py-4 text-xs" style={{ color: COLORS.textDim }}>Rendering markdown…</div>}>
             {/* break-words so long inline code / URLs wrap to the pane instead of clipping */}
             <div className="min-w-0 break-words [&_pre]:overflow-x-auto" style={{ maxWidth: "100%" }}>
-              <RichMarkdown source={previewText} className="px-6 py-4" />
+              <RichMarkdown
+                source={previewText}
+                className="px-6 py-4"
+                workspaceId={props.workspaceId}
+                filePath={tab.path}
+                files={props.files}
+              />
             </div>
           </Suspense>
         )}
