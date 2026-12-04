@@ -138,15 +138,18 @@ struct PRsTabView: View, Equatable {
   /// of the snapshot + every filter/search input, so a `body` pass never pays
   /// the filter/sort/count cost.
   private func recomputeGitHubDerived() {
+    let sameRepoIdentities = sync.accountProjectForActiveProject().map { Set(accountProjectGitHubIdentities($0)) } ?? []
     let next = prComputeGitHubDerivedList(
       // Rows the focused machine does not link take the lane another machine
       // holds for them.
       items: prApplyRemoteLaneLinks(
         prReconcileGitHubPullRequests(
           snapshotItems: repoScopedGitHubPullRequests(from: githubSnapshot),
-          mappedPrs: prs
+          mappedPrs: prs,
+          sameRepoIdentities: sameRepoIdentities
         ),
-        links: remotePrs.links
+        links: remotePrs.links,
+        sameRepoIdentities: sameRepoIdentities
       ),
       query: searchText,
       status: .all,

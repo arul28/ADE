@@ -40,13 +40,25 @@ export async function readAppleRecordingsTotalBytes(projectRoot: string, pin: Op
       ?? workspaces.find((entry) => entry.kind === "primary")
       ?? workspaces[0];
     if (!workspace) return 0;
-    const nodes = await files.listTree({
-      workspaceId: workspace.id,
-      parentPath: APPLE_RECORDINGS_RELATIVE_DIR,
-      depth: 8,
-      includeIgnored: true,
-    }, pin);
-    return sumFileTreeBytes(nodes);
+    const candidates = [
+      APPLE_RECORDINGS_RELATIVE_DIR.replace(/^\.ade\//, ".daex/"),
+      APPLE_RECORDINGS_RELATIVE_DIR,
+    ];
+    for (const parentPath of new Set(candidates)) {
+      try {
+        const nodes = await files.listTree({
+          workspaceId: workspace.id,
+          parentPath,
+          depth: 8,
+          includeIgnored: true,
+        }, pin);
+        const bytes = sumFileTreeBytes(nodes);
+        if (bytes > 0 || nodes.length > 0) return bytes;
+      } catch {
+        // Try the alternate data-folder spelling when this one does not exist.
+      }
+    }
+    return 0;
   } catch {
     // Missing directory, older preload, or a tree that will not list `.ade`.
     return 0;

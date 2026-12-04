@@ -114,8 +114,68 @@ export function sameRepositoryHere(left: string | null | undefined, right: strin
 export function currentRepositoryAddressHere(identity: string | null): string | null {
   const key = identity ? `repo:${identity.toLowerCase()}` : null;
   const project = key ? factsOnThisComputer()?.projects?.find((row) =>
-    row.repoId != null && row.mergedInto === null && row.removedAt === null && row.aliases.includes(key)) : undefined;
+    row.repoId != null
+    && row.mergedInto === null
+    && row.removedAt === null
+    && (row.repoKey.toLowerCase() === key || row.aliases.some((alias) => alias.toLowerCase() === key))) : undefined;
   return project?.repoKey.startsWith("repo:") ? project.repoKey.slice("repo:".length) : identity;
+}
+
+function parseGithubRepoKey(key: string): { owner: string; name: string } | null {
+  if (!key.toLowerCase().startsWith("repo:github.com/")) return null;
+  const parts = key.slice("repo:github.com/".length).split("/").filter(Boolean);
+  if (parts.length !== 2) return null;
+  return { owner: parts[0]!, name: parts[1]! };
+}
+
+/**
+ * The current GitHub `owner/name` of `repo` when this computer's account project
+ * list knows the repository was renamed; else `repo` itself. Preserves the
+ * current casing the account project carries.
+ */
+export function canonicalGithubRepoHere(repo: { owner: string; name: string }): { owner: string; name: string } {
+  const key = `repo:github.com/${repo.owner.trim().toLowerCase()}/${repo.name.trim().toLowerCase()}`;
+  const project = factsOnThisComputer()?.projects?.find((row) =>
+    row.repoId != null
+    && row.mergedInto === null
+    && row.removedAt === null
+    && (row.repoKey.toLowerCase() === key || row.aliases.some((alias) => alias.toLowerCase() === key)));
+  if (project && project.host.toLowerCase() === "github.com" && project.owner && project.name) {
+    return { owner: project.owner, name: project.name };
+  }
+  return repo;
+}
+
+/**
+ * Every known GitHub `owner/name` of `repo` on this computer's account project
+ * list (current name first, then `repo`, then other aliases), deduplicated
+ * case-insensitively. Returns `[repo]` when no rename alias is known.
+ */
+export function githubRepoAliasesHere(repo: { owner: string; name: string }): Array<{ owner: string; name: string }> {
+  const key = `repo:github.com/${repo.owner.trim().toLowerCase()}/${repo.name.trim().toLowerCase()}`;
+  const project = factsOnThisComputer()?.projects?.find((row) =>
+    row.repoId != null
+    && row.mergedInto === null
+    && row.removedAt === null
+    && (row.repoKey.toLowerCase() === key || row.aliases.some((alias) => alias.toLowerCase() === key)));
+  if (!project) return [repo];
+  const seen = new Set<string>();
+  const out: Array<{ owner: string; name: string }> = [];
+  const push = (ref: { owner: string; name: string } | null): void => {
+    if (!ref?.owner || !ref?.name) return;
+    const id = `${ref.owner.trim().toLowerCase()}/${ref.name.trim().toLowerCase()}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push({ owner: ref.owner.trim(), name: ref.name.trim() });
+  };
+  if (project.host.toLowerCase() === "github.com" && project.owner && project.name) {
+    push({ owner: project.owner, name: project.name });
+  }
+  push(repo);
+  for (const alias of project.aliases) {
+    push(parseGithubRepoKey(alias));
+  }
+  return out.length > 0 ? out : [repo];
 }
 
 /** `repositoryKeys` with this computer's list and lookups for the signed-in account. */

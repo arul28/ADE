@@ -10,6 +10,7 @@ import { parentsWithBusySubagents } from "../../../shared/sessionSpawnNesting";
 import type { WorkBoardColumn } from "../../../shared/types/chat";
 import { machineIdForBinding } from "../../../shared/machineIdentity";
 import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import { workFilterMachineId } from "../../state/workFilterMachine";
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import {
@@ -1168,7 +1169,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     const keyChanged = previous.projectStateKey !== projectStateKey;
     const sameRepo = previous.repoKey != null
       && workSelectionRepoKey != null
-      && previous.repoKey === workSelectionRepoKey;
+      && (previous.repoKey === workSelectionRepoKey || sameRepositoryNow(previous.repoKey, workSelectionRepoKey));
     const selectionDrifted = previous.activeItemId !== projectViewState.activeItemId
       || previous.selectedItemId !== projectViewState.selectedItemId
       || previous.workSidebarOpen !== projectViewState.workSidebarOpen

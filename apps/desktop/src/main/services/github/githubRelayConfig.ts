@@ -11,6 +11,7 @@ import {
 } from "./githubAppUserAuthFailure";
 import { BRAND } from "../../../shared/brand";
 import { GITHUB_APP_INSTALL_URL, GITHUB_APP_SLUG } from "../../../shared/github/githubAppIdentity";
+import { canonicalGithubRepoHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 
 export const ADE_GITHUB_APP_DISPLAY_NAME = BRAND.NAME;
 export const GITHUB_APP_INSTALLATIONS_URL = "https://github.com/settings/installations";
@@ -265,9 +266,10 @@ export async function fetchGitHubAppInstallationStatus(args: {
     const accountAccessToken = args.accountAccessToken?.trim();
     const legacyAuthToken = gitHubRelayAuthorizationToken(config);
     const useLegacyProjectRoute = shouldUseLegacyGitHubRelayProjectRoute(config);
+    const targetRepo = canonicalGithubRepoHere(args.repo);
     const url = useLegacyProjectRoute
-      ? `${baseUrl}/projects/${encodeURIComponent(config.remoteProjectId!)}/github/repos/${encodeURIComponent(args.repo.owner)}/${encodeURIComponent(args.repo.name)}/status${args.forceRefresh ? "?refresh=1" : ""}`
-      : `${baseUrl}/github/repos/${encodeURIComponent(args.repo.owner)}/${encodeURIComponent(args.repo.name)}/status${args.forceRefresh ? "?refresh=1" : ""}`;
+      ? `${baseUrl}/projects/${encodeURIComponent(config.remoteProjectId!)}/github/repos/${encodeURIComponent(targetRepo.owner)}/${encodeURIComponent(targetRepo.name)}/status${args.forceRefresh ? "?refresh=1" : ""}`
+      : `${baseUrl}/github/repos/${encodeURIComponent(targetRepo.owner)}/${encodeURIComponent(targetRepo.name)}/status${args.forceRefresh ? "?refresh=1" : ""}`;
     const hostedAuth = useLegacyProjectRoute
       ? null
       : resolveHostedGitHubRelayAuthToken({ githubAppUserToken });

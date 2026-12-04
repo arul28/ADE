@@ -21,22 +21,40 @@ if /I "%ADE_BUNDLED_CHANNEL%"=="beta" (
   rem The channel's own home, as the packaged app sets it. Without this the
   rem channel CLI resolved the stable home and its pipe, so `brain status` and
   rem `brain stop` could not reach the running beta brain.
-  if not defined ADE_HOME set "ADE_HOME=%USERPROFILE%\.ade-beta"
+  if not defined DAEX_HOME if not defined ADE_HOME (
+    if exist "%USERPROFILE%\.daex-beta\" (
+      set "ADE_HOME=%USERPROFILE%\.daex-beta"
+    ) else (
+      set "ADE_HOME=%USERPROFILE%\.ade-beta"
+    )
+  )
 )
 if /I "%ADE_BUNDLED_CHANNEL%"=="alpha" (
   set "APP_EXE_NAME=ADE Alpha.exe"
   if not defined ADE_PACKAGE_CHANNEL set "ADE_PACKAGE_CHANNEL=alpha"
   if not defined ADE_DESKTOP_APP_NAME set "ADE_DESKTOP_APP_NAME=ADE Alpha"
-  rem The channel's own home, as the packaged app sets it. Without this the
-  rem channel CLI resolved the stable home and its pipe, so `brain status` and
-  rem `brain stop` could not reach the running alpha brain.
-  if not defined ADE_HOME set "ADE_HOME=%USERPROFILE%\.ade-alpha"
+  rem The channel's own home, as the packaged app sets it. Prefer `.daex-alpha`
+  rem unless `.ade-alpha` exists and `.daex-alpha` has not been created yet.
+  if not defined DAEX_HOME if not defined ADE_HOME (
+    if exist "%USERPROFILE%\.daex-alpha\" (
+      set "ADE_HOME=%USERPROFILE%\.daex-alpha"
+    ) else if exist "%USERPROFILE%\.ade-alpha\" (
+      set "ADE_HOME=%USERPROFILE%\.ade-alpha"
+    ) else (
+      set "ADE_HOME=%USERPROFILE%\.daex-alpha"
+    )
+  )
 )
 rem Node's compile cache stops the ~19 MB cli.cjs bundle from being re-parsed on every
 rem launch. Node ignores a cache directory it cannot use. An explicit
 rem NODE_COMPILE_CACHE or NODE_DISABLE_COMPILE_CACHE from the caller wins.
-if not defined NODE_COMPILE_CACHE if not defined NODE_DISABLE_COMPILE_CACHE if defined ADE_HOME set "NODE_COMPILE_CACHE=%ADE_HOME%\cache\node-compile"
-if not defined NODE_COMPILE_CACHE if not defined NODE_DISABLE_COMPILE_CACHE set "NODE_COMPILE_CACHE=%USERPROFILE%\.ade\cache\node-compile"
+set "ADE_CACHE_HOME="
+if defined DAEX_HOME set "ADE_CACHE_HOME=%DAEX_HOME%"
+if not defined ADE_CACHE_HOME if defined ADE_HOME set "ADE_CACHE_HOME=%ADE_HOME%"
+if not defined ADE_CACHE_HOME if exist "%USERPROFILE%\.daex\" set "ADE_CACHE_HOME=%USERPROFILE%\.daex"
+if not defined ADE_CACHE_HOME if exist "%USERPROFILE%\.ade\" set "ADE_CACHE_HOME=%USERPROFILE%\.ade"
+if not defined ADE_CACHE_HOME set "ADE_CACHE_HOME=%USERPROFILE%\.daex"
+if not defined NODE_COMPILE_CACHE if not defined NODE_DISABLE_COMPILE_CACHE set "NODE_COMPILE_CACHE=%ADE_CACHE_HOME%\cache\node-compile"
 set "APP_EXE=%RESOURCES_DIR%\..\%APP_EXE_NAME%"
 if not defined ADE_AGENT_SKILLS_DIRS if exist "%RESOURCES_DIR%\agent-skills" set "ADE_AGENT_SKILLS_DIRS=%RESOURCES_DIR%\agent-skills"
 set "NODE_PATH_VALUE=%RESOURCES_DIR%\app.asar.unpacked\node_modules;%RESOURCES_DIR%\app.asar\node_modules"

@@ -5,6 +5,7 @@ import type { AccountSettingRow, AutomationRuleHome, ConfigAutomationRule } from
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import { ADE_CLOUD_NAME } from "../../../shared/adeCloudMachine";
 import { savedAgoLabel, useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
+import { useAccountProjectList } from "../../state/accountProjectListStore";
 import { AccountReadFailed } from "../adeCloud/AccountReadFailed";
 import { cn } from "../ui/cn";
 import { cardCls } from "./designTokens";
@@ -33,22 +34,37 @@ type SettingsRead =
   | { status: "refused"; message: string }
   | { status: "failed"; message: string };
 
-/** The repository's account settings rows, read once per open (and on Retry). */
-function useRepositorySettings(scope: string | null, attempt: number): SettingsRead {
+/** The repository's account settings rows across every known alias scope, read once per open (and on Retry). */
+function useRepositorySettings(scopes: readonly string[], attempt: number): SettingsRead {
+  const scopesKey = scopes.join("\n");
   const [read, setRead] = useState<SettingsRead>({ status: "loading" });
   useEffect(() => {
     const list = window.ade?.accountSettings?.list;
-    if (!scope || typeof list !== "function") {
+    const targets = scopesKey ? scopesKey.split("\n") : [];
+    if (targets.length === 0 || typeof list !== "function") {
       setRead({ status: "unavailable" });
       return;
     }
     let cancelled = false;
     setRead({ status: "loading" });
-    list({ scope }).then(
-      (answer) => {
+    Promise.all(targets.map((scope) => list({ scope }))).then(
+      (answers) => {
         if (cancelled) return;
-        if (answer.ok) setRead({ status: "ready", rows: answer.value });
-        else setRead({ status: "refused", message: answer.message });
+        const merged = new Map<string, AccountSettingRow>();
+        let anyOk = false;
+        let firstRefusal: string | null = null;
+        for (const answer of answers) {
+          if (!answer.ok) {
+            firstRefusal ??= answer.message;
+            continue;
+          }
+          anyOk = true;
+          for (const row of answer.value) {
+            if (!merged.has(row.key)) merged.set(row.key, row);
+          }
+        }
+        if (anyOk) setRead({ status: "ready", rows: [...merged.values()] });
+        else setRead({ status: "refused", message: firstRefusal ?? `${BRAND.NAME} couldn't read your account settings.` });
       },
       (error: unknown) => {
         if (!cancelled) setRead({ status: "failed", message: error instanceof Error ? error.message : `${BRAND.NAME} couldn't read your account settings.` });
@@ -57,7 +73,7 @@ function useRepositorySettings(scope: string | null, attempt: number): SettingsR
     return () => {
       cancelled = true;
     };
-  }, [scope, attempt]);
+  }, [scopesKey, attempt]);
   return read;
 }
 
@@ -139,8 +155,21 @@ function runTone(state: CloudAutomationRun["state"]): string {
 
 export function AutomationsAccountList({ origin, active }: { origin: string | null; active: boolean }): JSX.Element {
   const scope = accountRepoScopeKey(origin);
+  const accountProjects = useAccountProjectList();
+  const scopes = useMemo(() => {
+    if (!scope) return [];
+    const normalized = scope.toLowerCase();
+    const list = accountProjects.state === "ready" ? accountProjects.projects : [];
+    const project = list.find((row) =>
+      row.repoId != null
+      && row.mergedInto === null
+      && row.removedAt === null
+      && (row.repoKey.toLowerCase() === normalized || row.aliases.some((alias) => alias.toLowerCase() === normalized)));
+    if (!project) return [scope];
+    return [...new Set([project.repoKey, scope, ...project.aliases].filter((key) => key.startsWith("repo:")))];
+  }, [accountProjects, scope]);
   const [attempt, setAttempt] = useState(0);
-  const settings = useRepositorySettings(active ? scope : null, attempt);
+  const settings = useRepositorySettings(active ? scopes : [], attempt);
   const { state: cloud, retry: retryCloud } = useAdeCloudAccountRead(
     active && origin ? { call: "automations" as const, origin } : null,
   );

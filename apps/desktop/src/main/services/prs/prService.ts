@@ -131,6 +131,7 @@ import type { createLaneService } from "../lanes/laneService";
 import { markFeatureFound } from "../onboarding/featureFound";
 import type { createOperationService } from "../history/operationService";
 import type { createGithubService } from "../github/githubService";
+import { canonicalGithubRepoHere, githubRepoAliasesHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { createGithubMediaResolver } from "../github/githubMediaResolver";
 import type { ResolvePrMediaArgs, ResolvePrMediaResult } from "../../../shared/githubMedia";
 import type { createProjectConfigService } from "../config/projectConfigService";
@@ -1720,6 +1721,132 @@ export function createPrService({
     is_bot, comment_count, created_at, updated_at, synced_at, last_event_name,
     last_delivery_id`;
   let activeGithubRepo: GitHubRepoRef | null = null;
+  // Observed GitHub repository redirects (`origin -> current`), learned passively
+  // from GitHub PR payloads (`base.repo`) with zero extra requests, combined with
+  // the account's verified project aliases (`accountProjectAliases.ts`).
+  const canonicalRepoByOriginKey = new Map<string, GitHubRepoRef>();
+  const originReposByCanonicalKey = new Map<string, Map<string, GitHubRepoRef>>();
+  const reconciledAliasPairs = new Set<string>();
+
+  const canonicalRepoFor = (repo: GitHubRepoRef): GitHubRepoRef => {
+    const key = repoRefKey(repo);
+    if (key) {
+      const learned = canonicalRepoByOriginKey.get(key);
+      if (learned) return learned;
+    }
+    return canonicalGithubRepoHere(repo);
+  };
+
+  const repoVariantsFor = (repo: GitHubRepoRef): GitHubRepoRef[] => {
+    const canonical = canonicalRepoFor(repo);
+    const seen = new Set<string>();
+    const variants: GitHubRepoRef[] = [];
+    const add = (candidate: GitHubRepoRef | null | undefined): void => {
+      const key = repoRefKey(candidate);
+      if (!candidate || !key || seen.has(key)) return;
+      seen.add(key);
+      variants.push(candidate);
+    };
+    add(canonical);
+    add(repo);
+    const canonicalKey = repoRefKey(canonical);
+    if (canonicalKey) {
+      const learnedOrigins = originReposByCanonicalKey.get(canonicalKey);
+      if (learnedOrigins) {
+        for (const origin of learnedOrigins.values()) add(origin);
+      }
+    }
+    for (const alias of githubRepoAliasesHere(canonical)) add(alias);
+    for (const alias of githubRepoAliasesHere(repo)) add(alias);
+    return variants;
+  };
+
+  const repoSqlFilterFor = (repos: readonly GitHubRepoRef[]): { clause: string; params: string[] } => {
+    if (repos.length === 0) return { clause: "", params: [] };
+    if (repos.length === 1) {
+      const only = repos[0]!;
+      return {
+        clause: " and lower(trim(repo_owner)) = ? and lower(trim(repo_name)) = ?",
+        params: [only.owner.trim().toLowerCase(), only.name.trim().toLowerCase()],
+      };
+    }
+    const predicates = repos.map(() => "(lower(trim(repo_owner)) = ? and lower(trim(repo_name)) = ?)");
+    const params: string[] = [];
+    for (const ref of repos) {
+      params.push(ref.owner.trim().toLowerCase(), ref.name.trim().toLowerCase());
+    }
+    return {
+      clause: ` and (${predicates.join(" or ")})`,
+      params,
+    };
+  };
+
+  const reconcileRenamedProjectionRows = (oldRepo: GitHubRepoRef, canonicalRepo: GitHubRepoRef): void => {
+    const oldKey = repoRefKey(oldRepo);
+    const canonicalKey = repoRefKey(canonicalRepo);
+    if (!oldKey || !canonicalKey || oldKey === canonicalKey) return;
+    const pairKey = `${oldKey}->${canonicalKey}`;
+    if (reconciledAliasPairs.has(pairKey)) return;
+    reconciledAliasPairs.add(pairKey);
+    db.run(
+      `
+        delete from github_pr_projections
+         where project_id = ?
+           and lower(repo_owner) = lower(?)
+           and lower(repo_name) = lower(?)
+           and github_pr_number in (
+             select github_pr_number
+               from github_pr_projections
+              where project_id = ?
+                and lower(repo_owner) = lower(?)
+                and lower(repo_name) = lower(?)
+           )
+      `,
+      [projectId, oldRepo.owner, oldRepo.name, projectId, canonicalRepo.owner, canonicalRepo.name],
+    );
+  };
+
+  const rememberCanonicalRepo = (originRepo: GitHubRepoRef, observedRepo: GitHubRepoRef): void => {
+    const originKey = repoRefKey(originRepo);
+    const observedKey = repoRefKey(observedRepo);
+    if (!originKey || !observedKey || originKey === observedKey) return;
+    canonicalRepoByOriginKey.set(originKey, observedRepo);
+    let origins = originReposByCanonicalKey.get(observedKey);
+    if (!origins) {
+      origins = new Map<string, GitHubRepoRef>();
+      originReposByCanonicalKey.set(observedKey, origins);
+    }
+    origins.set(originKey, originRepo);
+    if (activeGithubRepo && repoRefKey(activeGithubRepo) === originKey) {
+      activeGithubRepo = observedRepo;
+    }
+    reconcileRenamedProjectionRows(originRepo, observedRepo);
+  };
+
+  const dedupeProjectionRowsPreferCanonical = (
+    rows: readonly GitHubPrProjectionRow[],
+    canonical: GitHubRepoRef,
+  ): GitHubPrProjectionRow[] => {
+    const canonicalKey = repoRefKey(canonical);
+    const byNumber = new Map<number, GitHubPrProjectionRow>();
+    for (const row of rows) {
+      const number = Number(row.github_pr_number);
+      const existing = byNumber.get(number);
+      if (!existing) {
+        byNumber.set(number, row);
+        continue;
+      }
+      const existingIsCanonical = repoRefKey({ owner: existing.repo_owner, name: existing.repo_name }) === canonicalKey;
+      const candidateIsCanonical = repoRefKey({ owner: row.repo_owner, name: row.repo_name }) === canonicalKey;
+      if (!existingIsCanonical && candidateIsCanonical) {
+        byNumber.set(number, row);
+      }
+    }
+    return Array.from(byNumber.values()).sort((left, right) => {
+      const diff = parseIsoMs(right.updated_at) - parseIsoMs(left.updated_at);
+      return diff !== 0 ? diff : Number(left.github_pr_number) - Number(right.github_pr_number);
+    });
+  };
   let agentChatService: ReturnType<typeof createAgentChatService> | null = null;
   // Late-bound PR event emitter. main.ts constructs `emitPrEvent` after the PR
   // service (the polling service needs the service first), so it is injected via
@@ -2021,8 +2148,8 @@ export function createPrService({
       [prId, projectId]
     );
 
-  const getRowForRepoPr = (repoOwner: string, repoName: string, prNumber: number): PullRequestRow | null =>
-    getPrRow(
+  const getRowForRepoPr = (repoOwner: string, repoName: string, prNumber: number): PullRequestRow | null => {
+    const exact = getPrRow(
       `select ${PR_COLUMNS}
          from pull_requests
         where project_id = ?
@@ -2033,6 +2160,22 @@ export function createPrService({
         limit 1`,
       [projectId, repoOwner, repoName, prNumber]
     );
+    if (exact) return exact;
+    const targetKey = repoRefKey({ owner: repoOwner, name: repoName });
+    const aliases = repoVariantsFor({ owner: repoOwner, name: repoName })
+      .filter((variant) => repoRefKey(variant) !== targetKey);
+    if (aliases.length === 0) return null;
+    const filter = repoSqlFilterFor(aliases);
+    return getPrRow(
+      `select ${PR_COLUMNS}
+         from pull_requests
+        where project_id = ?
+          and github_pr_number = ?${filter.clause}
+        order by updated_at desc
+        limit 1`,
+      [projectId, prNumber, ...filter.params],
+    );
+  };
 
   /**
    * "Does a lane already own this PR?" — the question every mapping guard asks.
@@ -2042,8 +2185,8 @@ export function createPrService({
    * instead of inserting a duplicate primary key. A detached row owns nothing: its
    * lane was deleted or moved on, so it must never block re-mapping.
    */
-  const getLiveRowForRepoPr = (repoOwner: string, repoName: string, prNumber: number): PullRequestRow | null =>
-    getPrRow(
+  const getLiveRowForRepoPr = (repoOwner: string, repoName: string, prNumber: number): PullRequestRow | null => {
+    const exact = getPrRow(
       `select ${PR_COLUMNS}
          from pull_requests
         where project_id = ?
@@ -2055,6 +2198,23 @@ export function createPrService({
         limit 1`,
       [projectId, repoOwner, repoName, prNumber]
     );
+    if (exact) return exact;
+    const targetKey = repoRefKey({ owner: repoOwner, name: repoName });
+    const aliases = repoVariantsFor({ owner: repoOwner, name: repoName })
+      .filter((variant) => repoRefKey(variant) !== targetKey);
+    if (aliases.length === 0) return null;
+    const filter = repoSqlFilterFor(aliases);
+    return getPrRow(
+      `select ${PR_COLUMNS}
+         from pull_requests
+        where project_id = ?
+          and github_pr_number = ?${filter.clause}
+          and ${LIVE_PR_ROWS}
+        order by updated_at desc
+        limit 1`,
+      [projectId, prNumber, ...filter.params],
+    );
+  };
 
   /**
    * Whether this PR's body should carry the "Open in DAEX" footer: a per-PR
@@ -2563,17 +2723,15 @@ export function createPrService({
     if (headRepo && headRepo !== row.repo_name.trim().toLowerCase()) return false;
 
     const activeRepoKey = repoRefKey(activeGithubRepo);
-    return !activeRepoKey || repoRefKey({ owner: row.repo_owner, name: row.repo_name }) === activeRepoKey;
+    if (!activeRepoKey || !activeGithubRepo) return true;
+    const rowRepoKey = repoRefKey({ owner: row.repo_owner, name: row.repo_name });
+    return repoVariantsFor(activeGithubRepo).some((variant) => repoRefKey(variant) === rowRepoKey);
   };
 
   /** An `and …` clause (and its params) keeping rows of the project's active GitHub repo, when known. */
   const activeRepoSqlFilter = (): { clause: string; params: string[] } => {
-    const key = repoRefKey(activeGithubRepo);
-    if (!key || !activeGithubRepo) return { clause: "", params: [] };
-    return {
-      clause: " and lower(trim(repo_owner)) = ? and lower(trim(repo_name)) = ?",
-      params: [activeGithubRepo.owner.trim().toLowerCase(), activeGithubRepo.name.trim().toLowerCase()],
-    };
+    if (!activeGithubRepo || !repoRefKey(activeGithubRepo)) return { clause: "", params: [] };
+    return repoSqlFilterFor(repoVariantsFor(activeGithubRepo));
   };
 
   /**
@@ -3980,7 +4138,54 @@ export function createPrService({
     };
   };
 
-  const upsertGithubPrProjection = (row: GitHubPrProjectionRow): void => {
+  const learnCanonicalRepoFromRawPulls = (
+    requestedRepo: GitHubRepoRef,
+    rawPulls: readonly unknown[],
+  ): GitHubRepoRef => {
+    for (const rawPull of rawPulls) {
+      if (!isRecord(rawPull)) continue;
+      const observed = rawPullBaseRepo(rawPull, null);
+      if (observed && !sameRepoName(requestedRepo, observed)) {
+        rememberCanonicalRepo(requestedRepo, observed);
+        return observed;
+      }
+      if (observed) return canonicalRepoFor(observed);
+    }
+    return canonicalRepoFor(requestedRepo);
+  };
+
+  const deleteSupersededProjectionRows = (
+    row: Pick<GitHubPrProjectionRow, "repo_owner" | "repo_name" | "github_pr_number">,
+    supersededRepo?: GitHubRepoRef | null,
+  ): void => {
+    const rowRepo: GitHubRepoRef = { owner: row.repo_owner, name: row.repo_name };
+    const rowKey = repoRefKey(rowRepo);
+    const candidates = repoVariantsFor(rowRepo);
+    if (supersededRepo && repoRefKey(supersededRepo) !== rowKey) {
+      candidates.push(supersededRepo);
+    }
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const candidateKey = repoRefKey(candidate);
+      if (!candidateKey || candidateKey === rowKey || seen.has(candidateKey)) continue;
+      seen.add(candidateKey);
+      db.run(
+        `
+          delete from github_pr_projections
+           where project_id = ?
+             and lower(repo_owner) = lower(?)
+             and lower(repo_name) = lower(?)
+             and github_pr_number = ?
+        `,
+        [projectId, candidate.owner, candidate.name, Number(row.github_pr_number)],
+      );
+    }
+  };
+
+  const upsertGithubPrProjection = (
+    row: GitHubPrProjectionRow,
+    supersededRepo?: GitHubRepoRef | null,
+  ): void => {
     db.run(
       `
         insert into github_pr_projections(
@@ -4057,6 +4262,7 @@ export function createPrService({
         row.last_delivery_id,
       ],
     );
+    deleteSupersededProjectionRows(row, supersededRepo);
   };
 
   const projectionFromPullRequestRow = (row: PullRequestRow): GitHubPrProjectionRow => {
@@ -4090,43 +4296,47 @@ export function createPrService({
   };
 
   const pruneGithubPrProjectionsForRepo = (repo: GitHubRepoRef): void => {
-    db.run(
-      `
-        delete from github_pr_projections
-         where project_id = ?
-           and lower(repo_owner) = lower(?)
-           and lower(repo_name) = lower(?)
-           and state not in ('open', 'draft')
-           and github_pr_number not in (
-             select github_pr_number
-               from github_pr_projections
-              where project_id = ?
-                and lower(repo_owner) = lower(?)
-                and lower(repo_name) = lower(?)
-                and state not in ('open', 'draft')
-              order by updated_at desc, github_pr_number desc
-              limit ?
-           )
-      `,
-      [
-        projectId,
-        repo.owner,
-        repo.name,
-        projectId,
-        repo.owner,
-        repo.name,
-        GITHUB_PROJECTION_CLOSED_RETAIN_LIMIT,
-      ],
-    );
+    for (const variant of repoVariantsFor(repo)) {
+      db.run(
+        `
+          delete from github_pr_projections
+           where project_id = ?
+             and lower(repo_owner) = lower(?)
+             and lower(repo_name) = lower(?)
+             and state not in ('open', 'draft')
+             and github_pr_number not in (
+               select github_pr_number
+                 from github_pr_projections
+                where project_id = ?
+                  and lower(repo_owner) = lower(?)
+                  and lower(repo_name) = lower(?)
+                  and state not in ('open', 'draft')
+                order by updated_at desc, github_pr_number desc
+                limit ?
+             )
+        `,
+        [
+          projectId,
+          variant.owner,
+          variant.name,
+          projectId,
+          variant.owner,
+          variant.name,
+          GITHUB_PROJECTION_CLOSED_RETAIN_LIMIT,
+        ],
+      );
+    }
   };
 
   const seedGithubPrProjectionsFromLinkedRows = (repo: GitHubRepoRef, rows: PullRequestRow[]): void => {
+    const allowedKeys = new Set(
+      repoVariantsFor(repo)
+        .map((variant) => repoRefKey(variant))
+        .filter((key): key is string => Boolean(key)),
+    );
     for (const row of rows) {
-      if (
-        row.project_id !== projectId
-        || row.repo_owner.toLowerCase() !== repo.owner.toLowerCase()
-        || row.repo_name.toLowerCase() !== repo.name.toLowerCase()
-      ) {
+      const rowKey = repoRefKey({ owner: row.repo_owner, name: row.repo_name });
+      if (row.project_id !== projectId || !rowKey || !allowedKeys.has(rowKey)) {
         continue;
       }
       upsertGithubPrProjection(projectionFromPullRequestRow(row));
@@ -4138,15 +4348,16 @@ export function createPrService({
     repo: GitHubRepoRef,
     rawPulls: unknown[],
   ): void => {
+    const canonicalRepo = learnCanonicalRepoFromRawPulls(repo, rawPulls);
     let wrote = false;
     for (const rawPull of rawPulls) {
       if (!isRecord(rawPull)) continue;
-      const projection = projectionFromRawPull(rawPull, "snapshot", null, repo);
+      const projection = projectionFromRawPull(rawPull, "snapshot", null, canonicalRepo);
       if (!projection) continue;
-      upsertGithubPrProjection(projection);
+      upsertGithubPrProjection(projection, repo);
       wrote = true;
     }
-    if (wrote) pruneGithubPrProjectionsForRepo(repo);
+    if (wrote) pruneGithubPrProjectionsForRepo(canonicalRepo);
   };
 
   const applyProjectionToLinkedPrRows = (projection: GitHubPrProjectionRow): string[] => {
@@ -4200,7 +4411,11 @@ export function createPrService({
           Math.max(250, normalizeGithubHistoryPageLimit(options) * 100),
         )
       : 250;
-    return db.all<GitHubPrProjectionRow>(
+    const canonical = canonicalRepoFor(repo);
+    const variants = repoVariantsFor(repo);
+    const filter = repoSqlFilterFor(variants);
+    const queryLimit = variants.length > 1 ? Math.min(GITHUB_PROJECTION_CLOSED_RETAIN_LIMIT, limit * 2) : limit;
+    const rows = db.all<GitHubPrProjectionRow>(
       `
         select project_id, repo_owner, repo_name, github_pr_number, github_node_id,
                github_url, title, state, is_draft, base_branch, head_branch,
@@ -4208,40 +4423,73 @@ export function createPrService({
                labels_json, is_bot, comment_count, created_at, updated_at,
                synced_at, last_event_name, last_delivery_id
           from github_pr_projections
-         where project_id = ?
-           and lower(repo_owner) = lower(?)
-           and lower(repo_name) = lower(?)
+         where project_id = ?${filter.clause}
            ${includeClosed ? "" : "and state in ('open', 'draft')"}
          order by updated_at desc
          limit ?
       `,
-      [projectId, repo.owner, repo.name, limit],
+      [projectId, ...filter.params, queryLimit],
     );
+    if (variants.length <= 1) return rows;
+    return dedupeProjectionRowsPreferCanonical(rows, canonical).slice(0, limit);
   };
 
   const countGithubPrProjectionRows = (repo: GitHubRepoRef): GitHubPrProjectionStateCounts => {
-    const row = db.get<{
-      open_count: number | null;
-      closed_count: number | null;
-      merged_count: number | null;
-    }>(
+    const canonical = canonicalRepoFor(repo);
+    const variants = repoVariantsFor(repo);
+    if (variants.length <= 1) {
+      const target = variants[0] ?? canonical;
+      const row = db.get<{
+        open_count: number | null;
+        closed_count: number | null;
+        merged_count: number | null;
+      }>(
+        `
+          select
+            sum(case when state in ('open', 'draft') then 1 else 0 end) as open_count,
+            sum(case when state = 'closed' then 1 else 0 end) as closed_count,
+            sum(case when state = 'merged' then 1 else 0 end) as merged_count
+            from github_pr_projections
+           where project_id = ?
+             and lower(repo_owner) = lower(?)
+             and lower(repo_name) = lower(?)
+        `,
+        [projectId, target.owner, target.name],
+      );
+      return {
+        open: Number(row?.open_count ?? 0),
+        closed: Number(row?.closed_count ?? 0),
+        merged: Number(row?.merged_count ?? 0),
+      };
+    }
+    const filter = repoSqlFilterFor(variants);
+    const canonicalKey = repoRefKey(canonical);
+    const byNumber = new Map<number, { isCanonical: boolean; state: string }>();
+    const rows = db.all<{ repo_owner: string; repo_name: string; github_pr_number: number; state: string }>(
       `
-        select
-          sum(case when state in ('open', 'draft') then 1 else 0 end) as open_count,
-          sum(case when state = 'closed' then 1 else 0 end) as closed_count,
-          sum(case when state = 'merged' then 1 else 0 end) as merged_count
+        select repo_owner, repo_name, github_pr_number, state
           from github_pr_projections
-         where project_id = ?
-           and lower(repo_owner) = lower(?)
-           and lower(repo_name) = lower(?)
+         where project_id = ?${filter.clause}
       `,
-      [projectId, repo.owner, repo.name],
+      [projectId, ...filter.params],
     );
-    return {
-      open: Number(row?.open_count ?? 0),
-      closed: Number(row?.closed_count ?? 0),
-      merged: Number(row?.merged_count ?? 0),
-    };
+    for (const row of rows) {
+      const number = Number(row.github_pr_number);
+      const isCanonical = repoRefKey({ owner: row.repo_owner, name: row.repo_name }) === canonicalKey;
+      const existing = byNumber.get(number);
+      if (!existing || (!existing.isCanonical && isCanonical)) {
+        byNumber.set(number, { isCanonical, state: row.state });
+      }
+    }
+    let open = 0;
+    let closed = 0;
+    let merged = 0;
+    for (const entry of byNumber.values()) {
+      if (entry.state === "open" || entry.state === "draft") open += 1;
+      else if (entry.state === "closed") closed += 1;
+      else if (entry.state === "merged") merged += 1;
+    }
+    return { open, closed, merged };
   };
 
   /**
@@ -4253,12 +4501,19 @@ export function createPrService({
     repo: GitHubRepoRef,
     options: { includeExternalClosed?: boolean; historyPageLimit?: number },
   ): Set<string> => {
+    const allowedKeys = new Set(
+      repoVariantsFor(repo)
+        .map((variant) => repoRefKey(variant))
+        .filter((key): key is string => Boolean(key)),
+    );
     const branches = new Set<string>();
     for (const row of listGithubPrProjectionRows(repo, options)) {
-      const headOwner = (row.head_repo_owner ?? "").toLowerCase();
-      const headName = (row.head_repo_name ?? "").toLowerCase();
-      if (headOwner && headOwner !== repo.owner.toLowerCase()) continue;
-      if (headName && headName !== repo.name.toLowerCase()) continue;
+      const headOwner = (row.head_repo_owner ?? "").trim();
+      const headName = (row.head_repo_name ?? "").trim();
+      if (headOwner || headName) {
+        const headKey = repoRefKey({ owner: headOwner || row.repo_owner, name: headName || row.repo_name });
+        if (!headKey || !allowedKeys.has(headKey)) continue;
+      }
       const branch = normalizeBranchName(row.head_branch ?? "");
       if (branch) branches.add(branch);
     }
@@ -4816,38 +5071,85 @@ export function createPrService({
    */
   const settleVanishedOpenProjections = async (repo: GitHubRepoRef, openPulls: readonly unknown[]): Promise<void> => {
     const listed = new Set(openPulls.map((raw) => (isRecord(raw) ? Number(raw.number) : NaN)));
-    const vanished = db.all<{ github_pr_number: number }>(
+    let canonicalRepo = learnCanonicalRepoFromRawPulls(repo, openPulls);
+    const initialVariants = repoVariantsFor(canonicalRepo);
+    for (const variant of initialVariants) {
+      if (!sameRepoName(variant, canonicalRepo)) {
+        reconcileRenamedProjectionRows(variant, canonicalRepo);
+      }
+    }
+    const filter = repoSqlFilterFor(initialVariants);
+    const canonicalKey = repoRefKey(canonicalRepo);
+    const vanishedByNumber = new Map<number, { number: number; repo: GitHubRepoRef; updatedAt: string | null }>();
+    const openRows = db.all<{
+      repo_owner: string;
+      repo_name: string;
+      github_pr_number: number;
+      updated_at: string | null;
+    }>(
       `
-        select github_pr_number
+        select repo_owner, repo_name, github_pr_number, updated_at
           from github_pr_projections
-         where project_id = ?
-           and lower(repo_owner) = lower(?)
-           and lower(repo_name) = lower(?)
+         where project_id = ?${filter.clause}
            and state in ('open', 'draft')
          order by updated_at desc
       `,
-      [projectId, repo.owner, repo.name],
-    )
-      .map((row) => Number(row.github_pr_number))
-      .filter((number) => Number.isInteger(number) && !listed.has(number))
-      .slice(0, VANISHED_OPEN_PR_READS_PER_SWEEP);
+      [projectId, ...filter.params],
+    );
+    for (const row of openRows) {
+      const number = Number(row.github_pr_number);
+      if (!Number.isInteger(number) || listed.has(number)) continue;
+      const rowRepo: GitHubRepoRef = { owner: row.repo_owner, name: row.repo_name };
+      const existing = vanishedByNumber.get(number);
+      if (!existing || (repoRefKey(existing.repo) !== canonicalKey && repoRefKey(rowRepo) === canonicalKey)) {
+        vanishedByNumber.set(number, { number, repo: rowRepo, updatedAt: row.updated_at });
+      }
+    }
+    const vanished = Array.from(vanishedByNumber.values()).slice(0, VANISHED_OPEN_PR_READS_PER_SWEEP);
     if (!vanished.length) return;
-    const reads = await Promise.all(vanished.map((number) => fetchPr(repo, number).catch((error: unknown) => {
-      logger.warn("prs.vanished_open_pr_read_failed", { prNumber: number, error: getErrorMessage(error) });
-      return null;
+    const reads = await Promise.all(vanished.map(async (entry) => ({
+      entry,
+      raw: await fetchPr(canonicalRepo, entry.number).catch((error: unknown) => {
+        logger.warn("prs.vanished_open_pr_read_failed", { prNumber: entry.number, error: getErrorMessage(error) });
+        return null;
+      }),
     })));
     // A webhook may have stored something newer (a reopen) while these reads
     // ran: write a read only over a row it is at least as new as.
-    const fresh = reads.filter((raw) => {
-      if (!isRecord(raw)) return false;
+    let wrote = false;
+    for (const { entry, raw } of reads) {
+      if (!isRecord(raw)) continue;
+      const observedRepo = rawPullBaseRepo(raw, null);
+      if (observedRepo) {
+        if (!sameRepoName(repo, observedRepo)) rememberCanonicalRepo(repo, observedRepo);
+        if (!sameRepoName(entry.repo, observedRepo)) rememberCanonicalRepo(entry.repo, observedRepo);
+        canonicalRepo = canonicalRepoFor(observedRepo);
+      }
+      const targetRepo = observedRepo ?? canonicalRepo;
+      const prNumber = Number(raw.number);
+      const storedVariants = repoVariantsFor(targetRepo);
+      const storedFilter = repoSqlFilterFor(storedVariants);
       const stored = db.get<{ updated_at: string | null }>(
-        `select updated_at from github_pr_projections
-          where project_id = ? and lower(repo_owner) = lower(?) and lower(repo_name) = lower(?) and github_pr_number = ?`,
-        [projectId, repo.owner, repo.name, Number(raw.number)],
+        `select max(updated_at) as updated_at from github_pr_projections
+          where project_id = ?${storedFilter.clause} and github_pr_number = ?`,
+        [projectId, ...storedFilter.params, prNumber],
       );
-      return !stored?.updated_at || parseIsoMs(asString(raw.updated_at)) >= parseIsoMs(stored.updated_at);
-    });
-    upsertGithubPrProjectionsFromRawPulls(repo, fresh);
+      if (!stored?.updated_at || parseIsoMs(asString(raw.updated_at)) >= parseIsoMs(stored.updated_at)) {
+        const projection = projectionFromRawPull(raw, "snapshot", null, targetRepo);
+        if (projection) {
+          upsertGithubPrProjection(projection, entry.repo);
+          wrote = true;
+        }
+      } else if (!sameRepoName(entry.repo, targetRepo)) {
+        // A newer webhook already wrote the canonical row; still clear the
+        // stale pre-rename row so the next sweep does not re-read it.
+        deleteSupersededProjectionRows(
+          { repo_owner: targetRepo.owner, repo_name: targetRepo.name, github_pr_number: prNumber },
+          entry.repo,
+        );
+      }
+    }
+    if (wrote) pruneGithubPrProjectionsForRepo(canonicalRepo);
   };
 
   const fetchPr = async (
@@ -6229,6 +6531,7 @@ export function createPrService({
     }
 
     if (materiallyChanged) {
+      const projectionFilter = repoSqlFilterFor(repoVariantsFor({ owner: updated.repoOwner, name: updated.repoName }));
       db.run(
         `
           update github_pr_projections
@@ -6237,9 +6540,7 @@ export function createPrService({
                  title = ?,
                  updated_at = ?,
                  synced_at = ?
-           where project_id = ?
-             and lower(repo_owner) = lower(?)
-             and lower(repo_name) = lower(?)
+           where project_id = ?${projectionFilter.clause}
              and github_pr_number = ?
         `,
         [
@@ -6249,8 +6550,7 @@ export function createPrService({
           updated.updatedAt,
           updated.lastSyncedAt,
           projectId,
-          updated.repoOwner,
-          updated.repoName,
+          ...projectionFilter.params,
           updated.githubPrNumber,
         ],
       );
@@ -9428,10 +9728,11 @@ export function createPrService({
     historyPageLimit = 0,
     includeStateCounts = false,
   ): void => {
-    if (snapshot.repo) activeGithubRepo = snapshot.repo;
+    const resolvedRepo = snapshot.repo ? canonicalRepoFor(snapshot.repo) : null;
+    if (resolvedRepo) activeGithubRepo = resolvedRepo;
     cachedGithubSnapshot = {
       ...snapshot,
-      stacks: snapshot.repo ? githubStackStore.list(snapshot.repo) : [],
+      stacks: resolvedRepo ? githubStackStore.list(resolvedRepo) : [],
     };
     cachedGithubSnapshotAt = capturedAt;
     cachedGithubSnapshotIncludesClosed = includeExternalClosed;
@@ -9515,7 +9816,7 @@ export function createPrService({
 
   const requireGithubSnapshotAuth = async (): Promise<GitHubStatus> => {
     const githubStatus = await githubService.getStatus();
-    if (githubStatus.repo) activeGithubRepo = githubStatus.repo;
+    if (githubStatus.repo) activeGithubRepo = canonicalRepoFor(githubStatus.repo);
     if (!githubStatus.tokenStored || !githubStatus.connected) {
       clearGithubSnapshotAuthCache();
       throw buildGithubSnapshotAuthError(githubStatus);
@@ -9526,7 +9827,11 @@ export function createPrService({
   const githubSnapshotMatchesStatus = (
     snapshot: GitHubPrSnapshot,
     githubStatus: GitHubStatus,
-  ): boolean => repoRefKey(snapshot.repo) === repoRefKey(githubStatus.repo);
+  ): boolean => {
+    const snapshotRepo = snapshot.repo ? canonicalRepoFor(snapshot.repo) : null;
+    const statusRepo = githubStatus.repo ? canonicalRepoFor(githubStatus.repo) : null;
+    return repoRefKey(snapshotRepo) === repoRefKey(statusRepo);
+  };
 
   type GithubSnapshotMetadata = {
     lanes: LaneSummary[];
@@ -9540,16 +9845,27 @@ export function createPrService({
     const lanes = await laneService.list({ includeArchived: true, includeStatus: false });
     const laneById = new Map(lanes.map((lane) => [lane.id, lane]));
     const pullRequestRows = listRows();
-    const linkedPrByRepoKey = new Map(
-      pullRequestRows.map((row) => [repoPrKey(row.repo_owner, row.repo_name, Number(row.github_pr_number)), row] as const)
-    );
+    const linkedPrByRepoKey = new Map<string, PullRequestRow>();
+    for (const row of pullRequestRows) {
+      const prNumber = Number(row.github_pr_number);
+      linkedPrByRepoKey.set(repoPrKey(row.repo_owner, row.repo_name, prNumber), row);
+    }
+    // A linked PR row saved before a repository rename still matches the PR
+    // under the repository's current name (without overwriting a canonical row).
+    for (const row of pullRequestRows) {
+      const prNumber = Number(row.github_pr_number);
+      for (const variant of repoVariantsFor({ owner: row.repo_owner, name: row.repo_name })) {
+        const key = repoPrKey(variant.owner, variant.name, prNumber);
+        if (!linkedPrByRepoKey.has(key)) linkedPrByRepoKey.set(key, row);
+      }
+    }
 
     return {
       lanes,
       laneById,
       pullRequestRows,
       linkedPrByRepoKey,
-      stackByPrKey: githubStackStore.membershipsByPr(activeGithubRepo),
+      stackByPrKey: githubStackStore.membershipsByPr(activeGithubRepo ? canonicalRepoFor(activeGithubRepo) : null),
     };
   };
 
@@ -9825,24 +10141,25 @@ export function createPrService({
   ): Promise<GitHubPrSnapshot | null> => {
     const repo = githubStatus.repo;
     if (!repo) return null;
+    const canonicalRepo = canonicalRepoFor(repo);
     const metadata = await loadGithubSnapshotMetadata();
-    let projectionRows = listGithubPrProjectionRows(repo, options);
+    let projectionRows = listGithubPrProjectionRows(canonicalRepo, options);
     if (projectionRows.length === 0 && metadata.pullRequestRows.length > 0) {
-      seedGithubPrProjectionsFromLinkedRows(repo, metadata.pullRequestRows);
-      projectionRows = listGithubPrProjectionRows(repo, options);
+      seedGithubPrProjectionsFromLinkedRows(canonicalRepo, metadata.pullRequestRows);
+      projectionRows = listGithubPrProjectionRows(canonicalRepo, options);
     }
     if (projectionRows.length === 0) return null;
-    const projectionCounts = countGithubPrProjectionRows(repo);
+    const projectionCounts = countGithubPrProjectionRows(canonicalRepo);
     const repoPullRequestCounts = options.includeStateCounts === true
       ? await bestEffort(
           "buildProjectedGithubSnapshot.fetchGithubPrStateCounts",
-          fetchGithubPrStateCounts(repo),
-          githubPrStateCountsByRepo.get(githubPrStateCountsKey(repo)) ?? projectionCounts,
+          fetchGithubPrStateCounts(canonicalRepo),
+          githubPrStateCountsByRepo.get(githubPrStateCountsKey(canonicalRepo)) ?? projectionCounts,
         )
-      : githubPrStateCountsByRepo.get(githubPrStateCountsKey(repo)) ?? projectionCounts;
+      : githubPrStateCountsByRepo.get(githubPrStateCountsKey(canonicalRepo)) ?? projectionCounts;
     const historyPageLimit = normalizeGithubHistoryPageLimit(options);
     return {
-      repo,
+      repo: canonicalRepo,
       viewerLogin: githubStatus.userLogin,
       writeViewerLogin: githubWriteLogin(githubStatus),
       repoPullRequests: projectionRows.map((row) => gitHubItemFromProjection(row, metadata, "repo")),
@@ -9955,13 +10272,15 @@ export function createPrService({
       const membership = githubStackStore.parseMembership(rawPull?.stack);
       if (membership) observedStackNumbers.add(membership.number);
     }
+    const resolvedRepoBeforeSettle = learnCanonicalRepoFromRawPulls(repo, repoPullRequestsRaw);
     for (const stackNumber of observedStackNumbers) {
-      githubStackStore.scheduleReconcile(repo, stackNumber);
+      githubStackStore.scheduleReconcile(resolvedRepoBeforeSettle, stackNumber);
     }
     upsertGithubPrProjectionsFromRawPulls(repo, repoPullRequestsRaw);
     if (options.includeExternalClosed !== true && deltaBoundaryMs == null && !sweepBudgetExhausted) {
       await settleVanishedOpenProjections(repo, repoPullRequestsRaw);
     }
+    const canonicalRepo = canonicalRepoFor(repo);
     // Advance the cursor only once the rows this walk fetched are durable. The
     // next delta stops where this one started, so moving it before the upsert
     // would let a crash between the two skip a window nothing ever re-lists.
@@ -10005,18 +10324,19 @@ export function createPrService({
       metadata = await loadGithubSnapshotMetadata();
     }
     const liveRepoPullRequests = repoPullRequestsRaw.map((rawPr) =>
-      gitHubItemFromRawPull(rawPr, repo, metadata, "repo"));
-    const projectedRepoPullRequests = listGithubPrProjectionRows(repo, options)
+      gitHubItemFromRawPull(rawPr, canonicalRepo, metadata, "repo"));
+    const projectedRepoPullRequests = listGithubPrProjectionRows(canonicalRepo, options)
       .map((row) => gitHubItemFromProjection(row, metadata, "repo"));
     const repoPullRequests = mergeGithubPrItems(liveRepoPullRequests, projectedRepoPullRequests);
     const liveStateCounts = await stateCountsPromise;
     const repoPullRequestCounts = liveStateCounts
+      ?? githubPrStateCountsByRepo.get(githubPrStateCountsKey(canonicalRepo))
       ?? githubPrStateCountsByRepo.get(githubPrStateCountsKey(repo))
-      ?? countGithubPrProjectionRows(repo);
+      ?? countGithubPrProjectionRows(canonicalRepo);
     const syncedAt = nowIso();
 
     return {
-      repo,
+      repo: canonicalRepo,
       viewerLogin: githubStatus.userLogin,
       writeViewerLogin: githubWriteLogin(githubStatus),
       repoPullRequests,
@@ -11021,8 +11341,11 @@ export function createPrService({
     listOpenRepoPullRequests(limit = 500): OpenRepoPullRequest[] {
       // The repo filter is in SQL, before the limit: open rows left from an
       // old remote must not fill the page.
+      const clampedLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
       const repo = activeRepoSqlFilter();
-      return db.all<GitHubPrProjectionRow>(
+      const variants = activeGithubRepo ? repoVariantsFor(activeGithubRepo) : [];
+      const queryLimit = variants.length > 1 ? Math.min(2000, clampedLimit * 2) : clampedLimit;
+      const rawRows = db.all<GitHubPrProjectionRow>(
         `
           select ${GITHUB_PROJECTION_COLUMNS}
             from github_pr_projections
@@ -11031,8 +11354,12 @@ export function createPrService({
            order by updated_at desc
            limit ?
         `,
-        [projectId, ...repo.params, Math.max(1, Math.min(1000, Math.floor(limit)))],
-      ).map((row) => ({
+        [projectId, ...repo.params, queryLimit],
+      );
+      const rows = variants.length > 1 && activeGithubRepo
+        ? dedupeProjectionRowsPreferCanonical(rawRows, canonicalRepoFor(activeGithubRepo)).slice(0, clampedLimit)
+        : rawRows;
+      return rows.map((row) => ({
         repoOwner: row.repo_owner,
         repoName: row.repo_name,
         number: Number(row.github_pr_number),
@@ -11064,7 +11391,8 @@ export function createPrService({
         [projectId, prNumber, ...repo.params],
       );
       const projected = db.get<{ state: string; updated_at: string | null }>(
-        `select state, updated_at from github_pr_projections where project_id = ? and github_pr_number = ?${repo.clause} limit 1`,
+        `select state, updated_at from github_pr_projections where project_id = ? and github_pr_number = ?${repo.clause}
+          order by updated_at desc limit 1`,
         [projectId, prNumber, ...repo.params],
       );
       if (!linked?.state || !projected?.state) return linked?.state || projected?.state || null;

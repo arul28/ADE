@@ -1457,13 +1457,21 @@ extension SyncService {
   /// the colors apart.
   func listedLanes(forOrigin origin: String) async -> [LaneSummary] {
     guard let identity = workRepoIdentity(originUrl: origin) else { return [] }
+    var identities: Set<String> = [identity]
+    if let project = AccountProjectStore.shared.liveProjects.first(where: { accountProjectGitHubIdentities($0).contains(identity) }) {
+      identities.formUnion(accountProjectGitHubIdentities(project))
+    }
     var out: [LaneSummary] = []
     for machine in machineFleet?.listedMachines ?? [] {
-      for project in machine.projects where workRepoIdentity(originUrl: project.repoOriginUrl) == identity {
-        out.append(contentsOf: project.lanes.map { $0.asLaneSummary() })
+      for project in machine.projects {
+        if let projectIdentity = workRepoIdentity(originUrl: project.repoOriginUrl), identities.contains(projectIdentity) {
+          out.append(contentsOf: project.lanes.map { $0.asLaneSummary() })
+        }
       }
     }
-    if let activeProject, workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName) == identity {
+    if let activeProject,
+       let activeIdentity = workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName),
+       identities.contains(activeIdentity) {
       out.append(contentsOf: (try? await fetchLanes()) ?? [])
     }
     return out
