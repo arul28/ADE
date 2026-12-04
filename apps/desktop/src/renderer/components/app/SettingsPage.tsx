@@ -133,7 +133,7 @@ const FLASH_STYLES = (
 
 
 /** The params of one provider's page (`ProviderPageLink`, and the Custom providers link). */
-const PROVIDER_PAGE_PARAMS = ["provider", "harnesses", "from", "add"] as const;
+const PROVIDER_PAGE_PARAMS = ["provider", "harnesses", "from", "add", "account"] as const;
 
 export function SettingsPage({
   active = true,

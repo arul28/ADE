@@ -2557,15 +2557,20 @@ export function createAiIntegrationService(args: {
           // Agent SDK runtime here can trigger Claude's OAuth/API-key bootstrap
           // in the browser, even though the user only asked to refresh status.
           // Real Claude chat sessions report runtime health when they start.
-          const signedInAccountProviders = timeSyncPhase("read_signed_in_accounts", () => {
+          const { signedInAccountProviders, brokenDefaultProviders } = timeSyncPhase("read_signed_in_accounts", () => {
             try {
-              return new Set(getMachineProviderInstanceStore().list().filter((entry) => entry.signedIn).map((entry) => entry.provider as string));
+              const all = getMachineProviderInstanceStore().list();
+              return {
+                signedInAccountProviders: new Set(all.filter((entry) => entry.signedIn).map((entry) => entry.provider as string)),
+                brokenDefaultProviders: new Set(all.filter((entry) => entry.id === entry.provider && entry.loginBroken === true).map((entry) => entry.provider as string)),
+              };
             } catch {
-              return null;
+              return { signedInAccountProviders: null, brokenDefaultProviders: null };
             }
           });
           const providerConnections = await timePhase("build_provider_connections", () => buildProviderConnections(cliStatuses, {
             signedInAccountProviders,
+            brokenDefaultProviders,
             projectRoot,
             piInstallation,
             piInventory: piProfileInventory,

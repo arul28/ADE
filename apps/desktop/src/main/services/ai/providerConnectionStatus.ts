@@ -276,6 +276,12 @@ export async function buildProviderConnections(
      * provider account store. A login there counts as a sign-in.
      */
     signedInAccountProviders?: ReadonlySet<string> | null;
+    /**
+     * Providers whose base/default account on this machine is known broken
+     * (`loginBroken: true`), so a stale/empty Keychain attribute alone cannot
+     * report the provider as signed in.
+     */
+    brokenDefaultProviders?: ReadonlySet<string> | null;
     /** The open project, whose `.claude` settings can name an `apiKeyHelper`. */
     projectRoot?: string | null;
   },
@@ -294,13 +300,16 @@ export async function buildProviderConnections(
     claudeApiKeyHelperConfigured(process.env, options?.projectRoot),
   ]);
   const signedInAccounts = options?.signedInAccountProviders ?? null;
+  const brokenDefaultProviders = options?.brokenDefaultProviders ?? null;
+  const claudeDefaultCreds = brokenDefaultProviders?.has("claude") ? null : claudeLocalCreds;
   // A login item the secret read could not parse, or could not read now
-  // (a locked keychain): its attributes still say whether one is there.
-  const claudeKeychain = !claudeLocalCreds && process.platform === "darwin"
+  // (a locked keychain): its attributes still say whether one is there — except
+  // when the default account's login is already known broken on this machine.
+  const claudeKeychain = !claudeDefaultCreds && !brokenDefaultProviders?.has("claude") && process.platform === "darwin"
     ? await probeClaudeKeychainLogin()
     : null;
   const claudeEnvAuth = CLAUDE_AUTH_ENV_KEYS.some((key) => Boolean(process.env[key]?.trim()));
-  const claudeSavedLogin = Boolean(claudeLocalCreds) || claudeKeychain === "present" || claudeEnvAuth || signedInAccounts?.has("claude") === true;
+  const claudeSavedLogin = Boolean(claudeDefaultCreds) || claudeKeychain === "present" || claudeEnvAuth || signedInAccounts?.has("claude") === true;
   // A helper alone keeps Claude usable, but the read cannot say whether its
   // key works, so the tile reads "Unknown" until a chat or a Re-check runs it.
   const claudeHelperOnly = claudeApiKeyHelper && !claudeSavedLogin;
@@ -333,7 +342,7 @@ export async function buildProviderConnections(
     return { runtimeDetected, cliAuthenticated, cliExplicitlyUnauthenticated, localCredsDetected, authAvailable, runtimeAvailable };
   };
 
-  const claudeFlags = deriveProviderFlags("claude", claudeCli, claudeLocalCreds, claudeDiskEvidence);
+  const claudeFlags = deriveProviderFlags("claude", claudeCli, claudeDefaultCreds, claudeDiskEvidence);
   const codexFlags = deriveProviderFlags("codex", codexCli, codexLocalCreds, codexDiskEvidence);
   const codexUsageAvailable = Boolean(codexLocalCreds && !isCodexTokenStale(codexLocalCreds));
 

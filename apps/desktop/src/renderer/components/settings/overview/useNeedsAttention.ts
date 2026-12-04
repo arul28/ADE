@@ -26,6 +26,7 @@ import { watchedCloudMachines } from "../../remoteTargets/useCloudMachines";
 import { machineUpdatingVerdictNow } from "../../remoteTargets/useMachineUpdatingState";
 import { missingMcpSecrets } from "../mcp/useMcpRegistry";
 import { settingsRouteFor } from "../settingsManifest";
+import { accountBalanceIssueRoute } from "../../app/AccountBalanceIndicator";
 import { isAdeAvailable } from "../../../lib/adeAvailability";
 import { isDegradedSyncSnapshot } from "../../../lib/localSyncStatusReader";
 import type { OpenProjectBinding } from "../../../../shared/types";
@@ -356,7 +357,7 @@ function usageItems(usage: UsageSnapshot | null): AttentionItem[] {
       title: issue.title,
       detail: issue.detail,
       where: "Providers",
-      route: settingsRouteFor("agents.providers"),
+      route: accountBalanceIssueRoute(issue, THIS_MACHINE_ID),
     }));
   if (usage.spendControlReached) {
     items.push({

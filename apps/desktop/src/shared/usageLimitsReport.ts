@@ -193,7 +193,12 @@ function accountState(
   if (account?.notSignedInHere) {
     return { state: "ok", note: `not signed in on this computer; read on ${account.readingFrom?.label ?? "another computer"}` };
   }
-  if (account?.login === "signed_out") return { state: "signed_out", note: "signed out; can't take a chat until it signs in again" };
+  if (account?.login === "signed_out") {
+    const peerNote = account.readingFrom && windowCount > 0
+      ? ` (limits read on ${account.readingFrom.label})`
+      : "";
+    return { state: "signed_out", note: `signed out; can't take a chat until it signs in again${peerNote}` };
+  }
   // This machine's own reading was missing or older: another machine's stands in.
   if (account?.readingFrom && windowCount > 0) {
     const local = account.login === "expired" ? "this computer's login expired; " : "";

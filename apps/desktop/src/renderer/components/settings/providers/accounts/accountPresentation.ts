@@ -201,7 +201,7 @@ export function accountSignedOut(
   provider: ProviderInstanceProvider,
   instance: ProviderInstance,
 ): boolean {
-  if (!instance.signedIn) return true;
+  if (!instance.signedIn || instance.loginBroken === true) return true;
   return usageAccountFor(snapshot, provider, instance)?.login === "signed_out";
 }
 

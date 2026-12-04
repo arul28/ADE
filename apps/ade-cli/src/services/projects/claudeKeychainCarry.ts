@@ -15,18 +15,23 @@ import { decodeKeychainSecret } from "../../../../desktop/src/main/services/prov
  * `~/.daex` every account's folder path changes, Claude Code looks up a new
  * name, and finds no login. This copies each account's item to the name its
  * new path gives. The old item stays (a process started before the move still
- * uses it); a new-name item that already exists is never overwritten.
+ * uses it); a working login or newer sign-in under the new name is never
+ * overwritten.
  *
  * Newer Claude Code can split one account over more items: when the login does
  * not fit, parts go to `<name>-overflow-a` / `-b`, and the main item keeps a
  * pointer to them. Those are copied too, before the main item, so a reader
  * never finds a pointer with nothing behind it.
  *
- * The secret never reaches a command line: it is read from `security`'s
- * output and written through `security -i` on stdin, hex-encoded. Every read
- * goes through `/usr/bin/security`, the program Claude Code writes the items
- * with and the one DAEX already reads them with for sign-in status
- * (`providerCredentialSources.ts`), so it asks for no new Keychain access.
+ * The secret never reaches a command line: it is read from `security`'s output
+ * and written via macOS's built-in `/usr/bin/osascript -l JavaScript` calling
+ * `Security.framework`'s `SecItemAdd` with the payload on stdin (base64).
+ * Unlike `security -i`, which splits input lines around 4,095 bytes and saved
+ * long logins truncated, `SecItemAdd` writes secrets of any length atomically,
+ * attaches the same `/usr/bin/security` trusted-application ACL so Claude Code
+ * and DAEX read the item without a Keychain prompt, and disables Keychain UI
+ * interaction so it can never hang on a dialog. Every written item is read
+ * back and compared byte-for-byte before the carry counts it as done.
  *
  * DAEX-WINDOW: runs after the move until it finishes, at most
  * `MAX_CARRY_ATTEMPTS` starts per home; delete with
@@ -34,12 +39,58 @@ import { decodeKeychainSecret } from "../../../../desktop/src/main/services/prov
  */
 
 const SECURITY = "/usr/bin/security";
+const OSASCRIPT = "/usr/bin/osascript";
 const NOT_FOUND_EXIT = 44;
 const MAX_DEPTH = 4;
+/** Generous read buffer: a long Claude login printed as hex by `security -w` is 2x its byte length. */
+const KEYCHAIN_MAX_BUFFER = 1024 * 1024;
 /** Claude Code's overflow slots (`<name>-overflow-<slot>`). */
 const OVERFLOW_SLOTS = ["a", "b"] as const;
 /** In the home's `cache/`: the carry's attempts and whether it finished or gave up. */
 const DONE_MARKER = "daex-claude-keychain-carry.json";
+/**
+ * Version 2 fixes the `security -i` 4,095-byte line truncation and repairs
+ * items that v1 left cut off before marking the carry done.
+ */
+export const CLAUDE_KEYCHAIN_CARRY_VERSION = 2;
+
+/**
+ * JXA helper that adds a generic password item of arbitrary length from stdin
+ * JSON (`{ service, account, secretBase64, keychain }`) with `/usr/bin/security`
+ * as the sole trusted application (matching `security add-generic-password` ACL).
+ */
+const JXA_ADD_KEYCHAIN_ITEM = [
+  'ObjC.import("Foundation");',
+  'ObjC.import("Security");',
+  'ObjC.import("CoreFoundation");',
+  'ObjC.import("stdlib");',
+  "$.SecKeychainSetUserInteractionAllowed(false);",
+  "const stdin = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;",
+  "const payload = JSON.parse($.NSString.alloc.initWithDataEncoding(stdin, $.NSUTF8StringEncoding).js);",
+  "const secretData = $.NSData.alloc.initWithBase64EncodedStringOptions(payload.secretBase64, 0);",
+  "if (!secretData) { $.exit(1); }",
+  "let kc = null;",
+  "if (payload.keychain) {",
+  "  const kcRef = Ref();",
+  "  if ($.SecKeychainOpen(payload.keychain, kcRef) !== 0) { $.exit(2); }",
+  "  kc = kcRef[0];",
+  "}",
+  "const secAppRef = Ref();",
+  'if ($.SecTrustedApplicationCreateFromPath("/usr/bin/security", secAppRef) !== 0) { $.exit(3); }',
+  "const arr = $.CFArrayCreateMutable(null, 1, $.kCFTypeArrayCallBacks);",
+  "$.CFArrayAppendValue(arr, secAppRef[0]);",
+  "const accessRef = Ref();",
+  "if ($.SecAccessCreate($(payload.service), arr, accessRef) !== 0) { $.exit(4); }",
+  "const dict = $.NSMutableDictionary.dictionary;",
+  "dict.setObjectForKey(ObjC.castRefToObject($.kSecClassGenericPassword), ObjC.castRefToObject($.kSecClass));",
+  "dict.setObjectForKey($(payload.service), ObjC.castRefToObject($.kSecAttrService));",
+  "dict.setObjectForKey($(payload.account), ObjC.castRefToObject($.kSecAttrAccount));",
+  "dict.setObjectForKey($(payload.service), ObjC.castRefToObject($.kSecAttrLabel));",
+  "dict.setObjectForKey(secretData, ObjC.castRefToObject($.kSecValueData));",
+  "dict.setObjectForKey(ObjC.castRefToObject(accessRef[0]), ObjC.castRefToObject($.kSecAttrAccess));",
+  "if (kc) { dict.setObjectForKey(ObjC.castRefToObject(kc), ObjC.castRefToObject($.kSecUseKeychain)); }",
+  "if ($.SecItemAdd(dict, null) !== 0) { $.exit(5); }",
+].join("\n");
 
 /**
  * Every Claude config folder under `root` up to `MAX_DEPTH` deep: a folder
@@ -70,95 +121,173 @@ export function candidateFolders(root: string): string[] {
 }
 
 /**
- * One run's `security` calls share this budget: each call's timeout is what is
+ * One run's Keychain calls share this budget: each call's timeout is what is
  * left of it, so a locked or hung Keychain blocks a start for about this long
  * at most, never one timeout per account.
  */
-const RUN_BUDGET_MS = 5_000;
+const RUN_BUDGET_MS = 10_000;
 /**
  * Runs that did not finish (a call failed, or the budget ran out) before the
- * carry gives up for good. Worst case over the life of a home: about
- * `RUN_BUDGET_MS` blocked at each of `MAX_ATTEMPTS` brain starts (~15 s in
- * all), then one file check per start.
+ * carry gives up for good.
  */
 export const MAX_CARRY_ATTEMPTS = 3;
 
-/** The first call that failed (any answer but found / not found, or no budget left): the run stops there. */
+/** The first call that failed (any answer but found / not found, verification mismatch, or no budget left): the run stops there. */
 class KeychainDidNotAnswer extends Error {}
 
+export type ClaudeKeychainCarryOptions = {
+  /** Optional Keychain file path (tests / throwaway Keychains). Omit for the default login Keychain. */
+  keychainPath?: string;
+};
+
 /**
- * `security` for one run. `read` gives an item's value as `-w` prints it
- * (hex for bytes that are not text) or null for no such item; `exists` says
- * whether an item is there; `write` adds one. Anything else throws
+ * Keychain operations for one run. `read` returns the item's raw `-w` bytes
+ * (empty Buffer if the item exists with empty value) or null for no such item;
+ * `remove` deletes an item if present; `write` writes an item of arbitrary
+ * length without placing secrets on any command line. Any error throws
  * {@link KeychainDidNotAnswer}.
  */
-function keychainForRun(deadline: number) {
-  const call = (args: string[], input?: string) => {
+function keychainForRun(deadline: number, keychainPath?: string) {
+  const kcArgs = keychainPath ? [keychainPath] : [];
+  const call = (command: string, args: string[], input?: string) => {
     const left = deadline - Date.now();
     if (left <= 0) throw new KeychainDidNotAnswer();
-    return spawnSync(SECURITY, args, { input, timeout: left, maxBuffer: 256 * 1024 });
+    return spawnSync(command, args, { input, timeout: left, maxBuffer: KEYCHAIN_MAX_BUFFER });
   };
-  return {
-    read(service: string, account: string): Buffer | null {
-      const result = call(["find-generic-password", "-a", account, "-s", service, "-w"]);
-      if (result.status === 0) return result.stdout?.length ? Buffer.from(result.stdout) : null;
-      if (result.status === NOT_FOUND_EXIT) return null;
-      throw new KeychainDidNotAnswer();
-    },
-    exists(service: string, account: string): boolean {
-      const result = call(["find-generic-password", "-a", account, "-s", service]);
-      if (result.status === 0) return true;
-      if (result.status === NOT_FOUND_EXIT) return false;
-      throw new KeychainDidNotAnswer();
-    },
-    write(service: string, account: string, secret: Buffer): void {
-      const quote = (value: string) => `"${value.replace(/(["\\])/g, "\\$1")}"`;
-      const command = `add-generic-password -a ${quote(account)} -s ${quote(service)} -X ${secret.toString("hex")}\n`;
-      if (call(["-i"], command).status !== 0) throw new KeychainDidNotAnswer();
-    },
+  const read = (service: string, account: string): Buffer | null => {
+    const result = call(SECURITY, ["find-generic-password", "-a", account, "-s", service, "-w", ...kcArgs]);
+    if (result.status === 0) return result.stdout ? Buffer.from(result.stdout) : Buffer.alloc(0);
+    if (result.status === NOT_FOUND_EXIT) return null;
+    throw new KeychainDidNotAnswer();
   };
+  const remove = (service: string, account: string): void => {
+    const result = call(SECURITY, ["delete-generic-password", "-a", account, "-s", service, ...kcArgs]);
+    if (result.status === 0 || result.status === NOT_FOUND_EXIT) return;
+    throw new KeychainDidNotAnswer();
+  };
+  const write = (service: string, account: string, secret: Buffer, options: { replace?: boolean } = {}): void => {
+    if (options.replace) remove(service, account);
+    const payload = JSON.stringify({
+      service,
+      account,
+      secretBase64: secret.toString("base64"),
+      ...(keychainPath ? { keychain: keychainPath } : {}),
+    });
+    const result = call(OSASCRIPT, ["-l", "JavaScript", "-e", JXA_ADD_KEYCHAIN_ITEM], payload);
+    if (result.status !== 0) throw new KeychainDidNotAnswer();
+  };
+  const writeAndVerifyJson = (service: string, account: string, secret: Buffer, options: { replace?: boolean } = {}): void => {
+    write(service, account, secret, options);
+    const verifyRaw = read(service, account);
+    const verifyDecoded = verifyRaw ? decodeKeychainSecret(verifyRaw) : null;
+    if (!verifyDecoded || Buffer.compare(verifyDecoded, secret) !== 0) {
+      throw new KeychainDidNotAnswer();
+    }
+  };
+  const writeAndVerifyRaw = (service: string, account: string, secret: Buffer, options: { replace?: boolean } = {}): void => {
+    write(service, account, secret, options);
+    const verifyRaw = read(service, account);
+    if (verifyRaw === null || Buffer.compare(printedValue(verifyRaw), secret) !== 0) {
+      throw new KeychainDidNotAnswer();
+    }
+  };
+  return { read, remove, write, writeAndVerifyJson, writeAndVerifyRaw };
 }
 
 /** The printed value without its newline: what Claude Code reads back from `-w`. */
 const printedValue = (raw: Buffer): Buffer => Buffer.from(raw.toString("utf8").replace(/\r?\n$/, ""), "utf8");
 
+/** True when a decoded Claude Keychain JSON object directly carries an OAuth access token. */
+function hasDirectClaudeAccessToken(jsonBuf: Buffer): boolean {
+  try {
+    const parsed = JSON.parse(jsonBuf.toString("utf8")) as Record<string, unknown>;
+    const oauth = parsed.claudeAiOauth && typeof parsed.claudeAiOauth === "object" && !Array.isArray(parsed.claudeAiOauth)
+      ? (parsed.claudeAiOauth as Record<string, unknown>)
+      : parsed;
+    return typeof oauth.accessToken === "string" && oauth.accessToken.length > 0
+      || typeof oauth.access_token === "string" && oauth.access_token.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** `failed`: the run stopped at a call that failed; what it copied before that stays. No paths: this goes to logs. */
-export type ClaudeKeychainCarryResult = { carried: number; failed: boolean };
+export type ClaudeKeychainCarryResult = { carried: number; repaired: number; failed: boolean };
 
 /**
  * After the home moved from `oldHome` to `newHome`: copies each DAEX Claude
  * account's Keychain login to the name its new folder path gives, overflow
- * items first. Stops at the first call that fails. macOS only; elsewhere
+ * items first, verifying every written item by reading it back. Also repairs
+ * an existing new-name item that was saved cut off / unreadable when the old
+ * item still holds a good login, without ever overwriting a working login or a
+ * newer sign-in. Stops at the first call that fails. macOS only; elsewhere
  * Claude keeps its login in a file inside the folder, which moved with it.
  */
 export function carryClaudeKeychainLogins(
   oldHome: string,
   newHome: string,
   deadline = Date.now() + RUN_BUDGET_MS,
+  options: ClaudeKeychainCarryOptions = {},
 ): ClaudeKeychainCarryResult {
-  const result: ClaudeKeychainCarryResult = { carried: 0, failed: false };
+  const result: ClaudeKeychainCarryResult = { carried: 0, repaired: 0, failed: false };
   if (process.platform !== "darwin") return result;
-  const keychain = keychainForRun(deadline);
+  const keychain = keychainForRun(deadline, options.keychainPath);
   const account = claudeKeychainAccountName();
   try {
     for (const folder of candidateFolders(path.join(newHome, "provider-homes"))) {
       const oldService = claudeKeychainServiceName(path.join(oldHome, path.relative(newHome, folder)));
       const newService = claudeKeychainServiceName(folder);
       if (oldService === newService) continue;
-      // Only a name with no item yet; the old item is read only then. A login
-      // made under the new name (a sign-in after the move) is never touched.
-      if (keychain.exists(newService, account)) continue;
-      const raw = keychain.read(oldService, account);
-      const secret = raw ? decodeKeychainSecret(raw) : null;
-      if (!secret) continue;
-      for (const slot of OVERFLOW_SLOTS) {
-        const overflow = keychain.read(`${oldService}-overflow-${slot}`, account);
-        const to = `${newService}-overflow-${slot}`;
-        // Copied as printed: Claude Code reads these with `-w` and gets the same text.
-        if (overflow && !keychain.exists(to, account)) keychain.write(to, account, printedValue(overflow));
+
+      const existingNewRaw = keychain.read(newService, account);
+      const existingNewDecoded = existingNewRaw ? decodeKeychainSecret(existingNewRaw) : null;
+
+      // A working login (or newer sign-in) under the new name is never touched.
+      if (existingNewDecoded && hasDirectClaudeAccessToken(existingNewDecoded)) continue;
+
+      const oldRaw = keychain.read(oldService, account);
+      const oldSecret = oldRaw ? decodeKeychainSecret(oldRaw) : null;
+      if (!oldSecret) continue;
+
+      // If the new item is already valid JSON (for example an overflow pointer
+      // or a newer login without a direct token), only repair missing/truncated
+      // overflow slots when the new main item is an exact copy of the old one.
+      if (existingNewDecoded) {
+        if (Buffer.compare(existingNewDecoded, oldSecret) !== 0) continue;
+        let repairedOverflow = false;
+        for (const slot of OVERFLOW_SLOTS) {
+          const oldOverflow = keychain.read(`${oldService}-overflow-${slot}`, account);
+          if (!oldOverflow) continue;
+          const expected = printedValue(oldOverflow);
+          const to = `${newService}-overflow-${slot}`;
+          const existingOverflow = keychain.read(to, account);
+          if (existingOverflow !== null && Buffer.compare(printedValue(existingOverflow), expected) === 0) continue;
+          keychain.writeAndVerifyRaw(to, account, expected, { replace: existingOverflow !== null });
+          repairedOverflow = true;
+        }
+        if (repairedOverflow) {
+          result.carried += 1;
+          result.repaired += 1;
+        }
+        continue;
       }
-      keychain.write(newService, account, secret);
+
+      // Either the new item is missing, or it exists but is truncated/unreadable
+      // (e.g. cut off by the v1 `security -i` line limit). Copy/repair overflow
+      // items first so a reader never sees a pointer with missing parts.
+      const replacingBroken = existingNewRaw !== null;
+      for (const slot of OVERFLOW_SLOTS) {
+        const oldOverflow = keychain.read(`${oldService}-overflow-${slot}`, account);
+        if (!oldOverflow) continue;
+        const expected = printedValue(oldOverflow);
+        const to = `${newService}-overflow-${slot}`;
+        const existingOverflow = keychain.read(to, account);
+        if (existingOverflow !== null && Buffer.compare(printedValue(existingOverflow), expected) === 0) continue;
+        keychain.writeAndVerifyRaw(to, account, expected, { replace: existingOverflow !== null });
+      }
+      keychain.writeAndVerifyJson(newService, account, oldSecret, { replace: replacingBroken });
       result.carried += 1;
+      if (replacingBroken) result.repaired += 1;
     }
   } catch (error) {
     if (!(error instanceof KeychainDidNotAnswer)) throw error;
@@ -167,48 +296,69 @@ export function carryClaudeKeychainLogins(
   return result;
 }
 
-type CarryMarker = { state: "trying" | "done" | "gave-up"; attempts: number };
+type CarryMarker = { version?: number; state: "trying" | "done" | "gave-up"; attempts: number };
 
-/** The marker, or null when there is none. One that cannot be read counts as finished. */
+/**
+ * The marker, or null when there is none (or when it was written by an older
+ * carry version that needs the v2 repair pass). An unreadable file counts as
+ * finished so a broken filesystem never loops.
+ */
 function readMarker(marker: string): CarryMarker | null {
   let text: string;
   try {
     text = fs.readFileSync(marker, "utf8");
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : { state: "done", attempts: 0 };
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : { version: CLAUDE_KEYCHAIN_CARRY_VERSION, state: "done", attempts: 0 };
   }
   try {
     const parsed = JSON.parse(text) as Partial<CarryMarker>;
-    if (parsed.state === "trying" && typeof parsed.attempts === "number") return { state: "trying", attempts: parsed.attempts };
-    return { state: parsed.state === "gave-up" ? "gave-up" : "done", attempts: Number(parsed.attempts) || 0 };
+    if (parsed.version !== CLAUDE_KEYCHAIN_CARRY_VERSION) return null;
+    if (parsed.state === "trying" && typeof parsed.attempts === "number") {
+      return { version: CLAUDE_KEYCHAIN_CARRY_VERSION, state: "trying", attempts: parsed.attempts };
+    }
+    return {
+      version: CLAUDE_KEYCHAIN_CARRY_VERSION,
+      state: parsed.state === "gave-up" ? "gave-up" : "done",
+      attempts: Number(parsed.attempts) || 0,
+    };
   } catch {
-    return { state: "done", attempts: 0 };
+    return { version: CLAUDE_KEYCHAIN_CARRY_VERSION, state: "done", attempts: 0 };
   }
 }
 
-function writeMarker(marker: string, record: CarryMarker & { carried?: number }): boolean {
+function writeMarker(marker: string, record: CarryMarker & { carried?: number; repaired?: number }): boolean {
   try {
     fs.mkdirSync(path.dirname(marker), { recursive: true });
-    fs.writeFileSync(marker, JSON.stringify({ ...record, at: new Date().toISOString() }));
+    fs.writeFileSync(
+      marker,
+      JSON.stringify({ ...record, version: CLAUDE_KEYCHAIN_CARRY_VERSION, at: new Date().toISOString() }),
+    );
     return true;
   } catch {
     return false;
   }
 }
 
-export type ClaudeKeychainCarryOnce = { carried: number; state: CarryMarker["state"]; attempts: number };
+export type ClaudeKeychainCarryOnce = {
+  carried: number;
+  repaired: number;
+  state: CarryMarker["state"];
+  attempts: number;
+};
 
 /**
  * The carry, at most {@link MAX_CARRY_ATTEMPTS} times per home: at the start
- * that moved it, or at later starts on a home that moved without it (`.ade`
- * already links to `.daex`; until `migrateProjectAdeDirAtOpen` refused it, a
- * project opened at the home folder could move the home, and that path never
- * carried). A marker in the home's `cache/` counts the attempts before each
- * run, so a start killed inside a hung call still counts; once the carry is
- * done or gave up, a start costs one file read. A marker that cannot be
- * written means no run. macOS only.
+ * that moved it, at later starts on a home that moved without it, or once more
+ * to repair computers whose v1 carry left a truncated item. A marker in the
+ * home's `cache/` counts the attempts before each run, so a start killed inside
+ * a hung call still counts; once the v2 carry is done or gave up, a start costs
+ * one file read. A marker that cannot be written means no run. macOS only.
  */
-export function carryClaudeKeychainLoginsOnce(oldHome: string, newHome: string): ClaudeKeychainCarryOnce | null {
+export function carryClaudeKeychainLoginsOnce(
+  oldHome: string,
+  newHome: string,
+  options: ClaudeKeychainCarryOptions = {},
+): ClaudeKeychainCarryOnce | null {
   if (process.platform !== "darwin") return null;
   const marker = path.join(newHome, "cache", DONE_MARKER);
   const previous = readMarker(marker);
@@ -216,11 +366,16 @@ export function carryClaudeKeychainLoginsOnce(oldHome: string, newHome: string):
   const attempts = (previous?.attempts ?? 0) + 1;
   if (attempts > MAX_CARRY_ATTEMPTS) {
     writeMarker(marker, { state: "gave-up", attempts: attempts - 1 });
-    return { carried: 0, state: "gave-up", attempts: attempts - 1 };
+    return { carried: 0, repaired: 0, state: "gave-up", attempts: attempts - 1 };
   }
   if (!writeMarker(marker, { state: "trying", attempts })) return null;
-  const result = carryClaudeKeychainLogins(oldHome, newHome);
+  const result = carryClaudeKeychainLogins(oldHome, newHome, Date.now() + RUN_BUDGET_MS, options);
   const state = !result.failed ? "done" : attempts >= MAX_CARRY_ATTEMPTS ? "gave-up" : "trying";
-  writeMarker(marker, { state, attempts, carried: result.carried });
-  return { carried: result.carried, state, attempts };
+  writeMarker(marker, {
+    state,
+    attempts,
+    carried: result.carried,
+    ...(result.repaired ? { repaired: result.repaired } : {}),
+  });
+  return { carried: result.carried, repaired: result.repaired, state, attempts };
 }

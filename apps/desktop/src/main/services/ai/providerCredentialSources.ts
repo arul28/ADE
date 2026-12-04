@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { isRecord, safeJsonParse } from "../shared/utils";
 import { runReapedCommand } from "../shared/runReapedCommand";
 import { pathKey } from "../shared/pathCompare";
+import { decodeKeychainSecret } from "../providerLogins/providerLoginKeychain";
 
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60_000;
 const CODEX_TOKEN_REFRESH_DAYS = 8;
@@ -367,15 +368,19 @@ async function readClaudeCredentialSource(
         ? { exitCode: KEYCHAIN_ITEM_NOT_FOUND_EXIT, stdout: "", stderr: "" }
         : await coalesceInFlight(inFlightKeychainReads, missKey, async () => {
           const stampBefore = loginKeychainStamp();
-          const res = await runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 256 * 1024 });
+          const res = await runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 1024 * 1024 });
           if (res.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
             keepKeychainAnswer(missKey, stampBefore, KEYCHAIN_ITEM_NOT_FOUND_EXIT);
           }
           return res;
         });
       if (result.exitCode === 0 && result.stdout.trim()) {
+        // `security -w` prints hex when the secret contains non-ASCII bytes or
+        // newlines; decode before parsing so valid long/UTF-8 logins still read.
+        const decoded = decodeKeychainSecret(Buffer.from(result.stdout, "utf8"));
+        const rawJson = decoded ? decoded.toString("utf8") : result.stdout.trim();
         const credentials = parseClaudeCredentials(
-          safeJsonParse<Record<string, unknown>>(result.stdout.trim(), {}),
+          safeJsonParse<Record<string, unknown>>(rawJson, {}),
           "macos-keychain",
         );
         if (credentials) {

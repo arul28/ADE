@@ -15,6 +15,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderInstance, ProviderLoginStatus } from "../../../../../shared/types/providerInstances";
 import type { UsageSnapshot } from "../../../../../shared/types";
 import { ProviderAccountsPanel } from "./ProviderAccountsPanel";
+import { claudeLoginEndText } from "./AccountCard";
+import { providerAccounts, type ComputerRead, type SignInComputer } from "../computers/computerSignInsModel";
+import { accountBalanceIssueRoute } from "../../../app/AccountBalanceIndicator";
 import { SettingsMachineScopeProvider, settingsMachineScope } from "../../SettingsMachineScope";
 
 function instance(overrides: Partial<ProviderInstance> & { id: string }): ProviderInstance {
@@ -698,5 +701,187 @@ describe("ProviderAccountsPanel", () => {
     await waitFor(() => {
       expect(container.querySelector("section")).toBeNull();
     });
+  });
+
+  it("never shows 'Sign-in may have ended around...' on a working account, and shows it only on a signed-out account", async () => {
+    const nowMs = Date.parse("2026-12-04T16:00:00.000Z");
+    const pastIso = "2026-12-03T12:00:00.000Z";
+    const futureIso = "2026-12-20T12:00:00.000Z";
+
+    expect(claudeLoginEndText(pastIso, nowMs, false)).toBeNull();
+    expect(claudeLoginEndText(futureIso, nowMs, false)).toMatch(/^Sign-in ends around /);
+    expect(claudeLoginEndText(pastIso, nowMs, true)).toMatch(/^Sign-in may have ended around /);
+    expect(claudeLoginEndText(futureIso, nowMs, true)).toBeNull();
+
+    const workingWithPastDate = instance({
+      id: "claude",
+      label: "Primary",
+      isDefault: true,
+      signedIn: true,
+      claudeLoginEndsAt: pastIso,
+      account: { email: "working@example.com", plan: "Max" },
+    });
+    const brokenWithPastDate = instance({
+      id: "claude-broken",
+      label: "Broken",
+      signedIn: false,
+      loginBroken: true,
+      claudeLoginEndsAt: pastIso,
+      account: { email: "broken@example.com", plan: "Max" },
+    });
+    installBridge({ instances: [workingWithPastDate, brokenWithPastDate] });
+    renderPanel();
+
+    const workingCard = await screen.findByRole("group", { name: "working@example.com account" });
+    const brokenCard = await screen.findByRole("group", { name: "broken@example.com account" });
+    expect(within(workingCard).queryByText(/Sign-in may have ended around/)).toBeNull();
+    expect(within(brokenCard).getByText(/Sign-in may have ended around/)).toBeTruthy();
+  });
+
+  it("shows 'Not signed in' warning and Sign in button even when another computer provides live usage bars", async () => {
+    const brokenPrimary = instance({
+      id: "claude",
+      label: "Primary",
+      isDefault: true,
+      signedIn: false,
+      loginBroken: true,
+      account: { email: "primary@example.com", plan: "Max" },
+    });
+    const usageSnap: UsageSnapshot = {
+      windows: [{
+        provider: "claude",
+        accountId: "claude:claude",
+        windowType: "five_hour",
+        percentUsed: 32,
+        resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+        resetsInMs: 3_600_000,
+      }],
+      accounts: [{
+        id: "claude:claude",
+        provider: "claude",
+        instanceId: "claude",
+        email: "primary@example.com",
+        login: "signed_out",
+        machines: [{ label: "Mac Studio" }],
+        readingFrom: { machineKey: "studio", label: "Mac Studio" },
+      }],
+      pacing: {} as UsageSnapshot["pacing"],
+      costs: [],
+      extraUsage: [],
+      lastPolledAt: new Date().toISOString(),
+      errors: [],
+    };
+    installBridge({ instances: [brokenPrimary], usage: usageSnap });
+    renderPanel();
+
+    const card = await screen.findByRole("group", { name: "primary@example.com account" });
+    expect(within(card).getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(within(card).getByText("Not signed in")).toBeTruthy();
+    expect(within(card).getByText("On Mac Studio")).toBeTruthy();
+  });
+
+  it("focuses the targeted signed-out account card's Sign in button when opened from the top-bar chip", async () => {
+    const broken = instance({
+      id: "claude-second",
+      label: "Second",
+      signedIn: false,
+      loginBroken: true,
+      account: { email: "second@example.com" },
+    });
+    installBridge({ instances: [DEFAULT_INSTANCE, broken] });
+    const onFocusHandled = vi.fn();
+
+    render(
+      <ProviderAccountsPanel
+        provider="claude"
+        providerLabel="Claude Code"
+        focusInstanceId="claude-second"
+        onFocusHandled={onFocusHandled}
+      />,
+    );
+
+    const card = await screen.findByRole("group", { name: "second@example.com account" });
+    const signInButton = within(card).getByRole("button", { name: "Sign in" });
+    await waitFor(() => {
+      expect(onFocusHandled).toHaveBeenCalledTimes(1);
+    });
+    expect(document.activeElement).toBe(signInButton);
+    expect(accountBalanceIssueRoute({
+      provider: "claude",
+      kind: "signed_out",
+      title: "Claude signed out: second@example.com",
+      detail: "detail",
+      instanceIds: ["claude-second"],
+      at: new Date().toISOString(),
+    }, "local")).toBe("/settings?tab=agents&machine=local&account=claude-second#ai-provider-claude");
+  });
+
+  it("omits a computer with a broken login from the account card's signed-in computer list", () => {
+    const macbook: SignInComputer = {
+      id: "local",
+      name: "MacBook",
+      kind: "this",
+      online: true,
+      lastSeenAt: null,
+      machineKey: "mb",
+      platform: "mac",
+    };
+    const studio: SignInComputer = {
+      id: "studio",
+      name: "Mac Studio",
+      kind: "own",
+      online: true,
+      lastSeenAt: null,
+      machineKey: "ms",
+      platform: "mac",
+    };
+    const emptyStatus = {
+      thisComputer: { capture: "on" as const, reason: null, message: null, label: null, cloudComputer: false, lastPassAt: null },
+      cloud: { enabled: false, inUse: {}, claude: { smartBalance: false } },
+      providers: [],
+      signIns: [],
+      applied: null,
+      claudePasses: [],
+      offHere: [],
+      codexAccounts: [],
+    };
+    const reads = new Map<string, ComputerRead>([
+      ["local", {
+        state: "ok",
+        status: emptyStatus,
+        instances: [
+          instance({ id: "claude", isDefault: true, signedIn: false, loginBroken: true, account: { email: "primary@example.com" } }),
+          instance({ id: "work", signedIn: false, loginBroken: true, account: { email: "second@example.com" } }),
+        ],
+      }],
+      ["studio", {
+        state: "ok",
+        status: emptyStatus,
+        instances: [
+          instance({ id: "claude", isDefault: true, signedIn: true, account: { email: "primary@example.com" } }),
+        ],
+      }],
+    ]);
+
+    const result = providerAccounts({
+      provider: "claude",
+      computers: [macbook, studio],
+      reads,
+      account: null,
+      names: () => "Mac Studio",
+      now: Date.now(),
+      live: null,
+    });
+
+    const primary = result.accounts.find((entry) => entry.title === "primary@example.com");
+    expect(primary?.places.map((p) => p.computer.id)).toEqual(["studio"]);
+    expect(result.accounts.find((entry) => entry.title === "second@example.com")).toBeUndefined();
+    expect(result.gaps).toEqual([
+      expect.objectContaining({
+        kind: "ended",
+        label: "Needs a new sign-in",
+        computers: [expect.objectContaining({ computer: macbook })],
+      }),
+    ]);
   });
 });

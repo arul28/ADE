@@ -230,18 +230,30 @@ export function UsageAccountRow({
         <span className="usage-account-marks">
         {/* Only a login that needs attention gets a tag. "Signed in" is the
             normal state of nearly every row, and a tag on each one was noise.
-            When the bars came from another machine (`notSignedInHere` with
-            live cells), say which machine rather than a warning "Not signed in"
-            tag that contradicts the live bars right underneath it. */}
+            When the account lives only on another machine (`notSignedInHere`
+            with live cells), say which machine rather than a warning "Not
+            signed in" tag. When THIS computer's own login failed (`signed_out`
+            and not `notSignedInHere`), always show the warning "Not signed in"
+            tag even if another machine supplied live usage bars. */}
         {signIn === "not-signed-in" ? (
-          (account?.notSignedInHere || account?.readingFrom) && row.cells.length > 0 ? (
+          account?.notSignedInHere && row.cells.length > 0 ? (
             <span className="kit-tag" title={notSignedInTitle}>
               {readingFromName ? `On ${readingFromName}` : "Other machine"}
             </span>
           ) : (
-            <span className="kit-tag" data-tone="warn" title={notSignedInTitle}>
-              Not signed in
-            </span>
+            <>
+              <span className="kit-tag" data-tone="warn" title={notSignedInTitle}>
+                Not signed in
+              </span>
+              {account?.readingFrom && row.cells.length > 0 ? (
+                <span
+                  className="kit-tag"
+                  title={`Usage read on ${readingFromName ?? "another computer"}. Sign in on this computer to use this account here.`}
+                >
+                  {readingFromName ? `On ${readingFromName}` : "Other machine"}
+                </span>
+              ) : null}
+            </>
           )
         ) : signIn === "unknown" ? (
           <span className="kit-tag" title="This computer has not read this account's login yet.">

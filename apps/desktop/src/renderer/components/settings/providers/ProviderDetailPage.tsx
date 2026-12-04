@@ -196,6 +196,28 @@ function useAddAccountLink(): (() => void) | null {
   }, [asked, location.hash, location.pathname, location.search, navigate]);
 }
 
+/**
+ * Top-bar signed-out chip (`?account=<instanceId>`): focuses that account's
+ * card once and clears the param so Back or a reload never re-triggers it.
+ */
+function useFocusAccountLink(): { instanceId: string; onHandled: () => void } | null {
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const instanceId = params.get("account")?.trim() || null;
+  return useMemo(() => {
+    if (!instanceId) return null;
+    return {
+      instanceId,
+      onHandled: () => {
+        const next = new URLSearchParams(location.search);
+        next.delete("account");
+        navigate({ pathname: location.pathname, search: `?${next.toString()}`, hash: location.hash }, { replace: true });
+      },
+    };
+  }, [instanceId, location.hash, location.pathname, location.search, navigate]);
+}
+
 /** Ask the provider again, switch it off, and what to send when it doesn't work. */
 function TroubleshootingCard({ descriptor, ctx, status, version, facts }: {
   descriptor: ProviderDescriptor;
@@ -318,6 +340,7 @@ export function ProviderDetailPage({
   // Every computer's accounts, and nothing that belongs to one computer.
   const everywhere = place === "everywhere";
   const onAddOpened = useAddAccountLink();
+  const focusAccount = useFocusAccountLink();
   const status = providerStatusFor(descriptor, ctx);
   const version = normalizeProviderVersion(descriptor.version?.(ctx));
   const facts = descriptor.facts?.(ctx) ?? [];
@@ -491,7 +514,15 @@ export function ProviderDetailPage({
 
       {ownSignInCard ? signIn : null}
       {multiAccountProvider ? (
-        <ProviderAccountsPanel provider={multiAccountProvider} providerLabel={descriptor.label} signIn={ownSignInCard ? null : signIn} where={where} onAddOpened={onAddOpened} />
+        <ProviderAccountsPanel
+          provider={multiAccountProvider}
+          providerLabel={descriptor.label}
+          signIn={ownSignInCard ? null : signIn}
+          where={where}
+          onAddOpened={onAddOpened}
+          focusInstanceId={focusAccount?.instanceId ?? null}
+          onFocusHandled={focusAccount?.onHandled ?? null}
+        />
       ) : signInsProvider ? (
         <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} signIn={ownSignInCard ? null : signIn} where={where} live={providerSignedIn(descriptor.id, ctx.status)} />
       ) : null}

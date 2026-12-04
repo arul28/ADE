@@ -69,6 +69,8 @@ import {
   claudePollAllowsKeychain,
   createUsageTrackingService,
   isAccountRollupFetchResult,
+  reportProviderAccountAuthFailure,
+  reportProviderAccountAuthRestored,
   _testing,
 } from "./usageTrackingService";
 import type { AdeUsageRollup, UsageSnapshot } from "../../../shared/types/usage";
@@ -2345,6 +2347,128 @@ describe("createUsageTrackingService", () => {
       expect(service.resolveBalancedInstance("claude")).toBeNull();
       expect(service.getUsageSnapshot().balanceIssues).toBeUndefined();
       service.dispose();
+    });
+
+    it("names a single signed-out account and marks a failing login signed out even when another computer reads its usage", async () => {
+      const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-usage-auth-fail-"));
+      const secondHome = path.join(tempRoot, "second");
+      fs.mkdirSync(secondHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(secondHome, ".claude.json"),
+        JSON.stringify({ oauthAccount: { emailAddress: "second@example.com" } }),
+        "utf8",
+      );
+      const broken = new Set<string>();
+      const instances = (): ProviderInstance[] => [
+        {
+          ...signedIn("claude", "Primary"),
+          isDefault: true,
+          account: { email: "primary@example.com" },
+          signedIn: !broken.has("claude"),
+          ...(broken.has("claude") ? { loginBroken: true } : {}),
+        },
+        {
+          ...signedIn("claude-second", "Second"),
+          configHome: secondHome,
+          account: { email: "second@example.com" },
+          signedIn: !broken.has("claude-second"),
+          ...(broken.has("claude-second") ? { loginBroken: true } : {}),
+        },
+      ];
+      const service = createUsageTrackingService({
+        logger: createLogger(),
+        dependencies: {
+          ...createFastDependencies(),
+          listProviderInstances: (provider) => (provider === "claude" ? instances() : []),
+          providerInstanceStore: {
+            getProviderSettings: (provider: string) => ({
+              smartBalance: provider === "claude",
+              autoStartWindows: false,
+            }),
+            list: (provider?: string) => (provider === "claude" ? instances() : []),
+          },
+          pollClaudeUsage: vi.fn(async () => ({
+            windows: [],
+            source: "oauth" as const,
+            extraUsage: null,
+            errors: [],
+          })),
+        },
+      });
+      try {
+        // Peer computer ("Mac Studio") still has a working login and fresh windows for second@example.com.
+        service.setAccountLiveQuotaFetcher(async () => [{
+          machineKey: "studio",
+          label: "Mac Studio",
+          windows: [{
+            provider: "claude" as const,
+            accountId: "claude:claude-second",
+            windowType: "five_hour" as const,
+            percentUsed: 25,
+            resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+            resetsInMs: 3_600_000,
+          }],
+          accounts: [{
+            id: "claude:claude-second",
+            provider: "claude" as const,
+            instanceId: "claude-second",
+            email: "second@example.com",
+            login: "ok" as const,
+            machines: [{ label: "Mac Studio", checkedAt: new Date().toISOString() }],
+          }],
+        }]);
+        await service.forceRefresh({ allowInteractiveAuth: false });
+        // Give the peer live quota pull a tick to land.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        // First failure: single account signed out -> chip names the account AND stays signed_out despite Mac Studio reading!
+        broken.add("claude-second");
+        reportProviderAccountAuthFailure("claude", "claude-second");
+        let snap = service.getUsageSnapshot();
+        const secondAccount = snap.accounts?.find((a) => a.id === "claude:claude-second");
+        expect(secondAccount?.login).toBe("signed_out");
+        expect(secondAccount?.readingFrom?.label).toBe("Mac Studio");
+        expect(snap.balanceIssues).toEqual([
+          expect.objectContaining({
+            provider: "claude",
+            kind: "signed_out",
+            title: "Claude signed out: second@example.com",
+            instanceIds: ["claude-second"],
+          }),
+        ]);
+
+        // Second failure: primary account fails too -> chip counts both accounts!
+        broken.add("claude");
+        reportProviderAccountAuthFailure("claude", "claude");
+        snap = service.getUsageSnapshot();
+        expect(snap.accounts?.find((a) => a.id === "claude:claude")?.login).toBe("signed_out");
+        expect(snap.balanceIssues).toEqual([
+          expect.objectContaining({
+            provider: "claude",
+            kind: "signed_out",
+            title: "2 Claude accounts signed out",
+            instanceIds: ["claude", "claude-second"],
+          }),
+        ]);
+
+        // Restoring the primary login clears its signed_out state immediately.
+        broken.delete("claude");
+        reportProviderAccountAuthRestored("claude", "claude");
+        snap = service.getUsageSnapshot();
+        expect(snap.accounts?.find((a) => a.id === "claude:claude")?.login).toBe("ok");
+        expect(snap.balanceIssues).toEqual([
+          expect.objectContaining({
+            provider: "claude",
+            kind: "signed_out",
+            title: "Claude signed out: second@example.com",
+            instanceIds: ["claude-second"],
+          }),
+        ]);
+      } finally {
+        _testing.resetAccountRateLimitsForTest();
+        service.dispose();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
     });
   });
 

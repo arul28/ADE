@@ -303,7 +303,7 @@ function cloudRow(provider: ProviderLoginProvider, computer: SignInComputer, acc
   return row([], provider === "muse" ? gap("unsure", "Signs in separately", null, null, "with their own sign-in") : gap("none", "Not signed in"));
 }
 
-/** Claude and Codex: that computer's accounts, and how its own login got there. */
+/** Claude and Codex: that computer's working accounts, and how its own login got there. */
 function instanceRow(
   provider: ProviderLoginProvider,
   computer: SignInComputer,
@@ -313,8 +313,15 @@ function instanceRow(
   names: Names,
 ): ComputerRow {
   const held = new Map<string, HeldAccount>();
+  let anyBroken = false;
   for (const instance of instances) {
-    if (instance.provider !== provider || !(instance.signedIn || instance.loginBroken === true)) continue;
+    if (instance.provider !== provider) continue;
+    // A computer whose saved login is broken must never show as signed in.
+    if (instance.loginBroken === true) {
+      anyBroken = true;
+      continue;
+    }
+    if (!instance.signedIn) continue;
     const read = instanceAccountId(instance);
     const own = base != null && sameAccountId(base.id, read) ? base : null;
     const email = instance.account?.email?.trim() || null;
@@ -334,10 +341,13 @@ function instanceRow(
       group: null,
       keys: own?.keys ?? (extra ? [extra.key] : []),
       ...(own ? { how: own.how, own: own.own } : cameBy(copied)),
-      note: instance.loginBroken === true && !instance.signedIn ? "Needs a new sign-in." : own?.note ?? null,
+      note: own?.note ?? null,
     });
   }
-  return { computer, held: [...held.values()], gap: held.size ? null : gap("none", "Not signed in"), lastKnown: false };
+  const missingGap = anyBroken
+    ? gap("ended", "Needs a new sign-in", null, null, "with an old sign-in")
+    : gap("none", "Not signed in");
+  return { computer, held: [...held.values()], gap: held.size ? null : missingGap, lastKnown: false };
 }
 
 function askedRow(

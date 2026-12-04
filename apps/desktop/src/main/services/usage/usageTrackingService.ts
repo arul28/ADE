@@ -122,6 +122,7 @@ import {
 } from "../ai/providerCredentialSources";
 import { listLinkedLaneWorktreeRoots } from "../projects/worktreeParent";
 import { resolveClaudeCodeExecutable } from "../ai/claudeCodeExecutable";
+import { isClaudeRuntimeAuthError } from "../ai/claudeRuntimeProbe";
 import { resolveCodexExecutable } from "../ai/codexExecutable";
 import { requireInstalledPinnedProviderExecutable } from "../ai/pinnedProviderTools";
 import { CODEX_APP_SERVER_STARTUP_ARGS, providerSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
@@ -765,11 +766,13 @@ async function pollClaudeViaCli(
     }
     return { windows, source: "cli", errors: [] };
   } catch (error) {
+    const message = getErrorMessage(error);
+    const isAuth = message === "Claude CLI sign-in is required." || isClaudeRuntimeAuthError(message);
     return {
       windows: [],
       source: "cli",
-      errors: [`claude: CLI fallback failed: ${getErrorMessage(error)}`],
-      errorKind: errorKindForThrown(error) === "timeout" ? "timeout" : "unavailable",
+      errors: [`claude: CLI fallback failed: ${message}`],
+      errorKind: isAuth ? "auth" : errorKindForThrown(error) === "timeout" ? "timeout" : "unavailable",
     };
   }
 }
@@ -798,6 +801,8 @@ type QuotaInstance = {
   account?: ProviderAccountIdentity;
   /** Present when the registry knows whether this account has a login. */
   signedIn?: boolean;
+  /** True when the saved login for this account is known broken. */
+  loginBroken?: boolean;
 };
 
 /** Providers that can hold more than one local login. */
@@ -838,6 +843,7 @@ function listQuotaInstances(provider: QuotaInstanceProvider): QuotaInstance[] {
         configHome: instance.configHome,
         isDefault: instance.isDefault,
         signedIn: instance.signedIn,
+        ...(instance.loginBroken ? { loginBroken: true } : {}),
         ...(instance.account ? { account: instance.account } : {}),
       }));
     if (mapped.length === 0) return [fallbackQuotaInstance(provider)];
@@ -985,8 +991,20 @@ function resetAccountRateLimitsForTest(): void {
  * windows must not make it look like the account with the most room.
  */
 const accountLogins = new Map<string, UsageAccountLogin>();
+const accountLoginListeners = new Set<() => void>();
+
+function notifyAccountLoginListeners(): void {
+  for (const listener of accountLoginListeners) {
+    try {
+      listener();
+    } catch {
+      // One listener failing must not block other services from updating.
+    }
+  }
+}
 
 function noteAccountLogin(accountId: string, instanceId: string, login: UsageAccountLogin): void {
+  const previous = accountLogins.get(accountId);
   accountLogins.set(accountId, login);
   // The registry reports `signedIn` from the email in the config home, which
   // outlives a cleared login. Every account list (model picker, Settings, the
@@ -996,6 +1014,53 @@ function noteAccountLogin(accountId: string, instanceId: string, login: UsageAcc
   } catch {
     // An unreadable registry already degrades every reader to its defaults.
   }
+  if (previous !== login) notifyAccountLoginListeners();
+}
+
+/**
+ * Records that an account's login failed authentication during a real chat or
+ * prewarm on this computer, so the top-bar chip, Settings card, and usage
+ * snapshot immediately mark it signed out — even when another computer can
+ * still read that account's usage.
+ */
+export function reportProviderAccountAuthFailure(
+  provider: ProviderInstanceProvider,
+  instanceId: string,
+): void {
+  const trimmedId = instanceId.trim();
+  if (!trimmedId) return;
+  if (provider === "claude") {
+    try {
+      const store = getMachineProviderInstanceStore();
+      const instance = store.get(trimmedId);
+      const configHome = instance && !isBaseProviderInstance(instance) ? instance.configHome : undefined;
+      invalidateCachedClaudeCredentials(configHome);
+    } catch {
+      invalidateCachedClaudeCredentials();
+    }
+  }
+  noteAccountLogin(usageAccountId({ provider, instanceId: trimmedId }), trimmedId, "signed_out");
+}
+
+/**
+ * Clears a previous signed-out mark once a real turn succeeds on that account
+ * on this computer. No-op when the account is not currently marked signed out.
+ */
+export function reportProviderAccountAuthRestored(
+  provider: ProviderInstanceProvider,
+  instanceId: string,
+): void {
+  const trimmedId = instanceId.trim();
+  if (!trimmedId) return;
+  const accountId = usageAccountId({ provider, instanceId: trimmedId });
+  let brokenInStore = false;
+  try {
+    brokenInStore = getMachineProviderInstanceStore().get(trimmedId)?.loginBroken === true;
+  } catch {
+    // ignore
+  }
+  if (accountLogins.get(accountId) !== "signed_out" && !brokenInStore) return;
+  noteAccountLogin(accountId, trimmedId, "ok");
 }
 
 /**
@@ -1046,13 +1111,18 @@ function attachAccountLogins(
   listInstances: (provider: QuotaInstanceProvider) => QuotaInstance[],
 ): void {
   const signedInHere = new Set<string>();
+  const brokenHere = new Set<string>();
   for (const provider of ["claude", "codex"] as const) {
     for (const instance of listInstances(provider)) {
-      if (instance.signedIn === true) signedInHere.add(usageAccountId({ provider, instanceId: instance.id }));
+      const id = usageAccountId({ provider, instanceId: instance.id });
+      if (instance.loginBroken === true) brokenHere.add(id);
+      else if (instance.signedIn === true) signedInHere.add(id);
     }
   }
   for (const account of accounts) {
-    const login = accountLogins.get(account.id) ?? (signedInHere.has(account.id) ? "ok" : undefined);
+    if (account.notSignedInHere) continue;
+    const login = accountLogins.get(account.id)
+      ?? (brokenHere.has(account.id) ? "signed_out" : signedInHere.has(account.id) ? "ok" : undefined);
     if (login) account.login = login;
   }
 }
@@ -1346,6 +1416,9 @@ async function refreshClaudeLoginInBackground(
     () => pollClaudeViaCli(logger, configHome),
   );
   if (refreshed.windows.length === 0) {
+    if (refreshed.errorKind === "auth") {
+      noteAccountLogin(accountId, instanceId, "signed_out");
+    }
     logger.warn("usage.poll.claude_background_refresh_failed", {
       instanceId,
       errorKind: refreshed.errorKind ?? null,
@@ -1438,11 +1511,14 @@ async function pollClaudeInstance(
     // The CLI refreshes and saves its own token. A user poll runs it every
     // time; a background poll on a per-account allowance.
     if (allowInteractiveSources) {
-      return await measureUsagePhase(
+      const cliResult = await measureUsagePhase(
         logger,
         { provider: "claude", phase: "cli_fallback", reason: context.reason },
         () => pollClaudeViaCli(logger, configHome),
       );
+      if (cliResult.windows.length > 0) noteAccountLogin(accountId, instance.id, "ok");
+      else if (cliResult.errorKind === "auth") noteAccountLogin(accountId, instance.id, "signed_out");
+      return cliResult;
     }
     const refreshed = await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome);
     if (refreshed) return refreshed;
@@ -1519,7 +1595,13 @@ async function pollClaudeInstance(
           { provider: "claude", phase: "cli_fallback", reason: context.reason },
           () => pollClaudeViaCli(logger, configHome),
         );
-        if (fallback.windows.length > 0) return fallback;
+        if (fallback.windows.length > 0) {
+          noteAccountLogin(accountId, instance.id, "ok");
+          return fallback;
+        }
+        if (fallback.errorKind === "auth") {
+          noteAccountLogin(accountId, instance.id, "signed_out");
+        }
       } else if (result.status === 401) {
         // Re-reading the login returns the same rejected token, so it never
         // reaches the `expired` branch; the CLI has to refresh it.
@@ -3886,11 +3968,18 @@ async function stampProviderAccounts(
       // named at the check, never a typed one, so peers' readings of that
       // account pool onto it (smart balance before its first turn).
       const pass = key === "claude" ? claudePassOfInstance(instance.id) : null;
-      const identity = pass
+      const diskIdentity = pass
         ? claudePassUsageIdentity(pass)
         : isBaseProviderInstance({ id: instance.id, provider: key })
           ? baseIdentity
           : await readInstanceAccountIdentity(key, instance);
+      // When a local login broke (for example Claude CLI cleared its own
+      // oauthAccount after an expired token), keep the registry's last known
+      // email so peer quota pooling and the signed-out banner still know which
+      // account broke instead of splitting it into a duplicate row.
+      const identity = !diskIdentity.email && instance.loginBroken && instance.account?.email
+        ? { ...instance.account, ...diskIdentity }
+        : diskIdentity;
       if (instance.isDefault) defaultIdentity = identity;
       if (identity.email && instance.account?.email
         && identity.email.trim().toLowerCase() !== instance.account.email.trim().toLowerCase()) {
@@ -5397,29 +5486,39 @@ export function createUsageTrackingService({
     const issues: AccountBalanceIssue[] = [];
     for (const provider of PROVIDER_INSTANCE_PROVIDERS) {
       try {
-        if (!providerInstanceStore.getProviderSettings(provider).smartBalance) continue;
+        const smartBalance = providerInstanceStore.getProviderSettings(provider).smartBalance;
         // Accounts the user added, signed in or with a broken login: a broken
-        // one is exactly what this warning is for.
+        // one must always surface as signed out on this computer (even when
+        // another computer still reads its usage or smart balance is off).
         const known = providerInstanceStore.list(provider).filter(providerInstanceHasAccount);
-        if (known.length < 2) continue;
         const signedOut = known.filter((instance) => instance.loginBroken || snapshot.accounts?.some((account) => (
           account.provider === provider && account.instanceId === instance.id && account.login === "signed_out"
         )));
         if (signedOut.length > 0) {
-          const names = signedOut.map((instance) => instance.account?.email || instance.label || instance.id);
+          const names = signedOut.map((instance) => instance.account?.email?.trim() || instance.label || instance.id);
+          const plural = signedOut.length > 1;
+          const detail = smartBalance && known.length >= 2
+            ? plural
+              ? `Smart balance skips ${names.join(", ")} because their saved logins no longer work. Sign in again in Settings > Providers.`
+              : `Smart balance skips ${names[0]} because the saved login no longer works. Sign in to it again in Settings > Providers.`
+            : plural
+              ? `${names.join(", ")} can't start chats on this computer because their saved logins no longer work. Sign in again in Settings > Providers.`
+              : `${names[0]} can't start chats on this computer because the saved login no longer works. Sign in to it again in Settings > Providers.`;
           issues.push({
             provider,
             kind: "signed_out",
-            title: signedOut.length === 1
-              ? `${providerTitle(provider)} account signed out`
-              : `${signedOut.length} ${providerTitle(provider)} accounts signed out`,
-            detail: `Smart balance skips ${names.join(", ")} because the saved login no longer works. Sign in to it again in Settings > Provider accounts.`,
+            title: plural
+              ? `${signedOut.length} ${providerTitle(provider)} accounts signed out`
+              : `${providerTitle(provider)} signed out: ${names[0]}`,
+            detail,
             instanceIds: signedOut.map((instance) => instance.id),
             at: snapshot.lastPolledAt,
           });
         }
-        const pickIssue = balancePickIssues.get(provider);
-        if (pickIssue) issues.push(pickIssue);
+        if (smartBalance && known.length >= 2) {
+          const pickIssue = balancePickIssues.get(provider);
+          if (pickIssue) issues.push(pickIssue);
+        }
       } catch (error) {
         logger.warn("usage.account_balance_issue_scan_failed", { provider, error: getErrorMessage(error) });
       }
@@ -5496,12 +5595,40 @@ export function createUsageTrackingService({
     return next;
   }
 
-  /** The snapshot with this moment's balance issues and next picks in place of any it carried. */
+  /** Reconciles local `account.login` states on snapshot accounts without disturbing peer readings. */
+  function syncSnapshotAccountLogins(snapshot: UsageSnapshot): UsageSnapshot {
+    if (!snapshot.accounts || snapshot.accounts.length === 0) return snapshot;
+    const brokenByAccountId = new Set<string>();
+    for (const provider of PROVIDER_INSTANCE_PROVIDERS) {
+      try {
+        for (const instance of providerInstanceStore.list(provider)) {
+          if (instance.loginBroken === true) {
+            brokenByAccountId.add(usageAccountId({ provider, instanceId: instance.id }));
+          }
+        }
+      } catch {
+        // ignore unreadable store
+      }
+    }
+    let changed = false;
+    const nextAccounts = snapshot.accounts.map((account) => {
+      if (account.notSignedInHere) return account;
+      const desired = accountLogins.get(account.id)
+        ?? (brokenByAccountId.has(account.id) ? "signed_out" : undefined);
+      if (!desired || account.login === desired) return account;
+      changed = true;
+      return { ...account, login: desired };
+    });
+    return changed ? { ...snapshot, accounts: nextAccounts } : snapshot;
+  }
+
+  /** The snapshot with this moment's local login states, balance issues and next picks in place of any it carried. */
   function withBalanceIssues(snapshot: UsageSnapshot): UsageSnapshot {
-    const { balanceIssues: _previousIssues, balanceNext: _previousNext, ...rest } = snapshot;
+    const synced = syncSnapshotAccountLogins(snapshot);
+    const { balanceIssues: _previousIssues, balanceNext: _previousNext, ...rest } = synced;
     // Judged on the account-wide reading: a login this machine last saw full
     // may have room again by another machine's fresher read.
-    const pooled = quotaForPicking(snapshot);
+    const pooled = quotaForPicking(synced);
     const balanceIssues = computeBalanceIssues(pooled);
     const balanceNext = computeBalanceNext(pooled);
     return {
@@ -6842,14 +6969,21 @@ export function createUsageTrackingService({
   }
 
   function publishBalanceIndicators(): boolean {
+    if (disposed) return false;
     const refreshed = withBalanceIssues(lastSnapshot);
-    const unchanged = JSON.stringify(refreshed.balanceIssues ?? []) === JSON.stringify(lastSnapshot.balanceIssues ?? [])
+    const unchanged = refreshed.accounts === lastSnapshot.accounts
+      && JSON.stringify(refreshed.balanceIssues ?? []) === JSON.stringify(lastSnapshot.balanceIssues ?? [])
       && JSON.stringify(refreshed.balanceNext ?? []) === JSON.stringify(lastSnapshot.balanceNext ?? []);
     if (unchanged) return false;
     lastSnapshot = stampRevision(refreshed);
     emitUpdate(lastSnapshot);
     return true;
   }
+
+  const onAccountLoginChanged = () => {
+    publishBalanceIndicators();
+  };
+  accountLoginListeners.add(onAccountLoginChanged);
 
   /** Set the provider's balance issue. The caller publishes once, after this. */
   function setBalancePickIssue(provider: ProviderInstanceProvider, issue: AccountBalanceIssue | null): void {
@@ -7102,6 +7236,7 @@ export function createUsageTrackingService({
     producerId,
     dispose: () => {
       disposed = true;
+      accountLoginListeners.delete(onAccountLoginChanged);
       stopAccountPrices();
       ledgerAbortController.abort();
       autoStartScheduler.dispose();

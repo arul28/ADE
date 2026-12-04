@@ -45,7 +45,12 @@ vi.mock("../usage/providerAccountIdentity", async (importOriginal) => ({
 
 let buildProviderConnections: (
   cliStatuses: CliAuthStatus[],
-  options?: { piInstallation?: PiInstallation | null; piInventory?: PiProfileInventory | null },
+  options?: {
+    piInstallation?: PiInstallation | null;
+    piInventory?: PiProfileInventory | null;
+    signedInAccountProviders?: ReadonlySet<string> | null;
+    brokenDefaultProviders?: ReadonlySet<string> | null;
+  },
 ) => Promise<AiProviderConnections>;
 
 /** buildProviderConnections expects all CLIs; tests historically passed only claude/codex. */
@@ -241,6 +246,31 @@ describe("buildProviderConnections", () => {
     expect(result.claude.runtimeDetected).toBe(true);
     expect(result.claude.runtimeAvailable).toBe(false);
     expect(result.claude.blocker).toBe("ADE could not launch the Claude runtime from this packaged app session.");
+  });
+
+  it("does not report Claude as signed in from a stale Keychain item when the default account login is known broken", async () => {
+    mockState.readClaudeCredentials.mockResolvedValue({ accessToken: "stale-tok", source: "macos-keychain" });
+    mockState.probeClaudeKeychainLogin.mockResolvedValue("present");
+
+    const result = await buildProviderConnections(
+      mergeCliStatuses([
+        {
+          cli: "claude",
+          installed: true,
+          path: "/Users/arul/.local/bin/claude",
+          authenticated: false,
+          verified: false,
+        },
+      ]),
+      {
+        signedInAccountProviders: new Set(),
+        brokenDefaultProviders: new Set(["claude"]),
+      },
+    );
+
+    expect(result.claude.signInState).toBe("signed-out");
+    expect(result.claude.authAvailable).toBe(false);
+    expect(result.claude.runtimeAvailable).toBe(false);
   });
 
   it("requires Cursor SDK readiness before marking runtime available for an env API key", async () => {

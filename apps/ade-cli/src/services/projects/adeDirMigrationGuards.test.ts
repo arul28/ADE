@@ -12,22 +12,37 @@ import { createTestDirectoryLink } from "../../test/symlinks";
 // process boundary: `/usr/bin/security` is faked here with an in-memory store.
 
 const keychain = new Map<string, string>();
-const securityCalls: string[][] = [];
+const securityCalls: Array<{ command: string; args: string[] }> = [];
 const written: string[] = [];
-/** Services whose every `security` call fails (a locked or hung Keychain). */
+/** Services whose every Keychain call fails (a locked or hung Keychain). */
 const failing = new Set<string>();
+/** Optional hook to simulate a write that lands corrupted/truncated. */
+let corruptWrittenService: string | null = null;
 
-function fakeSecurity(args: string[], input?: string): { status: number; stdout: string } {
-  securityCalls.push(args);
-  if (args[0] === "-i") {
-    const match = /add-generic-password -a "[^"]*" -s "([^"]*)" -X ([0-9a-f]+)/.exec(String(input));
-    if (!match) return { status: 1, stdout: "" };
-    keychain.set(match[1]!, Buffer.from(match[2]!, "hex").toString("utf8"));
-    written.push(match[1]!);
+function fakeKeychainCall(command: string, args: string[], input?: string): { status: number; stdout: string } {
+  securityCalls.push({ command, args });
+  if (command === "/usr/bin/osascript") {
+    const payload = JSON.parse(String(input ?? "{}")) as { service?: string; account?: string; secretBase64?: string };
+    if (!payload.service || !payload.account || typeof payload.secretBase64 !== "string") {
+      return { status: 1, stdout: "" };
+    }
+    if (failing.has(payload.service)) return { status: 5, stdout: "" };
+    if (keychain.has(payload.service)) return { status: 5, stdout: "" };
+    const decoded = Buffer.from(payload.secretBase64, "base64").toString("utf8");
+    keychain.set(
+      payload.service,
+      corruptWrittenService === payload.service ? decoded.slice(0, 24) : decoded,
+    );
+    written.push(payload.service);
     return { status: 0, stdout: "" };
   }
+  const subcommand = args[0];
   const service = args[args.indexOf("-s") + 1]!;
   if (failing.has(service)) return { status: 36, stdout: "" };
+  if (subcommand === "delete-generic-password") {
+    const existed = keychain.delete(service);
+    return { status: existed ? 0 : 44, stdout: "" };
+  }
   const value = keychain.get(service);
   if (value === undefined) return { status: 44, stdout: "" };
   return { status: 0, stdout: args.includes("-w") ? `${value}\n` : "" };
@@ -36,8 +51,8 @@ function fakeSecurity(args: string[], input?: string): { status: number; stdout:
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const spawnSync = ((command: string, args: string[], options?: { input?: string }) =>
-    command === "/usr/bin/security"
-      ? { ...fakeSecurity(args, options?.input), stderr: "", pid: 0, output: [], signal: null }
+    command === "/usr/bin/security" || command === "/usr/bin/osascript"
+      ? { ...fakeKeychainCall(command, args, options?.input), stderr: "", pid: 0, output: [], signal: null }
       : actual.spawnSync(command, args, options as never)) as typeof actual.spawnSync;
   return { ...actual, default: { ...actual, spawnSync }, spawnSync };
 });
@@ -76,6 +91,7 @@ beforeEach(() => {
   securityCalls.length = 0;
   written.length = 0;
   failing.clear();
+  corruptWrittenService = null;
   forgetResolvedAdeDirs();
 });
 
@@ -130,6 +146,76 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     failing.clear();
     await start();
     expect(keychain.get(newName("work"))).toBe(login("work"));
+  });
+
+  it("copies a long login (>4,096 chars) without putting the secret on argv and verifies read-back", async () => {
+    movedHome(["long-acct"]);
+    const longSecret = JSON.stringify({
+      claudeAiOauth: {
+        accessToken: `sk-ant-oat01-${"x".repeat(6000)}`,
+        refreshToken: `sk-ant-ort01-${"y".repeat(2000)}`,
+      },
+    });
+    keychain.set(oldName("long-acct"), longSecret);
+
+    await start();
+
+    expect(keychain.get(newName("long-acct"))).toBe(longSecret);
+    // Secret must never appear in any spawned argv.
+    for (const call of securityCalls) {
+      expect(call.args.join(" ")).not.toContain("sk-ant-oat01-");
+      expect(call.args.join(" ")).not.toContain("sk-ant-ort01-");
+    }
+  });
+
+  it("does not mark the carry done when read-back verification detects a truncated write", async () => {
+    movedHome(["work"]);
+    keychain.set(oldName("work"), login("work"));
+    corruptWrittenService = newName("work");
+
+    await start();
+    const marker = JSON.parse(
+      fs.readFileSync(path.join(home, ".daex", "cache", "daex-claude-keychain-carry.json"), "utf8"),
+    ) as { state: string; version: number };
+    expect(marker.state).toBe("trying");
+    expect(marker.version).toBe(2);
+
+    // Next start repairs the truncated item once writes succeed cleanly.
+    corruptWrittenService = null;
+    await start();
+    expect(keychain.get(newName("work"))).toBe(login("work"));
+    const doneMarker = JSON.parse(
+      fs.readFileSync(path.join(home, ".daex", "cache", "daex-claude-keychain-carry.json"), "utf8"),
+    ) as { state: string; version: number; repaired?: number };
+    expect(doneMarker.state).toBe("done");
+    expect(doneMarker.repaired).toBe(1);
+  });
+
+  it("repairs a computer already marked done by v1 when the new item is unreadable, without touching working logins or missing old items", async () => {
+    movedHome(["broken", "working", "old-gone"]);
+    const longBroken = JSON.stringify({ claudeAiOauth: { accessToken: `good-${"z".repeat(5000)}` } });
+    keychain.set(oldName("broken"), longBroken);
+    keychain.set(newName("broken"), '{"claudeAiOauth":{"accessToken":"truncated-no-closing-brace');
+    keychain.set(oldName("working"), login("older"));
+    keychain.set(newName("working"), login("newer-signin"));
+    // old-gone: new item is unreadable and old item no longer exists -> must stay untouched so UI asks for sign-in
+    keychain.set(newName("old-gone"), '{"claudeAiOauth":{"accessToken":"truncated');
+
+    // Simulate a v1 marker already marked done (no version: 2).
+    const markerPath = path.join(home, ".daex", "cache", "daex-claude-keychain-carry.json");
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, JSON.stringify({ state: "done", attempts: 2, carried: 0, at: "2026-12-04T15:07:58.000Z" }));
+
+    await start();
+
+    expect(keychain.get(newName("broken"))).toBe(longBroken);
+    expect(keychain.get(newName("working"))).toBe(login("newer-signin"));
+    expect(keychain.get(newName("old-gone"))).toBe('{"claudeAiOauth":{"accessToken":"truncated');
+
+    // Subsequent start costs zero Keychain calls once v2 finishes.
+    securityCalls.length = 0;
+    await start();
+    expect(securityCalls).toEqual([]);
   });
 });
 

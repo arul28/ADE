@@ -131,6 +131,8 @@ export function ProviderAccountsPanel({
   signIn = null,
   where = null,
   onAddOpened = null,
+  focusInstanceId = null,
+  onFocusHandled = null,
 }: {
   provider: ProviderInstanceProvider;
   providerLabel: string;
@@ -140,6 +142,10 @@ export function ProviderAccountsPanel({
   where?: AccountsWhere | null;
   /** Set when the link here asks to add an account: the sheet opens once, then this runs. */
   onAddOpened?: (() => void) | null;
+  /** Set when a link targets one account's card (e.g. top-bar signed-out chip). */
+  focusInstanceId?: string | null;
+  /** Clears the link parameter once the target card has been focused. */
+  onFocusHandled?: (() => void) | null;
 }) {
   // Accounts belong to the machine the Settings page is showing.
   const { pin } = useSettingsMachineScope();
@@ -168,8 +174,10 @@ export function ProviderAccountsPanel({
   const nowMs = Date.now();
 
   const [actionError, setActionError] = useState<string | null>(null);
+  const [highlightedInstanceId, setHighlightedInstanceId] = useState<string | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef(new Map<string, HTMLDivElement>());
   const gridWidth = useElementWidth(gridRef);
 
   // A copy of another account's login is a card, not an account: it adds no
@@ -189,6 +197,31 @@ export function ProviderAccountsPanel({
     openSheet({ existing: null });
     onAddOpened();
   }, [bridgeMissing, loading, onAddOpened, openSheet]);
+
+  useEffect(() => {
+    if (!focusInstanceId || loading || bridgeMissing) return;
+    const matched = instances.find((entry) => entry.id === focusInstanceId);
+    if (!matched) {
+      if (instances.length > 0) onFocusHandled?.();
+      return;
+    }
+    const card = cardRefs.current.get(matched.id);
+    if (card) {
+      card.scrollIntoView?.({ block: "center", behavior: reducedMotion ? "auto" : "smooth" });
+      const signInButton = card.querySelector<HTMLButtonElement>("[data-account-sign-in-button]");
+      (signInButton ?? card).focus?.({ preventScroll: true });
+    }
+    setHighlightedInstanceId(matched.id);
+    onFocusHandled?.();
+  }, [bridgeMissing, focusInstanceId, instances, loading, onFocusHandled, reducedMotion]);
+
+  useEffect(() => {
+    if (!highlightedInstanceId) return;
+    const timer = window.setTimeout(() => {
+      setHighlightedInstanceId((current) => (current === highlightedInstanceId ? null : current));
+    }, 1400);
+    return () => window.clearTimeout(timer);
+  }, [highlightedInstanceId]);
 
   const run = useCallback(
     async (work: () => Promise<unknown>) => {
@@ -513,6 +546,11 @@ export function ProviderAccountsPanel({
               <AccountCard
                 key={instance.id}
                 instance={instance}
+                cardRef={(node) => {
+                  if (node) cardRefs.current.set(instance.id, node);
+                  else cardRefs.current.delete(instance.id);
+                }}
+                highlighted={highlightedInstanceId === instance.id}
                 compactionControl={instances.length > 1 ? <CompactionSettings provider={provider} account value={instance.compaction} onChange={async (compaction) => { await window.ade.providerInstances.setSettings({ provider, instanceId: instance.id, settings: { compaction } }, pin); await reload(); }} /> : null}
                 onSetClaudeSetting={provider === "claude" ? setClaudeSetting : undefined}
                 limitRow={accountLimitRow(snapshot, provider, instance, nowMs)}

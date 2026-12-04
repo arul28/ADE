@@ -283,6 +283,26 @@ describe("per-account credential reads", () => {
     expect(readFileSpy).not.toHaveBeenCalled();
   });
 
+  it("decodes hex-encoded Keychain output when security -w prints hex for UTF-8/newline secrets", async () => {
+    setPlatform("darwin");
+    const configHome = path.join(os.tmpdir(), "ade-instance-claude-hex");
+    const rawJson = JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "hex-access-tok",
+        refreshToken: "hex-refresh-tok",
+        expiresAt: Date.now() + 3_600_000,
+        note: "café\nline2",
+      },
+    });
+    const hexPrinted = Buffer.from(rawJson, "utf8").toString("hex");
+    mockState.spawn.mockImplementation(() => fakeSecurityChild(hexPrinted));
+
+    await expect(readClaudeLogin({ configHome })).resolves.toEqual({
+      state: "ok",
+      credentials: expect.objectContaining({ accessToken: "hex-access-tok" }),
+    });
+  });
+
   it("caches each account's token under its own config home", async () => {
     setPlatform("linux");
     const workHome = path.join(os.tmpdir(), "ade-instance-claude-work");
