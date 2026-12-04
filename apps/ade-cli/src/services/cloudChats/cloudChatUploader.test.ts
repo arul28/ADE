@@ -144,4 +144,151 @@ describe("the saved copy of a cloud chat", () => {
     expect(sent).toHaveLength(before);
     uploader.dispose();
   });
+
+  it("takes a settle or unsettle a client made while it rested into its chat, and sends its own settle instead of clearing the account's", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-uploader-"));
+    dirs.push(root);
+    const transcripts = path.join(root, "transcripts");
+    fs.mkdirSync(transcripts);
+    const sessionId = "chat-1";
+    fs.writeFileSync(
+      path.join(transcripts, `${sessionId}.jsonl`),
+      `${JSON.stringify({ sessionId, timestamp: "2026-12-03T09:00:00.000Z", event: { type: "user_message", text: "hi" } })}\n`,
+    );
+
+    // The account copy's settle, and this computer's local session (which never saw it).
+    let accountSettle: string | null = null;
+    let localSettle: string | null = null;
+    const applied: Array<{ sessionId: string; settledAt: string | null }> = [];
+    const puts: Array<{ text: string; settledAt: string | null | undefined }> = [];
+    const listUrls: string[] = [];
+    const uploader = createCloudChatUploader({
+      env: { ADE_CLOUD_INSTANCE_ID: "inst1" },
+      adeDir: path.join(root, ".ade"),
+      chatTranscriptsDir: transcripts,
+      directoryBaseUrl: () => "https://account.test",
+      getAccessToken: async () => "token",
+      getMachineKey: () => "machine1",
+      readChatRow: async () => ({
+        title: "t", laneId: "lane1", laneName: "lane", status: "idle", settledAt: localSettle,
+      } as CloudSavedChatRowInput),
+      applySavedSettle: async (chatId, settledAt) => {
+        applied.push({ sessionId: chatId, settledAt });
+        if (settledAt === localSettle) return false;
+        localSettle = settledAt;
+        return true;
+      },
+      flushTranscript: async () => {},
+      redactSecrets: (text) => text,
+      fetch: (async (url: string, init?: RequestInit) => {
+        if (new URL(String(url)).pathname === "/cloud/chats") {
+          listUrls.push(String(url));
+          return new Response(JSON.stringify({
+            chats: [{ chatId: sessionId, settledAt: accountSettle }],
+            nextCursor: null,
+          }), { status: 200 });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as { text: string; row: { settledAt?: string | null } };
+        puts.push({ text: body.text, settledAt: body.row.settledAt });
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+
+    // The copy exists from before the rest, with no settle on this computer.
+    uploader.noteTurnEnded(sessionId, "completed");
+    await uploader.uploadPending(5_000);
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.settledAt).toBeNull();
+
+    // While it rested, a client settled the chat on the account.
+    accountSettle = "2026-12-03T10:00:00.000Z";
+    expect(await uploader.applySavedSettles()).toBe(1);
+    expect(listUrls[0]).toContain("machine=machine1");
+    expect(applied).toEqual([{ sessionId, settledAt: "2026-12-03T10:00:00.000Z" }]);
+
+    // The next save sends the settle with the row; it must not clear what the client chose.
+    await uploader.uploadPending(5_000);
+    expect(puts).toHaveLength(2);
+    expect(puts[1]?.settledAt).toBe("2026-12-03T10:00:00.000Z");
+
+    // An unsettle made while it rested comes back the same way.
+    accountSettle = null;
+    expect(await uploader.applySavedSettles()).toBe(1);
+    await uploader.uploadPending(5_000);
+    expect(puts.at(-1)?.settledAt).toBeNull();
+    uploader.dispose();
+  });
+
+  it("does not clear a settled chat on the first boot of a copy saved before rows carried a settle", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-uploader-"));
+    dirs.push(root);
+    const transcripts = path.join(root, "transcripts");
+    fs.mkdirSync(transcripts);
+    const sessionId = "chat-1";
+    fs.writeFileSync(
+      path.join(transcripts, `${sessionId}.jsonl`),
+      `${JSON.stringify({ sessionId, timestamp: "2026-12-03T09:00:00.000Z", event: { type: "user_message", text: "hi" } })}\n`,
+    );
+    // The copy predates settles: its entry has no `settledAt`, and migration
+    // 0104 leaves the account row's `settled_at` null. The local session is
+    // settled, and the account's null must not read as a client's unsettle.
+    const adeDir = path.join(root, ".ade");
+    fs.mkdirSync(path.join(adeDir, "cloud"), { recursive: true });
+    fs.writeFileSync(path.join(adeDir, "cloud", "saved-chats.json"), JSON.stringify({
+      v: 1,
+      machineKey: "machine1",
+      chats: { [sessionId]: { offset: 0, seq: 1, dirty: false, laneId: "lane1" } },
+      deletes: [],
+    }));
+    const applied: Array<{ sessionId: string; settledAt: string | null }> = [];
+    const uploader = createCloudChatUploader({
+      env: { ADE_CLOUD_INSTANCE_ID: "inst1" },
+      adeDir,
+      chatTranscriptsDir: transcripts,
+      directoryBaseUrl: () => "https://account.test",
+      getAccessToken: async () => "token",
+      getMachineKey: () => "machine1",
+      readChatRow: async () => ({
+        title: "t", laneId: "lane1", laneName: "lane", status: "idle", settledAt: "2026-12-01T09:00:00.000Z",
+      } as CloudSavedChatRowInput),
+      applySavedSettle: async (chatId, settledAt) => {
+        applied.push({ sessionId: chatId, settledAt });
+        return true;
+      },
+      flushTranscript: async () => {},
+      redactSecrets: (text) => text,
+      fetch: (async () => new Response(JSON.stringify({
+        chats: [{ chatId: sessionId, settledAt: null }],
+        nextCursor: null,
+      }), { status: 200 })) as typeof fetch,
+    });
+
+    expect(await uploader.applySavedSettles()).toBe(0);
+    expect(applied).toEqual([]);
+
+    // An explicit settle on the account is unambiguous: it is applied.
+    const settledUploader = createCloudChatUploader({
+      env: { ADE_CLOUD_INSTANCE_ID: "inst1" },
+      adeDir: path.join(root, "other"),
+      chatTranscriptsDir: transcripts,
+      directoryBaseUrl: () => "https://account.test",
+      getAccessToken: async () => "token",
+      getMachineKey: () => "machine1",
+      readChatRow: async () => ({ title: "t", laneId: "lane1", laneName: "lane", status: "idle" } as CloudSavedChatRowInput),
+      applySavedSettle: async (chatId, settledAt) => {
+        applied.push({ sessionId: chatId, settledAt });
+        return true;
+      },
+      flushTranscript: async () => {},
+      redactSecrets: (text) => text,
+      fetch: (async () => new Response(JSON.stringify({
+        chats: [{ chatId: sessionId, settledAt: "2026-12-03T10:00:00.000Z" }],
+        nextCursor: null,
+      }), { status: 200 })) as typeof fetch,
+    });
+    expect(await settledUploader.applySavedSettles()).toBe(1);
+    expect(applied).toEqual([{ sessionId, settledAt: "2026-12-03T10:00:00.000Z" }]);
+    uploader.dispose();
+    settledUploader.dispose();
+  });
 });

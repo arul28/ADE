@@ -605,6 +605,12 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       await request("DELETE", cloudSavedChatLaneUrl("", args.machineKey, args.laneId));
     },
 
+    async settleSavedChats(args): Promise<{ ok: true; chatIds: string[]; settledAt: string | null }> {
+      return await request("POST", `${CLOUD_PATHS.chats}/${encodeURIComponent(args.machineKey)}/settle`, {
+        body: { chatIds: args.chatIds, settled: args.settled },
+      }) as { ok: true; chatIds: string[]; settledAt: string | null };
+    },
+
     async phoneState(input?: { chat?: string }): Promise<CloudPhoneState> {
       return await request("GET", input?.chat ? `${CLOUD_PATHS.phone}?chat=${encodeURIComponent(input.chat)}` : CLOUD_PATHS.phone) as CloudPhoneState;
     },

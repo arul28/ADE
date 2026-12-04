@@ -256,6 +256,10 @@ export const CLOUD_PATHS = {
   capsules: "/cloud/capsules",
   /** Lane backups saved at rest: the work of each lane that is not on GitHub yet (`laneBackups.ts`). */
   backups: "/cloud/backups",
+  /** Hosted PR proof media fallback when only the GitHub App token is available (`prProof.ts`). */
+  prProof: "/cloud/pr-proof",
+  /** Public unguessable read prefix for hosted PR proof media (`GET/HEAD /pr-proof/<id>.<ext>`). */
+  prProofPublic: "/pr-proof",
   /** The account lane index of every machine (`accountLanes/`): not under `/cloud`, so a blocked account's brains keep it. */
   accountLanes: "/account/lanes",
   /** The model picker's favorites, one list per account (`accountModelFavorites/`): not under `/cloud`, as `accountLanes`. */
@@ -1917,6 +1921,12 @@ export type CloudChatRowInput = {
    * `#rrggbb` hex reads as null (`cloudLaneColorOf`).
    */
   laneColor?: string | null;
+  /**
+   * ISO timestamp when the chat was settled (ADE-325), so a resting or
+   * deleted-computer chat files under the Settled shelf across every client.
+   * Omitted by older computers; null when unsettled.
+   */
+  settledAt?: string | null;
 };
 
 /** A lane color as a saved row or a launch carries it: `#rrggbb`. */
@@ -2058,6 +2068,27 @@ export type CloudChatRow = CloudChatRowInput & {
 
 /** `lastSeq` is what the server holds now; replay rules are in `chats.ts`. */
 export type CloudChatPartResponse = { ok: true; lastSeq: number };
+
+/** `POST /cloud/pr-proof` response: the hosted PR proof file's unguessable public URL. */
+export type CloudPrProofUploadResponse = {
+  id: string;
+  url: string;
+  bytes: number;
+  contentType: string;
+};
+
+/** `POST /cloud/chats/:machine/settle` request: settle or unsettle saved chats without waking a computer. */
+export type CloudChatSettleRequest = {
+  chatIds: string[];
+  settled: boolean;
+};
+
+/** `POST /cloud/chats/:machine/settle` response. */
+export type CloudChatSettleResponse = {
+  ok: true;
+  chatIds: string[];
+  settledAt: string | null;
+};
 
 export type CloudChatTranscriptPage = {
   chat: CloudChatRow;

@@ -117,7 +117,10 @@ function altText(text: string | null | undefined): string {
 }
 
 function uploaded(caption: string | null | undefined, id: string, file: PrBodyProofFile): string {
-  return `![${altText(caption)}](./${file.file})<!-- ade-proof:${id} -->`;
+  // `file` is a staged name for `gh --attach`, or an absolute URL for the
+  // hosted proof store; only a staged name is relative to the body.
+  const target = /^https?:\/\//i.test(file.file) ? file.file : `./${file.file}`;
+  return `![${altText(caption)}](${target})<!-- ade-proof:${id} -->`;
 }
 
 /**

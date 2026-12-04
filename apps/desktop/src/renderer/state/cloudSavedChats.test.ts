@@ -7,7 +7,7 @@ import { prependOlderChatHistoryPage, readOlderHistoryBatch, resolveMergedSnapsh
 import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/cloud/contract";
 import { codedError } from "../../shared/codedError";
 import { SAVED_CHATS_MACHINE_PREFIX } from "../../shared/cloudSavedChats";
-import { CLOUD_SEND_ANSWER_WAIT_MS, chatSendReach, clearQueuedChatPicks, isCloudPin, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
+import { CLOUD_SEND_ANSWER_WAIT_MS, chatSendReach, clearQueuedChatPicks, isCloudPin, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSession, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
 
 const PIN = {
   kind: "remote",
@@ -426,5 +426,49 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
     const otherCommentPin = await reach("chat-other-proj", otherProjSyntheticPin, async (callPin) => callPin);
     expect(otherCommentPin).toBe(otherProjWokePin);
     expect(pinFor).toHaveBeenCalledTimes(2);
+  });
+
+  it("carries settledAt from a saved cloud chat row onto the Work session summary", () => {
+    const settled = savedChatSession({
+      machineKey: "mk-1",
+      chatId: "chat-settled",
+      instanceId: null,
+      title: "Done chat",
+      laneId: "lane-1",
+      laneName: "My lane",
+      status: "completed",
+      toolType: "claude-chat",
+      provider: "claude",
+      model: null,
+      projectKey: "github.com/acme/repo",
+      projectId: "proj-1",
+      projectRoot: "/repo",
+      lastActivityAt: "2026-12-03T12:00:00.000Z",
+      settledAt: "2026-12-03T13:00:00.000Z",
+      lastSeq: 1,
+      updatedAt: 1,
+    }, true);
+    expect(settled.settledAt).toBe("2026-12-03T13:00:00.000Z");
+
+    const unsettled = savedChatSession({
+      machineKey: "mk-1",
+      chatId: "chat-open",
+      instanceId: null,
+      title: "Open chat",
+      laneId: "lane-1",
+      laneName: "My lane",
+      status: "completed",
+      toolType: "claude-chat",
+      provider: "claude",
+      model: null,
+      projectKey: "github.com/acme/repo",
+      projectId: "proj-1",
+      projectRoot: "/repo",
+      lastActivityAt: "2026-12-03T12:00:00.000Z",
+      settledAt: null,
+      lastSeq: 1,
+      updatedAt: 1,
+    }, true);
+    expect(Boolean(unsettled.settledAt), "an unsettled row does not read as settled").toBe(false);
   });
 });

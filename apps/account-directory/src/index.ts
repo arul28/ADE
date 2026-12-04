@@ -5,6 +5,7 @@ import { noteAutomationLaunchProgress, runCloudAutomations } from "./cloud/autom
 import { handleInviteLookup, isInviteLookupRequest } from "./cloud/referrals";
 import { runCloudMinuteCron } from "./cloud/cron";
 import { handlePublicPricing, isPublicPricingRequest } from "./cloud/adPrice";
+import { handlePublicPrProofRequest, isPublicPrProofRequest } from "./cloud/prProof";
 import { runAccountErasureRepeats } from "./accountErasure";
 import { pruneSponsored } from "./cloud/sponsoredReport";
 import { syncAllSmallRates } from "./cloud/sponsoredSmall";
@@ -115,6 +116,8 @@ function route(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promis
   if (isLatestReleasesRequest(url)) return handleLatestReleasesRequest(request, env);
   // DAEX Cloud's prices for the website (Pricing v3): public, no auth, CORS `*`.
   if (isPublicPricingRequest(url)) return handlePublicPricing(request, env);
+  // Hosted PR proof media (`prProof.ts`): public unguessable read for GitHub camo and browsers.
+  if (isPublicPrProofRequest(url)) return handlePublicPrProofRequest(request, url, env);
   // The oldest build each kind of install may run (the update gate). Public
   // and read-only: a signed-out app must still learn it has to update.
   if (isClientMinimumRequest(url)) return handleClientMinimumRequest(request, env);

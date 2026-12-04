@@ -581,6 +581,13 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** Deletes a lane's saved chats, CLI/shell copies, capsules, Git summary and `@` menu under one machine key. */
     deleteSavedChatsForLane: (machineKey: string, laneId: string) =>
       request<{ deleted?: number }>("DELETE", cloudSavedChatLaneUrl("", machineKey, laneId)),
+    /** Settles or unsettles saved chats under one machine key without waking a computer (ADE-325). */
+    settleSavedChats: (machineKey: string, chatIds: string[], settled: boolean) =>
+      request<{ ok: true; chatIds: string[]; settledAt: string | null }>(
+        "POST",
+        `${CLOUD_PATHS.chats}/${encodeURIComponent(machineKey)}/settle`,
+        { body: { chatIds, settled } },
+      ),
     /**
      * A saved chat's proof picture (a cited picture, or a still of a cited
      * video: `source`), read with no wake. Null when none was saved, or from

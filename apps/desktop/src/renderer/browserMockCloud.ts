@@ -713,6 +713,10 @@ function mockDeletedComputerChats(now: number) {
       console.info("[browser mock] cloud.savedChats.deleteLane", args);
       return { deleted: 0 };
     },
+    settle: async (args: { machineKey: string; chatIds: string[]; settled: boolean }) => {
+      console.info("[browser mock] cloud.savedChats.settle", args);
+      return { ok: true as const, chatIds: args.chatIds, settledAt: args.settled ? new Date().toISOString() : null };
+    },
   };
 }
 

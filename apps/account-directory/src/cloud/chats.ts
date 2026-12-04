@@ -14,6 +14,7 @@ import {
   type CloudChatPartResponse,
   type CloudChatRow,
   type CloudChatRowInput,
+  type CloudChatSettleResponse,
   CLOUD_PATHS,
   type CloudChatTranscriptPage,
   type CloudComputerDeleteReason,
@@ -32,6 +33,7 @@ import { digestFor, openBytes, openText, sealBytes, sealText, userKeys, type Use
 import { deleteCapsule, deleteCapsulesForLane, deleteCapsulesForMachine } from "./forkCapsules";
 import { deleteGitSummariesForMachineStatement, deleteGitSummaryForLaneStatement } from "./gitSummaries";
 import { deleteMentionSnapshotsForMachineStatement, dropChatFromMentionSnapshots } from "./mentionSnapshots";
+import { deleteAllAccountPrProof } from "./prProof";
 import { callingComputer, deleteSessionCopiesForLane, deleteSessionCopiesForMachine, readCappedJson } from "./sessionCopies";
 import { readBoundedBytes } from "../sinkUtils";
 import { publishedStatement, storageGeneration, sweep, sweepStatement, unclaimedUpload } from "./storageSweeps";
@@ -118,6 +120,8 @@ export type CopyRow = {
   forked_from_chat_id?: string | null;
   /** Migration 0039: the machine key its parts and summary are sealed under; null is `machine_key`. */
   aad_machine_key?: string | null;
+  /** Migration 0104: epoch ms when the chat was settled (ADE-325), or null. */
+  settled_at?: number | null;
 };
 
 /** The machine key a row's parts and summary are sealed under: it stays when a move re-keys the row. */
@@ -145,8 +149,8 @@ async function accountBytes(env: CloudEnv, userId: string): Promise<number> {
   return row?.total ?? 0;
 }
 
-/** The row's text fields and their lengths; `settings` is checked on its own (`cloudChatRowSettingsOf`). */
-type RowTextKey = Exclude<keyof CloudChatRowInput, "settings" | "laneColor">;
+/** The row's text fields and their lengths; `settings`, `laneColor`, and `settledAt` are checked on their own. */
+type RowTextKey = Exclude<keyof CloudChatRowInput, "settings" | "laneColor" | "settledAt">;
 const SUMMARY_LIMITS: Record<RowTextKey, number> = {
   title: 300,
   laneId: 160,
@@ -198,6 +202,15 @@ function readRowInput(value: unknown): CloudChatRowInput | null {
     settings: cloudChatRowSettingsOf(record.settings),
     // Not a `#rrggbb` hex: null, never a refused part.
     laneColor: cloudLaneColorOf(record.laneColor),
+    // Preserve `undefined` when omitted by an older computer so an existing server-side settle is not cleared.
+    ...(Object.hasOwn(record, "settledAt")
+      ? {
+          settledAt:
+            typeof record.settledAt === "string" && record.settledAt.trim() && !Number.isNaN(Date.parse(record.settledAt.trim()))
+              ? record.settledAt.trim().slice(0, 40)
+              : null,
+        }
+      : {}),
   };
 }
 
@@ -319,6 +332,8 @@ async function handlePutPart(request: Request, env: CloudEnv, userId: string, ma
     ...(row.laneColor ? { laneColor: row.laneColor } : {}),
   })));
   const lastActivityMs = rowInput.lastActivityAt ? Date.parse(rowInput.lastActivityAt) : null;
+  const hasSettledAt = rowInput.settledAt !== undefined;
+  const settledAtMs = rowInput.settledAt ? Date.parse(rowInput.settledAt) : null;
   // The row this part was read against, and only it: a copy deleted or made again since takes
   // nothing of this part. The computer then starts its copy over.
   const written = existing
@@ -326,21 +341,23 @@ async function handlePutPart(request: Request, env: CloudEnv, userId: string, ma
       update cloud_chat_copies set
         instance_id = ?, project_key = coalesce(?, project_key), lane_id = coalesce(?, lane_id), summary_sealed = ?,
         last_activity_at = coalesce(?, last_activity_at), last_seq = max(last_seq, ?), bytes = max(0, bytes + ?), updated_at = ?,
-        parent_chat_id = coalesce(?, parent_chat_id), spawn_kind = coalesce(?, spawn_kind)
+        parent_chat_id = coalesce(?, parent_chat_id), spawn_kind = coalesce(?, spawn_kind),
+        settled_at = case when ? = 1 then ? else settled_at end
       where user_id = ? and machine_key = ? and chat_id = ? and r2_key = ?
     `).bind(
       instanceId, row.projectKey, row.laneId, summary, lastActivityMs, row.lastSeq, delta, now, rowInput.parentChatId ?? null, rowInput.spawnKind ?? null,
+      hasSettledAt ? 1 : 0, settledAtMs,
       userId, machineKey, chatId, prefix,
     ).run()
     : (await env.DB.batch([
       // Only while the tick has not claimed the new prefix: a claimed one is gone.
       env.DB.prepare(`
-        insert into cloud_chat_copies (user_id, machine_key, chat_id, instance_id, project_key, lane_id, summary_sealed, r2_key, last_activity_at, last_seq, bytes, updated_at, parent_chat_id, spawn_kind)
-        select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where ${unclaimedUpload(prefix).sql}
+        insert into cloud_chat_copies (user_id, machine_key, chat_id, instance_id, project_key, lane_id, summary_sealed, r2_key, last_activity_at, last_seq, bytes, updated_at, parent_chat_id, spawn_kind, settled_at)
+        select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where ${unclaimedUpload(prefix).sql}
         on conflict (user_id, machine_key, chat_id) do nothing
       `).bind(
         userId, machineKey, chatId, instanceId, row.projectKey, row.laneId, summary, prefix, lastActivityMs, row.lastSeq, sealed.byteLength, now,
-        rowInput.parentChatId ?? null, rowInput.spawnKind ?? null, ...unclaimedUpload(prefix).binds,
+        rowInput.parentChatId ?? null, rowInput.spawnKind ?? null, hasSettledAt ? settledAtMs : null, ...unclaimedUpload(prefix).binds,
       ),
       publishedStatement(env, prefix, {
         sql: "exists (select 1 from cloud_chat_copies where user_id = ? and machine_key = ? and chat_id = ? and r2_key = ?)",
@@ -575,6 +592,7 @@ export function rowToJson(row: CopyRow, summary: Record<string, unknown> | null)
     settings: cloudChatRowSettingsOf(summary?.settings),
     laneColor: cloudLaneColorOf(summary?.laneColor),
     lastActivityAt: row.last_activity_at != null ? new Date(row.last_activity_at).toISOString() : null,
+    settledAt: row.settled_at != null ? new Date(row.settled_at).toISOString() : null,
     lastSeq: row.last_seq,
     updatedAt: row.updated_at,
     parentChatId: row.parent_chat_id ?? null,
@@ -1069,6 +1087,7 @@ export async function deleteAllAccountChats(env: Pick<CloudEnv, "DB" | "CLOUD_CH
   if (bucket) {
     for (const prefix of [`chats/${userId}/`, `sessions/${userId}/`, `capsules/${userId}/`, `backups/${userId}/`]) removed += await deleteObjectsUnder(bucket, prefix);
   }
+  removed += await deleteAllAccountPrProof(env, userId);
   await env.DB.batch([
     env.DB.prepare("delete from cloud_chat_copies where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_chat_messages where user_id = ?").bind(userId),
@@ -1085,6 +1104,43 @@ export async function deleteAllAccountChats(env: Pick<CloudEnv, "DB" | "CLOUD_CH
   return removed;
 }
 
+/** `POST /cloud/chats/:machine/settle`: settle or unsettle saved chats without waking a computer (ADE-325). */
+async function handleSettleChats(
+  request: Request,
+  env: CloudEnv,
+  userId: string,
+  machineKey: string,
+  now: number,
+): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return fail("bad_request", UNREADABLE_REQUEST_MESSAGE, 400);
+  const rawIds = Array.isArray(body.chatIds) ? body.chatIds : null;
+  const settled = typeof body.settled === "boolean" ? body.settled : null;
+  if (!rawIds || settled === null) {
+    return fail("bad_request", "Expected { chatIds, settled }.", 400);
+  }
+  const chatIds: string[] = [...new Set(rawIds.filter((id: unknown): id is string => typeof id === "string" && ROW_ID.test(id)))].slice(0, 200);
+  if (chatIds.length === 0) {
+    return json({ ok: true, chatIds: [], settledAt: settled ? new Date(now).toISOString() : null } satisfies CloudChatSettleResponse);
+  }
+  const nextSettledAt = settled ? now : null;
+  const results = await env.DB.batch(
+    chatIds.map((chatId) =>
+      env.DB.prepare(`
+        update cloud_chat_copies
+        set settled_at = ?, updated_at = max(updated_at, ?)
+        where user_id = ? and machine_key = ? and chat_id = ?
+      `).bind(nextSettledAt, now, userId, machineKey, chatId)),
+  );
+  const changed = chatIds.filter((_, index) => (results[index]?.meta?.changes ?? 0) > 0);
+  logCloud("cloud.chats_settled", { userId, machineKey, settled, requested: chatIds.length, changed: changed.length });
+  return json({
+    ok: true,
+    chatIds: changed,
+    settledAt: settled ? new Date(now).toISOString() : null,
+  } satisfies CloudChatSettleResponse);
+}
+
 /** The saved-chat routes under `/cloud/chats`. The caller already passed the access gate. */
 export async function routeSavedChats(request: Request, url: URL, path: string, env: CloudEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const segments = path.slice(CLOUD_PATHS.chats.length).split("/").filter(Boolean).map((segment) => {
@@ -1099,6 +1155,9 @@ export async function routeSavedChats(request: Request, url: URL, path: string, 
   }
   const [machineKey, second, third, fourth] = segments;
   if (!machineKey || !ROW_ID.test(machineKey) || segments.length > 4) return notFound();
+  if (segments.length === 2 && second === "settle" && request.method === "POST") {
+    return handleSettleChats(request, env, userId, machineKey, now);
+  }
   if (segments.length === 2 && second && ROW_ID.test(second)) {
     if (request.method === "GET") return handleGetChat(url, env, userId, machineKey, second, now);
     if (request.method === "DELETE") {

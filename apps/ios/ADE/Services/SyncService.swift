@@ -14640,6 +14640,9 @@ final class SyncService: ObservableObject {
   /// argument itself is optional host-side and defaults to today's behaviour, so
   /// a host that predates it simply settles the row and leaves the prompt.
   func settleSession(sessionId: String, dismissPendingInput: Bool = false) async throws {
+    if try await settleSavedCloudChatIfApplicable(sessionId: sessionId, settled: true) {
+      return
+    }
     var args: [String: Any] = ["sessionIds": [sessionId]]
     if dismissPendingInput {
       args["dismissPendingInput"] = true
@@ -14668,6 +14671,9 @@ final class SyncService: ObservableObject {
   /// it may not get would just be a local lie in place of the replicated one
   /// this used to be. Mirrors the web overlay's `UNSETTLE_PATCH`.
   func unsettleSession(sessionId: String) async throws {
+    if try await settleSavedCloudChatIfApplicable(sessionId: sessionId, settled: false) {
+      return
+    }
     try await sendSessionSettleCommand(
       sessionId: sessionId,
       action: "session.unsettleSessions",

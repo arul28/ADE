@@ -26,7 +26,7 @@ import { MachineConnectError } from "../../shared/machineAddress";
 import { adeCloudEnabled } from "./cloudAccess";
 import { cloudBoxForMachine } from "../components/remoteTargets/cloudMachineModel";
 import { watchedCloudMachines } from "../components/remoteTargets/useCloudMachines";
-import { SAVED_CHATS_MACHINE_PREFIX, cloudLaneColorOf } from "../../shared/cloudSavedChats";
+import { SAVED_CHATS_MACHINE_PREFIX, cloudLaneColorOf, savedChatsMachineKey } from "../../shared/cloudSavedChats";
 import { isAdeAvailable } from "../lib/adeAvailability";
 import {
   cloudConnectionMachineKey,
@@ -54,6 +54,8 @@ const goneMachineKeys = new Set<string>();
 
 const REFRESH_DEBOUNCE_MS = 500;
 const MIN_REFRESH_INTERVAL_MS = 30_000;
+/** `POST /cloud/chats/:m/settle` takes at most 200 ids; a group of rows can be larger. */
+const SAVED_CHATS_SETTLE_BATCH = 200;
 
 export type SavedChatsContext = {
   connections: readonly RemoteRuntimeConnectionStatus[];
@@ -968,6 +970,117 @@ export function savedChatAwareAgentChatApi(api: AgentChatApi): AgentChatApi {
   const wrapped = withSavedChatReads(api, window.ade?.cloud?.savedChats, machineOnline, reach);
   wrappedApis.set(api, wrapped);
   return wrapped;
+}
+
+/**
+ * The saved-chats machine key when a settle/unsettle for `pin` should go to
+ * the account server instead of dialing a remote runtime (a deleted or resting
+ * DAEX Cloud computer). Null when the machine is online or not a cloud copy.
+ */
+export function savedChatsSettleMachineKey(pin: OpenProjectBinding | null | undefined): string | null {
+  if (pin?.kind !== "remote") return null;
+  const fromSynthetic = savedChatsMachineKey(pin.targetId);
+  if (fromSynthetic) return fromSynthetic;
+  if (!machineOnline(pin.targetId)) {
+    const fromConnection = cloudConnectionMachineKey(pin.targetId);
+    if (fromConnection) return fromConnection;
+  }
+  return null;
+}
+
+/**
+ * Some of a bulk settle's batches reached the account and a later one failed.
+ * The changed ids stay settled (and keep their Undo); the caller reports the
+ * ids the server did not change.
+ */
+export class PartialSavedChatsSettleError extends Error {
+  readonly changed: readonly string[];
+  readonly failed: readonly string[];
+
+  constructor(changed: readonly string[], failed: readonly string[], cause?: unknown) {
+    super("Some saved chats couldn't be settled.");
+    this.name = "PartialSavedChatsSettleError";
+    this.changed = changed;
+    this.failed = failed;
+    if (cause !== undefined) (this as { cause?: unknown }).cause = cause;
+  }
+}
+
+/**
+ * Settles or unsettles saved DAEX Cloud chats on the account server without
+ * waking a computer (ADE-325), then patches the local saved slices immediately
+ * so the row moves to/from the Settled shelf without waiting for the next poll.
+ */
+export async function settleSavedCloudChats(
+  machineKey: string,
+  chatIds: readonly string[],
+  settled: boolean,
+  pin?: OpenProjectBinding | null,
+): Promise<string[]> {
+  const api = window.ade?.cloud?.savedChats?.settle;
+  if (!api) {
+    throw new Error("Settling saved chats isn't available right now.");
+  }
+  const ids = [...new Set(chatIds.filter(Boolean))];
+  if (ids.length === 0) return [];
+  // A chat whose lane moved to a new computer is listed under that computer
+  // but read from the old one's copy until the new one saves its own: settle
+  // the copy that exists, grouping the ids by its machine key.
+  const groups = new Map<string, { machineKey: string; ids: string[] }>();
+  for (const id of ids) {
+    const readKey = (pin ? savedChatLocation(pin, id, machineOnline)?.readMachineKey : null)?.trim() || machineKey;
+    const groupKey = readKey.toLowerCase();
+    const group = groups.get(groupKey) ?? { machineKey: readKey, ids: [] };
+    group.ids.push(id);
+    groups.set(groupKey, group);
+  }
+  // The server takes at most 200 ids a call; a whole computer's group can be
+  // larger (a read keeps up to 5,000 saved rows), so send it in batches.
+  const changedIds: string[] = [];
+  const failedIds: string[] = [];
+  let firstError: unknown = null;
+  let settledAt: string | null = null;
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.ids.length; start += SAVED_CHATS_SETTLE_BATCH) {
+      const batch = group.ids.slice(start, start + SAVED_CHATS_SETTLE_BATCH);
+      try {
+        const result = await api({ machineKey: group.machineKey, chatIds: batch, settled });
+        changedIds.push(...result.chatIds);
+        settledAt = result.settledAt;
+      } catch (error) {
+        // A later batch failing leaves the earlier ones changed on the
+        // server: keep those rows settled (and in Undo), and report the rest.
+        failedIds.push(...batch);
+        if (firstError === null) firstError = error;
+      }
+    }
+  }
+  const changed = new Set(changedIds);
+  if (changed.size > 0) {
+    const store = rootAppStoreApi.getState();
+    const targetMachineKey = machineKey.toLowerCase();
+    for (const [sliceId, entry] of Object.entries(store.crossMachineLanesByMachineId)) {
+      const sliceKey = (savedChatsMachineKey(sliceId) ?? cloudConnectionMachineKey(sliceId))?.toLowerCase();
+      if (sliceKey !== targetMachineKey) continue;
+      let touched = false;
+      const nextSessions = entry.sessions.map((session) => {
+        if (!changed.has(session.id)) return session;
+        touched = true;
+        return {
+          ...session,
+          settledAt,
+          ...(settled ? {} : { settleOverride: session.settleOverride === "settled" ? null : session.settleOverride }),
+        };
+      });
+      if (touched) {
+        store.mergeCrossMachineLanes({ ...entry, sessions: nextSessions });
+      }
+    }
+  }
+  if (failedIds.length > 0) {
+    throw new PartialSavedChatsSettleError([...changed], failedIds, firstError);
+  }
+  return [...changed];
 }
 
 /**

@@ -231,6 +231,7 @@ export function savedChatSession(row: CloudSavedChatRow, computerGone = false): 
     resumeCommand: null,
     runtimeState: "idle",
     cloudSavedCopy: true,
+    ...(row.settledAt ? { settledAt: row.settledAt } : {}),
     // It waits on the person's answer, which wakes its computer: Needs you, as live.
     ...(waiting && !computerGone ? { attentionSource: "provider_structured" as const } : {}),
     // Its computer saved it after a turn that died on an error: Failed, as live.

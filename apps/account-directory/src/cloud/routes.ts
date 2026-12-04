@@ -10,6 +10,7 @@ import { CloudBillingError, accountReturnUrl, createCheckoutUrl, createFreeUnloc
 import { parseSustainedCpuReport, recordSustainedCpu } from "./abuseSignals";
 import { buildAccountState } from "./accountState";
 import { deleteSavedChatsForLaneEverywhere, routeSavedChats } from "./chats";
+import { handleUploadPrProof } from "./prProof";
 import { readComputerSignal, settleFreePlanComputer } from "./freePlan";
 import { freePlanGithubOf, settleFreePlanGithub } from "./freePlanGithub";
 import { routeReferrals } from "./referrals";
@@ -2568,7 +2569,7 @@ const CHAT_PROOF_ROUTE = /^\/cloud\/chats\/[^/]+\/[^/]+\/proof\/[^/]+$/;
 function writeBucketOf(path: string, method: string): CloudRequestBucket | null {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null;
   if ([CLOUD_PATHS.sessions, CLOUD_PATHS.git, CLOUD_PATHS.mentions, CLOUD_PATHS.capsules, CLOUD_PATHS.backups].some((route) => path.startsWith(`${route}/`))) return "uploads";
-  if (LAUNCH_FILE_ROUTE.test(path) || CHAT_PROOF_ROUTE.test(path)) return "uploads";
+  if (path === CLOUD_PATHS.prProof || LAUNCH_FILE_ROUTE.test(path) || CHAT_PROOF_ROUTE.test(path)) return "uploads";
   if (path === CLOUD_EDGE_PATHS.limits || EVENT_WAKES_ROUTE.test(path) || PR_WAKES_ROUTE.test(path)) return "settings";
   return null;
 }
@@ -3007,6 +3008,10 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
     if (computerRoute.action === "messages") return routeComputerMessages(request, env, computer, computerRoute.rest, now);
     if (computerRoute.rest.length || request.method !== "POST") return notFound();
     return handleComputerUse(env, computer, now, waitUntil);
+  }
+  // Hosted PR proof upload fallback (ADE-343): R2 + D1 daily cap, no provider.
+  if (path === CLOUD_PATHS.prProof) {
+    return handleUploadPrProof(request, url, env, caller.userId, now);
   }
   // Saved chats need no provider: they stay readable when the computer can't be.
   if (path === CLOUD_PATHS.chats || path.startsWith(`${CLOUD_PATHS.chats}/`)) {
