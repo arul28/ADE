@@ -1008,6 +1008,14 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     importIntoChat: BotTranscriptImportSink;
   }): Promise<CtoConversationImportResult> => {
     const bot = registry.get(args.botId);
+    const localDeviceId = deps.localDeviceId();
+    // Never pass this home's own brand-new session id as the former home's
+    // session id: once the new home hosts the scout, `bot.status.sessionId`
+    // switches to the new home's chat before adoption finishes.
+    const statusSessionId = bot?.status?.sessionId
+      && (!localDeviceId || bot.status.homeDeviceId !== localDeviceId)
+      ? bot.status.sessionId
+      : null;
     return await transferMovedBotTranscript(
       {
         cloudApi: deps.cloudApi,
@@ -1021,7 +1029,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         chatBotId: args.chatBotId,
         copy: args.copy,
         fromHome: args.fromHome,
-        statusSessionId: bot?.status?.sessionId ?? null,
+        statusSessionId,
         modelId: bot?.brain?.modelId ?? null,
         laneId: args.laneId ?? null,
         importIntoChat: args.importIntoChat,

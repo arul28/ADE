@@ -82822,7 +82822,28 @@ export function createAgentChatService(args: {
       existing = (await getSessionSummary(created.id)) ?? { sessionId: created.id } as AgentChatSessionSummary;
     }
     const managed = ensureManagedSession(existing.sessionId);
-    const currentEnvelopes = readFullTranscriptEnvelopesForSessionId(managed.session.id);
+    let currentEnvelopes = readFullTranscriptEnvelopesForSessionId(managed.session.id);
+
+    // If a move previously seeded only a temporary `cto_copy_tail` fallback
+    // (zero live turns have run here yet) and the full verbatim transcript has
+    // now arrived, replace the placeholder cleanly instead of duplicating it.
+    if (
+      importArgs.full
+      && importArgs.envelopes.length > 0
+      && currentEnvelopes.length > 0
+      && currentEnvelopes.every((entry) => entry.provenance?.providerOrigin === "cto_copy_tail")
+    ) {
+      const chatTranscriptFile = path.join(chatTranscriptsDir, `${managed.session.id}.jsonl`);
+      await flushQueuedTranscriptWrite(chatTranscriptFile);
+      if (fs.existsSync(chatTranscriptFile)) {
+        fs.writeFileSync(chatTranscriptFile, "", "utf8");
+      }
+      managed.eventSequence = 0;
+      managed.recentConversationEntries.length = 0;
+      managed.previewTextBuffer = null;
+      touchEventHistoryRing(managed.session.id, []);
+      currentEnvelopes = [];
+    }
 
     // Canonical origin keys already present in this session: matches both
     // native events (created here in an earlier stay) and previously imported
