@@ -17,7 +17,7 @@ import {
  * a dated entry to `changelog` below. A second change on the same date keeps
  * this date and adds `.2` to those two versions.
  */
-const LAST_UPDATED = "December 1, 2026";
+const LAST_UPDATED = "December 4, 2026";
 /** Also the security contact on `/security`. */
 export const CONTACT_EMAIL = "arulsharma1028@gmail.com";
 
@@ -149,7 +149,7 @@ const sections: Section[] = [
     body: [
       "When you chat with an agent, your prompts, the code and files the agent reads, and tool output go to the AI provider of the model you picked (for example Anthropic, OpenAI, Google, xAI, Cursor or OpenCode), under that provider's terms. DAEX does not put this content in product analytics.",
       "If you use OpenCode Zen's free models without your own provider account, your prompts go to OpenCode's Zen service. DAEX Free Models run on Gravity's service or on other model providers'; see Ads in DAEX Cloud chats.",
-      "DAEX Cloud computers run on servers from Agent 37. Everything in a cloud lane (its code, chats, terminals and the logins it uses) is on that computer. When a cloud lane rests, DAEX's server keeps its saved chats, terminal copies, git summaries, queued messages and lane backups. These are encrypted with a key for your account that DAEX's server holds. This is encryption at rest, not end-to-end encryption.",
+      "DAEX Cloud Linux computers run on servers from Agent 37. DAEX Cloud Macs, where available, run on NoMac's service, which also keeps the disk of a Mac while it is stopped. Everything in a cloud lane (its code, chats, terminals and the logins it uses) is on that computer. When a cloud lane rests, DAEX's server keeps its saved chats, terminal copies, git summaries, queued messages and lane backups. These are encrypted with a key for your account that DAEX's server holds. This is encryption at rest, not end-to-end encryption.",
       "DAEX watches each cloud computer's CPU use and activity to find mining and other abuse, and to put idle computers to sleep.",
       "DAEX Cloud iPhones, where available, run on NoMac's service. On a paid plan, when NoMac has no iPhone free, they run on Revyl's service.",
     ],
@@ -264,8 +264,8 @@ const sections: Section[] = [
           "Sentry — error and crash reports, in the United States.",
           "OpenCode — Smart decisions and OpenCode Zen's free models.",
           "TypeSafe — Smart decisions, when the free allowance is used up.",
-          "Agent 37 — the servers that run DAEX Cloud computers.",
-          "NoMac — DAEX Cloud iPhones, where available.",
+          "Agent 37 — the servers that run DAEX Cloud Linux computers.",
+          "NoMac — DAEX Cloud Macs and DAEX Cloud iPhones, where available.",
           "Revyl — DAEX Cloud iPhones on a paid plan, when NoMac has none free.",
           "Apple — push notifications, Sign in with Apple, and Apple Music when you connect it.",
           "Google and GitHub — sign-in, when you use them to sign in. GitHub also hosts DAEX's releases and receives the git and GitHub requests your agents make.",
@@ -348,8 +348,9 @@ const sections: Section[] = [
       "When DAEX makes a material change, it updates this page and the date at the top, adds an entry below, and shows a one-time notice in the desktop app, DAEX on the web and the iPhone app. If you keep using DAEX after a change, you accept the changed policy.",
       {
         list: [
-          `${LAST_UPDATED}: Emails and sign-ups. Besides the getting-started email, DAEX may send a few other emails about using DAEX: a reminder when you have not used it for a few weeks, a weekly summary of your DAEX Cloud use, and tips after you start. DAEX picks who gets them from your account and its use of DAEX Cloud (and, for a one-time reminder, the last time your account used a DAEX app in product analytics). Each kind can be turned off on its own, and the unsubscribe link can stop them all. The sign-up event now also records where you signed up (desktop, iPhone, web, CLI or the website) and, when you came from the website, which kind of site sent you there (for example a search engine), from short fixed lists.`,
-          `${LAST_UPDATED} — DAEX Free Models: a request of a DAEX Free Models chat may go through OpenRouter to another model provider instead of Gravity. That provider gets what the chat sends the model and not your IP address, your email or any detail of your account. This applies only after you agree to the updated DAEX Free Models notice.`,
+          `${LAST_UPDATED} — DAEX Cloud Macs run on NoMac's service. This policy named NoMac only for DAEX Cloud iPhones, and said that all DAEX Cloud computers run on servers from Agent 37.`,
+          `December 1, 2026: Emails and sign-ups. Besides the getting-started email, DAEX may send a few other emails about using DAEX: a reminder when you have not used it for a few weeks, a weekly summary of your DAEX Cloud use, and tips after you start. DAEX picks who gets them from your account and its use of DAEX Cloud (and, for a one-time reminder, the last time your account used a DAEX app in product analytics). Each kind can be turned off on its own, and the unsubscribe link can stop them all. The sign-up event now also records where you signed up (desktop, iPhone, web, CLI or the website) and, when you came from the website, which kind of site sent you there (for example a search engine), from short fixed lists.`,
+          `December 1, 2026 — DAEX Free Models: a request of a DAEX Free Models chat may go through OpenRouter to another model provider instead of Gravity. That provider gets what the chat sends the model and not your IP address, your email or any detail of your account. This applies only after you agree to the updated DAEX Free Models notice.`,
           `November 30, 2026 — Ads in DAEX Cloud chats: a chat that made a lane on a DAEX Cloud computer now counts as a chat that uses DAEX Cloud, on any of your computers, and may show an ad for that lane; DAEX then sends Gravity that chat's last messages (never the lane's), as for any chat with ads, and only when an ad for the lane is due. During a long reply, an ad may show above the prompt box every few minutes, one at a time, and DAEX sends Gravity the reply so far. DAEX's record of each use now covers these ad requests, and where ads start on and you have not answered, DAEX keeps when a screen last showed a computer's chats (the device type and operating system, never an IP address).`,
           `November 28, 2026 — “Sponsored cards on the DAEX Cloud Free plan” is now “Ads in DAEX Cloud chats”: it covers ads on every plan for accounts that have them on, the lower DAEX Cloud price with ads, and DAEX Free Models, which Gravity hosts and ads pay for. In California and the other countries where DAEX offers ads, DAEX asks first. What Gravity receives for an ad is unchanged.`,
           "November 25, 2026 — Deleting your account now also deletes the list of computers you signed in to DAEX on, the DAEX Cloud computers' logs, your lane shares and what DAEX's relays keep for the account, and the deletion runs again during the next day; the computers' usage and cost stay under a one-way hash, without names.",

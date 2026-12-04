@@ -20,13 +20,13 @@ import { CLOUD_PLANS, isPaidPlanId, type CloudPaidPlanId } from "./plans";
  */
 
 const OPEN_ADE_CLOUD = "daex://settings/integrations.ade-cloud";
-const DOCS = "https://ade-app.dev/docs/cloud/overview";
+const DOCS = "https://daex.dev/docs/cloud/overview";
 const LINKS = {
   firstLane: `${DOCS}#start-a-lane-on-ade-cloud`,
   // The docs page's section keeps its old anchor.
   hours: `${DOCS}#hours-and-disk`,
   billing: `${DOCS}#manage-your-plan-and-billing`,
-  pricing: "https://ade-app.dev/pricing",
+  pricing: "https://daex.dev/pricing",
 } as const;
 
 type ReturnKind = "done" | "cancelled" | "portal" | "card" | "card_cancelled";
@@ -384,7 +384,7 @@ export function cloudReturnPageHtml(to: string, planParam: string | null): strin
 <body>
 ${sky()}
 <main class="wrap">
-  <a class="lockup" href="https://ade-app.dev">${cloudMark("lockup", "mark")}DAEX Cloud</a>
+  <a class="lockup" href="https://daex.dev">${cloudMark("lockup", "mark")}DAEX Cloud</a>
   <section class="card">
     ${cloudMark("hero", "hero-mark")}
     <p class="eyebrow">${escapeHtml(content.eyebrow)}</p>

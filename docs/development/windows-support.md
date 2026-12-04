@@ -8,7 +8,7 @@ SSH-bootstrap runtime target, and a per-lane Windows screen
 
 Signed public Windows installers ship with every release. Downloads are served
 from the website's `/download/windows` page and the PowerShell installer from
-`https://ade-app.dev/install.ps1`. The exact-SHA proof in
+`https://daex.dev/install.ps1`. The exact-SHA proof in
 [windows-release-proof.md](./windows-release-proof.md) is a standing regression
 check, not a precondition.
 

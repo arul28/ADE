@@ -89,7 +89,7 @@ export function normalizeTarget(rawTarget, fromFile) {
   }
 
   if (stripped.startsWith("/")) {
-    // The docs are served under ade-app.dev/docs, so a static file in the
+    // The docs are served under daex.dev/docs, so a static file in the
     // repo's media/, assets/ or logo/ folder is also reachable as
     // /docs/<folder>/... (the form component image props need).
     const absolute = docsStaticPrefixPattern.test(stripped) ? stripped.slice("/docs".length) : stripped;
@@ -153,7 +153,7 @@ const inlineHrefPattern = /\b(?:href|src)=["']([^"']+)["']/g;
 const markdownLinkPattern = /!?\[[^\]]*\]\(([^)]+)\)/g;
 // Mintlify rewrites `<img src>` and markdown images to its CDN, but passes a
 // component's image prop (`<Card img="...">`) to the browser untouched. A
-// root path there resolves against ade-app.dev, not the /docs mount, and 404s.
+// root path there resolves against daex.dev, not the /docs mount, and 404s.
 const componentImagePattern = /<[A-Z][A-Za-z]*\b[^>]*?\b(?:img|image)=["']([^"']+)["']/g;
 const leakedAgentMarkupPattern = /<\/(?:invoke|content)>|<parameter\b|antml:/g;
 
@@ -321,12 +321,12 @@ async function validateReleaseDocs({ routeSet, errors }) {
     return;
   }
 
-  const stableChangelogUrl = "https://ade-app.dev/docs/changelog";
-  const stableChangelogUrlPattern = /https:\/\/(?:www\.)?ade-app\.dev\/docs\/changelog\/?(?=$|[\s)"'#?])/;
+  const stableChangelogUrl = "https://daex.dev/docs/changelog";
+  const stableChangelogUrlPattern = /https:\/\/(?:www\.)?daex\.dev\/docs\/changelog\/?(?=$|[\s)"'#?])/;
   if (!stableChangelogUrlPattern.test(readme)) {
     errors.push(`README.md: missing stable changelog link ${stableChangelogUrl}`);
   }
-  if (/https:\/\/(?:www\.)?ade-app\.dev\/docs\/changelog\/v\d+\.\d+\.\d+(?=$|[/?#)"'\s])/.test(readme)) {
+  if (/https:\/\/(?:www\.)?(?:daex|ade-app)\.dev\/docs\/changelog\/v\d+\.\d+\.\d+(?=$|[/?#)"'\s])/.test(readme)) {
     errors.push("README.md: changelog links must use /docs/changelog, not a version-pinned release page");
   }
 }

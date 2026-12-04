@@ -404,11 +404,11 @@ and published atomically to `<ade home>/runtime-sidecars/<tag>/<target>/`.
 ## Standalone runtime install
 
 ```bash
-curl -fsSL https://ade-app.dev/install.sh | sh
+curl -fsSL https://daex.dev/install.sh | sh
 ```
 
 ```powershell
-irm https://ade-app.dev/install.ps1 | iex
+irm https://daex.dev/install.ps1 | iex
 ```
 
 `apps/web/api/install.ts` proxies the release assets. The script

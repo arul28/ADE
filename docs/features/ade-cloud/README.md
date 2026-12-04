@@ -4,9 +4,10 @@ DAEX Cloud lets a person use DAEX fully with no computer of their own.
 
 - Every signed-in account has one machine named DAEX Cloud, in every machine
   list and "Run on" menu on web, iPhone and desktop.
-- Each cloud lane has its own Linux computer (an Agent 37 instance) running the
-  DAEX brain, signed in to the account with nothing to type. To the rest of DAEX
-  it is an ordinary remote machine ([remote runtime](../remote-runtime/README.md)).
+- Each cloud lane has its own computer (Linux on Agent 37, or a Mac on NoMac)
+  running the DAEX brain, signed in to the account with nothing to type. To the
+  rest of DAEX it is an ordinary remote machine
+  ([remote runtime](../remote-runtime/README.md)).
   Clients never show these computers one by one.
 - A computer sleeps when its work stops. Asleep is not offline. **Reading never
   wakes it** (the account server keeps copies); **doing** (send, run, Git)
@@ -100,8 +101,9 @@ Image: `infra/ade-cloud/` (see its README).
 - **Every provider call goes through `CloudProvider`.** A lint rule
   (`apps/desktop/eslint.config.mjs`) stops main-process code other than
   `cloudAccess.ts` from importing the server provider.
-- User-facing text says DAEX Cloud; "Powered by Agent 37" on the settings page
-  is the only provider mention.
+- User-facing text says DAEX Cloud, not its providers. The privacy policy
+  (`apps/web/src/app/pages/PrivacyPage.tsx`) names each one: change it when a
+  provider changes.
 - **Account calls take no pin; lane work does** (plans, credits, the computer
   list, sleep, create and saved copies are `window.ade.cloud`, the `cloud`
   action domain, `/cloud/*`).

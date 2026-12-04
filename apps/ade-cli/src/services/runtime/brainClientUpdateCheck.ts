@@ -65,7 +65,7 @@ export function startBrainClientUpdateCheck(args: {
       ? `${BRAND.CLOUD_NAME} updates this computer on its own`
       : env.ELECTRON_RUN_AS_NODE === "1"
         ? `update the ${BRAND.NAME} app, and it updates this brain too`
-        : `download it from ${answer?.links.download ?? "https://ade-app.dev/download"}`;
+        : `download it from ${answer?.links.download ?? "https://daex.dev/download"}`;
     writeStderr(`${BRAND.NAME} ${version} is no longer supported. Update to ${requirement.targetVersion}: ${how}.\n`);
     forwardLogToSentry("warn", "client_update.required", {
       surface: "brain",

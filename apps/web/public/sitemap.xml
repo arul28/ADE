@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Public marketing routes from src/app/SiteRoutes.tsx. The docs under
-     /docs publish their own sitemap (https://ade-app.dev/docs/sitemap.xml). -->
+     /docs publish their own sitemap (https://daex.dev/docs/sitemap.xml). -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://ade-app.dev/</loc>
+    <loc>https://daex.dev/</loc>
   </url>
   <url>
-    <loc>https://ade-app.dev/pricing</loc>
+    <loc>https://daex.dev/pricing</loc>
   </url>
   <url>
-    <loc>https://ade-app.dev/privacy</loc>
+    <loc>https://daex.dev/privacy</loc>
   </url>
   <url>
-    <loc>https://ade-app.dev/terms</loc>
+    <loc>https://daex.dev/terms</loc>
   </url>
 </urlset>

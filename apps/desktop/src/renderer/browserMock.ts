@@ -12912,8 +12912,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     onUpdateEvent: noop,
     // No minimum in the preview (`?mockUpdateGate=` sets one).
     clientUpdateGate: {
-      getState: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://ade-app.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
-      refresh: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://ade-app.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
+      getState: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://daex.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
+      refresh: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://daex.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
       onChange: noop,
     },
     music: createBrowserMockMusic(),

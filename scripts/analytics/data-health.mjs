@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Checks that analytics still arrive in PostHog.
 //
-// 1. The marketing site's first-party proxy (`/_t/` on ade-app.dev, rewritten
+// 1. The marketing site's first-party proxy (`/_t/` on daex.dev, rewritten
 //    by apps/web/vercel.json) answers as PostHog, not as the site. A rewrite
 //    that missed paths ending in `/` sent every site event to `index.html`
 //    from 2026-11-03 22:20 UTC to about 07:00 UTC on 2026-11-05, and nothing
@@ -18,7 +18,7 @@
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
-const SITE = "https://ade-app.dev";
+const SITE = "https://daex.dev";
 const DEFAULT_PROJECT_ID = "510983";
 const DEFAULT_QUERY_HOST = "https://us.posthog.com";
 const REQUEST_TIMEOUT_MS = 30_000;

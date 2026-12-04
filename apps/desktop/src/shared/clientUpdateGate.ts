@@ -100,7 +100,7 @@ export const EMPTY_CLIENT_UPDATE_GATE_STATE: ClientUpdateGateState = {
   self: { required: false },
   minimum: null,
   latest: { stable: null, beta: null },
-  downloadUrl: "https://ade-app.dev/download",
+  downloadUrl: "https://daex.dev/download",
   install: "updater",
   packageManagerCommand: null,
   answeredAt: null,

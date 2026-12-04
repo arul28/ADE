@@ -463,7 +463,7 @@ export function CloudPlans({ account, onChanged, newPlanId = null }: {
                 {sponsoredToggle.ads || !sponsoredOn ? (
                   <small className="adecd-addon-fine">
                     {SPONSORED_SETTINGS_SENDS}{" "}
-                    <button type="button" className="adecd-linkish" onClick={() => openExternalUrl("https://ade-app.dev/privacy#sponsored")}>How it works</button>
+                    <button type="button" className="adecd-linkish" onClick={() => openExternalUrl("https://daex.dev/privacy#sponsored")}>How it works</button>
                   </small>
                 ) : null}
               </div>

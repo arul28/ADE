@@ -59,7 +59,7 @@ export function CloudAdsBand({ account }: { account: CloudAccountState }) {
         <small className="adecd-ads-fine">{cloudAdsWhereShown(account)}</small>
         <small className="adecd-ads-fine" data-quiet="">
           {CLOUD_ADS_WORDS.sends}{" "}
-          <button type="button" className="adecd-linkish" onClick={() => openExternalUrl("https://ade-app.dev/privacy#sponsored")}>
+          <button type="button" className="adecd-linkish" onClick={() => openExternalUrl("https://daex.dev/privacy#sponsored")}>
             {CLOUD_ADS_WORDS.howItWorks}
             <ArrowUpRight size={10} weight="bold" aria-hidden />
           </button>

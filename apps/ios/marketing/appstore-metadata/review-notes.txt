@@ -10,7 +10,7 @@ What you can try with this account (no computer of your own needed):
 - Settings > Account: account details, and Delete account (deletes the account and its data).
 - Add project > From GitHub: a public repository can be added by its address (for example octocat/Hello-World) without a GitHub sign-in.
 
-Running coding agents needs the user's own AI provider sign-in (for example Claude or Codex), which we cannot provide. A user can also pair a Mac running the free DAEX desktop app (https://ade-app.dev/download) from Settings > Connections.
+Running coding agents needs the user's own AI provider sign-in (for example Claude or Codex), which we cannot provide. A user can also pair a Mac running the free DAEX desktop app (https://daex.dev/download) from Settings > Connections.
 
 The app sells nothing. DAEX Cloud plans are bought on the website, and the app has no links or buttons to buy them.
 

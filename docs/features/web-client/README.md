@@ -237,7 +237,7 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
   Deploy DAEX Web before a desktop build that opens it.
 - **`ade_signed_in` cookie** on `.ade-app.dev` (no token, 30 days) tells
   `apps/web` to send a signed-in visitor to DAEX Web; a contract with
-  `apps/web/index.html`.
+  `apps/web/index.html`. Only for `ade-app.dev/`: daex.dev can't read it.
 - Self-hosted builds set `VITE_ADE_CLERK_ISSUER`,
   `VITE_ADE_CLERK_OAUTH_CLIENT_ID`, `VITE_ADE_ACCOUNT_DIRECTORY_URL` and
   optionally `VITE_ADE_ACCOUNT_RELAY_URLS`; the Worker's `WEB_CLIENT_ORIGIN`

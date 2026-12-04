@@ -113,7 +113,7 @@ export function PhoneDialog({ kind, onClose }: { kind: PhoneKind; onClose: () =>
   );
 
   // The page to open on a computer: this site's address, never a query or fragment.
-  const pageLink = typeof window === "undefined" ? "https://ade-app.dev" : `${window.location.origin}/`;
+  const pageLink = typeof window === "undefined" ? "https://daex.dev" : `${window.location.origin}/`;
   const webApp = (
     <Choice
       href={LINKS.webClient}

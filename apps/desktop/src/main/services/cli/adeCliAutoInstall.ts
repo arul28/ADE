@@ -8,7 +8,7 @@ import type { createAdeCliService } from "./adeCliService";
 
 /**
  * Installing the app is the opt-in for the `ade` command, exactly as running
- * `curl -fsSL https://ade-app.dev/install.sh | sh` is. The DMG has no
+ * `curl -fsSL https://daex.dev/install.sh | sh` is. The DMG has no
  * install-time hook (drag-and-drop copies a bundle; no code runs) and this app
  * has no onboarding flow, so app startup is the only chance to make the command
  * exist for a user who never opens Settings and never learns it is there.

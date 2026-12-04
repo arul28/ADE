@@ -46,7 +46,7 @@ function CommandLine({
           must never break mid-token. Each word is its own nowrap span and the
           spaces between them are the only break opportunities — CSS alone
           can't do this, because the default break rules happily split
-          "https://ade-app.dev/..." at the hyphen in "ade-app". */}
+          a URL or a flag at a hyphen or slash. */}
       <code className="min-w-0 flex-1 whitespace-pre-wrap font-mono text-[12.5px] leading-[1.65] text-[color:var(--color-cream)]">
         <span aria-hidden className="mr-2 select-none text-[color:var(--color-violet-bright)]">
           $
