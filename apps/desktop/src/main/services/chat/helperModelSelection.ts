@@ -54,38 +54,9 @@ export function modelIdTokens(modelId: string): Set<string> {
 }
 
 /**
- * The vendor that trained a model, read from its id. An aggregator upstream
- * (OpenRouter, OpenCode Zen) serves many vendors behind one provider id, so
- * the same upstream alone would let a Claude chat name itself on another
- * vendor's cheapest model. OpenRouter-style ids carry the vendor in front.
- */
-function modelVendorKey(modelId: string): string {
-  const raw = modelId.trim().toLowerCase();
-  const slash = raw.indexOf("/");
-  if (slash > 0) return raw.slice(0, slash);
-  if (/claude|fable|sonnet|opus|haiku/u.test(raw)) return "anthropic";
-  if (/gpt|(?:^|[-_:])o\d|codex|luna/u.test(raw)) return "openai";
-  if (/gemini|gemma/u.test(raw)) return "google";
-  if (/grok/u.test(raw)) return "xai";
-  if (/qwen|qwq/u.test(raw)) return "qwen";
-  if (/kimi|moonshot/u.test(raw)) return "moonshot";
-  if (/deepseek/u.test(raw)) return "deepseek";
-  if (/glm|zai/u.test(raw)) return "zhipu";
-  if (/minimax/u.test(raw)) return "minimax";
-  if (/mistral|codestral|devstral|magistral/u.test(raw)) return "mistral";
-  if (/llama/u.test(raw)) return "meta";
-  return [...modelIdTokens(raw)][0] ?? raw;
-}
-
-/** The upstream's own model id: OpenCode's and Pi's model part, else the provider's id. */
-function upstreamModelId(descriptor: ModelDescriptor): string {
-  return descriptor.openCodeModelId ?? descriptor.piModelId ?? descriptor.providerModelId;
-}
-
-/**
  * Whether a helper may run on `candidate` in place of the chat's `current`
  * model: the same runtime, route and family, the same OpenCode or Pi
- * upstream and model vendor, and never a free or ADE Free model (the free
+ * upstream (any model vendor it serves), and never a free or ADE Free model (the free
  * tier refuses helper calls; ADE Free Models run only in a chat someone
  * watches, `backgroundUtilityModelAllowed`).
  */
@@ -97,21 +68,17 @@ function isSameRouteHelperCandidate(candidate: ModelDescriptor, current: ModelDe
   if ((candidate.piProviderId ?? null) !== (current.piProviderId ?? null)) return false;
   if ((candidate.piProfileId ?? null) !== (current.piProfileId ?? null)) return false;
   if (!backgroundUtilityModelAllowed(candidate.id) || isFreeModelId(candidate.id)) return false;
-  if ((current.openCodeProviderId || current.piProviderId || current.family === "antigravity")
-    && modelVendorKey(upstreamModelId(candidate)) !== modelVendorKey(upstreamModelId(current))) {
-    return false;
-  }
   return true;
 }
 
 /**
- * The cheapest model the chat's own provider serves on the same route, the
- * same upstream and the same model vendor (OpenCode and Pi each carry several
- * upstreams, and an aggregator upstream several vendors), for a naming call.
+ * The cheapest model the chat's own provider serves on the same route and the
+ * same upstream (OpenCode and Pi each carry several upstreams), for a naming
+ * call. Any model vendor that upstream serves may name the chat.
  * Null when none is known to be cheaper than the chat's model, or when the
  * chat's model belongs to another runtime than the chat (an OpenCode chat on
  * a Claude registry row would otherwise name itself through the Claude CLI).
- * A chat's text never goes to another vendor or runtime this way.
+ * A chat's text never goes to another runtime or upstream this way.
  */
 export function cheaperSameRouteModelId(
   availableModels: ModelDescriptor[],
@@ -143,9 +110,7 @@ const hasTokens = (...wanted: string[]): LighterTierMatcher => ({ tokens }) => w
 const LIGHTER_TIER_MATCHERS: Partial<Record<ModelProviderGroup, LighterTierMatcher[]>> = {
   devin: [({ id }) => id === "swe-2-flash-medium"],
   // Gemini 4 orders lightest→heaviest as Hydrogen → Carbon → Neon; keep legacy
-  // Flash Lite / Flash behind them, and Haiku / Sonnet for Claude-on-Antigravity
-  // (vendor-gated in isSameRouteHelperCandidate so Gemini stays Gemini and Claude
-  // stays Claude).
+  // Flash Lite / Flash behind them, then Haiku / Sonnet.
   antigravity: [
     hasTokens("hydrogen"),
     hasTokens("flash", "lite"),
@@ -246,3 +211,30 @@ export function branchVarsFallbackModelIds(availableModels: ModelDescriptor[]): 
   const first = availableModels.find(usable);
   return first ? [first.id] : [];
 }
+
+/**
+ * Copilot's model for a chat's helpers (title, lane name, summary), whatever
+ * the chat runs (a model, Auto or Copilot Fusion): MAI Code 2 Flash, the
+ * cheapest capable model GitHub lists on every Copilot plan (lightweight, low
+ * price, half price until May 2027), when this account lists it; else the
+ * account's cheapest priced model. Null when the account names no model it
+ * may pick (Copilot Free and Student are Auto only, and an admin can turn
+ * MAI off): the helper runs on the chat's own model.
+ */
+export const COPILOT_HELPER_MODEL_ID = "mai-code-2-flash";
+
+export function copilotHelperModelId(availableModels: ModelDescriptor[], sessionModelRef: string | null | undefined): string | null {
+  const pool = sameProviderHelperPool(availableModels, "copilot")
+    .filter((entry) => entry.family === "github-copilot" && !entry.deprecated && entry.providerModelId !== "auto" && backgroundUtilityModelAllowed(entry.id));
+  const preferred = pool.find((entry) => entry.providerModelId === COPILOT_HELPER_MODEL_ID);
+  let pick = preferred ?? null;
+  if (!pick) {
+    for (const candidate of pool) {
+      if (candidate.costTier !== "low") continue;
+      if (!pick || isCheaperModel(candidate, pick)) pick = candidate;
+    }
+  }
+  const own = sessionModelRef ? resolveSessionDescriptor(availableModels, sessionModelRef)?.id ?? sessionModelRef : null;
+  return pick && pick.id !== own ? pick.id : null;
+}
+

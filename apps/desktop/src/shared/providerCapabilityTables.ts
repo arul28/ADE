@@ -233,7 +233,7 @@ export const PROVIDER_AUTO_TIERS: Readonly<Record<ProviderId, Support>> = {
   copilot: {
     level: "partial",
     via: "Copilot Fusion: `fusionTier` (Standard, High, Max) on create and `setFusionTier` live, plus the Intelligence Auto preference; the account's tiers come from `models.list` `auto.tiers[]`",
-    gap: "High and Max depend on the Copilot plan (a refused tier is shown disabled with Copilot's reason) and run several billed passes per message. The API is experimental in SDK 2.0.4. The phone offers Standard and Intelligence only.",
+    gap: "High and Max depend on the Copilot plan (a refused tier is shown disabled with Copilot's reason) and run several billed passes per message. The API is experimental in SDK 2.0.7. Desktop and phone offer the account's own tiers, or Standard alone when its machine reported none.",
   },
   devin: NO_AUTO_TIERS,
   antigravity: NO_AUTO_TIERS,

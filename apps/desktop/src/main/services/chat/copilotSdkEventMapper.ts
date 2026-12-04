@@ -58,6 +58,17 @@ export type CopilotSdkEventMapperState = {
   autoSwitchPending: { cause: string; from: string | null } | null;
   /** The models and passes of the current Copilot Fusion turn, from `assistant.usage` `fusion`. */
   fusionUsage: { models: Set<string>; phases: string[] } | null;
+  /**
+   * A multi-pass Fusion turn is between its first pass and its commit: the
+   * text its passes write is a draft (a review can reject it), and only the
+   * committed answer is the reply. Copilot's saved history keeps only that.
+   */
+  fusionPassOpen: boolean;
+  /** The last draft a pass wrote, shown at the end only if nothing was committed. */
+  fusionHeldReply: { text: string; itemId?: string } | null;
+  fusionReplyShown: boolean;
+  /** The finished multi-pass turn's summary, said after the turn with its premium requests (`takeCopilotFusionTurnNotice`). */
+  fusionTurnSummary: string | null;
 };
 export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
   return {
@@ -83,6 +94,10 @@ export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
     failedMcpServers: new Set(),
     autoSwitchPending: null,
     fusionUsage: null,
+    fusionPassOpen: false,
+    fusionHeldReply: null,
+    fusionReplyShown: false,
+    fusionTurnSummary: null,
   };
 }
 
@@ -196,25 +211,83 @@ function autoSwitchNotice(state: CopilotSdkEventMapperState, served: string | nu
 }
 
 /**
- * The passes a Copilot Fusion turn ran, said once when it completes: High
- * and Max run a first answer, then review and repair, and each pass is a
- * model request that counts toward the person's Copilot usage. A one-pass
- * turn (Standard's usual) says nothing.
+ * The passes a Copilot Fusion turn ran, kept when it completes and said once
+ * after the turn (`takeCopilotFusionTurnNotice`), with the premium requests
+ * the turn used: High and Max run a first answer, then review and repair, and
+ * every pass is billed. A one-pass turn (Standard's usual) says nothing.
  */
-function fusionCompletedNotice(state: CopilotSdkEventMapperState, data: Record<string, unknown>, turnId: string): AgentChatEvent[] {
+function fusionCompleted(state: CopilotSdkEventMapperState, data: Record<string, unknown>): void {
   const usage = state.fusionUsage;
   state.fusionUsage = null;
   const phaseCount = number(data.phaseCount) ?? usage?.phases.length ?? 0;
   const requestCount = number(data.requestCount);
-  if (phaseCount <= 1) return [];
+  if (phaseCount <= 1) return;
   const models = usage?.models.size ? [...usage.models] : [text(data.finalSourceModel)].filter((model): model is string => Boolean(model));
   const phases = usage?.phases.length ? ` (${[...new Set(usage.phases)].join(", ")})` : "";
   const requests = requestCount != null && requestCount > phaseCount ? `, ${requestCount} model requests` : "";
   const on = models.length ? ` on ${models.join(", ")}` : "";
+  state.fusionTurnSummary = `Copilot Fusion ran ${phaseCount} passes${phases}${requests}${on}`;
+}
+
+/**
+ * The finished multi-pass Fusion turn's notice, once: its passes, and the
+ * premium requests the turn used when the host read them (null when not).
+ */
+export function takeCopilotFusionTurnNotice(state: CopilotSdkEventMapperState, premiumRequests: number | null, turnId: string): AgentChatEvent[] {
+  const summary = state.fusionTurnSummary;
+  state.fusionTurnSummary = null;
+  if (!summary) return [];
+  const cost = premiumRequests != null && premiumRequests > 0
+    ? `; this message used ${Number.isInteger(premiumRequests) ? premiumRequests : premiumRequests.toFixed(1)} premium requests.`
+    : ". Each pass counts toward your Copilot usage.";
+  return [{ type: "system_notice", noticeKind: "info", message: `${summary}${cost}`, turnId }];
+}
+
+/** Whether a reply event is a Fusion pass's draft rather than the committed answer. */
+function isFusionDraft(state: CopilotSdkEventMapperState, data: Record<string, unknown>): boolean {
+  const fusion = record(data.fusion);
+  if (fusion && text(fusion.commitId)) return false;
+  if (fusion && text(fusion.phaseId)) return true;
+  return state.fusionPassOpen;
+}
+
+/** What a Fusion pass is doing, in the person's words. */
+function fusionPassActivity(data: Record<string, unknown>): string {
+  const model = text(data.model);
+  const by = model ? ` (${model})` : "";
+  switch (text(data.phaseKind)) {
+    case "primary":
+    case "draft":
+      return `Copilot Fusion: writing a first answer${by}`;
+    case "judge":
+    case "critique":
+    case "review":
+      return `Copilot Fusion: reviewing the first answer${by}`;
+    case "repair":
+    case "revision":
+    case "revise":
+      return `Copilot Fusion: fixing the answer after review${by}`;
+    default:
+      return `Copilot Fusion: ${(text(data.phaseKind) ?? "working").replace(/_/g, " ")} pass${by}`;
+  }
+}
+
+/** A review pass that sent the first answer back, with the reviewer's reason. */
+function fusionReviewNotice(data: Record<string, unknown>, turnId: string): AgentChatEvent[] {
+  if (text(data.verdict) !== "reject") return [];
+  const content = text(data.content) ?? "";
+  let reason: string | null = null;
+  try {
+    reason = text(record(JSON.parse(content))?.rationale);
+  } catch {
+    reason = content.trim() || null;
+  }
+  const model = text(data.model);
+  const short = reason ? `: ${reason.length > 400 ? `${reason.slice(0, 399)}…` : reason}` : ".";
   return [{
     type: "system_notice",
     noticeKind: "info",
-    message: `Copilot Fusion ran ${phaseCount} passes${phases}${requests}${on}. Each one counts toward your Copilot usage.`,
+    message: `Copilot Fusion's review${model ? ` (${model})` : ""} sent the first answer back${short}`,
     turnId,
   }];
 }
@@ -271,6 +344,10 @@ const ROOT_ONLY_EVENTS = new Set([
   "session.model_change",
   "session.auto_mode_resolved",
   "session.fusion_completed",
+  "session.fusion_resolved",
+  "session.fusion_commit_started",
+  "assistant.fusion_phase_started",
+  "assistant.fusion_phase_completed",
   "auto_mode_recovery.outcome",
   "session.usage_info",
   "session.error",
@@ -447,6 +524,8 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
   if (subagentId && type && ROOT_ONLY_EVENTS.has(type)) return [];
   switch (type) {
     case "assistant.message_delta": {
+      // A Fusion pass's draft streams nowhere; the committed answer is the reply.
+      if (isFusionDraft(state, data)) return [];
       const chunk = text(data.deltaContent);
       const id = text(data.messageId);
       if (id) state.streamedMessages.add(id);
@@ -455,6 +534,11 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
     case "assistant.message": {
       const content = text(data.content);
       const id = text(data.messageId);
+      if (isFusionDraft(state, data)) {
+        if (content) state.fusionHeldReply = { text: content, itemId: id ?? undefined };
+        return [];
+      }
+      if (content && (record(data.fusion) || state.fusionUsage)) state.fusionReplyShown = true;
       // Each reply names the model that wrote it. Auto's own resolution event
       // can arrive while the session reopens, before any turn is listening.
       const notice = servedModelNotice(state, text(data.model), turnId);
@@ -577,8 +661,33 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       }
       return [];
     }
+    case "session.fusion_resolved": {
+      // Multi-pass only: say the plan once (`hint`: "Using Cascade: a solver
+      // will work on your request, followed by a review pass and fixes if needed.").
+      const hint = text(data.hint);
+      return text(data.pattern) !== "single" && hint
+        ? [{ type: "system_notice", noticeKind: "info", message: `Copilot Fusion: ${hint}`, turnId }]
+        : [];
+    }
+    case "assistant.fusion_phase_started": {
+      state.fusionPassOpen = true;
+      return [{ type: "activity", activity: "working", detail: fusionPassActivity(data), turnId }];
+    }
+    case "assistant.fusion_phase_completed":
+      return fusionReviewNotice(data, turnId);
+    case "session.fusion_commit_started": {
+      state.fusionPassOpen = false;
+      return [];
+    }
     case "session.fusion_completed": {
-      return fusionCompletedNotice(state, data, turnId);
+      state.fusionPassOpen = false;
+      const held = state.fusionHeldReply;
+      state.fusionHeldReply = null;
+      const shown = state.fusionReplyShown;
+      state.fusionReplyShown = false;
+      fusionCompleted(state, data);
+      // Nothing was committed as the reply (a degraded turn): the last draft is all there is.
+      return held && !shown ? [{ type: "text", text: held.text, turnId, itemId: held.itemId }] : [];
     }
     case "auto_mode_recovery.outcome": {
       // Recovery ended without Auto naming a model: still say the turn moved.

@@ -16,7 +16,11 @@ type CopilotModel = {
   defaultReasoningEffort?: unknown;
   billing?: { multiplier?: unknown; tokenPrices?: CopilotTierPrices & { longContext?: CopilotTierPrices } };
   supportedContextTiers?: unknown;
+  /** Copilot's own price band for its picker: `low`, `medium`, `high` or `very_high`. */
+  modelPickerPriceCategory?: unknown;
 };
+
+const COPILOT_PRICE_BANDS = new Set(["low", "medium", "high", "very_high"]);
 
 /** One context tier's prompt budget (SDK 2 removed its old name, `contextMax`). */
 type CopilotTierPrices = { maxPromptTokens?: unknown };
@@ -75,6 +79,11 @@ function copilotModelDescriptor(model: CopilotModel, id: string): ModelDescripto
     ...(contextTiers.length ? { supportedContextTiers: contextTiers } : {}),
     ...(longContextWindow ? { longContextWindow } : {}),
     ...(typeof model.billing?.multiplier === "number" ? { billingMultiplier: model.billing.multiplier } : {}),
+    // Copilot dropped per-request multipliers for token prices; its picker's
+    // price band ranks models for DAEX's helper choice (`isCheaperModel`).
+    ...(typeof model.modelPickerPriceCategory === "string" && COPILOT_PRICE_BANDS.has(model.modelPickerPriceCategory)
+      ? { costTier: model.modelPickerPriceCategory as NonNullable<ModelDescriptor["costTier"]> }
+      : {}),
     color: "#8250df",
     providerRoute: "copilot-sdk",
     providerModelId: id,
@@ -101,9 +110,22 @@ export function copilotSdkModelDescriptors(models: readonly unknown[], auto?: un
   }
   const descriptors = rows.length ? rows : COPILOT_AUTO_ONLY.map((model) => copilotModelDescriptor(model, "auto"));
   const autoTiers = copilotAutoTierOptionsFromMetadata(auto);
-  return autoTiers
-    ? descriptors.map((descriptor) => (descriptor.providerModelId === "auto" ? { ...descriptor, copilotAutoTiers: autoTiers } : descriptor))
-    : descriptors;
+  // Copilot's own pickers show "Copilot Fusion" in Auto's place when the
+  // account is offered a Fusion tier (High or Max, enabled or not), and
+  // "Auto" otherwise; the row is the same `auto` model either way.
+  const fusion = copilotOffersFusion(auto);
+  return descriptors.map((descriptor) => (descriptor.providerModelId === "auto"
+    ? { ...descriptor, ...(fusion ? { displayName: "Copilot Fusion" } : {}), ...(autoTiers ? { copilotAutoTiers: autoTiers } : {}) }
+    : descriptor));
+}
+
+/** Whether `models.list`'s Auto metadata offers a Fusion tier (`auto.tiers[].type === "fusion"`) a picker may show. */
+function copilotOffersFusion(auto: unknown): boolean {
+  const tiers = auto && typeof auto === "object" ? (auto as { tiers?: unknown }).tiers : null;
+  return Array.isArray(tiers) && tiers.some((tier) => {
+    const row = tier && typeof tier === "object" ? tier as { type?: unknown; status?: { pickerVisible?: unknown } } : null;
+    return row?.type === "fusion" && row.status?.pickerVisible !== false;
+  });
 }
 
 /** The worker's `models` answer: `{ models, auto }` (an older worker answered the bare list). */

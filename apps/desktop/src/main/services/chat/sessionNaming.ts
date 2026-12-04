@@ -39,6 +39,7 @@ import type { AgentChatSessionMetadataField } from "../../../shared/types/chat";
 import { parseStructuredOutput } from "../ai/utils";
 import {
   cheaperSameRouteModelId,
+  copilotHelperModelId,
   isCheaperModel,
   lighterSameRouteModelId,
 } from "./helperModelSelection";
@@ -623,14 +624,14 @@ function cheapestPaidOpenCodeModelId(
 }
 
 /**
- * Session intelligence runs on a model from the vendor the chat already talks
- * to: the cheap helper for a Claude, Codex, or Cursor chat (Haiku, Luna,
- * Composer). For every other provider it is the cheapest model the same
- * provider, upstream and model vendor serve (`cheaperSameRouteModelId`: by
- * price for Copilot, Muse, OpenCode and Pi), else a lighter tier the same
- * provider lists (`lighterSameRouteModelId`: Devin, Antigravity, Droid, Qwen,
- * Kimi, Grok), with the chat's own model behind it, or the chat's own model
- * alone when nothing lighter is known. A chat's content never goes to another vendor; when the calls fail
+ * Session intelligence runs on a cheap model of the provider the chat already
+ * talks to: the cheap helper for a Claude, Codex, or Cursor chat (Haiku, Luna,
+ * Composer), Copilot's MAI Code 2 Flash (`copilotHelperModelId`). For every
+ * other provider it is the cheapest model the same provider and upstream serve
+ * (`cheaperSameRouteModelId`: by price for Muse, OpenCode and Pi), else a
+ * lighter tier the same provider lists (`lighterSameRouteModelId`: Devin,
+ * Antigravity, Droid, Qwen, Kimi, Grok), with the chat's own model behind it,
+ * or the chat's own model alone when nothing lighter is known. When the calls fail
  * the caller keeps its deterministic title, and the agent renames the chat or
  * lane itself. An OpenCode chat on a free model runs its helpers on a cheap
  * paid model of a provider connected to the same OpenCode, or none at all
@@ -662,7 +663,8 @@ export function buildSessionIntelligenceModelCandidates(args: {
     const paid = cheapestPaidOpenCodeModelId(args.availableModels, ownRef);
     return paid ? [paid] : [];
   }
-  const lighter = cheaperSameRouteModelId(args.availableModels, args.provider, ownRef)
+  const lighter = (args.provider === "copilot" ? copilotHelperModelId(args.availableModels, ownRef) : null)
+    ?? cheaperSameRouteModelId(args.availableModels, args.provider, ownRef)
     ?? lighterSameRouteModelId(args.availableModels, args.provider, ownRef);
   // An ADE Free Models chat has no helper model: it keeps its deterministic
   // title. Nor does a helper run on an OpenCode free model a paid chat's
@@ -689,7 +691,7 @@ function splitProviderModel(raw: string): { provider: string; model: string } | 
  * (`grok/grok-4.5`, `copilot/auto`). Those are not registry ids, and a helper
  * call on one failed with "Unknown model" (live pass 19) or ran a different
  * descriptor than the CLI. Null when the model is not this provider's: a
- * helper never runs a CLI's text on another vendor.
+ * helper never runs a CLI's text on another provider.
  */
 export function cliLaunchModelRegistryId(
   provider: ModelProviderGroup,

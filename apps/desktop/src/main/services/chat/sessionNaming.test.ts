@@ -174,13 +174,13 @@ describe("buildSessionIntelligenceModelCandidates", () => {
         sessionModelId: "antigravity/gemini-4-carbon",
       },
       ["antigravity/gemini-4-hydrogen", "antigravity/gemini-4-carbon"]],
-    ["antigravity: Claude chat stays on Anthropic (Sonnet below Opus), never Gemini Hydrogen",
+    ["antigravity: a Claude chat names itself on the lightest tier the account lists, any vendor",
       {
         availableModels: acp("antigravity", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"),
         provider: "antigravity",
         sessionModelId: "antigravity/claude-opus-5-5",
       },
-      ["antigravity/claude-sonnet-5-5", "antigravity/claude-opus-5-5"]],
+      ["antigravity/gemini-4-hydrogen", "antigravity/claude-opus-5-5"]],
     ["antigravity: Flash Lite before Flash, never an image model or another runtime's Gemini",
       {
         availableModels: [
@@ -215,9 +215,9 @@ describe("buildSessionIntelligenceModelCandidates", () => {
     ["grok: Grok 4.5 before Grok 4.6",
       { availableModels: curated("xai/grok-4-6", "xai/grok-4-5"), provider: "grok", sessionModelId: "xai/grok-4-6" },
       ["xai/grok-4-5", "xai/grok-4-6"]],
-    ["opencode: the cheapest model of the same vendor on the same upstream",
+    ["opencode: the cheapest model on the same upstream, any vendor",
       { availableModels: [OPENROUTER_SONNET, OPENROUTER_HAIKU, OPENROUTER_NANO, ADE_FREE, ZEN_FREE], provider: "opencode", sessionModelId: OPENROUTER_SONNET.id },
-      [OPENROUTER_HAIKU.id, OPENROUTER_SONNET.id]],
+      [OPENROUTER_NANO.id, OPENROUTER_SONNET.id]],
     ["opencode: an ADE Free Models chat gets no helper, whatever else is priced",
       { availableModels: [OPENROUTER_SONNET, OPENROUTER_HAIKU, ADE_FREE], provider: "opencode", sessionModelId: ADE_FREE.id },
       []],

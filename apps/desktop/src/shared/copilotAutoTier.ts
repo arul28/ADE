@@ -98,23 +98,29 @@ export function copilotAutoTierOptionsFromMetadata(auto: unknown): AgentChatCopi
 
 /**
  * What the picker offers: the account's tiers when its machine reported them,
- * else Standard and Intelligence, the two every plan Copilot was checked on
- * accepts. High and Max are never offered blind; they depend on the plan.
+ * else Standard alone. High, Max and Intelligence are never offered blind:
+ * Copilot offers each only to some accounts ("Optimize for" tiers appear only
+ * when available, and Fusion High and Max need a plan and their models).
  */
 export function copilotAutoTierPickerOptions(options: readonly AgentChatCopilotAutoTierOption[] | null | undefined): AgentChatCopilotAutoTierOption[] {
   if (options?.length) return [...options];
-  return (["standard", "intelligence"] as const).map((tier) => ({ tier, label: copilotAutoTierLabel(tier), enabled: true, multiPass: false }));
+  return [{ tier: "standard", label: copilotAutoTierLabel("standard"), enabled: true, multiPass: false }];
 }
 
 /**
- * A refusal Copilot gave for a tier the plan does not include, in DAEX's
- * words; null for any other error. Runtime 1.0.117 says: `Auto preference
- * "hydrafusion" is disabled: This tier is not available for the user's
- * Copilot plan.`
+ * A refusal Copilot gave for a tier this account cannot use, in DAEX's
+ * words; null for any other error. The reason is Copilot's own: the plan
+ * (`This tier is not available for the user's Copilot plan.`) or a model the
+ * tier needs that the account lacks (`Copilot Fusion Max is unavailable
+ * because you do not have access to the following required models: GPT-6
+ * Astra. …`, runtime 1.0.117), so it is shown as given, never as "the plan".
  */
 export function copilotAutoTierRefusalMessage(error: unknown, tier: AgentChatCopilotAutoTier): string | null {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   if (!/Auto preference "[^"]+" is (?:disabled|unavailable)/i.test(message)) return null;
-  const reason = message.match(/is disabled: ([^;]+?)\.?(?:;|$)/i)?.[1]?.trim();
-  return `Copilot ${copilotFusionTierOf(tier) ? "Fusion " : "Auto "}${copilotAutoTierLabel(tier)} isn't available on this Copilot plan${reason ? ` (${reason.replace(/the user's/i, "your")})` : ""}.`;
+  const reason = message.match(/is (?:disabled|unavailable): (.+?)(?:; choose an enabled Auto preference.*)?$/i)?.[1]?.trim();
+  const name = `Copilot ${copilotFusionTierOf(tier) ? "Fusion " : "Auto "}${copilotAutoTierLabel(tier)}`;
+  if (!reason) return `${name} isn't available on this Copilot account.`;
+  const said = reason.replace(/the user's/gi, "your").replace(/\.?$/, ".");
+  return said.toLowerCase().startsWith(name.toLowerCase()) ? said : `${name} isn't available: ${said}`;
 }

@@ -144,8 +144,15 @@ renderer or iOS.
   only on rows listing `long_context`. The chip toggles it.
 - **Auto profile: Copilot Fusion** (`copilotAutoTier`: `standard`, `high`,
   `max` or `intelligence`; `shared/copilotAutoTier.ts`) replaces the effort
-  picker on Auto. Fusion is Copilot's Auto with quality tiers; Intelligence is
-  an Auto preference that is not a Fusion tier.
+  picker on Auto. Auto and Fusion are two engines in one picker slot: Auto
+  (`balance`, Fusion Standard) picks one model per message; Fusion High and
+  Max (`hydrafusion`, `hydrafusion-max`, `auto.tiers[].type: "fusion"`) can
+  run several models in passes (Single, Cascade, Critique). Copilot's pickers
+  show "Copilot Fusion" in Auto's place when the account is offered a Fusion
+  tier, and "Auto" otherwise; DAEX names the Auto row the same way
+  (`copilotSdkModelDescriptors`). Intelligence is an Auto "Optimize for"
+  preference, offered only when the account lists it. Fusion Fast is never
+  user-pickable (`pickerVisible: false`).
   - **Sent as** `model: "fusion"` plus `github.capi.fusionTier` on
     create/resume for a Fusion tier, `model: "auto"` plus `github.capi.autoTier:
     "intelligence"` for Intelligence (the two options cannot be combined); the
@@ -159,24 +166,56 @@ renderer or iOS.
     send `balance`.
   - **Only the account's tiers.** The worker's `models` read is the whole
     `models.list` answer, and its `auto.tiers[]` rides on the Auto row of the
-    model catalog (`copilotAutoTiers`, cache version 3), per machine. A tier
+    model catalog (`copilotAutoTiers`, cache version 4, which also names the
+    Copilot login the list was read under), per machine. A tier
     Copilot hides from pickers is left out; one it lists but refuses (`status.enabled:
     false`, e.g. "This tier is not available for the user's Copilot plan") is
     shown disabled with that reason. With no metadata yet the picker offers
-    Standard and Intelligence only; High and Max are never offered blind. A
-    live switch the plan refuses posts "Copilot Fusion High isn't available on
-    this Copilot plan (…)" and keeps the last profile (`copilotAutoTierRefusalMessage`).
-    A live probe on an individual plan (runtime 1.0.112) accepted Standard and
-    Intelligence and refused High and Max this way.
+    Standard alone; High, Max and Intelligence are never offered blind. A
+    refused live switch posts Copilot's own reason and keeps the last profile
+    (`copilotAutoTierRefusalMessage`): the plan ("This tier is not available
+    for your Copilot plan.") or a model the tier needs ("Copilot Fusion Max is
+    unavailable because you do not have access to the following required
+    models: GPT-6 Astra. …", an Enterprise seat, runtime 1.0.117). A chat saved
+    on a tier the account can no longer use reopens on Copilot's default with
+    that notice, since Copilot refuses the whole session otherwise.
   - **Cost.** High and Max run several passes per message (a first answer, then
     review and repair), and each pass is a billed model request. The picker
     says so under each, picking one posts a notice, and when a Fusion turn ran
     more than one pass (`session.fusion_completed` `phaseCount`) the chat says
     how many, with the models from each pass's `assistant.usage` `fusion`
-    attribution.
+    attribution, after the turn, with the premium requests it used (the
+    worker's `usage_metrics` delta). One live Cascade turn on High (Claude
+    Opus 5.5 solver, GPT-6 Luna judge that rejected it, Opus repair) ran 3
+    passes, 4 model requests and 32 premium requests in 8 minutes.
+  - **Only the committed answer is the reply.** A multi-pass turn streams
+    each pass's draft as ordinary `assistant.message` events, and a review can
+    reject one; Copilot's saved history keeps only the committed answer
+    (`fusion.commitId`). From `assistant.fusion_phase_started` to
+    `session.fusion_commit_started` DAEX shows no reply text, only the pass in
+    the activity line ("Copilot Fusion: reviewing the first answer
+    (gpt-6-luna)"); the plan's `hint` (`session.fusion_resolved`) and a
+    review's rejection with its rationale (`assistant.fusion_phase_completed`
+    `verdict: "reject"`) are notices. A turn that commits nothing shows its
+    last draft. A rejected draft's file edits are not undone by Copilot.
   - A `pending` answer shows "Applies from the next message";
     `session.auto_tier_switch_failed` restores the last confirmed profile.
-  - The phone offers Standard and Intelligence only.
+  - The phone offers the account's tiers, or Standard alone when its machine
+    reported none.
+- **Usage meter and account.** The meter asks the pinned runtime for its
+  current account (`account.getCurrentAuth`), which signs in as chats do (an
+  env or carried token, Copilot's own `copilot login`, else the GitHub CLI's),
+  and reads its `copilotUser` record: plan, premium quota, reset date. A
+  token is read only when the runtime cannot answer. Reading the GitHub CLI's
+  token first showed the wrong account whenever `gh` and `copilot login` were
+  different people. The SDK's own `account.getQuota` reports the read time as
+  `resetDate`, so it is not used.
+- **Helper model.** Titles, lane names and summaries run on MAI Code 2 Flash
+  when the account lists it (lightweight, low price band, on every paid plan;
+  checked live), else the account's cheapest `low` band model; an Auto-only
+  account (Free, Student) uses Auto (`copilotHelperModelId`). Copilot's price
+  band (`modelPickerPriceCategory`) is the descriptor's `costTier`; the old
+  per-request `billing.multiplier` is gone.
 
 ## Permission levels
 

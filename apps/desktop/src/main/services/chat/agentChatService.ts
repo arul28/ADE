@@ -1894,7 +1894,7 @@ import type { CopilotRewindListing, CopilotRewindPreview, CopilotRewindResult } 
 import type { CopilotSdkQueueRequest, CopilotSdkQueueResult, CopilotSdkTaskControl, CopilotSdkTaskControlResult } from "./copilotSdkProtocol";
 import { copilotPersonAnswer } from "./copilotSdkProtocol";
 import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
-import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
+import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
 import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel } from "./copilotSdkPermissions";
 import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -72550,9 +72550,34 @@ export function createAgentChatService(args: {
       acquired.pooled.bridge.onEvent = (_chatId, event) => {
         if (openingEvents.length < 50 && (event as { type?: unknown } | null)?.type === "session.mcp_server_status_changed") openingEvents.push(event);
       };
-      const openFresh = () => acquired.pooled.openSession({ chatId: managed.session.id, ...sessionOptions }, false);
+      // A chat saved on an Auto tier this account cannot use (Fusion Max on an
+      // account without its models, High after a plan change) fails to open at
+      // all: Copilot refuses the whole session. Open it on Copilot's default
+      // tier instead, and say why once.
+      const openSession = async (config: Parameters<typeof acquired.pooled.openSession>[0], resume: boolean) => {
+        try {
+          return await acquired.pooled.openSession(config, resume);
+        } catch (error) {
+          const tier = sessionOptions.autoTier;
+          const refused = tier ? copilotAutoTierRefusalMessage(error, tier) : null;
+          if (!refused) throw error;
+          logger.warn("agent_chat.copilot_auto_tier_refused_on_open", { sessionId: managed.session.id, tier });
+          sessionOptions.autoTier = null;
+          managed.session.copilotAutoTier = null;
+          persistChatState(managed);
+          emitSessionModeMeta(managed);
+          emitChatEvent(managed, {
+            type: "system_notice",
+            noticeKind: "warning",
+            severity: "warning",
+            message: `${refused} This chat now uses Copilot's default.`,
+          });
+          return await acquired.pooled.openSession({ ...config, autoTier: null }, resume);
+        }
+      };
+      const openFresh = () => openSession({ chatId: managed.session.id, ...sessionOptions }, false);
       const opened = persistedSessionId
-        ? await acquired.pooled.openSession({ chatId: managed.session.id, sessionId: persistedSessionId, ...sessionOptions }, true)
+        ? await openSession({ chatId: managed.session.id, sessionId: persistedSessionId, ...sessionOptions }, true)
           .catch(async (error: unknown) => {
             // Copilot no longer has this conversation (its session store was
             // cleared, or the chat moved from a machine that held it). Start a
@@ -73427,6 +73452,10 @@ export function createAgentChatService(args: {
         if (Number.isFinite(premiumDelta) && premiumDelta > runtime.eventMapperState.premiumRequestCost) {
           runtime.eventMapperState.premiumRequestCost = premiumDelta;
         }
+      }
+      // A multi-pass Copilot Fusion turn says what it ran and what it used.
+      for (const notice of takeCopilotFusionTurnNotice(runtime.eventMapperState, runtime.eventMapperState.premiumRequestCost || null, turnId)) {
+        emitChatEvent(managed, notice);
       }
       runtime.busy = false;
       runtime.activeTurnId = null;
