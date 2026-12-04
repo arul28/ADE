@@ -769,8 +769,16 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         return await chat.resumeUsageLimitNow({ sessionId });
       case "continueUsageLimitOnAlternate":
         return await chat.continueUsageLimitOnAlternate({ sessionId });
-      case "reactToMessage":
-        return await chat.reactToMessage({ sessionId, targetKey: requiredArg(args, "targetKey", name), emoji: requiredArg(args, "emoji", name) as never });
+      case "reactToMessage": {
+        const rawEmoji = args.emoji;
+        const emoji = rawEmoji === null || rawEmoji === "" ? null : requiredArg(args, "emoji", name);
+        return await chat.reactToMessage({
+          sessionId,
+          targetKey: requiredArg(args, "targetKey", name),
+          emoji: emoji as never,
+          ...(args.part !== undefined ? { part: args.part as never } : {}),
+        });
+      }
       case "getContextUsage":
         return await chat.getContextUsage?.({ sessionId }) ?? null;
       case "listChildren": {

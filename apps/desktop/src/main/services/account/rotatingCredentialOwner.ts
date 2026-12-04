@@ -38,6 +38,14 @@ export const ROTATING_CLAIM_SETTLE_MS = 30 * 1000;
 /** How fresh the vault's view must be before deciding who renews. */
 const ROTATING_VAULT_FRESH_MS = 30 * 1000;
 
+/**
+ * The owner gave the renewal up on purpose (the account was turned off on that
+ * computer, and its login file is gone), so another computer may claim it at
+ * once. An older ADE reads it as an owner that stays quiet and takes over after
+ * the grace.
+ */
+export const ROTATING_OWNER_RELEASED = "released";
+
 /** The vault calls the protocol needs; the desktop bridge and the brain store both fit. */
 export type RotatingCredentialVault = {
   list(scope?: string | null): Promise<AccountVaultResult<AccountVaultItem[]>>;
@@ -80,7 +88,7 @@ export function rotatingRenewalRole(args: {
   const deviceId = args.deviceId?.trim() || "";
   if (!deviceId) return "renew";
   const owner = args.owner?.trim() || "";
-  if (!owner) return "claim";
+  if (!owner || owner === ROTATING_OWNER_RELEASED) return "claim";
   if (owner === deviceId) return "renew";
   const graceMs = args.graceMs ?? ROTATING_OWNER_TAKEOVER_GRACE_MS;
   if (args.expiresAtMs === null || !Number.isFinite(args.expiresAtMs)) return "read";

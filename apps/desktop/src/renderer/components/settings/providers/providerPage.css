@@ -329,6 +329,9 @@
   justify-content: space-between;
 }
 .ade-pv-signin-words { font-size: 12.5px; font-weight: 500; color: var(--color-fg); }
+.ade-pv-signin-strip:has(.ade-pv-signin-account) { flex-flow: row wrap; align-items: center; justify-content: space-between; }
+.ade-pv-signin-account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ade-pv-signin-note { font-size: 12px; color: var(--kit-text-3); }
 .ade-accounts-body { display: flex; flex-direction: column; gap: 12px; }
 .ade-accounts-body:empty { display: none; }
 .ade-pv-signin-body { display: flex; flex-direction: column; gap: 12px; }
@@ -574,3 +577,21 @@
 .ade-pv-computer-settings > span { display: grid; flex: 1; min-width: 0; gap: 1px; font-size: 12px; color: var(--kit-text-3); }
 .ade-pv-computer-settings b { font-size: 13px; font-weight: 500; color: var(--color-fg); }
 .ade-pv-computer-settings [data-tone="warn"] { color: var(--kit-warn); }
+
+/* "Make pictures": one slim line. */
+.kit-card.ade-pv-pictures {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+.ade-pv-pictures-text { display: grid; flex: 1; min-width: 0; font-size: 12px; line-height: 1.45; color: var(--kit-text-3); }
+.ade-pv-pictures-text > b { font-size: 13px; font-weight: 550; color: var(--color-fg); }
+.ade-pv-pic { flex: none; }
+.ade-pv-pic > * { fill: transparent; stroke: var(--kit-text-3); stroke-width: 1.5; stroke-linejoin: round; transition: fill 160ms ease, stroke 160ms ease; }
+.ade-pv-pic[data-on] > * { stroke: transparent; }
+.ade-pv-pic[data-on] > .ade-pv-pic-sky { fill: color-mix(in srgb, var(--color-accent) 28%, transparent); }
+.ade-pv-pic[data-on] > .ade-pv-pic-sun { fill: var(--color-fg); }
+.ade-pv-pic[data-on] > .ade-pv-pic-hill { fill: var(--color-accent); }
+@media (prefers-reduced-motion: reduce) { .ade-pv-pic > * { transition: none; } }

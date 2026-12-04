@@ -188,3 +188,132 @@ button.ade-onpc-chip:hover { background: var(--kit-hover); color: var(--color-fg
 .ade-on-list .ade-mx-srow + button.ade-mx-srow { border-top: 1px solid var(--kit-rule); }
 .ade-on-list button.ade-mx-srow:hover { background: var(--kit-hover); }
 .ade-on-list .ade-mx-srow-control > svg { flex: none; color: var(--kit-text-3); }
+
+/* ── An account's computers, as a checkmark list ── */
+
+.ade-acm-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--kit-text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ade-acm-trigger:hover,
+.ade-acm-trigger[aria-expanded="true"] { background: var(--kit-hover); color: var(--color-fg); }
+.ade-acm-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+
+.ade-acm-menu { width: 320px; padding: 6px; }
+.ade-acm-head { display: grid; gap: 1px; padding: 8px 10px 10px; }
+.ade-acm-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.ade-acm-sub { font-size: 12px; line-height: 1.4; color: var(--kit-text-3); }
+.ade-acm-next { display: block; padding: 2px 4px 8px; }
+.ade-acm-go { width: 100%; justify-content: center; }
+
+.ade-acm-row { display: flex; align-items: center; border-radius: 8px; }
+.ade-acm-row:hover { background: var(--kit-hover); }
+.ade-acm-pick {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-acm-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--kit-text-3);
+  border-radius: 5px;
+}
+.ade-acm-check[data-on] { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-accent-fg, #fff); }
+.ade-acm-text { display: grid; min-width: 0; }
+.ade-acm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.ade-acm-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--kit-text-3); }
+.ade-acm-visit {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-right: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--kit-text-3);
+  cursor: pointer;
+}
+.ade-acm-visit:hover { color: var(--color-fg); }
+.ade-acm-fold {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 7px 10px 7px 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--kit-text-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ade-acm-fold:hover { background: var(--kit-hover); color: var(--color-fg); }
+.ade-acm-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--kit-rule); }
+.ade-acm-out {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-error);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-acm-out:hover { background: var(--kit-hover); }
+
+.ade-acm-useon { display: grid; gap: 8px; }
+.ade-acm-useon-title { font-size: 12.5px; font-weight: 600; }
+.ade-acm-useon-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.ade-acm-tile {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-acm-tile:disabled { cursor: default; }
+.ade-acm-tile:not(:disabled):hover { background: var(--kit-hover); }
+.ade-acm-tile .ade-acm-name { flex: 1; }
+.ade-acm-status[data-problem] { color: var(--color-error); white-space: normal; }
+.ade-acm-pick:disabled { cursor: default; }
+.ade-acm-pick:disabled .ade-acm-check { opacity: 0.5; }
+.ade-acm-pick[aria-busy] .ade-acm-check { opacity: 0.5; }
+.ade-acm-signin { flex-basis: 100%; min-width: 0; }
+.kit-card > .ade-acm-signin { padding: 0 14px 10px; }
+.ade-acm-signin > .ade-acm-trigger { margin-left: -8px; }

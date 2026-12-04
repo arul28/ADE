@@ -18,38 +18,150 @@ extension WorkChatSessionView {
     streamingAssistantMessageId: String?,
     maxUserBubbleWidth: CGFloat?
   ) -> some View {
-    switch entry.payload {
-    case .entry(let timelineEntry):
-      timelineEntryView(
-        for: timelineEntry,
-        streamingAssistantMessageId: streamingAssistantMessageId,
-        maxUserBubbleWidth: maxUserBubbleWidth
-      )
-    case .assistantMarkdownBlock(let model):
-      WorkAssistantMarkdownBlockRow(
-        model: withAssistantReactionOverride(model),
-        onCopyMessage: { copyAssistantMarkdown(messageId: model.messageId) },
-        onOpenFullOutput: { openAssistantMessageFullOutput(messageId: model.messageId) }
-      )
-      .equatable()
-    case .userSegment(let model):
-      WorkChatMessageBubble(
-        message: model.message,
-        maxUserBubbleWidth: maxUserBubbleWidth,
-        userSegment: model.segment,
-        onRunUnprocessed: onRunUnprocessedMessage,
-        onEditUnprocessed: onEditUnprocessedMessage,
-        onDismissUnprocessed: onDismissUnprocessedMessage,
-        onOpenFullOutput: {}
-      )
-      .equatable()
-    case .assistantMonospaced(let model):
-      WorkAssistantMonospacedRow(
-        model: withAssistantReactionOverride(model),
-        onCopyMessage: { copyAssistantMarkdown(messageId: model.messageId) },
-        onOpenFullOutput: { openAssistantMessageFullOutput(messageId: model.messageId) }
-      )
-      .equatable()
+    let isReplyHighlighted = highlightedReplyEntryId == entry.sourceEntryId
+    Group {
+      switch entry.payload {
+      case .entry(let timelineEntry):
+        timelineEntryView(
+          for: timelineEntry,
+          streamingAssistantMessageId: streamingAssistantMessageId,
+          maxUserBubbleWidth: maxUserBubbleWidth
+        )
+      case .assistantMarkdownBlock(let model):
+        WorkAssistantMarkdownBlockRow(
+          model: withAssistantReactionOverride(model),
+          onCopyMessage: { copyAssistantMarkdown(messageId: model.messageId) },
+          onOpenFullOutput: { openAssistantMessageFullOutput(messageId: model.messageId) },
+          onTapReplyTo: { targetKey in jumpToReplyTarget(targetKey) }
+        )
+        .equatable()
+      case .userSegment(let model):
+        WorkChatMessageBubble(
+          message: model.message,
+          maxUserBubbleWidth: maxUserBubbleWidth,
+          userSegment: model.segment,
+          onRunUnprocessed: onRunUnprocessedMessage,
+          onEditUnprocessed: onEditUnprocessedMessage,
+          onDismissUnprocessed: onDismissUnprocessedMessage,
+          onOpenFullOutput: {}
+        )
+        .equatable()
+      case .assistantMonospaced(let model):
+        WorkAssistantMonospacedRow(
+          model: withAssistantReactionOverride(model),
+          onCopyMessage: { copyAssistantMarkdown(messageId: model.messageId) },
+          onOpenFullOutput: { openAssistantMessageFullOutput(messageId: model.messageId) },
+          onTapReplyTo: { targetKey in jumpToReplyTarget(targetKey) }
+        )
+        .equatable()
+      }
+    }
+    .padding(.vertical, isReplyHighlighted ? 3 : 0)
+    .background(
+      isReplyHighlighted
+        ? RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ADEColor.warning.opacity(0.14))
+        : nil
+    )
+    .animation(.easeOut(duration: 0.25), value: isReplyHighlighted)
+  }
+
+  // MARK: - Reply-to jump
+
+  var replyJumpContext: WorkReplyJumpContext {
+    WorkReplyJumpContext { targetKey in
+      jumpToReplyTarget(targetKey)
+    }
+  }
+
+  private func replyTargetMatch(for targetKey: String) -> (sourceEntryId: String, rowId: String)? {
+    for entry in timelinePresentation.visibleEntries {
+      guard case .message(let msg) = entry.payload,
+            msg.role == "user",
+            msg.userReactionKeys.contains(targetKey) else { continue }
+      let rowId = visibleTimelineRenderEntries.first(where: { $0.sourceEntryId == entry.id })?.id ?? entry.id
+      return (entry.id, rowId)
+    }
+    return nil
+  }
+
+  private static let maxReplyJumpOlderPages = 12
+
+  @MainActor
+  func jumpToReplyTarget(_ targetKey: String) {
+    if let match = replyTargetMatch(for: targetKey) {
+      pendingReplyJumpTargetKey = nil
+      pendingReplyJumpPagesLoaded = 0
+      pendingReplyJumpLoading = false
+      highlightAndScrollToReplyEntry(sourceEntryId: match.sourceEntryId, rowId: match.rowId)
+      return
+    }
+    pendingReplyJumpTargetKey = targetKey
+    pendingReplyJumpPagesLoaded = 0
+    pendingReplyJumpLoading = false
+    continuePendingReplyJump()
+  }
+
+  @MainActor
+  func resolvePendingReplyJumpIfLoaded() {
+    guard pendingReplyJumpTargetKey != nil else { return }
+    continuePendingReplyJump()
+  }
+
+  @MainActor
+  private func continuePendingReplyJump() {
+    guard let targetKey = pendingReplyJumpTargetKey else { return }
+    if let match = replyTargetMatch(for: targetKey) {
+      pendingReplyJumpTargetKey = nil
+      pendingReplyJumpPagesLoaded = 0
+      pendingReplyJumpLoading = false
+      highlightAndScrollToReplyEntry(sourceEntryId: match.sourceEntryId, rowId: match.rowId)
+      return
+    }
+    // First reveal any already-loaded buffered entries above the current paging window.
+    if hiddenTimelineCount > 0 {
+      let revealCount = (frame?.visibleTimelineCount ?? workTimelinePageSize) + hiddenTimelineCount
+      olderRevealRequestedCount = revealCount
+      thread.updateOverlays { $0.visibleTimelineCount = revealCount }
+      return
+    }
+    guard !pendingReplyJumpLoading else { return }
+    if frame?.hasOlderHistory == true,
+       pendingReplyJumpPagesLoaded < Self.maxReplyJumpOlderPages,
+       let loadOlder = onLoadOlderTranscript {
+      pendingReplyJumpLoading = true
+      pendingReplyJumpPagesLoaded += 1
+      let requestedSessionId = session.id
+      let requestedTargetKey = targetKey
+      Task { @MainActor in
+        let result = await loadOlder()
+        guard session.id == requestedSessionId, pendingReplyJumpTargetKey == requestedTargetKey else { return }
+        pendingReplyJumpLoading = false
+        if !result.succeeded {
+          pendingReplyJumpTargetKey = nil
+          pendingReplyJumpPagesLoaded = 0
+          reactionToast = ADEToastMessage(text: "Original message unavailable", kind: .info)
+          return
+        }
+        continuePendingReplyJump()
+      }
+      return
+    }
+    pendingReplyJumpTargetKey = nil
+    pendingReplyJumpPagesLoaded = 0
+    pendingReplyJumpLoading = false
+    reactionToast = ADEToastMessage(text: "Original message unavailable", kind: .info)
+  }
+
+  @MainActor
+  private func highlightAndScrollToReplyEntry(sourceEntryId: String, rowId: String) {
+    highlightedReplyEntryId = sourceEntryId
+    transcriptScroller.scrollToRow(id: rowId, reason: "reply-to-jump")
+    ADEHaptics.light()
+    Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 2_000_000_000)
+      if highlightedReplyEntryId == sourceEntryId {
+        highlightedReplyEntryId = nil
+      }
     }
   }
 
@@ -58,32 +170,62 @@ extension WorkChatSessionView {
   /// The reaction context the CTO thread's cells read; nil on every other chat.
   var assistantReactionContext: WorkAssistantReactionContext? {
     guard onReactToAssistantMessage != nil else { return nil }
-    return WorkAssistantReactionContext { targetKey, current, emoji in
-      reactToAssistantMessage(targetKey: targetKey, current: current, emoji: emoji)
+    return WorkAssistantReactionContext { targetKey, current, emoji, part in
+      reactToAssistantMessage(targetKey: targetKey, current: current, emoji: emoji, part: part)
     }
   }
 
-  /// Shows the pick at once, sends it to the chat's machine, and puts the
-  /// old emoji back if the machine refuses. The same emoji again does nothing.
+  /// Shows the pick (or removal) at once, sends it to the chat's machine, and
+  /// reverts if the machine refuses.
   @MainActor
-  func reactToAssistantMessage(targetKey: String, current: String?, emoji: String) {
+  func reactToAssistantMessage(targetKey: String, current: String?, emoji: String?, part: WorkChatReactionPart?) {
     guard let send = onReactToAssistantMessage else { return }
-    let shown = assistantReactionOverrides[targetKey] ?? current
+    let existingOverride = assistantReactionOverrides[targetKey]
+    let shown: String?
+    if let part {
+      if let entry = existingOverride?.parts[part.id] {
+        shown = entry?.emoji
+      } else {
+        shown = current
+      }
+    } else {
+      if let wholeOverride = existingOverride?.whole {
+        shown = wholeOverride
+      } else {
+        shown = current
+      }
+    }
     guard shown != emoji else { return }
-    let previousOverride = assistantReactionOverrides[targetKey]
-    assistantReactionOverrides[targetKey] = emoji
+    var nextOverride = existingOverride ?? WorkAssistantReactionOverride()
+    if let part {
+      nextOverride.parts[part.id] = emoji.map { WorkAssistantPartReaction(id: part.id, quote: part.quote, emoji: $0) }
+    } else {
+      nextOverride.whole = .some(emoji)
+    }
+    assistantReactionOverrides[targetKey] = nextOverride
     ADEHaptics.light()
     Task { @MainActor in
       do {
-        try await send(targetKey, emoji)
+        try await send(targetKey, emoji, part)
       } catch {
         // Only undo our own pick: a newer one may have replaced it meanwhile.
-        if assistantReactionOverrides[targetKey] == emoji {
-          assistantReactionOverrides[targetKey] = previousOverride
+        if var live = assistantReactionOverrides[targetKey] {
+          if let part {
+            if live.parts[part.id]??.emoji == emoji {
+              if let prev = existingOverride?.parts[part.id] {
+                live.parts[part.id] = prev
+              } else {
+                live.parts.removeValue(forKey: part.id)
+              }
+            }
+          } else if live.whole == .some(emoji) {
+            live.whole = existingOverride?.whole
+          }
+          assistantReactionOverrides[targetKey] = live.isEmpty ? nil : live
         }
         ADEHaptics.error()
         reactionToast = ADEToastMessage(
-          text: "Couldn't add your reaction",
+          text: emoji == nil ? "Couldn't remove your reaction" : "Couldn't add your reaction",
           kind: .failure,
           detail: error.localizedDescription
         )
@@ -99,28 +241,66 @@ extension WorkChatSessionView {
       guard case .message(let message) = entry.payload,
             message.role == "assistant",
             let key = message.assistantReactionKey,
-            let emoji = remaining[key],
-            message.assistantReaction == emoji else { continue }
-      remaining.removeValue(forKey: key)
+            var override = remaining[key] else { continue }
+      if let whole = override.whole, message.assistantReaction == whole {
+        override.whole = nil
+      }
+      for (partId, expected) in override.parts {
+        let actual = message.assistantPartReactions.first(where: { $0.id == partId })?.emoji
+        if actual == expected?.emoji {
+          override.parts.removeValue(forKey: partId)
+        }
+      }
+      remaining[key] = override.isEmpty ? nil : override
     }
-    if remaining.count != assistantReactionOverrides.count {
+    if remaining != assistantReactionOverrides {
       assistantReactionOverrides = remaining
     }
+  }
+
+  private func mergedPartReactions(
+    _ base: [WorkAssistantPartReaction],
+    overrides: [String: WorkAssistantPartReaction?]
+  ) -> [WorkAssistantPartReaction] {
+    guard !overrides.isEmpty else { return base }
+    var result = base
+    for (partId, overrideEntry) in overrides {
+      if let overrideEntry {
+        if let idx = result.firstIndex(where: { $0.id == partId }) {
+          result[idx] = overrideEntry
+        } else {
+          result.append(overrideEntry)
+        }
+      } else {
+        result.removeAll { $0.id == partId }
+      }
+    }
+    return result
   }
 
   func withAssistantReactionOverride(_ message: WorkChatMessage) -> WorkChatMessage {
     guard !assistantReactionOverrides.isEmpty, message.role == "assistant",
           let key = message.assistantReactionKey,
-          let emoji = assistantReactionOverrides[key] else { return message }
+          let override = assistantReactionOverrides[key] else { return message }
     var message = message
-    message.assistantReaction = emoji
+    if let whole = override.whole {
+      message.assistantReaction = whole
+    }
+    if !override.parts.isEmpty {
+      message.assistantPartReactions = mergedPartReactions(message.assistantPartReactions, overrides: override.parts)
+    }
     return message
   }
 
   func withAssistantReactionOverride<Row: WorkAssistantReactionRow>(_ row: Row) -> Row {
-    guard let emoji = row.reaction.key.flatMap({ assistantReactionOverrides[$0] }) else { return row }
+    guard let override = row.reaction.key.flatMap({ assistantReactionOverrides[$0] }) else { return row }
     var row = row
-    row.reaction.emoji = emoji
+    if let whole = override.whole {
+      row.reaction.emoji = whole
+    }
+    if !override.parts.isEmpty && row.reaction.isLastRow {
+      row.reaction.partReactions = mergedPartReactions(row.reaction.partReactions, overrides: override.parts)
+    }
     return row
   }
 
@@ -226,7 +406,8 @@ extension WorkChatSessionView {
         onRunUnprocessed: onRunUnprocessedMessage,
         onEditUnprocessed: onEditUnprocessedMessage,
         onDismissUnprocessed: onDismissUnprocessedMessage,
-        onOpenFullOutput: { openAssistantMessageFullOutput(messageId: message.id) }
+        onOpenFullOutput: { openAssistantMessageFullOutput(messageId: message.id) },
+        onTapReplyTo: { targetKey in jumpToReplyTarget(targetKey) }
       )
       .equatable()
     case .toolCard(let toolCard):
@@ -287,12 +468,15 @@ extension WorkChatSessionView {
       .equatable()
     case .subagent(let row) where ctoLive != nil && row.kind != .backgroundCommand:
       // The CTO thread draws what it started as quiet rows, not cards (as on desktop).
-      CtoSpawnRowsView(rows: [row], sessionProvider: chatSummaryContext.provider, onOpen: onSelectSubagent, onStop: ctoStopHelper, onOpenDetail: onOpenSubagentDetail, childTitle: childChatTitle)
+      let tracked = row.snapshot.turnId.flatMap { ctoTurnTrackedSpawns.trackedByTurnAndSession[$0] } ?? [:]
+      CtoSpawnRowsView(rows: [row], sessionProvider: chatSummaryContext.provider, onOpen: onSelectSubagent, onStop: ctoStopHelper, onOpenDetail: onOpenSubagentDetail, childTitle: childChatTitle, trackedBySessionId: tracked, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent)
     case .subagentGrid(let model) where ctoLive != nil:
-      CtoSpawnRowsView(rows: model.rows, sessionProvider: chatSummaryContext.provider, onOpen: onSelectSubagent, onStop: ctoStopHelper, onOpenDetail: onOpenSubagentDetail, childTitle: childChatTitle)
+      let tracked = model.rows.first?.snapshot.turnId.flatMap { ctoTurnTrackedSpawns.trackedByTurnAndSession[$0] } ?? [:]
+      CtoSpawnRowsView(rows: model.rows, sessionProvider: chatSummaryContext.provider, onOpen: onSelectSubagent, onStop: ctoStopHelper, onOpenDetail: onOpenSubagentDetail, childTitle: childChatTitle, trackedBySessionId: tracked, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent)
     case .subagentStoppedGroup(let model) where ctoLive != nil:
       // A run of stopped children stays spawn rows, not a "N agents stopped" card.
-      CtoSpawnRowsView(rows: model.rows, sessionProvider: chatSummaryContext.provider, onOpen: onSelectSubagent, onStop: ctoStopHelper, onOpenDetail: onOpenSubagentDetail, childTitle: childChatTitle)
+      let tracked = model.rows.first?.snapshot.turnId.flatMap { ctoTurnTrackedSpawns.trackedByTurnAndSession[$0] } ?? [:]
+      CtoSpawnRowsView(rows: model.rows, sessionProvider: chatSummaryContext.provider, onOpen: onSelectSubagent, onStop: ctoStopHelper, onOpenDetail: onOpenSubagentDetail, childTitle: childChatTitle, trackedBySessionId: tracked, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent)
     case .subagent(let row):
       WorkSubagentTimelineRowView(
         row: row,
@@ -317,9 +501,11 @@ extension WorkChatSessionView {
       // The CTO thread draws its state changes as chips; every other tool
       // call stays behind the working line and the activity sheet. A group
       // with no chip is not a row at all (`ctoThreadHidesEntry`).
-      let chips = ctoChips(for: group.members)
+      let suppressed = group.turnId.flatMap { ctoTurnTrackedSpawns.suppressedSessionIdsByTurn[$0] }
+      let tracked = group.turnId.flatMap { ctoTurnTrackedSpawns.trackedByTurnAndSession[$0] } ?? [:]
+      let chips = ctoChips(for: group.members, suppressedTrackedSessionIds: suppressed)
       if !chips.isEmpty {
-        CtoToolChipsRow(chips: chips, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, onOpenRemote: onOpenRemoteSpawnedChat)
+        CtoToolChipsRow(chips: chips, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, onOpenRemote: onOpenRemoteSpawnedChat, trackedBySessionId: tracked)
       }
     case .toolGroup(let group):
       timelineToolGroup(group, entryId: entry.id)
@@ -329,9 +515,11 @@ extension WorkChatSessionView {
       timelineProof(artifacts)
     case .turnEndMarker(let marker) where ctoLive != nil:
       // The CTO thread: no time or token line, only what changed.
-      let chips = ctoChips(for: turnToolActivity.completedByTurnId[marker.turnId]?.members ?? [])
+      let suppressed = ctoTurnTrackedSpawns.suppressedSessionIdsByTurn[marker.turnId]
+      let tracked = ctoTurnTrackedSpawns.trackedByTurnAndSession[marker.turnId] ?? [:]
+      let chips = ctoChips(for: turnToolActivity.completedByTurnId[marker.turnId]?.members ?? [], suppressedTrackedSessionIds: suppressed)
       if !chips.isEmpty {
-        CtoToolChipsRow(chips: chips, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, onOpenRemote: onOpenRemoteSpawnedChat)
+        CtoToolChipsRow(chips: chips, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, onOpenRemote: onOpenRemoteSpawnedChat, trackedBySessionId: tracked)
       }
     case .turnEndMarker(let marker):
       WorkTurnEndMarkerView(
@@ -750,8 +938,10 @@ struct WorkAssistantMarkdownBlockRow: View, Equatable {
   let model: WorkAssistantMarkdownBlockRenderModel
   let onCopyMessage: () -> Void
   let onOpenFullOutput: () -> Void
+  var onTapReplyTo: (@MainActor (String) -> Void)? = nil
   /// The CTO thread: picks the person's reaction on this answer. Nil elsewhere.
   @Environment(\.workAssistantReactions) private var assistantReactions
+  @Environment(\.workReplyJump) private var replyJump
 
   /// The closures are excluded on purpose: they are rebuilt on every parent
   /// body pass and never change what is drawn.
@@ -760,11 +950,21 @@ struct WorkAssistantMarkdownBlockRow: View, Equatable {
   }
 
   var body: some View {
-    WorkMarkdownBlockView(
-      block: model.block,
-      isStreamingTail: model.isStreamingTail,
-      isMessageStreaming: model.isMessageStreaming
-    )
+    VStack(alignment: .leading, spacing: 4) {
+      if let replyTo = model.replyTo {
+        WorkReplyToIndicatorView(replyTo: replyTo) {
+          if let onTapReplyTo {
+            onTapReplyTo(replyTo.targetKey)
+          } else {
+            replyJump?.jump(replyTo.targetKey)
+          }
+        }
+      }
+      WorkMarkdownBlockView(
+        block: model.block,
+        isStreamingTail: model.isStreamingTail,
+        isMessageStreaming: model.isMessageStreaming
+      )
       .environment(\.workSceneMessageId, model.messageId)
       .frame(maxWidth: .infinity, alignment: .leading)
       .workAssistantMessageContextMenu(
@@ -777,16 +977,18 @@ struct WorkAssistantMarkdownBlockRow: View, Equatable {
         onReact: assistantReactions?.picker(for: model.reaction)
       )
       .workAssistantReactionFooter(model.reaction, onReact: assistantReactions?.picker(for: model.reaction))
-      .accessibilityElement(children: .contain)
-      .adeInspectable(
-        "Work.Chat.MessageBubble.Assistant.Block",
-        metadata: [
-          "messageId": model.messageId,
-          "turnId": model.turnId ?? "",
-          "itemId": model.itemId ?? "",
-          "blockId": model.block.id
-        ]
-      )
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .contain)
+    .adeInspectable(
+      "Work.Chat.MessageBubble.Assistant.Block",
+      metadata: [
+        "messageId": model.messageId,
+        "turnId": model.turnId ?? "",
+        "itemId": model.itemId ?? "",
+        "blockId": model.block.id
+      ]
+    )
   }
 }
 
@@ -794,8 +996,10 @@ struct WorkAssistantMonospacedRow: View, Equatable {
   let model: WorkAssistantMonospacedRenderModel
   let onCopyMessage: () -> Void
   let onOpenFullOutput: () -> Void
+  var onTapReplyTo: (@MainActor (String) -> Void)? = nil
   /// The CTO thread: picks the person's reaction on this answer. Nil elsewhere.
   @Environment(\.workAssistantReactions) private var assistantReactions
+  @Environment(\.workReplyJump) private var replyJump
 
   /// The closures are excluded on purpose: they are rebuilt on every parent
   /// body pass and never change what is drawn.
@@ -804,24 +1008,37 @@ struct WorkAssistantMonospacedRow: View, Equatable {
   }
 
   var body: some View {
-    WorkAssistantMonospacedPreview(text: model.text)
-      .accessibilityLabel(model.accessibilityLabel)
-      .workAssistantMessageContextMenu(
-        messageId: model.messageId,
-        onCopy: onCopyMessage,
-        onOpenFullOutput: onOpenFullOutput,
-        reaction: model.reaction,
-        onReact: assistantReactions?.picker(for: model.reaction)
-      )
-      .workAssistantReactionFooter(model.reaction, onReact: assistantReactions?.picker(for: model.reaction))
-      .adeInspectable(
-        "Work.Chat.MessageBubble.Assistant.Monospace",
-        metadata: [
-          "messageId": model.messageId,
-          "turnId": model.turnId ?? "",
-          "itemId": model.itemId ?? ""
-        ]
-      )
+    VStack(alignment: .leading, spacing: 4) {
+      if let replyTo = model.replyTo {
+        WorkReplyToIndicatorView(replyTo: replyTo) {
+          if let onTapReplyTo {
+            onTapReplyTo(replyTo.targetKey)
+          } else {
+            replyJump?.jump(replyTo.targetKey)
+          }
+        }
+      }
+      WorkAssistantMonospacedPreview(text: model.text)
+        .accessibilityLabel(model.accessibilityLabel)
+        .workAssistantMessageContextMenu(
+          messageId: model.messageId,
+          onCopy: onCopyMessage,
+          onOpenFullOutput: onOpenFullOutput,
+          reaction: model.reaction,
+          onReact: assistantReactions?.picker(for: model.reaction)
+        )
+        .workAssistantReactionFooter(model.reaction, onReact: assistantReactions?.picker(for: model.reaction))
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .contain)
+    .adeInspectable(
+      "Work.Chat.MessageBubble.Assistant.Monospace",
+      metadata: [
+        "messageId": model.messageId,
+        "turnId": model.turnId ?? "",
+        "itemId": model.itemId ?? ""
+      ]
+    )
   }
 }
 

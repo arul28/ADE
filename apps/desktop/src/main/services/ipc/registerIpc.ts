@@ -113,7 +113,7 @@ import {
   findRecentProjectForRepo,
   type RepoProjectCopyOnMachine,
 } from "../projects/repoProjectResolver";
-import { isAgentChatTurnRecoveryAction, normalizeChatReactionEmoji } from "../../../shared/types/chat";
+import { isAgentChatTurnRecoveryAction, normalizeChatReactionEmoji, normalizeChatReactionPart } from "../../../shared/types/chat";
 import { isAgentChatStopMode } from "../../../shared/chatStopModes";
 import {
   convertImageBufferToJpeg,
@@ -124,7 +124,7 @@ import {
 import type { AcpChatProvider, ConvertImageToJpegResult } from "../../../shared/types/chat";
 import { appendEvent as perfAppend, isRunActive as isPerfRunActive } from "../perf/perfLog";
 import { isAdeUsageRangePreset, isAdeUsageScope, isCtoNotesFile } from "../../../shared/types";
-import { isProviderLoginAction } from "../../../shared/types/providerLogins";
+import { isProviderLoginAction, type ProviderLoginStatus as AccountSignInsStatus } from "../../../shared/types/providerLogins";
 import type { MachineInventoryDetail } from "../../../shared/types/machineInventory";
 import { isProviderInstanceProvider } from "../../../shared/types/providerInstances";
 import { detectCliAuthStatuses } from "../ai/authDetector";
@@ -211,6 +211,7 @@ import { isUsageSnapshot, type AccountRollupFetcher } from "../usage/usageTracki
 import { getMachineProviderLoginRunner } from "../providerAccounts/machineProviderLoginRunner";
 import { refreshProviderAccounts } from "../providerAccounts/refreshProviderAccounts";
 import { removeProviderAccount, signOutProviderAccount } from "../providerAccounts/signOutProviderAccount";
+import { installSharedSignOut } from "../providerLogins/providerLoginHooks";
 import { bootedUsageScopeRoot } from "../usage/bootedUsageScope";
 import { readGithubContributionCalendar } from "../usage/githubActivityStats";
 import {
@@ -10294,13 +10295,20 @@ export function registerIpc({
   ): Promise<AgentChatReactToMessageResult> => {
     const ctx = ensureAgentChatContext();
     const record = requireRecord(arg, "Agent chat reaction request");
-    const emoji = normalizeChatReactionEmoji(record.emoji);
-    if (!emoji) throw new AdeExpectedError("Pick a reaction from the set.", "user");
+    const emoji = record.emoji === null || record.emoji === "" ? null : normalizeChatReactionEmoji(record.emoji);
+    if (record.emoji !== null && record.emoji !== "" && !emoji) {
+      throw new AdeExpectedError("Pick a reaction from the set.", "user");
+    }
+    const part = record.part == null ? undefined : normalizeChatReactionPart(record.part);
+    if (record.part != null && !part) {
+      throw new AdeExpectedError("The selected part of the message could not be read.", "user");
+    }
     // The service checks the target's length and finds it in the transcript.
     return await ctx.agentChatService.reactToMessage({
       sessionId: parseAgentChatRecoveryIdentifier(record.sessionId, "sessionId"),
       targetKey: typeof record.targetKey === "string" ? record.targetKey : "",
       emoji,
+      ...(part ? { part } : {}),
     });
   });
 
@@ -13629,6 +13637,23 @@ export function registerIpc({
       throw carryExpected(error, new Error(stripElectronErrorWrapper(error.message)));
     }
   };
+  // "Sign out" of a Codex account with no project open runs here: the brain knows
+  // whether other computers have a copy, and removes only this computer's.
+  installSharedSignOut(localRuntimeConnectionPool ? async (instanceId) => {
+    const status = await callLocalMachineDomain("providerLogins.call", "provider_logins", "status", { provider: "codex" }) as AccountSignInsStatus;
+    const key = instanceId === "codex"
+      ? status.providers.find((row) => row.provider === "codex")?.local.key
+      : status.codexAccounts?.find((account) => account.instanceId === instanceId)?.key;
+    const { reason, message } = status.thisComputer;
+    if (reason === "ade_cloud_unknown" || reason === "vault_unavailable") throw new AdeExpectedError(message ?? "Try again in a moment.", "environment");
+    // With the copies off, the provider's own logout ends this login.
+    if (reason || !key) return false;
+    const { change } = await callLocalMachineDomain("providerLogins.call", "provider_logins", "setOnComputer", {
+      provider: "codex", key, on: false, evenIfInUse: true,
+    }) as AccountSignInsStatus;
+    if (change?.result === "failed") throw new Error(change.message);
+    return true;
+  } : null);
   const readActionRequest = (arg: unknown): { action: string; args: unknown } => {
     const request = arg && typeof arg === "object" ? arg as { action?: unknown; args?: unknown } : {};
     return { action: typeof request.action === "string" ? request.action : "", args: request.args };

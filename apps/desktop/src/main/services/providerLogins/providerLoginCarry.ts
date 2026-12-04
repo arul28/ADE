@@ -31,14 +31,12 @@ import {
   codexConfigHome,
   devinCredentialFiles,
   factoryConfigHome,
-  ghHostsFiles,
   grokConfigHome,
   kimiCodeConfigHome,
   piAgentDir,
   qwenConfigHome,
 } from "../shared/providerConfigHomes";
 import { kimiCodeLoginInKeyring, parseKimiConfigToml, resolveKimiCodeLogin } from "../shared/kimiCodeLogin";
-import { isClassicGitHubToken, readGhHostsGithubCom } from "./providerLoginGhCli";
 import { parseQwenUserSettings } from "../ai/qwenUserSettings";
 import { ANTIGRAVITY_TOKEN_FILE, peekAntigravityKeyringPresent } from "../ai/antigravityAuth";
 import { isRecord } from "../shared/utils";
@@ -46,18 +44,6 @@ import { resolveAdeOpenCodeStoreDir } from "../../../shared/opencodeDataHome";
 import { readOpenCodeCarryCredential, readOpenCodeCarryMark } from "../opencode/openCodeCredentials";
 import { BRAND } from "../../../shared/brand";
 import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
-
-/**
- * Copilot's carried sign-in is this computer's GitHub CLI login for
- * github.com (P5 G1), and only after the person allows it on this computer
- * (the sync skips the row until then). `hosts.yml` is the marker and gives the
- * user; the token comes from the file (gh's plain-text storage) or from the
- * sync's one `gh auth token` read, which it passes in under `GH_TOKEN_PART`.
- * A failed read comes in under `GH_READ_PART`.
- */
-export const GH_BUNDLE_ID = "copilot/gh";
-export const GH_TOKEN_PART = "\u0000gh:token";
-export const GH_READ_PART = "\u0000gh:read";
 
 /** Symbolic roots. Apply resolves each one with the same locator on the target computer. */
 export type CarryRoot =
@@ -68,7 +54,6 @@ export type CarryRoot =
   | "devinData"
   | "cursorSdk"
   | "copilotHome"
-  | "ghConfig"
   | "qwenHome"
   | "antigravityHome"
   | "piAgent"
@@ -517,37 +502,8 @@ const ROWS: CarryRow[] = [
   {
     provider: "copilot",
     carry: "carried",
-    message: `${BRAND.NAME} copies this computer's GitHub CLI login for Copilot only when you turn it on here. The login also gives access to your GitHub repos. `
-      + "A Copilot sign-in made with `copilot login` is not copied.",
-    locate: (ctx) => [copilotGhBundle(ctx)],
-    parse: (_bundle, contents) => {
-      const host = readGhHostsGithubCom(text(contents, "hosts.yml"));
-      // No github.com login (another host's only, or none): not signed in here.
-      if (!host.user && !host.token) return { logins: [], skipped: [{ slot: "gh", state: "not_signed_in" }] };
-      const token = host.token ?? text(contents, GH_TOKEN_PART)?.trim() ?? null;
-      if (!token) {
-        const reason = text(contents, GH_READ_PART);
-        if (reason === "no_token") return { logins: [], skipped: [{ slot: "gh", state: "not_signed_in" }] };
-        // The last read gave a classic token and the file has not changed since: still not carried.
-        if (reason === "classic_token") return { logins: [], skipped: [{ slot: "gh", state: "not_checked" }] };
-        // gh is missing, timed out or failed: the login may still be there, so nothing leaves the account.
-        return { unreadable: true };
-      }
-      // A classic token: Copilot refuses it, so it is never carried (the status says why).
-      if (isClassicGitHubToken(token)) return { logins: [], skipped: [{ slot: "gh", state: "not_checked" }] };
-      return {
-        logins: [{
-          slot: "gh",
-          class: "fixed",
-          familySecret: token,
-          account: host.user ? { email: null, id: host.user } : null,
-          expiresAt: null,
-          files: [],
-          parts: { githubToken: token },
-        }],
-        skipped: [],
-      };
-    },
+    // No file of its own: on ADE Cloud, Copilot signs in with the GitHub login the account already has (`accountGithubLogin`).
+    message: `Copilot signs in with your GitHub login.`,
   },
   {
     provider: "grok",
@@ -838,21 +794,6 @@ export function antigravityBundle(ctx: CarryContext, slot?: "personal" | "busine
       file("antigravityHome", home, ANTIGRAVITY_TOKEN_REL),
     ],
   };
-}
-
-/**
- * Copilot's GitHub CLI login (G1): the file gh reads, or where it would be.
- * A logout that deletes it is "not signed in", so the item leaves.
- */
-export function copilotGhBundle(ctx: CarryContext): CarryBundle {
-  const candidates = ghHostsFiles({ env: ctx.env, homeDir: ctx.homeDir, platform: ctx.platform });
-  const hosts = candidates.find(exists) ?? candidates[0]!;
-  return { id: GH_BUNDLE_ID, files: [file("ghConfig", path.dirname(hosts), "hosts.yml", { carry: false })] };
-}
-
-/** The path of gh's `hosts.yml` on this computer (present or not). */
-export function copilotGhHostsPath(ctx: CarryContext): string {
-  return copilotGhBundle(ctx).files[0]!.abs;
 }
 
 export function carryRow(provider: ProviderLoginProvider): CarryRow {

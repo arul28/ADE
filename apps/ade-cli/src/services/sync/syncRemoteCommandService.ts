@@ -53,6 +53,7 @@ import {
   isAgentChatTurnRecoveryAction,
   normalizeAgentChatSessionMetadataFields,
   normalizeChatReactionEmoji,
+  normalizeChatReactionPart,
   type AdeMessageAuthor,
 } from "../../../../desktop/src/shared/types/chat";
 import {
@@ -6043,13 +6044,21 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.agentChatService, "Agent chat service not available.")
       .resolveUnprocessedMessage(parseAgentChatResolveUnprocessedMessageArgs(payload)));
   register("chat.reactToMessage", { viewerAllowed: true, queueable: false }, async (payload) => {
-    const emoji = normalizeChatReactionEmoji(payload.emoji);
-    if (!emoji) throw new Error("chat.reactToMessage requires an emoji from the set.");
+    const rawEmoji = payload.emoji;
+    const emoji = rawEmoji === null || rawEmoji === "" ? null : normalizeChatReactionEmoji(rawEmoji);
+    if (rawEmoji !== null && rawEmoji !== "" && !emoji) {
+      throw new Error("chat.reactToMessage requires an emoji from the set or null to remove.");
+    }
+    const part = payload.part == null ? undefined : normalizeChatReactionPart(payload.part);
+    if (payload.part != null && !part) {
+      throw new Error("chat.reactToMessage received an invalid reaction part.");
+    }
     // The service checks the target against the transcript.
     return await requireService(args.agentChatService, "Agent chat service not available.").reactToMessage({
       sessionId: requireString(payload.sessionId, "chat.reactToMessage requires sessionId."),
       targetKey: requireString(payload.targetKey, "chat.reactToMessage requires targetKey."),
       emoji,
+      ...(part ? { part } : {}),
     });
   });
   register("chat.steer", { viewerAllowed: true, queueable: false }, async (payload, context) => {
@@ -9249,8 +9258,8 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
   // service the desktop reaches through its runtime pin. `status` is a read.
   // The rest are the person's own writes, so only a controlling device (the
   // person's phone or browser) may send them; agents and outside apps never
-  // reach sync commands. The two this-computer-only actions (`allowKeychain`,
-  // `allowGitHubCli`) stay on the desktop in front of that computer.
+  // reach sync commands. The this-computer-only action (`allowKeychain`)
+  // stays on the desktop in front of that computer.
   const providerLogins = buildProviderLoginsDomainService();
   register("providerLogins.status", { viewerAllowed: true }, async (payload) =>
     await providerLogins.status(payload), "runtime");

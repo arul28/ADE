@@ -9,6 +9,7 @@
 import type { AgentChatEventEnvelope } from "./types/chat";
 import type { ComputerUseArtifactView } from "./types/computerUseArtifacts";
 import { citedProofArtifactIds, proofCompareBlocks } from "./proofCitation";
+import { extractTypedUserPreviewText } from "./chatOutputContext";
 
 export type ProofDrawerItem =
   | { kind: "single"; artifact: ComputerUseArtifactView }
@@ -74,7 +75,7 @@ export function readChatTurns(events: readonly AgentChatEventEnvelope[]): TurnIn
   for (const envelope of events) {
     const { event } = envelope;
     if (event.type === "user_message") {
-      const text = (event.displayText ?? event.text ?? "").trim();
+      const text = extractTypedUserPreviewText((event.displayText ?? event.text ?? "").trim());
       if (text) pendingPrompt = text;
     }
     const turnId = eventTurnId(event);

@@ -2609,6 +2609,15 @@ export function grokSessionConfigEnv(
   const resolvedModel = resolveGrokCliModelForLaunch(model);
   if (!resolvedModel) return {};
   const effort = resolveGrokReasoningEffort(reasoningEffort);
+  return grokConfigOverlay(inheritedOverlay, "models", { default: resolvedModel, ...(effort ? { default_reasoning_effort: effort } : {}) });
+}
+
+/** The person's own `GROK_CONFIG` with `values` merged into one of its tables. */
+export function grokConfigOverlay(
+  inheritedOverlay: string | null | undefined,
+  table: "models" | "features",
+  values: Record<string, unknown>,
+): Record<string, string> {
   let base: Record<string, unknown> = {};
   try {
     const parsed: unknown = inheritedOverlay ? JSON.parse(inheritedOverlay) : null;
@@ -2616,14 +2625,9 @@ export function grokSessionConfigEnv(
   } catch {
     // Not JSON: Grok ignores it too.
   }
-  const models = base.models && typeof base.models === "object" && !Array.isArray(base.models)
-    ? base.models as Record<string, unknown>
-    : {};
-  const overlay = {
-    ...base,
-    models: { ...models, default: resolvedModel, ...(effort ? { default_reasoning_effort: effort } : {}) },
-  };
-  return { [GROK_CONFIG_OVERLAY_ENV]: JSON.stringify(overlay) };
+  const held = base[table];
+  const kept = held && typeof held === "object" && !Array.isArray(held) ? held as Record<string, unknown> : {};
+  return { [GROK_CONFIG_OVERLAY_ENV]: JSON.stringify({ ...base, [table]: { ...kept, ...values } }) };
 }
 
 /** `copilot --help` (1.0.105 through 1.0.117); which ones apply depends on the model. */

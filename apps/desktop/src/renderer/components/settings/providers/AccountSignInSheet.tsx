@@ -4,7 +4,7 @@
  * shared sign-in frame. `useAccountSignInSheet` hosts it on the Settings
  * page's machine.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ShieldCheck } from "@phosphor-icons/react";
 import { Banner } from "../../ui/notice/Banner";
 import { isWebClientMode } from "../../../lib/webClientMode";
@@ -16,7 +16,10 @@ import { pinnedProviderInstances } from "./accounts/useProviderInstances";
 import { providerActionMessage } from "./providerErrorMessage";
 import { linkHost, signInAccountMismatch, type SignInStage } from "./signInSheetParts";
 import { isCheckingCode, SignInSheetFrame, STATUS_POLL_MS, useSuccessHold, verifyingHintFor, type SignInMachine, type SignInSheetView } from "./signInSheetFrame";
+import { SignInQueueContext, useSignInQueue } from "./signInQueue";
 import { useSettingsMachineScope } from "../SettingsMachineScope";
+import { UseItOn, whereWithout } from "./computers/AccountComputersMenu";
+import type { SignInComputer } from "./computers/computerSignInsModel";
 import { BRAND } from "../../../../shared/brand";
 
 type AccountPhase = "form" | "signing" | "success" | "failed";
@@ -36,6 +39,8 @@ type AccountSignInSheetProps = SignInMachine & {
   existingInstance?: ProviderInstance | null;
   /** The login a new account is meant for, e.g. one being added back. */
   expectedEmail?: string;
+  /** The computers a new account can be used on; null: not asked. */
+  useOn?: readonly SignInComputer[] | null;
   /** Called on every close. `changed` is true once anything was written; `signedIn` only after a sign-in that worked. */
   onClose: (changed: boolean, signedIn?: boolean) => void;
 };
@@ -53,19 +58,23 @@ function AccountSignInSheet({
   providerLabel,
   existingInstance,
   expectedEmail,
+  useOn = null,
   onClose,
   pin,
   isThisMachine,
   machineName,
 }: AccountSignInSheetProps) {
   const resuming = Boolean(existingInstance);
-  const [phase, setPhase] = useState<AccountPhase>(resuming ? "signing" : "form");
+  /** One of several computers: the person already said where, so nothing is asked first. */
+  const queued = useContext(SignInQueueContext) != null;
+  const [phase, setPhase] = useState<AccountPhase>(resuming || queued ? "signing" : "form");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [login, setLogin] = useState<ProviderLoginStatus | null>(null);
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [signedInAs, setSignedInAs] = useState<string | null>(null);
+  const [notOn, setNotOn] = useState<ReadonlySet<string>>(new Set());
 
   const instanceIdRef = useRef<string | null>(existingInstance?.id ?? null);
   const loginRef = useRef<ProviderLoginStatus | null>(null);
@@ -141,6 +150,13 @@ function AccountSignInSheet({
     loginRef.current = null;
     setSignedInAs(null);
     setPhase("signing");
+    // With each start: the choice lapses, and a "Try again" must not go to a computer left out.
+    if (useOn && !resuming) {
+      await window.ade?.providerLogins?.chooseComputers?.({ provider, where: notOn.size ? whereWithout(useOn, notOn) : null }, pinRef.current).catch((err: unknown) => {
+        // Going to every computer is what happens anyway.
+        if (notOn.size) throw err;
+      });
+    }
     // On another machine, or in the hosted web client, the browser is not on
     // the account's computer, so a sign-in that returns to its localhost fails.
     const browserOnHost = isThisMachine && !isWebClientMode();
@@ -151,7 +167,7 @@ function AccountSignInSheet({
       return;
     }
     applyLogin(next);
-  }, [api, applyLogin, isThisMachine]);
+  }, [api, applyLogin, isThisMachine, notOn, provider, resuming, useOn]);
 
   /** Start (or restart) a sign-in for an account that exists; a failure ends the sheet's attempt. */
   const runLogin = useCallback((id: string) => {
@@ -219,13 +235,14 @@ function AccountSignInSheet({
     }
   }, [api, provider, providerLabel, startLogin]);
 
-  // Reopening sign-in for an account that already exists.
+  // Reopening sign-in for an account that already exists, or one of several computers.
   const startedRef = useRef(false);
   useEffect(() => {
-    if (!resuming || startedRef.current || !instanceIdRef.current) return;
+    if ((!resuming && !queued) || startedRef.current) return;
     startedRef.current = true;
-    runLogin(instanceIdRef.current);
-  }, [resuming, runLogin]);
+    if (instanceIdRef.current) runLogin(instanceIdRef.current);
+    else void startCreate();
+  }, [queued, resuming, runLogin, startCreate]);
 
   const tryAgain = useCallback(() => {
     const id = instanceIdRef.current;
@@ -309,6 +326,18 @@ function AccountSignInSheet({
         }
       : null,
     form: (
+      <>
+      {useOn ? (
+        <UseItOn
+          computers={useOn}
+          off={notOn}
+          onToggle={(id) => setNotOn((current) => {
+            const next = new Set(current);
+            if (!next.delete(id)) next.add(id);
+            return next;
+          })}
+        />
+      ) : null}
       <Banner
         layout="inline"
         model={{
@@ -319,6 +348,7 @@ function AccountSignInSheet({
           detail: `Next, ${providerLabel} opens its sign-in page in your browser. Pick ${expectedEmail ?? "the account you want"} there before you approve. The account shows as its email once signed in, and its login is saved for it only.`,
         }}
       />
+      </>
     ),
   };
 
@@ -339,7 +369,12 @@ function AccountSignInSheet({
 }
 
 /** What the account sheet opens on: an existing account, or a new one, optionally meant for one login. */
-export type AccountSignInTarget = { existing: ProviderInstance | null; email?: string };
+export type AccountSignInTarget = {
+  existing: ProviderInstance | null;
+  email?: string;
+  /** Another computer than the page's. */
+  machine?: SignInMachine;
+};
 
 /**
  * Hosts the account sheet for one provider on the Settings page's machine
@@ -350,31 +385,39 @@ export type AccountSignInTarget = { existing: ProviderInstance | null; email?: s
 export function useAccountSignInSheet({
   provider,
   providerLabel,
+  useOn = null,
   onChanged,
 }: {
   provider: ProviderInstanceProvider;
   providerLabel: string;
+  useOn?: readonly SignInComputer[] | null;
   /** `signedIn` is true only when the sign-in succeeded. */
   onChanged: (signedIn: boolean) => void;
-}): { open: (target: AccountSignInTarget) => void; element: React.ReactNode } {
+}): {
+  open: (target: AccountSignInTarget) => void;
+  /** Several computers, one after another. */
+  openEach: (targets: readonly AccountSignInTarget[]) => void;
+  element: React.ReactNode;
+} {
   const { pin, isThisMachine, machineName } = useSettingsMachineScope();
-  const [target, setTarget] = useState<AccountSignInTarget | null>(null);
-  const element = target ? (
+  const queue = useSignInQueue<AccountSignInTarget>();
+  const { current: target, open: openEach } = queue;
+  const open = useCallback((next: AccountSignInTarget) => openEach([next]), [openEach]);
+  const element = target ? queue.frame(
     <AccountSignInSheet
       // A new target is a new sheet, never the old one's state.
-      key={target.existing?.id ?? `new:${target.email ?? ""}`}
+      key={`${target.machine?.pin?.key ?? ""}:${target.existing?.id ?? `new:${target.email ?? ""}`}`}
       provider={provider}
       providerLabel={providerLabel}
       existingInstance={target.existing}
       expectedEmail={target.email}
-      pin={pin}
-      isThisMachine={isThisMachine}
-      machineName={machineName}
+      useOn={target.machine ? null : useOn}
+      {...(target.machine ?? { pin, isThisMachine, machineName })}
       onClose={(changed, signedIn) => {
-        setTarget(null);
+        queue.end(signedIn === true);
         if (changed) onChanged(signedIn === true);
       }}
-    />
+    />,
   ) : null;
-  return { open: setTarget, element };
+  return { open, openEach, element };
 }

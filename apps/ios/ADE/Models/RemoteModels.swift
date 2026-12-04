@@ -5505,14 +5505,92 @@ let chatReactionMeanings: [String: String] = [
   "✅": "done",
   "👀": "looking into it",
   "😢": "sorry",
+  "🔥": "fire",
+  "🚀": "ship it",
+  "💯": "100% agree",
+  "🙌": "nice work",
+  "👏": "well done",
+  "🤔": "thinking",
+  "😮": "surprised",
+  "🙏": "please",
+  "💡": "good idea",
+  "⚡": "urgent",
+  "🎯": "spot on",
+  "🛠️": "needs work",
+  "🐛": "bug",
+  "⚠️": "careful",
+  "❓": "question",
+  "🫶": "appreciate it",
 ]
 
-/// The reactions the CTO may put on the person's message (`react`): every
-/// one but 👎. The same as desktop `CTO_REACTION_MEANINGS`.
-let ctoReactionMeanings: [String: String] = chatReactionMeanings.filter { $0.key != "👎" }
+/// The quick-row emojis shown first in the picker (desktop `CHAT_REACTION_QUICK_EMOJIS`).
+let chatReactionQuickEmojis: [String] = ["👍", "👎", "❤️", "😂", "🎉", "✅", "👀", "😢"]
 
-/// The person's reactions in picker order (desktop `CHAT_REACTION_EMOJIS`).
-let chatReactionEmojis: [String] = ["👍", "👎", "❤️", "😂", "🎉", "✅", "👀", "😢"]
+/// Additional emojis behind the "More emoji" menu (desktop `CHAT_REACTION_MORE_EMOJIS`).
+let chatReactionMoreEmojis: [String] = [
+  "🔥", "🚀", "💯", "🙌", "👏", "🤔", "😮", "🙏",
+  "💡", "⚡", "🎯", "🛠️", "🐛", "⚠️", "❓", "🫶",
+]
+
+/// The reactions the CTO may put on the person's message (`react`): original 7.
+/// The same as desktop `CTO_REACTION_MEANINGS`.
+let ctoReactionMeanings: [String: String] = [
+  "👍": "got it",
+  "👀": "looking into it",
+  "✅": "done",
+  "🎉": "celebrate",
+  "❤️": "thanks",
+  "😂": "funny",
+  "😢": "sorry",
+]
+
+/// All person reactions in picker order (desktop `CHAT_REACTION_EMOJIS`).
+let chatReactionEmojis: [String] = chatReactionQuickEmojis + chatReactionMoreEmojis
+
+/// Which earlier user message a scout reply is answering (desktop `AgentChatReplyTo`).
+struct WorkChatReplyTo: Codable, Equatable, Hashable {
+  var targetKey: String
+  var preview: String
+}
+
+/// One quoted part of a scout message that the person reacted to (desktop `ChatReactionPart`).
+struct WorkChatReactionPart: Codable, Equatable, Hashable {
+  var id: String
+  var quote: String
+}
+
+/// One active reaction on a specific part of a scout message (desktop `ChatAssistantPartReaction`).
+struct WorkAssistantPartReaction: Equatable, Hashable, Identifiable {
+  var id: String
+  var quote: String
+  var emoji: String
+}
+
+/// Stable FNV-1a 32-bit hex id for a reaction part quote (identical to desktop `assistantReactionPartId`).
+func workAssistantReactionPartId(_ quote: String) -> String {
+  let normalized = quote.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+  var hash: UInt32 = 0x811c9dc5
+  for unit in normalized.utf16 {
+    hash ^= UInt32(unit & 0xff)
+    hash = hash &* 0x01000193
+    if unit > 0xff {
+      hash ^= UInt32((unit >> 8) & 0xff)
+      hash = hash &* 0x01000193
+    }
+  }
+  return String(format: "p:%08x", hash)
+}
+
+func workNormalizedChatReactionPart(id: String? = nil, quote: String?) -> WorkChatReactionPart? {
+  guard let quote else { return nil }
+  let flat = quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  guard !flat.isEmpty else { return nil }
+  // Matches desktop `MAX_CHAT_REACTION_PART_QUOTE_CHARS = 280` (Unicode scalar / Character cap).
+  let capped = flat.count > 280 ? String(flat.prefix(280)) + "…" : flat
+  let trimmedId = id?.trimmingCharacters(in: .whitespacesAndNewlines)
+  let partId = (trimmedId?.isEmpty == false && (trimmedId?.count ?? 0) <= 128) ? trimmedId! : workAssistantReactionPartId(capped)
+  return WorkChatReactionPart(id: partId, quote: capped)
+}
 
 /// The set's spelling of an emoji, ignoring variation selectors ("❤" and
 /// "❤️" are the same heart). Nil for anything outside the set. The same as
@@ -5645,8 +5723,8 @@ enum AgentChatEvent: Decodable, Equatable {
   /// CTO only: the person's emoji on one of the CTO's messages. `targetKey`
   /// is `workAssistantMessageReactionKey` of that message; the newest per key
   /// wins. Starts no turn, draws under the message, never as a row.
-  case assistantMessageReaction(targetKey: String, emoji: String)
-  case text(text: String, messageId: String?, turnId: String?, itemId: String?, phase: String? = nil)
+  case assistantMessageReaction(targetKey: String, emoji: String?, removed: Bool = false, part: WorkChatReactionPart? = nil)
+  case text(text: String, messageId: String?, turnId: String?, itemId: String?, phase: String? = nil, replyTo: WorkChatReplyTo? = nil)
   case toolCall(tool: String, args: RemoteJSONValue, itemId: String, logicalItemId: String?, parentItemId: String?, turnId: String?)
   case toolResult(tool: String, result: RemoteJSONValue, itemId: String, logicalItemId: String?, parentItemId: String?, turnId: String?, status: String?, sources: [AgentChatSourceRef]?, sourceRefsOmittedForMobile: Int?)
   case fileChange(path: String, diff: String, kind: AgentChatFileChangeKind, itemId: String, logicalItemId: String?, turnId: String?, status: String?)
@@ -6054,6 +6132,9 @@ extension AgentChatEvent {
     case toProvider
     case fromModelId
     case toModelId
+    case replyTo
+    case removed
+    case part
   }
 
   init(from decoder: Decoder) throws {
@@ -6130,20 +6211,30 @@ extension AgentChatEvent {
         turnId: (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? nil
       )
     case "assistant_message_reaction":
-      // A missing key or an emoji outside the fixed set is dropped: nothing draws.
-      guard let targetKey = try decodeNonEmptyString(forKey: .targetKey),
-            let emoji = normalizedChatReactionEmoji(try container.decodeIfPresent(String.self, forKey: .emoji)) else {
+      // A missing key or an unrecognised non-removal emoji is dropped: nothing draws.
+      guard let targetKey = try decodeNonEmptyString(forKey: .targetKey) else {
         self = .unknown(type: type)
         return
       }
-      self = .assistantMessageReaction(targetKey: targetKey, emoji: emoji)
+      let removed = (try? container.decodeIfPresent(Bool.self, forKey: .removed)) ?? false
+      let rawEmoji = try container.decodeIfPresent(String.self, forKey: .emoji)
+      let emoji = removed ? nil : normalizedChatReactionEmoji(rawEmoji)
+      let isRemoval = removed || (rawEmoji?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+      guard isRemoval || emoji != nil else {
+        self = .unknown(type: type)
+        return
+      }
+      let rawPart = try? container.decodeIfPresent(WorkChatReactionPart.self, forKey: .part)
+      let part = rawPart.flatMap { workNormalizedChatReactionPart(id: $0.id, quote: $0.quote) }
+      self = .assistantMessageReaction(targetKey: targetKey, emoji: emoji, removed: isRemoval, part: part)
     case "text":
       let text = try container.decode(String.self, forKey: .text)
       let messageId = try container.decodeIfPresent(String.self, forKey: .messageId)
       let turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
       let itemId = try container.decodeIfPresent(String.self, forKey: .itemId)
       let phase = try container.decodeIfPresent(String.self, forKey: .phase)
-      self = .text(text: text, messageId: messageId, turnId: turnId, itemId: itemId, phase: phase)
+      let replyTo = try? container.decodeIfPresent(WorkChatReplyTo.self, forKey: .replyTo)
+      self = .text(text: text, messageId: messageId, turnId: turnId, itemId: itemId, phase: phase, replyTo: replyTo)
     case "tool_call":
       let rawTool = try container.decode(String.self, forKey: .tool)
       let mcp = try? container.decodeIfPresent(AgentChatMcpToolSource.self, forKey: .mcp)
@@ -7095,16 +7186,31 @@ struct AgentChatResolveUnprocessedMessageResult: Codable, Equatable {
   var replacementMessageId: String?
 }
 
-/// `chat.reactToMessage`: the person's emoji on one of the CTO's messages.
+/// `chat.reactToMessage`: the person's emoji on one of the CTO's messages (or one part of it).
+/// `emoji == nil` removes the reaction.
 struct AgentChatReactToMessageRequest: Codable, Equatable {
   var sessionId: String
   var targetKey: String
-  var emoji: String
+  var emoji: String?
+  var part: WorkChatReactionPart? = nil
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(sessionId, forKey: .sessionId)
+    try container.encode(targetKey, forKey: .targetKey)
+    if let emoji {
+      try container.encode(emoji, forKey: .emoji)
+    } else {
+      try container.encodeNil(forKey: .emoji)
+    }
+    try container.encodeIfPresent(part, forKey: .part)
+  }
 }
 
 struct AgentChatReactToMessageResult: Codable, Equatable {
   var targetKey: String
-  var emoji: String
+  var emoji: String?
+  var part: WorkChatReactionPart? = nil
   /// False when that emoji was already there: nothing changed.
   var changed: Bool
 }

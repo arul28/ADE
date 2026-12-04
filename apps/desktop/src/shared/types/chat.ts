@@ -807,7 +807,9 @@ export type AgentChatHostContinuationMetadata = {
     /** ADE's stall judge telling the CTO a chat it started is stuck. */
     | "cto_stall_nudge"
     /** News from chats the CTO follows (`followChat`, `cto/ctoChatFollows.ts`). */
-    | "cto_follow";
+    | "cto_follow"
+    /** Autonomous scout turn triggered by the person's 👍 approval or 👎 stop reaction. */
+    | "cto_reaction_action";
   /**
    * The ADE row's one line for `reason` (`HOST_CONTINUATION_REASON_LABEL`),
    * stamped by the host so clients need no table of their own. Older hosts
@@ -831,6 +833,7 @@ export const HOST_CONTINUATION_REASON_LABEL: Readonly<Record<AgentChatHostContin
   stall_nudge: "Asked for a status check",
   cto_stall_nudge: "A chat it started looks stuck",
   cto_follow: "News from chats it follows",
+  cto_reaction_action: "Acted on your reaction",
   continuity_recovery: `Rebuilt this chat's thread from ${BRAND.NAME} history`,
   plan_followup: "Sent your plan decision",
   background_work_ended: "A background job it was waiting on finished",
@@ -1743,6 +1746,17 @@ export type AgentChatEventMetadata = Record<string, unknown> & {
    * wrote `reason: "model_fallback"`; readers check only that it is set.)
    */
   ctoResend?: { reason: "overflow" };
+  /**
+   * Set only by the host: a turn started automatically because the person
+   * reacted 👍 to a scout question or 👎 to a scout reply. Hidden as a user
+   * bubble on the scout thread since the reaction pill already shows the act.
+   */
+  ctoReactionAction?: {
+    emoji: "👍" | "👎";
+    targetKey: string;
+    partId?: string;
+    quote?: string;
+  };
 };
 
 export type AgentChatTerminalWatchWakeMetadata = {
@@ -1949,14 +1963,20 @@ export type AgentChatEvent =
     }
   | {
       /**
-       * CTO only: an emoji the person put on one of the CTO's messages.
-       * `targetKey` is `assistantMessageReactionKey` of that message; the
-       * person's newer reaction on the same key replaces the older one. It
-       * starts no turn; the CTO reads it in its next turn's context.
+       * CTO only: an emoji the person put on (or removed from) one of the CTO's
+       * messages, or on one part of it (`part`). `targetKey` is
+       * `assistantMessageReactionKey` of that message; a newer reaction on the
+       * same `(targetKey, part?.id)` replaces the older one, and `removed: true`
+       * (with `emoji: ""` for older readers) clears it.
        */
       type: "assistant_message_reaction";
       targetKey: string;
-      emoji: ChatReactionEmoji;
+      /** Empty string when `removed` is true, so older clients that expect a string safely ignore it. */
+      emoji: ChatReactionEmoji | "";
+      /** Present when the person removed their reaction. */
+      removed?: true;
+      /** Present when the reaction targets a selected text span or iOS chunk rather than the whole message. */
+      part?: ChatReactionPart;
       /** Never set: a reaction belongs to no turn. Here so turn readers type-check. */
       turnId?: string;
     }
@@ -1974,8 +1994,16 @@ export type AgentChatEvent =
        */
       phase?: AgentChatTextPhase;
       runtime?: AgentChatRuntime;
-      /** Renderer-folded: the person's newest `assistant_message_reaction` on this CTO message. */
+      /**
+       * Which earlier person message this scout reply answers (shown as a small
+       * faint `↩ preview` line when it is not simply answering the newest
+       * message right above).
+       */
+      replyTo?: AgentChatReplyTo;
+      /** Renderer-folded: the person's newest whole-message `assistant_message_reaction` on this CTO message. */
       userReaction?: ChatReactionEmoji;
+      /** Renderer-folded: the person's active reactions on specific parts of this CTO message. */
+      partReactions?: ChatAssistantPartReaction[];
     }
   | {
       type: "tool_call";
@@ -6800,10 +6828,35 @@ export type AgentChatSetRootFullAccessArgs = { allowed: boolean };
  */
 export const CTO_INTERIM_REPLY_ID_PREFIX = "cto-reply:";
 
+/** Reference to an earlier person message that a scout reply is answering. */
+export type AgentChatReplyTo = {
+  /** Key of the target `user_message` (`userMessageReactionKey`). */
+  targetKey: string;
+  /** Cleaned single-line preview of what the person typed (never raw quote/review tags or mid-task wrapper). */
+  preview: string;
+};
+
+/** One specific part (selected span or iOS block) of a scout reply that the person reacted to. */
+export type ChatReactionPart = {
+  /** Deterministic id for this part within the message (`assistantReactionPartId`). */
+  id: string;
+  /** The exact snippet the person reacted to (whitespace-collapsed, capped). */
+  quote: string;
+};
+
+/** Renderer-folded active reaction on one part of a scout reply. */
+export type ChatAssistantPartReaction = {
+  id: string;
+  quote: string;
+  emoji: ChatReactionEmoji;
+};
+
+export const MAX_CHAT_REACTION_PART_QUOTE_CHARS = 280;
+
 /**
  * The reactions there are, each with what it means: the CTO's on the person's
- * message (`react`) and the person's on the CTO's. A short fixed set, so each
- * keeps one meaning the prompt can teach and every client draws the same thing.
+ * message (`react`) and the person's on the CTO's. Keep in sync with iOS
+ * `chatReactionMeanings` / `chatReactionEmojis` in `RemoteModels.swift`.
  */
 export const CHAT_REACTION_MEANINGS = {
   "👍": "got it",
@@ -6814,21 +6867,81 @@ export const CHAT_REACTION_MEANINGS = {
   "😂": "funny",
   "😢": "sorry",
   "👎": "not this",
+  "🔥": "fire",
+  "🚀": "ship it",
+  "💯": "100% agree",
+  "🙌": "nice work",
+  "👏": "well done",
+  "🤔": "thinking",
+  "😮": "surprised",
+  "🙏": "please",
+  "💡": "good idea",
+  "⚡": "urgent",
+  "🎯": "spot on",
+  "🛠️": "needs work",
+  "🐛": "bug",
+  "⚠️": "careful",
+  "❓": "question",
+  "🫶": "appreciate it",
 } as const;
 
 export type ChatReactionEmoji = keyof typeof CHAT_REACTION_MEANINGS;
 
-/** The person's set, in picker order. */
-export const CHAT_REACTION_EMOJIS: readonly ChatReactionEmoji[] = ["👍", "👎", "❤️", "😂", "🎉", "✅", "👀", "😢"];
+/** Primary quick-row emojis, in picker order (kept compact for hover/context/palette bars). */
+export const CHAT_REACTION_QUICK_EMOJIS: readonly ChatReactionEmoji[] = [
+  "👍", "👎", "❤️", "😂", "🎉", "✅", "👀", "😢",
+];
 
-/** The CTO's set: every reaction but 👎, which the CTO has no use for. */
-export type CtoReactionEmoji = Exclude<ChatReactionEmoji, "👎">;
+/** Extra emojis offered behind the "+" / "More" control. */
+export const CHAT_REACTION_MORE_EMOJIS: readonly ChatReactionEmoji[] = [
+  "🔥", "🚀", "💯", "🙌", "👏", "🤔", "😮", "🙏",
+  "💡", "⚡", "🎯", "🛠️", "🐛", "⚠️", "❓", "🫶",
+];
+
+/** The person's full reaction set, in picker order (quick row first, then more). */
+export const CHAT_REACTION_EMOJIS: readonly ChatReactionEmoji[] = [
+  ...CHAT_REACTION_QUICK_EMOJIS,
+  ...CHAT_REACTION_MORE_EMOJIS,
+];
+
+/** The CTO's set: the 7 original tapbacks (excluding 👎 and extra user-only emojis). */
+export const CTO_REACTION_EMOJIS = ["👍", "👀", "✅", "🎉", "❤️", "😂", "😢"] as const;
+export type CtoReactionEmoji = (typeof CTO_REACTION_EMOJIS)[number];
 
 export const CTO_REACTION_MEANINGS = Object.fromEntries(
-  Object.entries(CHAT_REACTION_MEANINGS).filter(([emoji]) => emoji !== "👎"),
+  CTO_REACTION_EMOJIS.map((emoji) => [emoji, CHAT_REACTION_MEANINGS[emoji]]),
 ) as Readonly<Record<CtoReactionEmoji, string>>;
 
-export const CTO_REACTION_EMOJIS = Object.keys(CTO_REACTION_MEANINGS) as CtoReactionEmoji[];
+/** Deterministic short id for a reacted part quote (FNV-1a 32-bit over normalized lowercase quote; mirrored in Swift). */
+export function assistantReactionPartId(quote: string): string {
+  const normalized = quote.trim().replace(/\s+/g, " ").toLowerCase();
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
+    hash ^= code & 0xff;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+    if (code > 0xff) {
+      hash ^= (code >>> 8) & 0xff;
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+  }
+  return `p:${hash.toString(16).padStart(8, "0")}`;
+}
+
+/** Normalizes a reaction part payload from IPC/sync/wire; returns null when empty/invalid. */
+export function normalizeChatReactionPart(value: unknown): ChatReactionPart | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const rawQuote = typeof raw.quote === "string" ? raw.quote.replace(/\s+/g, " ").trim() : "";
+  if (!rawQuote) return null;
+  const chars = Array.from(rawQuote);
+  const quote = chars.length > MAX_CHAT_REACTION_PART_QUOTE_CHARS
+    ? `${chars.slice(0, MAX_CHAT_REACTION_PART_QUOTE_CHARS).join("")}…`
+    : rawQuote;
+  const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+  const id = rawId && rawId.length <= 128 ? rawId : assistantReactionPartId(quote);
+  return { id, quote };
+}
 
 /** "👍 got it, 👀 looking into it, …" for the CTO's prompt and tool descriptions. */
 export const CTO_REACTION_LEGEND = CTO_REACTION_EMOJIS.map((emoji) => `${emoji} ${CTO_REACTION_MEANINGS[emoji]}`).join(", ");
@@ -7608,17 +7721,20 @@ export type AgentChatRecoverCodexTurnResult = {
   status: "waiting" | "nudged" | "retrying" | "resumed";
 };
 
-/** The person's emoji on one of the CTO's messages (`assistantMessageReactionKey`). */
+/** The person's emoji on one of the CTO's messages (`assistantMessageReactionKey`), or on one part of it (`part`). Pass `emoji: null` to remove. */
 export type AgentChatReactToMessageArgs = {
   sessionId: string;
   targetKey: string;
-  emoji: ChatReactionEmoji;
+  emoji: ChatReactionEmoji | null;
+  part?: ChatReactionPart | null;
 };
 
 export type AgentChatReactToMessageResult = {
   targetKey: string;
-  emoji: ChatReactionEmoji;
-  /** False when that emoji was already there: nothing changed and the CTO was not told. */
+  emoji: ChatReactionEmoji | null;
+  removed?: boolean;
+  part?: ChatReactionPart | null;
+  /** False when that emoji (or removal) was already the state: nothing changed and the CTO was not told. */
   changed: boolean;
 };
 

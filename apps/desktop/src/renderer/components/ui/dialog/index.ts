@@ -17,6 +17,7 @@ export {
 } from "./Dialog";
 export {
   DialogHost,
+  checkboxConfirmDialog,
   confirmDialog,
   openDialog,
   promptDialog,

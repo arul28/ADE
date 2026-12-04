@@ -2,65 +2,144 @@ import {
   CHAT_REACTION_MEANINGS,
   assistantMessageReactionKey,
   normalizeChatReactionEmoji,
+  normalizeChatReactionPart,
   type AgentChatEvent,
+  type ChatAssistantPartReaction,
   type ChatReactionEmoji,
 } from "../../../shared/types/chat";
+import { isPersonAuthoredUserMessage } from "./crossMachineHandoffSource";
 
 /** How much of a reacted-to message the CTO is shown, so it knows which one. */
 const REACTION_QUOTE_CAP = 280;
 
-/** One reaction of the person's on a CTO message that the CTO has not been told about yet. */
+/** One reaction of the person's on a CTO message (or one part of it) that the CTO has not been told about yet. */
 export type CtoReactionFeedback = {
   targetKey: string;
   emoji: ChatReactionEmoji;
   /** The start of the message it is on, flattened to one line. */
   quote: string;
+  /** Present when the person reacted to one specific part of the message. */
+  partId?: string;
+  /** Exact quoted text of the part, when `partId` is set. */
+  partQuote?: string;
 };
+
+function feedbackIdentity(targetKey: string, partId?: string | null): string {
+  return partId ? `${targetKey}\0${partId}` : targetKey;
+}
 
 function quoteForFeedback(text: string): string {
   const chars = Array.from(text.split(/\s+/).filter(Boolean).join(" "));
   return chars.length > REACTION_QUOTE_CAP ? `${chars.slice(0, REACTION_QUOTE_CAP).join("")}…` : chars.join("");
 }
 
+export type CtoReactableMessageInfo = {
+  quote: string;
+  text: string;
+  current: ChatReactionEmoji | null;
+  partReactions: Map<string, ChatAssistantPartReaction>;
+  isNewestAssistantMessage: boolean;
+  hasNewerPersonMessage: boolean;
+};
+
 /**
  * The CTO message a person's reaction names, read from the transcript: its
- * text (the fragments of one reply share a key) and the person's reaction on
- * it now. Null when no text has that key, or ADE took the message back.
+ * text (the fragments of one reply share a key), its whole-message reaction,
+ * its per-part reactions, and whether it is the newest assistant reply.
+ * Null when no text has that key, or ADE took the message back.
  */
 export function ctoReactableMessage(
   events: readonly AgentChatEvent[],
   targetKey: string,
-): { quote: string; current: ChatReactionEmoji | null } | null {
+): CtoReactableMessageInfo | null {
   const retracted = new Set<string>();
-  let text = "";
-  let current: ChatReactionEmoji | null = null;
   for (const event of events) {
     if (event.type === "transcript_retraction") {
       for (const id of event.messageIds) retracted.add(`message:${id.trim()}`);
-    } else if (event.type === "text" && assistantMessageReactionKey(event) === targetKey) {
-      text += event.text;
-    } else if (event.type === "assistant_message_reaction" && event.targetKey === targetKey) {
-      current = event.emoji;
     }
   }
-  if (!text.trim() || retracted.has(targetKey)) return null;
-  return { quote: quoteForFeedback(text), current };
+  if (retracted.has(targetKey)) return null;
+
+  let text = "";
+  let current: ChatReactionEmoji | null = null;
+  const partReactions = new Map<string, ChatAssistantPartReaction>();
+  let lastTargetIndex = -1;
+  let lastAssistantKey: string | null = null;
+
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
+    if (event.type === "text") {
+      const key = assistantMessageReactionKey(event);
+      if (key && !retracted.has(key) && event.text.trim()) {
+        lastAssistantKey = key;
+      }
+      if (key === targetKey) {
+        text += event.text;
+        lastTargetIndex = index;
+      }
+    } else if (event.type === "assistant_message_reaction" && event.targetKey === targetKey) {
+      const normalized = event.removed ? null : normalizeChatReactionEmoji(event.emoji);
+      const part = normalizeChatReactionPart(event.part);
+      if (part) {
+        if (normalized) {
+          partReactions.set(part.id, { id: part.id, quote: part.quote, emoji: normalized });
+        } else {
+          partReactions.delete(part.id);
+        }
+      } else {
+        current = normalized;
+      }
+    }
+  }
+  if (!text.trim() || lastTargetIndex < 0) return null;
+
+  let hasNewerPersonMessage = false;
+  for (let index = lastTargetIndex + 1; index < events.length; index += 1) {
+    const event = events[index]!;
+    if (event.type === "user_message" && (isPersonAuthoredUserMessage(event.metadata) || Boolean(event.metadata?.ctoReactionAction))) {
+      hasNewerPersonMessage = true;
+      break;
+    }
+  }
+
+  return {
+    quote: quoteForFeedback(text),
+    text,
+    current,
+    partReactions,
+    isNewestAssistantMessage: lastAssistantKey === targetKey,
+    hasNewerPersonMessage,
+  };
 }
 
 /**
  * Adds a reaction to the not-yet-told list, in place. A newer reaction on the
- * same message replaces the older one and moves to the end.
+ * same message (or same part) replaces the older one and moves to the end.
  */
 export function addCtoReactionFeedback(list: CtoReactionFeedback[], item: CtoReactionFeedback): void {
-  const index = list.findIndex((entry) => entry.targetKey === item.targetKey);
+  const id = feedbackIdentity(item.targetKey, item.partId);
+  const index = list.findIndex((entry) => feedbackIdentity(entry.targetKey, entry.partId) === id);
   if (index >= 0) list.splice(index, 1);
   list.push(item);
+}
+
+/** Removes a pending reaction when the person undoes it or an action already handled it. */
+export function removeCtoReactionFeedback(
+  list: CtoReactionFeedback[],
+  targetKey: string,
+  partId?: string | null,
+): boolean {
+  const id = feedbackIdentity(targetKey, partId);
+  const index = list.findIndex((entry) => feedbackIdentity(entry.targetKey, entry.partId) === id);
+  if (index < 0) return false;
+  list.splice(index, 1);
+  return true;
 }
 
 /**
  * The reactions the CTO has not been told about, rebuilt from the transcript
  * when the brain has no list in memory (after a restart): every reaction
- * logged after the CTO's last finished turn, the newest on each message.
+ * logged after the CTO's last finished turn, the newest on each message/part.
  */
 export function ctoReactionFeedbackSinceLastTurn(events: readonly AgentChatEvent[]): CtoReactionFeedback[] {
   let lastDone = -1;
@@ -74,8 +153,21 @@ export function ctoReactionFeedbackSinceLastTurn(events: readonly AgentChatEvent
   for (let index = lastDone + 1; index < events.length; index += 1) {
     const event = events[index]!;
     if (event.type !== "assistant_message_reaction") continue;
+    const part = normalizeChatReactionPart(event.part);
+    const normalized = event.removed ? null : normalizeChatReactionEmoji(event.emoji);
+    if (!normalized) {
+      removeCtoReactionFeedback(list, event.targetKey, part?.id);
+      continue;
+    }
     const message = ctoReactableMessage(events, event.targetKey);
-    if (message) addCtoReactionFeedback(list, { targetKey: event.targetKey, emoji: event.emoji, quote: message.quote });
+    if (message) {
+      addCtoReactionFeedback(list, {
+        targetKey: event.targetKey,
+        emoji: normalized,
+        quote: message.quote,
+        ...(part ? { partId: part.id, partQuote: part.quote } : {}),
+      });
+    }
   }
   return list;
 }
@@ -89,7 +181,11 @@ export function ctoReactionFeedbackSection(list: readonly CtoReactionFeedback[])
   if (!list.length) return "";
   return [
     "Reactions since your last turn. The person reacted to your messages; take each as feedback, not as a new message:",
-    ...list.map((item) => `- ${item.emoji} (${CHAT_REACTION_MEANINGS[item.emoji]}) on: "${item.quote}"`),
+    ...list.map((item) => (
+      item.partQuote
+        ? `- ${item.emoji} (${CHAT_REACTION_MEANINGS[item.emoji]}) on the part "${item.partQuote}" of your message "${item.quote}"`
+        : `- ${item.emoji} (${CHAT_REACTION_MEANINGS[item.emoji]}) on: "${item.quote}"`
+    )),
     "Most need nothing back. After a 👎, change what that message got wrong, and ask in a line if you cannot tell what it was.",
   ].join("\n");
 }
@@ -127,11 +223,11 @@ export function settleCtoReactionFeedback(queue: CtoReactionFeedbackQueue, deliv
 
 /**
  * Puts back the reactions a send took off the list when the provider then
- * refused the send. A newer reaction on the same message stays instead.
+ * refused the send. A newer reaction on the same message/part stays instead.
  */
 export function restoreCtoReactionFeedback(queue: CtoReactionFeedbackQueue, told: readonly CtoReactionFeedback[]): void {
-  const newer = new Set(queue.pending.map((item) => item.targetKey));
-  queue.pending = [...told.filter((item) => !newer.has(item.targetKey)), ...queue.pending];
+  const newer = new Set(queue.pending.map((item) => feedbackIdentity(item.targetKey, item.partId)));
+  queue.pending = [...told.filter((item) => !newer.has(feedbackIdentity(item.targetKey, item.partId))), ...queue.pending];
 }
 
 /** The pending list as the chat state saved it; entries that do not parse are dropped. */
@@ -139,10 +235,17 @@ export function parseCtoReactionFeedback(value: readonly unknown[]): CtoReaction
   const list: CtoReactionFeedback[] = [];
   for (const entry of value) {
     if (!entry || typeof entry !== "object") continue;
-    const { targetKey, emoji, quote } = entry as Record<string, unknown>;
+    const { targetKey, emoji, quote, partId, partQuote } = entry as Record<string, unknown>;
     const normalized = normalizeChatReactionEmoji(emoji);
     if (typeof targetKey === "string" && targetKey && normalized && typeof quote === "string") {
-      list.push({ targetKey, emoji: normalized, quote });
+      list.push({
+        targetKey,
+        emoji: normalized,
+        quote,
+        ...(typeof partId === "string" && partId && typeof partQuote === "string" && partQuote
+          ? { partId, partQuote }
+          : {}),
+      });
     }
   }
   return list;

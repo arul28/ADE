@@ -68,6 +68,19 @@ export function originId(machineKey: string): string {
   return crypto.createHash("sha256").update(machineKey).digest("hex").slice(0, 12);
 }
 
+/**
+ * One computer's other ids. A sign-in made where another account was turned
+ * off goes under one of these, so it never replaces the copy other computers use.
+ */
+export function spareOriginIds(origin12: string): string[] {
+  return [2, 3, 4].map((n) => originId(`${origin12}/${n}`));
+}
+
+/** True when a key's `origin12` is this computer's, or one of its spare ones. */
+export function isOriginOf(keyOrigin12: string, origin12: string): boolean {
+  return keyOrigin12 === origin12 || spareOriginIds(origin12).includes(keyOrigin12);
+}
+
 export function providerLoginKey(provider: ProviderLoginProvider, origin12: string, slot: string): string {
   return `${provider}/${origin12}.${slot}`;
 }
@@ -107,9 +120,9 @@ export function buildProviderLoginPayload(args: {
     ? [...new Set([previous.familyHash, ...(previous.lineage ?? [])])].filter((hash) => hash && hash !== familyHash).slice(0, PROVIDER_LOGIN_LINEAGE_MAX)
     : [];
   const origin = args.renewal && previous?.origin.machineKey ? previous.origin : args.machine;
-  // A cloud computer's renewal keeps the family the takeover started from (the
-  // first takeover push takes the previous family); any other push drops it.
-  const takenFrom = args.renewal?.cloud && previous ? previous.takenFrom || previous.familyHash : "";
+  // A renewal by a computer that took it over keeps the family the takeover started
+  // from (the first takeover push takes the previous family); any other push drops it.
+  const takenFrom = args.renewal && previous ? previous.takenFrom || previous.familyHash : "";
   return {
     v: 1,
     provider: args.provider,

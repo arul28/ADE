@@ -1,4 +1,5 @@
 import type { AgentChatEventMetadata } from "../../../shared/types";
+import { extractTypedUserPreviewText } from "../../../shared/chatOutputContext";
 import type { ChatTranscriptGroupedEnvelope } from "./chatTranscriptRows";
 import { summarizeInlineText } from "./chatTranscriptRows";
 import { tickIndexFromPointer, tickTopPercent } from "../../lib/tickStripGeometry";
@@ -151,7 +152,7 @@ function collectCodexMinimapExtra(
 ): ChatUserMinimapSourceEntry | null {
   const { event } = row;
   if (event.type === "user_message" && event.deliveryState === "queued" && event.steerId) {
-    const preview = summarizeInlineText(event.displayText?.trim() || event.text || "", PREVIEW_MAX_CHARS);
+    const preview = summarizeInlineText(extractTypedUserPreviewText(event.displayText?.trim() || event.text || ""), PREVIEW_MAX_CHARS);
     return {
       rowIndex,
       key: `${row.key}:queued`,
@@ -185,7 +186,11 @@ export function collectUserMessageMinimapSourceEntries(
       const preview = cachedPreview(
         promptPreviewByEvent,
         event,
-        () => (hideFullPrompt ? (event.displayText?.trim() ?? "") : (event.text ?? "")),
+        () => extractTypedUserPreviewText(
+          hideFullPrompt
+            ? (event.displayText?.trim() ?? "")
+            : (event.displayText?.trim() || event.text || ""),
+        ),
         PREVIEW_MAX_CHARS,
       );
       if (hideFullPrompt && preview.length === 0) continue;

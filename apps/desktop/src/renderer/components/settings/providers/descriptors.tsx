@@ -268,12 +268,13 @@ export const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
       const message = connection?.blocker ?? "Ready.";
       // Detected but no sign-in on disk: on macOS the login may be in the
       // Keychain, which the host reports as "unknown", not "not signed in".
-      return signInStatusView({
+      const view = signInStatusView({
         connected: providerStatusConnected("muse", ctx.status),
         connection,
         runtimeDetected: connection?.runtimeDetected === true,
         message,
       });
+      return view.state === "unknown" ? { ...view, label: "No sign-in found" } : view;
     },
     models: (ctx) => {
       const live = descriptorModels(ctx.status?.models?.muse ?? []);

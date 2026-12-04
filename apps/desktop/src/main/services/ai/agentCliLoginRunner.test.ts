@@ -154,6 +154,9 @@ describe("agentCliLoginRunner with a dead saved Droid login", () => {
     ["signed-out", false, "stray-key-then-exit-1", "failed", true, [null, "stray-key"], 1, true],
     // A check that could not finish (offline) moves only this computer's copy aside.
     ["unknown", true, "cancel", "cancelled", true, ["old-sealed", "old-key"], 0, false],
+    // "Switch account": a login that works stays until the new one is there, and no other computer loses it.
+    ["signed-in", "switch", "cancel", "cancelled", true, ["old-sealed", "old-key"], 0, false],
+    ["signed-in", "switch", "new-login", "succeeded", true, ["new-sealed", "new-key"], 0, false],
     // A login that works, or one nobody refused: signed in, the CLI never runs.
     ["signed-in", true, "none", "succeeded", false, ["old-sealed", "old-key"], 0, false],
     ["unknown", false, "none", "succeeded", false, ["old-sealed", "old-key"], 0, false],
@@ -172,7 +175,7 @@ describe("agentCliLoginRunner with a dead saved Droid login", () => {
       retireDeadAccountCopy,
       pollMs: 100,
     });
-    const { loginId } = await runner.start({ provider: "droid", savedLoginRejected: rejected });
+    const { loginId } = await runner.start({ provider: "droid", savedLoginRejected: rejected === true, switchAccount: rejected === "switch" });
     await vi.advanceTimersByTimeAsync(0);
     expect(spawn).toHaveBeenCalledTimes(spawned ? 1 : 0);
     expect(retireDeadAccountCopy).toHaveBeenCalledTimes(retired ? 1 : 0);

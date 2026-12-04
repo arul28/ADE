@@ -30,6 +30,7 @@ import { brainReportsAsRelease } from "./sentry/brainBuild";
 import { machineTelemetryIdReader } from "../../desktop/src/main/services/analytics/machineTelemetryId";
 import { resolveReleaseChannel } from "../../desktop/src/shared/packageChannel";
 import { BRAND } from "../../desktop/src/shared/brand";
+import { LAUNCH_PROFILE_TOOL_TYPE, type LaunchProfile } from "../../desktop/src/shared/cliLaunch";
 import { createFileLogger, type Logger } from "../../desktop/src/main/services/logging/logger";
 import { classifySqliteOpenError, openKvDb, type AdeDb } from "../../desktop/src/main/services/state/kvDb";
 import { sqliteErrorClass } from "../../desktop/src/main/services/state/sqliteErrors";
@@ -4278,6 +4279,13 @@ export async function createAdeRuntime(args: {
     teardown.push(registerProviderLoginRuntime({
       restartProviderRuntimesWhenIdle: (provider, options) => {
         chatServiceForLogins?.restartProviderRuntimesWhenIdle(provider, options);
+      },
+      countInUse: (provider, instanceIds) => {
+        const chats = chatServiceForLogins?.countTurnsOfProvider(provider, instanceIds) ?? 0;
+        // A terminal names no account here, so it counts only for the provider's own login.
+        const toolType = instanceIds ? null : LAUNCH_PROFILE_TOOL_TYPE[provider as LaunchProfile];
+        const terminals = toolType ? sessionService.list({ limit: null, openOnly: true, toolTypes: [toolType] }).filter((row) => Boolean(row.ptyId)) : [];
+        return chats + terminals.length;
       },
       notifyChanged: () => {
         pushEvent("runtime", { type: "provider_logins_changed" });

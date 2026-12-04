@@ -66,11 +66,6 @@ const SCENARIOS: readonly Scenario[] = [
   "ending", "estimate", "ended", "upload", "limits", "nopass", "showcase",
 ];
 
-type GhCliMode = "on" | "off" | "classic" | "timeout" | "absent";
-const GH_CLI_MODES: readonly GhCliMode[] = ["on", "off", "classic", "timeout", "absent"];
-const GH_TIMEOUT_TEXT = "The GitHub CLI did not answer in time. If your computer asked to unlock its keychain, allow it, then turn this on again.";
-const GH_KEY = "copilot/mac-studio.gh";
-
 type ApproveEnd = "match" | "unchecked" | "mismatch" | "saved_here" | "failed";
 const APPROVE_ENDS: readonly ApproveEnd[] = ["match", "unchecked", "mismatch", "saved_here", "failed"];
 
@@ -126,8 +121,6 @@ type MockState = {
   enabled: boolean;
   signIns: ProviderLoginSignIn[];
   antigravityAllowedAt: string | null;
-  /** Mac Studio's GitHub CLI login for Copilot (`allowGitHubCli`). */
-  ghCli: GhCliMode;
   saved: Set<CloudSignInId>;
   /** The account's picks (place → key, or "key"), as `cloud.inUse` carries them. */
   inUse: Record<string, string>;
@@ -302,7 +295,6 @@ function initialState(): MockState {
     signIn("devin", MACBOOK, { inUseOnCloud: true }),
     signIn("qwen", MACBOOK, { inUseOnCloud: true }),
     signIn("qwen", MAC_STUDIO),
-    signIn("copilot", MAC_STUDIO, { slot: "gh", key: GH_KEY, class: "fixed", account: { email: null, id: "ada-gh" }, inUseOnCloud: true }),
     // Pi: one sign-in per sub-provider; its Claude sign-in never shows.
     signIn("pi", MACBOOK, { slot: "xai", key: "pi/macbook.xai", inUseOnCloud: true }),
     signIn("pi", MAC_STUDIO, { slot: "openai", key: "pi/mac-studio.openai", class: "fixed", inUseOnCloud: true }),
@@ -316,7 +308,6 @@ function initialState(): MockState {
     enabled: scenario !== "off",
     signIns,
     antigravityAllowedAt: null,
-    ghCli: GH_CLI_MODES.includes(param("mockGhCli") as GhCliMode) ? param("mockGhCli") as GhCliMode : "on",
     saved,
     inUse: scenario === "nopass" ? { codex: "key" } : { codex: "key", claude: "claude-pass/a0a0a0a0a0a1" },
     smartBalance: false,
@@ -325,7 +316,6 @@ function initialState(): MockState {
     approveEnd: approve && APPROVE_ENDS.includes(approve) ? approve : "match",
     claude: { ...IDLE_CLAUDE },
   };
-  if (state.ghCli !== "on") state.signIns = state.signIns.filter((entry) => entry.key !== GH_KEY);
   if (scenario === "showcase") {
     state.signIns = state.signIns
       .filter((entry) => entry.provider !== "codex" && entry.provider !== "droid" && entry.provider !== "cursor")
@@ -376,27 +366,6 @@ function applyGrokRow(state: MockState, now: number): void {
   }
 }
 
-/** Copilot's row on Mac Studio (its own computer): the GitHub CLI login and what it means for the local state. */
-function copilotGhFields(state: MockState): Partial<ProviderLoginProviderStatus> {
-  const mode = state.ghCli;
-  const allowed = mode === "on" || mode === "classic" || mode === "timeout";
-  return {
-    local: {
-      state: mode === "on" ? "captured" : mode === "timeout" ? "unreadable" : mode === "absent" ? "not_signed_in" : "not_checked",
-      key: mode === "on" ? GH_KEY : null,
-    },
-    ghCli: {
-      present: mode !== "absent",
-      user: mode === "absent" ? null : "ada-gh",
-      allowed,
-      canAllow: true,
-      ...(mode === "classic" ? { unsupported: "classic_token" as const } : {}),
-      ...(mode === "timeout" ? { lastError: GH_TIMEOUT_TEXT } : {}),
-      ...(allowed ? { lastReadAt: iso(Date.now() - 60_000) } : {}),
-    },
-  };
-}
-
 function providerRows(state: MockState, own = true): ProviderLoginProviderStatus[] {
   const carry = (provider: ProviderLoginProvider): ProviderLoginProviderStatus["carry"] => {
     if (provider === "claude") return "never";
@@ -427,7 +396,7 @@ function providerRows(state: MockState, own = true): ProviderLoginProviderStatus
         },
       }
       : {}),
-    ...(provider === "copilot" && own ? copilotGhFields(state) : {}),
+    ...(provider === "copilot" ? { gitHubLogin: param("mockGitHub") !== "none", ...(own ? { ghCli: { present: true, user: "ada-gh" } } : {}) } : {}),
   }));
 }
 
@@ -690,38 +659,6 @@ export function applyBrowserMockProviderLogins(ade: any): void {
       state.signIns.push(signIn("antigravity", MAC_STUDIO, { slot: "personal", key: "antigravity/mac-studio.personal", inUseOnCloud: true }));
       changed();
       return accountStatus(state);
-    },
-    allowGitHubCli: async (args: { on: boolean }, pin?: unknown) => {
-      console.info(`[browser mock] providerLogins.allowGitHubCli ${args.on ? "on" : "off"}`);
-      if (args.on && cloudTargetOf(pin)) {
-        throw new Error(`Turn this on at that computer. The GitHub CLI can ask there to unlock its keychain, so ${BRAND.NAME} reads it only on the computer you are using.`);
-      }
-      const dropSignIn = () => {
-        state.signIns = state.signIns.filter((entry) => entry.key !== GH_KEY);
-        if (state.inUse.copilot === GH_KEY) delete state.inUse.copilot;
-        settleInUse("copilot");
-      };
-      if (!args.on) {
-        await wait(300);
-        state.ghCli = "off";
-        dropSignIn();
-      } else {
-        // The keychain prompt: the preview waits as long as a person reading it.
-        await wait(2500);
-        const end = param("mockGhCliOn");
-        if (end === "classic" || end === "timeout") {
-          state.ghCli = end;
-          dropSignIn();
-        } else {
-          state.ghCli = "on";
-          if (!state.signIns.some((entry) => entry.key === GH_KEY)) {
-            state.signIns.push(signIn("copilot", MAC_STUDIO, { slot: "gh", key: GH_KEY, class: "fixed", account: { email: null, id: "ada-gh" }, capturedAt: iso(Date.now()) }));
-            settleInUse("copilot");
-          }
-        }
-      }
-      changed();
-      return statusFor(pin);
     },
     use: async (args: { provider: ProviderLoginProvider; key: string | null }) => {
       console.info(`[browser mock] providerLogins.use ${args.provider} ${args.key ?? "newest"}`);

@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef,
 import { POPOVER_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import { createPortal } from "react-dom";
 import { ChatTeardropText } from "@phosphor-icons/react";
-import type { AgentChatFileRef, OpenProjectBinding } from "../../../shared/types";
+import type { AgentChatFileRef, ChatReactionEmoji, OpenProjectBinding } from "../../../shared/types";
 import type { ChatThreadComment, ChatThreadCommentAnchor } from "../../../shared/threadComments";
 import { cssZoomOf } from "../../lib/webZoom";
 import { cn } from "../ui/cn";
@@ -148,6 +148,7 @@ export function ThreadCommentLayer({
   onAddToChat,
   onAttachMedia,
   onCreateIssue,
+  onReactSelection,
 }: {
   rootRef: { current: HTMLElement | null };
   contentRef: { current: HTMLElement | null };
@@ -162,6 +163,7 @@ export function ThreadCommentLayer({
   /** Attaches an image or video from the thread to the next message. */
   onAttachMedia?: (attachment: AgentChatFileRef) => void;
   onCreateIssue?: (text: string) => void;
+  onReactSelection?: (targetKey: string, quote: string, emoji: ChatReactionEmoji) => void;
 }) {
   const actions = useThreadCommentActions(sessionId, pin);
   // The chat's ADE Cloud computer rests: a new comment stays on this device.
@@ -732,7 +734,13 @@ export function ThreadCommentLayer({
         }}
       />
 
-      <AssistantOutputSelectionToolbar rootRef={rootRef} onAddToChat={onAddToChat} onComment={startFromSelection} onCreateIssue={onCreateIssue} />
+      <AssistantOutputSelectionToolbar
+        rootRef={rootRef}
+        onAddToChat={onAddToChat}
+        onComment={startFromSelection}
+        onCreateIssue={onCreateIssue}
+        onReactSelection={onReactSelection}
+      />
     </>
   );
 }

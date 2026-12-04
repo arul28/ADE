@@ -5,6 +5,8 @@ import type {
   AgentChatEventHistorySnapshot,
   AgentChatListScheduledWorkArgs,
   AgentChatModelCatalog,
+  AgentChatReactToMessageArgs,
+  AgentChatReactToMessageResult,
   AgentChatScheduledWorkItem,
   AgentChatRespondToInputArgs,
   AgentChatSession,
@@ -615,6 +617,12 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     delete: boundChatRefusal(`Deleting a ${BRAND.BOT_NOUN}'s chat (delete the ${BRAND.BOT_NOUN} in its settings)`, where()),
     listScheduledWork: (args?: AgentChatListScheduledWorkArgs) =>
       call<AgentChatScheduledWorkItem[]>("listScheduledWork", { includeTerminal: args?.includeTerminal === true }),
+    reactToMessage: acting((args: AgentChatReactToMessageArgs) =>
+      call<AgentChatReactToMessageResult>("reactToMessage", {
+        targetKey: args.targetKey,
+        emoji: args.emoji,
+        ...(args.part ? { part: args.part } : {}),
+      })),
     setScheduledWorkItemPaused: (args: unknown) => call("setScheduledWorkItemPaused", args),
     runScheduledWorkNow: acting((args: unknown) => call("runScheduledWorkNow", args)),
     cancelScheduledWork: (args: unknown) => call("cancelScheduledWork", args),

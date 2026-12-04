@@ -290,6 +290,8 @@ export type DroidSdkWorkerInit = {
   mcpServers?: unknown[];
   /** MCP server names ADE owns and the session may retain; all other tools are disabled per session. */
   allowedMcpServerNames?: string[];
+  /** Built-in tools the session does not get. */
+  disabledToolIds?: string[];
   /**
    * ADE's framing, appended to Droid's own system prompt when this worker
    * creates a session (`systemPrompt: { type: "preset", preset: "droid" }`).

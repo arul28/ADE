@@ -1580,6 +1580,26 @@ the Mountain vista picture for new visitors).
   above before this branch (79, 1,424.9 KB and 1,181.5 KB). This branch did
   not cause that, and it needs its own pass.
 
+### Web client startup back under its limit
+
+Measured on 2026-12-03 on the Mac Studio, load average 9-12, with
+`npm run bench:webclient -- --skip-build --skip-chat --runs 3`. Before is
+`2668202c0c` (main), whose build the 1000 KB startup limit refused to deploy.
+
+| Metric | Before | After | Ceiling |
+|---|---:|---:|---:|
+| Startup size, raw (KB, `check-webclient-entry.mjs`) | 1,023.6 | 585.5 | 900 in CI, 1,000 at deploy |
+| Cold signed-out requests | 139 | 95 | 60 |
+| Cold signed-out transfer (KB) | 2,540 | 1,643 | 2,000 |
+| Cold signed-out JS (KB) | 2,186 | 1,293 | 950 |
+| Cold signed-out heap after GC (MB) | 5.6 | 4.2 | 3.5 |
+| Sign-in card visible (ms) | 117 | 120 | 190 |
+| Long-task total (ms) | 0 | 0 | 10 |
+
+Requests, JS and heap are still above their ceilings, as they were before this
+change. The Sentry chunk is 442 KB of the JS and needs the owner decision noted
+above.
+
 ### Under load: four projects open
 
 The rows above used one project and three chats. These used four real

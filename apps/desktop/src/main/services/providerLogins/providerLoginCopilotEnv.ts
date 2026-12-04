@@ -2,8 +2,8 @@
  * The one place a Copilot token from the account joins a process: the env of
  * a Copilot process at its start, on a cloud computer (P5 G1).
  *
- * Apply sets the token ADE Cloud uses for Copilot: a person's GitHub CLI login
- * carried from their computer, or the saved ADE Cloud key (Q3). It lives in
+ * Apply sets the token DAEX Cloud uses for Copilot: the saved key or an older
+ * carried copy, else the account's GitHub login. It lives in
  * this module's memory only. Every sink that starts Copilot (the SDK pool, and
  * the tracked terminal Copilot CLI) calls `withCopilotCarriedEnv` on the env it
  * is about to spawn with, so the token never sits in the brain's own
@@ -24,7 +24,7 @@ const TOKEN_NAME = "COPILOT_GITHUB_TOKEN";
 
 let carried: { token: string; hash: string } | null = null;
 
-/** Apply only. `hash` names the copy (the payload's content hash, or the key's short hash); null clears it. */
+/** Apply only. `hash` names the copy (the payload's content hash, or the token's short hash); null clears it. */
 export function setCopilotCarriedToken(next: { token: string; hash: string } | null): void {
   carried = next && next.token ? { token: next.token, hash: next.hash } : null;
 }

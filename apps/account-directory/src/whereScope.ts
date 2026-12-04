@@ -25,6 +25,13 @@
 
 export const DAEX_CLOUD_WHERE_KEY = "__ade_cloud__" as const;
 
+/**
+ * In an `except` list: the item is from before a person could choose, and only
+ * the named computers were changed since. It is no computer's key, so it never
+ * allows or refuses one; a reader uses it to leave every other computer as it was.
+ */
+export const WHERE_AS_BEFORE_KEY = "__as_before__" as const;
+
 export type WhereMode = "everywhere" | "only" | "except";
 
 export type WhereScope = {

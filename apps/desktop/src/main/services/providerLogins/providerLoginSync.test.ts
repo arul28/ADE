@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHeadlessAccountVaultBridge } from "../../../../../ade-cli/src/services/account/accountRuntimeLifecycle";
 import { createAccountVaultStore, type AccountVaultRelay } from "../../../../../ade-cli/src/services/account/accountVaultStore";
+import { whereAllowsMachine, type WhereScope } from "../../../shared/whereScope";
 import { holdProviderLoginGate, providerLoginGate } from "./providerLoginHooks";
 import { originId } from "./providerLoginPayload";
 import { createProviderLoginSync } from "./providerLoginSync";
@@ -57,7 +58,11 @@ describe("provider login capture: stable reads", () => {
     const relay = {
       getAccountVault: vi.fn(async () => ({ items, cursor: null, truncated: false })),
       putAccountVault: vi.fn(async (items: unknown[]) => ({ updatedAt: new Date().toISOString(), results: items.map(() => ({ status: "written" })) })),
-      deleteAccountVaultItem: vi.fn(async () => true),
+      deleteAccountVaultItem: vi.fn(async (_scope: string, _kind: string, key: string) => {
+        const at = items.findIndex((item) => item.key === key);
+        if (at >= 0) items.splice(at, 1);
+        return true;
+      }),
     };
     const vault = createAccountVaultStore({
       adeDir,
@@ -163,7 +168,9 @@ describe("provider login capture: stable reads", () => {
     expect(vault.get("all", "provider_login", key)).toBe(newer);
 
     await sync.remove({ key });
+    await vault.sync();
     await sync.pass();
+    await vault.sync();
     expect(carried("grok")).toEqual({ "auth.json": grokLogin("key-local") });
   });
 
@@ -299,7 +306,7 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  type Row = { scope: string; kind: string; key: string; value: string | null; updatedAt: string; writerDeviceId: string | null; refreshOwner: string | null; deleted?: boolean };
+  type Row = { scope: string; kind: string; key: string; value: string | null; updatedAt: string; writerDeviceId: string | null; refreshOwner: string | null; deleted?: boolean; where?: WhereScope; whereAt?: string };
 
   function makeRelay() {
     const rows = new Map<string, Row>();
@@ -307,12 +314,15 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     /** A device whose reads lag: it sees the rows as they were when frozen, and its own writes. */
     const frozen = new Map<string, Map<string, Row>>();
     const unavailable = () => Object.assign(new Error("relay unavailable"), { status: 503 });
-    const relayFor = (device: string): AccountVaultRelay => ({
+    /** What the relay lets one computer see: a row for other computers has no value (push-relay `rowToVaultItem`). */
+    const seenBy = (machineKey: string, row: Row) =>
+      !row.deleted && row.where && !whereAllowsMachine(row.where, machineKey, false) ? { ...row, value: null, withheld: true as const } : row;
+    const relayFor = (device: string, machineKey = device): AccountVaultRelay => ({
       getAccountVault: async () => {
         if (down.has(device)) throw unavailable();
-        return { items: [...(frozen.get(device) ?? rows).values()], cursor: null, truncated: false };
+        return { items: [...(frozen.get(device) ?? rows).values()].map((row) => seenBy(machineKey, row)), cursor: null, truncated: false };
       },
-      putAccountVault: async (items: Array<{ scope: string; kind: string; key: string; value: string; refreshOwner?: string | null; writtenAt?: string }>, deviceId: string | null) => {
+      putAccountVault: async (items: Array<{ scope: string; kind: string; key: string; value: string; refreshOwner?: string | null; writtenAt?: string; where?: WhereScope | null }>, deviceId: string | null) => {
         if (down.has(device)) throw unavailable();
         const at = new Date().toISOString();
         const results = items.map((item) => {
@@ -323,7 +333,8 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
           if (stored && Date.parse(stored.updatedAt) > threshold && stored.writerDeviceId !== deviceId) {
             return { status: "stale" as const, current: stored as never };
           }
-          const next = { scope: item.scope, kind: item.kind, key: item.key, value: item.value, updatedAt: at, writerDeviceId: deviceId, refreshOwner: item.refreshOwner ?? null };
+          const where = item.where === undefined ? (stored?.deleted ? {} : { where: stored?.where, whereAt: stored?.whereAt }) : item.where ? { where: item.where, whereAt: at } : {};
+          const next: Row = { scope: item.scope, kind: item.kind, key: item.key, value: item.value, updatedAt: at, writerDeviceId: deviceId, refreshOwner: item.refreshOwner ?? null, ...where };
           rows.set(id, next);
           frozen.get(device)?.set(id, { ...next });
           return { status: "written" as const };
@@ -335,6 +346,16 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
         rows.set(`${scope}|${kind}|${key}`, { scope, kind, key, value: null, updatedAt: new Date().toISOString(), writerDeviceId: options?.deviceId ?? null, refreshOwner: null, deleted: true });
         return true;
       },
+      putAccountVaultWhere: async (items: Array<{ scope: string; kind: string; key: string }>, change: { machine: string; on: boolean }) => {
+        if (down.has(device)) return null;
+        for (const item of items) {
+          const row = rows.get(`${item.scope}|${item.kind}|${item.key}`)!;
+          const others = (row.where?.machines ?? []).filter((machine) => machine !== change.machine);
+          const at = new Date(Math.max(Date.now(), Date.parse(row.updatedAt) + 1)).toISOString();
+          Object.assign(row, { where: { mode: "except", machines: change.on ? others : [...others, change.machine] }, whereAt: at, updatedAt: at });
+        }
+        return "ok";
+      },
     } as unknown as AccountVaultRelay);
     const freeze = (device: string) => frozen.set(device, new Map([...rows].map(([id, row]) => [id, { ...row }])));
     return { rows, down, relayFor, freeze, thaw: (device: string) => frozen.delete(device) };
@@ -342,8 +363,8 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
 
   const jwt = (claims: Record<string, unknown>) =>
     `${Buffer.from("{}").toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
-  const codexLogin = (access: string, expiresAt: number, refresh: string) => JSON.stringify({
-    tokens: { access_token: jwt({ exp: Math.floor(expiresAt / 1000), n: access }), id_token: jwt({ email: "a@example.test" }), refresh_token: refresh, account_id: "acct" },
+  const codexLogin = (access: string, expiresAt: number, refresh: string, email = "a@example.test") => JSON.stringify({
+    tokens: { access_token: jwt({ exp: Math.floor(expiresAt / 1000), n: access }), id_token: jwt({ email }), refresh_token: refresh, account_id: "acct" },
   });
   const HOUR = 3_600_000;
 
@@ -366,13 +387,20 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     fs.mkdirSync(adeDir, { recursive: true });
     const vault = createAccountVaultStore({
       adeDir,
-      relay: opts.relay.relayFor(opts.device),
+      relay: opts.relay.relayFor(opts.device, opts.machineKey),
       getAccountUserId: () => account.id,
       getDeviceId: () => opts.device,
       ...(opts.storeNow ? { now: opts.storeNow } : {}),
     });
     await vault.sync();
     const renewCalls: string[] = [];
+    /** Codex accounts besides the base login, as Settings › Providers › Accounts keeps them. */
+    let codexHomes: Array<{ id: string; configHome: string }> = [];
+    const addCodexHome = () => {
+      const id = `extra-${codexHomes.length + 1}`;
+      codexHomes.push({ id, configHome: path.join(home, id) });
+      return codexHomes.at(-1)!;
+    };
     const sync = createProviderLoginSync({
       adeDir,
       staticOff: null,
@@ -395,20 +423,129 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
       },
       cloudComputerExists: async () => true,
       rotatingVault: () => createHeadlessAccountVaultBridge(() => vault),
+      codexAccounts: {
+        list: () => codexHomes,
+        create: addCodexHome,
+        remove: (id) => { codexHomes = codexHomes.filter((account) => account.id !== id); },
+      },
     });
     const codexPath = path.join(home, ".codex", "auth.json");
-    const writeCodex = (data: string) => {
-      fs.mkdirSync(path.dirname(codexPath), { recursive: true });
-      fs.writeFileSync(codexPath, data);
+    const writeCodex = (data: string, file = codexPath) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, data);
       // Settled: older than the 2 s a file needs before capture reads it.
       const seconds = (Date.now() - 10_000) / 1000;
-      fs.utimesSync(codexPath, seconds, seconds);
+      fs.utimesSync(file, seconds, seconds);
     };
-    return { name, home, adeDir, vault, sync, renewCalls, codexPath, writeCodex };
+    const codexExtras = () => codexHomes.map(({ configHome }) => path.join(configHome, "auth.json"));
+    return { name, home, adeDir, vault, sync, renewCalls, codexPath, writeCodex, addCodexHome, codexExtras };
   }
 
   const keyOf = (rows: Map<string, Row>) => [...rows.values()].find((row) => row.key.startsWith("codex/"))!;
   const expiryOf = (row: Row) => (JSON.parse(row.value!) as { expiresAt: number }).expiresAt;
+
+  // Turning an account off on one computer must never cost the others their
+  // sign-in: that computer may hold the only refresh token that still works,
+  // and the next account signed in there must not take the shared copy's place.
+  it("signs out only the computer an account was turned off on, after its newest login is in the account", async () => {
+    const relay = makeRelay();
+    const a = await makeComputer("a", { relay, device: "device-a", machineKey: "machine-a", cloud: false });
+    const b = await makeComputer("b", { relay, device: "device-b", machineKey: "machine-b", cloud: false });
+    const both = async (passes: number) => {
+      for (let pass = 0; pass < passes; pass += 1) {
+        for (const computer of [a, b]) {
+          await computer.vault.sync();
+          await computer.sync.pass();
+          await computer.vault.sync();
+        }
+      }
+    };
+    await both(1);
+    a.writeCodex(codexLogin("first", Date.now() + 30 * HOUR, "refresh-1"));
+    await both(2);
+    const shared = keyOf(relay.rows).key;
+
+    // Off from computer b while a is away, and a's CLI renews meanwhile.
+    relay.down.add("device-a");
+    a.writeCodex(codexLogin("second", Date.now() + 90 * HOUR, "refresh-2"));
+    const status = await b.sync.setOnComputer({ provider: "codex", key: shared, on: false, machineKey: "machine-a" });
+    expect(status.change?.result).toBe("later_offline");
+    relay.down.delete("device-a");
+    await both(3);
+    const copy = () => [...relay.rows.values()].find((row) => row.key === shared)!;
+    expect(fs.existsSync(a.codexPath)).toBe(false);
+    expect(copy().value).toContain("refresh-2");
+    expect(copy().refreshOwner).not.toBe("device-a");
+    expect(fs.existsSync(b.codexPath)).toBe(true);
+
+    a.writeCodex(codexLogin("other", Date.now() + 90 * HOUR, "refresh-other", "other@example.test"));
+    await both(2);
+    expect(fs.readFileSync(a.codexPath, "utf8")).toContain("refresh-other");
+    expect(copy().value).toContain("refresh-2");
+  });
+
+  // The same for a second Codex account, which has a home of its own. And a
+  // copy that came with a DAEX account leaves with it: the next DAEX account
+  // signed in on that computer must never get it as its own.
+  it("never writes another account over a second Codex login that other computers use, and takes its copies away at sign-out", async () => {
+    const relay = makeRelay();
+    const a = await makeComputer("a", { relay, device: "device-a", machineKey: "machine-a", cloud: false });
+    const b = await makeComputer("b", { relay, device: "device-b", machineKey: "machine-b", cloud: false });
+    const both = async (passes: number) => {
+      for (let pass = 0; pass < passes; pass += 1) {
+        for (const computer of [a, b]) {
+          await computer.vault.sync();
+          await computer.sync.pass();
+          await computer.vault.sync();
+        }
+      }
+    };
+    a.writeCodex(codexLogin("base", Date.now() + 90 * HOUR, "refresh-base", "base@example.test"));
+    await both(2);
+    const extra = path.join(a.addCodexHome().configHome, "auth.json");
+    a.writeCodex(codexLogin("second", Date.now() + 90 * HOUR, "refresh-second", "second@example.test"), extra);
+    await both(2);
+    const copy = () => [...relay.rows.values()].find((row) => row.value?.includes("refresh-second"));
+    const onB = () => b.codexExtras().filter((file) => fs.existsSync(file));
+    expect(copy()).toBeTruthy();
+    expect(onB()).toHaveLength(1);
+
+    await a.sync.setOnComputer({ provider: "codex", key: copy()!.key, on: false });
+    expect(fs.existsSync(extra)).toBe(false);
+    a.writeCodex(codexLogin("third", Date.now() + 90 * HOUR, "refresh-third", "third@example.test"), extra);
+    await both(2);
+    expect([...relay.rows.values()].some((row) => row.value?.includes("refresh-third"))).toBe(true);
+    expect(copy()).toBeTruthy();
+
+    const copies = onB();
+    expect(copies.length).toBeGreaterThan(0);
+    b.sync.forgetAccount();
+    await vi.waitFor(() => expect(copies.filter((file) => fs.existsSync(file))).toEqual([]));
+  });
+
+  it("keeps the account a computer has when the one it should switch to can't sign in there", async () => {
+    const relay = makeRelay();
+    const signInToCursor = (home: string, email: string, expiresInMs: number) => {
+      const file = path.join(home, ".cursor", "sdk", "auth.json");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ apiKey: `key-${email}`, apiKeyExpiresAtMs: Date.now() + expiresInMs, email }));
+      const seconds = (Date.now() - 10_000) / 1000;
+      fs.utimesSync(file, seconds, seconds);
+      return file;
+    };
+    const a = await makeComputer("a", { relay, device: "device-a", machineKey: "machine-a", cloud: false });
+    const b = await makeComputer("b", { relay, device: "device-b", machineKey: "machine-b", cloud: false });
+    const onA = signInToCursor(a.home, "works@example.test", 240 * HOUR);
+    signInToCursor(b.home, "ended@example.test", -HOUR);
+    for (const computer of [a, b, a]) {
+      await computer.sync.pass();
+      await computer.vault.sync();
+    }
+    const ended = [...relay.rows.values()].find((row) => row.value?.includes("ended@example.test"))!.key;
+    const status = await a.sync.setOnComputer({ provider: "cursor", key: ended, on: true, replace: true });
+    expect(status.change?.result).toBe("sign_in_there");
+    expect(fs.readFileSync(onA, "utf8")).toContain("works@example.test");
+  });
 
   it("lets only the owner renew and push, and keeps a non-owner's newer-looking copy off the owner's", async () => {
     const relay = makeRelay();

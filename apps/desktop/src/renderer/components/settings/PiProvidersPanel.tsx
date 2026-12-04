@@ -909,6 +909,11 @@ export function PiProvidersPanel({
             setDetailProviderId(null);
             void start(providerId, method);
           }}
+          onSignedOut={() => {
+            setDetailProviderId(null);
+            void loadProviders();
+            onRefreshStatus();
+          }}
           onClose={() => setDetailProviderId(null)}
         />
       ) : null}

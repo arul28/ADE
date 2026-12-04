@@ -313,6 +313,7 @@ function sessionOptions(
     ...(init.systemPromptAppend?.trim()
       ? { systemPrompt: { type: "preset" as const, preset: "droid" as const, append: init.systemPromptAppend } }
       : {}),
+    ...(init.disabledToolIds?.length ? { disabledToolIds: init.disabledToolIds } : {}),
     permissionHandler: requestPermission,
     askUserHandler: requestAskUser,
   };
@@ -324,6 +325,7 @@ function resumeSessionOptions(init: DroidSdkWorkerInit): DroidSdkNodeTypes.Resum
     // working directory is authoritative, and the spawned CLI runs in this
     // worker's cwd (the lane root) regardless.
     execPath: init.droidPath,
+    ...(init.disabledToolIds?.length ? { disabledToolIds: init.disabledToolIds } : {}),
     permissionHandler: requestPermission,
     askUserHandler: requestAskUser,
     ...(init.mcpServers?.length ? { mcpServers: init.mcpServers as DroidSdkNodeTypes.ResumeSessionOptions["mcpServers"] } : {}),

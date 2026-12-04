@@ -541,14 +541,21 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
     h4: ({ children }) => (
       <h4 dir="auto" className="mb-1.5 mt-4 font-sans text-[length:calc(var(--chat-font-size)*13.5/14)] font-semibold leading-snug first:mt-0">{children}</h4>
     ),
-    ul: ({ children }) => <ul className={`my-3 list-disc space-y-1.5 ps-5 ${RTL_FOLLOWS_FIRST_BLOCK_CLASS}`}>{children}</ul>,
-    ol: ({ children }) => <ol className={`my-3 list-decimal space-y-1.5 ps-5 ${RTL_FOLLOWS_FIRST_BLOCK_CLASS}`}>{children}</ol>,
+    h5: ({ children }) => (
+      <h5 dir="auto" className="mb-1 mt-3.5 font-sans text-[length:calc(var(--chat-font-size)*13/14)] font-semibold leading-snug first:mt-0">{children}</h5>
+    ),
+    h6: ({ children }) => (
+      <h6 dir="auto" className="mb-1 mt-3 font-sans text-[length:calc(var(--chat-font-size)*12.5/14)] font-semibold leading-snug first:mt-0">{children}</h6>
+    ),
+    ul: ({ children }) => <ul className={`my-3 list-disc space-y-1.5 ps-5 first:mt-0 last:mb-0 ${RTL_FOLLOWS_FIRST_BLOCK_CLASS}`}>{children}</ul>,
+    ol: ({ children }) => <ol className={`my-3 list-decimal space-y-1.5 ps-5 first:mt-0 last:mb-0 ${RTL_FOLLOWS_FIRST_BLOCK_CLASS}`}>{children}</ol>,
     li: ({ children }) => (
       <li dir="auto" className={neu ? "ps-1 text-(color:--chat-ink)/86" : "ps-1 text-fg/88"}>{children}</li>
     ),
     blockquote: ({ children }) => (
       <blockquote
         className={cn(
+          "my-3 first:mt-0 last:mb-0",
           neu ? "border-s-2 border-(color:--chat-ink)/20 ps-4 italic text-(color:--chat-ink)/74" : "border-s-2 border-(color:--chat-ink)/20 ps-4 italic text-fg/72",
           RTL_FOLLOWS_FIRST_BLOCK_CLASS,
         )}
@@ -745,12 +752,7 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
           : bubble
             ? "ade-bubble-prose text-[length:var(--chat-font-size)] leading-[1.7]"
             : "text-[length:calc(var(--chat-font-size)*13/14)] leading-[1.8]",
-        neu
-          ? "text-(color:--chat-ink)/92 prose-headings:text-(color:--chat-ink)/95 prose-p:text-(color:--chat-ink)/88 prose-li:text-(color:--chat-ink)/86 prose-strong:text-(color:--chat-ink) prose-blockquote:text-(color:--chat-ink)/76"
-          : "text-fg/96 prose-headings:text-fg prose-p:text-fg/88 prose-li:text-fg/86 prose-strong:text-fg prose-blockquote:text-fg/76",
-        "prose-headings:mb-3 prose-headings:mt-6 prose-headings:font-sans prose-headings:font-semibold prose-headings:tracking-tight",
-        "prose-p:my-3 prose-p:break-words prose-ul:my-3 prose-ul:ps-5 prose-ol:my-3 prose-ol:ps-5 prose-li:my-1.5 prose-li:break-words prose-li:ps-1",
-        "prose-blockquote:border-s-2 prose-blockquote:border-s-(color:--chat-ink)/20 prose-blockquote:ps-4 prose-hr:my-5 prose-hr:border-(color:--chat-ink)/[0.08]",
+        neu ? "text-(color:--chat-ink)/92" : "text-fg/96",
       )}
     >
       {pieces

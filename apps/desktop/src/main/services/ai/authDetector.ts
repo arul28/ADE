@@ -272,16 +272,29 @@ async function inspectCopilotCliCredentials(): Promise<{ authenticated: boolean;
  * (one per recorded user, "" when an entry has none).
  */
 export function parseCopilotLoggedInUsers(raw: string): string[] {
+  return parseCopilotSavedLogins(raw).map(({ login }) => login);
+}
+
+export type CopilotSavedLogin = { host: string; login: string };
+
+/** The same users with their GitHub host, the one Copilot uses now (`lastLoggedInUser`) first. */
+function parseCopilotSavedLogins(raw: string): CopilotSavedLogin[] {
   try {
     const json = raw.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("//")).join("\n");
-    const parsed = JSON.parse(json) as { logged_in_users?: unknown; loggedInUsers?: unknown };
+    const parsed = JSON.parse(json) as { logged_in_users?: unknown; loggedInUsers?: unknown; lastLoggedInUser?: unknown; last_logged_in_user?: unknown };
     const users = Array.isArray(parsed.loggedInUsers) ? parsed.loggedInUsers : parsed.logged_in_users;
     if (!Array.isArray(users)) return [];
-    // One entry per recorded user; "" when an entry names no login.
-    return users.map((user) => {
-      const login = (user as { login?: unknown } | null)?.login;
-      return typeof login === "string" ? login.trim() : "";
-    });
+    const loginOf = (user: unknown): CopilotSavedLogin => {
+      const { host, login } = (user ?? {}) as { host?: unknown; login?: unknown };
+      return {
+        host: typeof host === "string" && host.trim() ? host.trim() : "https://github.com",
+        // One entry per recorded user; "" when an entry names no login.
+        login: typeof login === "string" ? login.trim() : "",
+      };
+    };
+    const current = loginOf(parsed.lastLoggedInUser ?? parsed.last_logged_in_user);
+    const isCurrent = (user: CopilotSavedLogin) => Number(user.login === current.login && user.host === current.host);
+    return users.map(loginOf).sort((a, b) => isCurrent(b) - isCurrent(a));
   } catch {
     return [];
   }
@@ -1621,6 +1634,12 @@ export async function readCopilotRecordedLogins(env: NodeJS.ProcessEnv = process
   }
 }
 
+/** Copilot's own saved logins (`copilot login`), the one it uses first. No token is read. */
+export async function readCopilotSavedLogins(env: NodeJS.ProcessEnv = process.env): Promise<CopilotSavedLogin[]> {
+  const raw = await readFile(path.join(copilotConfigHome({ env }), "config.json"), "utf8").catch(() => "");
+  return parseCopilotSavedLogins(raw).filter(({ login }) => login);
+}
+
 /**
  * Whether the saved sign-in a status read sees for Copilot, Droid or an ACP
  * agent is on disk now. The same files the status read checks, read again; no
@@ -1897,8 +1916,8 @@ export async function readAgentCliSavedLogin(
     case "copilot": {
       const file = path.join(copilotConfigHome({ env }), "config.json");
       const users = parseCopilotLoggedInUsers(await readFile(file, "utf8").catch(() => ""));
-      // Several logins: which one is current is not recorded here, so none is named.
-      const account = users.length === 1 ? users[0] : undefined;
+      // The one Copilot uses is first.
+      const account = users[0];
       return { signedIn: users.length > 0, fingerprint: await fingerprintOf([file]), ...(account ? { account } : {}) };
     }
     case "droid": {

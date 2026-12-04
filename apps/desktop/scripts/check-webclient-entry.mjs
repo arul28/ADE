@@ -4,8 +4,33 @@ import { fileURLToPath } from "node:url";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultOutputDir = path.resolve(scriptDir, "../dist/web-client");
-const maxRawBytes = 1000 * 1024;
+// Written by vite.startupReport.ts during the build.
+const startupReportPath = path.resolve(scriptDir, "../dist/web-client-startup.json");
+const hardLimitKilobytes = 1000;
+// CI sets a lower limit than the deploy's, so pull requests that each pass are
+// unlikely to add up to a blocked deploy. It can only lower the limit.
+const maxRawKilobytes = readLimitKilobytes(process.env.ADE_WEBCLIENT_STARTUP_LIMIT_KB);
 const forbiddenChunkName = /monaco|graph|terminal|markdown|xterm|katex|pdf/i;
+
+function readLimitKilobytes(value) {
+  if (!value?.trim()) return hardLimitKilobytes;
+  const limit = Number(value);
+  if (!Number.isFinite(limit) || limit <= 0) {
+    throw new Error(`ADE_WEBCLIENT_STARTUP_LIMIT_KB must be a number of kilobytes: ${value}`);
+  }
+  return Math.min(limit, hardLimitKilobytes);
+}
+
+/** What to load later: the largest startup modules and the imports that bring each one in. */
+function describeLargestModules() {
+  if (!fs.existsSync(startupReportPath)) return "";
+  const lines = JSON.parse(fs.readFileSync(startupReportPath, "utf8")).map(({ module, bytes, importedBy }) => (
+    `  ${(bytes / 1024).toFixed(1).padStart(6)} KB  ${module}`
+    + (importedBy.length > 0 ? `\n             imported by ${importedBy.join(" <- ")}` : "")
+  ));
+  return "\nEverything here downloads before the sign-in page shows. Load what it doesn't need with import(),"
+    + ` or move the part it does need to a small module.\nLargest modules at startup:\n${lines.join("\n")}`;
+}
 
 function readAttribute(tag, name) {
   const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"));
@@ -97,9 +122,10 @@ function checkWebclientEntry(outputDir = defaultOutputDir) {
     + `(index.html + ${javaScriptPaths.length} JS file${javaScriptPaths.length === 1 ? "" : "s"})`,
   );
 
-  if (totalRawBytes > maxRawBytes) {
+  if (totalRawKilobytes > maxRawKilobytes) {
     throw new Error(
-      `Webclient entry graph exceeds 1000 KB raw: ${totalRawKilobytes.toFixed(1)} KB`,
+      `Webclient entry graph exceeds ${maxRawKilobytes} KB raw: ${totalRawKilobytes.toFixed(1)} KB`
+      + describeLargestModules(),
     );
   }
 

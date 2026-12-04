@@ -124,7 +124,7 @@ export function MuseAuthActions({ ctx }: { ctx: ProvidersViewContext }) {
   if (ctx.isInitialCheckInFlight) return null;
   if (!connection?.runtimeDetected) return <MuseDownload ctx={ctx} />;
   if (connection.authAvailable) {
-    return <SettingsAgentCliSignIn ctx={ctx} provider="muse" providerLabel="Muse" fallback={null} again />;
+    return <SettingsAgentCliSignIn ctx={ctx} provider="muse" providerLabel="Muse" fallback={null} again="switch" />;
   }
   const terminalSignIn = (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

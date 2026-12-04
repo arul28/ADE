@@ -45,8 +45,10 @@ import type {
   AccountVaultItem,
   AccountVaultItemKind,
   AccountVaultPage,
+  AccountVaultWhereChange,
   AccountVaultWrite,
 } from "./accountRelayRows";
+import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
 export {
@@ -543,6 +545,11 @@ export function createPushRelayClient(args: {
         }
         headers.authorization = `Bearer ${token}`;
         Object.assign(headers, accountMachineKeyHeaders(options?.machineKey ?? args.getAccountMachineKey?.()));
+        // The vault answers by computer: it knows this app reads "not for this computer", and a DAEX Cloud computer.
+        if (pathSuffix.startsWith("/attention/account/vault")) {
+          headers["x-ade-vault-where"] = "1";
+          if (isAdeCloudComputer()) headers["x-ade-machine-kind"] = "cloud";
+        }
       }
 
       const controller = new AbortController();
@@ -1395,6 +1402,24 @@ export function createPushRelayClient(args: {
         updatedAt: typeof result.body.updatedAt === "string" ? result.body.updatedAt : null,
         ...(results ? { results } : {}),
       };
+    },
+
+    /**
+     * Change which computers these vault items are for. `null`: this machine
+     * could not ask. `"unsupported"`: a relay that does not know it yet.
+     * `"stale"`: the items kept changing under it; try again.
+     */
+    async putAccountVaultWhere(
+      items: ReadonlyArray<{ scope: string; kind: AccountVaultItemKind; key: string }>,
+      change: AccountVaultWhereChange,
+    ): Promise<"ok" | "unsupported" | "stale" | null> {
+      const result = await accountRequest("putAccountVaultWhere", "PUT", "/attention/account/vault/where", {
+        body: { items, ...change },
+        couldNotAsk: [503],
+        allowStatuses: [404, 409],
+      });
+      if (!result.asked) return null;
+      return result.status === 404 ? "unsupported" : result.status === 409 ? "stale" : "ok";
     },
 
     /**
