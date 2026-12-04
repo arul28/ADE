@@ -18,6 +18,10 @@ struct NoMacViewerWebView: UIViewRepresentable {
   let allowsNavigation: (URL) -> Bool
   /// The page failed to load. A load the app itself replaced is no failure.
   let onLoadError: (Error) -> Void
+  /// iOS ended the page's process. Nil: the page loads again as it is.
+  var onProcessEnded: (() -> Void)?
+  /// The page's own status line, every few seconds; empty when it has none.
+  var onStatus: ((String) -> Void)?
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -29,25 +33,32 @@ struct NoMacViewerWebView: UIViewRepresentable {
     )
     webView.isUserInteractionEnabled = interactive
     webView.load(URLRequest(url: url))
+    if onStatus != nil { context.coordinator.readStatus(of: webView) }
     return webView
   }
 
   func updateUIView(_ webView: WKWebView, context: Context) {
     let loaded = context.coordinator.view.url
     context.coordinator.view = self
+    // A hardware keyboard must stop reaching the page too.
+    if webView.isUserInteractionEnabled, !interactive { webView.endEditing(true) }
     webView.isUserInteractionEnabled = interactive
     if loaded != url { webView.load(URLRequest(url: url)) }
   }
 
   static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+    coordinator.statusTask?.cancel()
     webView.stopLoading()
     webView.navigationDelegate = nil
     webView.uiDelegate = nil
+    // Closes the page's connection now, not when the web view is freed.
+    webView.loadHTMLString("", baseURL: nil)
   }
 
   @MainActor
   final class Coordinator: NSObject, WKNavigationDelegate {
     var view: NoMacViewerWebView
+    var statusTask: Task<Void, Never>?
 
     init(_ view: NoMacViewerWebView) {
       self.view = view
@@ -76,6 +87,26 @@ struct NoMacViewerWebView: UIViewRepresentable {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
       failed(error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      if let ended = view.onProcessEnded { ended() } else { webView.reload() }
+    }
+
+    func readStatus(of webView: WKWebView) {
+      statusTask = Task { [weak self, weak webView] in
+        while !Task.isCancelled {
+          try? await Task.sleep(for: .seconds(4))
+          guard !Task.isCancelled, let webView else { return }
+          let status = try? await webView.evaluateJavaScript(
+            "document.querySelector('[role=status]')?.textContent ?? ''",
+            in: nil,
+            contentWorld: .defaultClient
+          ) as? String
+          guard !Task.isCancelled, let status else { continue }
+          self?.view.onStatus?(status)
+        }
+      }
     }
 
     private func failed(_ error: Error) {

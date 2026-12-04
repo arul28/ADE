@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import type { OpenProjectBinding } from "../../../shared/types";
+import { isReadStillOwned, useAccountOwnedReadEpoch } from "../../state/accountOwnedCaches";
+import { accountReadStamp } from "../../state/accountScopedStorage";
 import {
   desktopSeatKind,
   type MacDesktopDisplay,
@@ -99,6 +101,7 @@ export function useMacDesktopToolStatus(args: {
   const pinRef = useRef(runtimePin);
   pinRef.current = runtimePin;
   const runtimePinKey = runtimePin?.key ?? null;
+  const accountEpoch = useAccountOwnedReadEpoch(runtimePinKey);
   const active = enabled && Boolean(laneId) && supported !== false;
   // The pane writes the same entry, so the card and the pane cannot disagree.
   const storeKey = active && laneId ? macDesktopStatusKey(laneId, runtimePin) : null;
@@ -117,6 +120,8 @@ export function useMacDesktopToolStatus(args: {
 
     const read = () => {
       const mine = ++seq;
+      const account = accountReadStamp();
+      const dropped = () => cancelled || mine !== seq || !isReadStillOwned(runtimePinKey, account);
       // A stop still in flight is waited for, as the pane does: the host keeps
       // listing the display until the stop lands, and the card would say
       // "active" about a screen that is going.
@@ -127,13 +132,13 @@ export function useMacDesktopToolStatus(args: {
       void settled
         .then(() => withMacDesktopTimeout(api.getStatus({ laneId }, pinRef.current)))
         .then((status) => {
-          if (cancelled || mine !== seq) return;
+          if (dropped()) return;
           publishMacDesktopStatus(storeKey, { status, confirmed: true });
         })
         .catch(() => {
           // An unreachable host is not "no screen", and it is not a live screen
           // either: the entry keeps what it last knew, marked unconfirmed.
-          if (cancelled || mine !== seq) return;
+          if (dropped()) return;
           publishMacDesktopUnconfirmed(storeKey);
         });
     };
@@ -184,7 +189,7 @@ export function useMacDesktopToolStatus(args: {
       document.removeEventListener("visibilitychange", revalidate);
       disposeRuntime();
     };
-  }, [laneId, runtimePinKey, storeKey]);
+  }, [accountEpoch, laneId, runtimePinKey, storeKey]);
 
   return state;
 }

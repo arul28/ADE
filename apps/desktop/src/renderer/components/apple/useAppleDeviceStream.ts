@@ -5,6 +5,7 @@ import { workRuntimeScopeKey } from "../../lib/chatMachineRouting";
 import { useAppStore } from "../../state/appStore";
 import { useGracefulStreamLease } from "../device/useGracefulStreamLease";
 import { useStreamRecovery } from "../device/useStreamRecovery";
+import { isAppleDeviceOffError } from "./appleErrors";
 import {
   acquireAppleStreamLease,
   appleStreamLaneLeaseCount,
@@ -188,6 +189,8 @@ export function useAppleDeviceStream({
   });
   const [pointSize, setPointSize] = useState<{ width: number; height: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Each ask to the service; the reader redials when one answers (`reconnectNonce`). */
+  const [dial, setDial] = useState(0);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [hasFrame, setHasFrame] = useState(false);
   const frameListenersRef = useRef(new Set<() => void>());
@@ -239,33 +242,51 @@ export function useAppleDeviceStream({
     scopeRef,
   });
 
-  const reconnect = useCallback(() => {
-    sawFrameRef.current = false;
-    lastFrameAtRef.current = 0;
-    connectedAtRef.current = 0;
-    setError(null);
-    setReconnectNonce((nonce) => nonce + 1);
-  }, []);
+  const redial = useCallback(() => setDial((current) => current + 1), []);
 
   const wanted = Boolean(deviceUdid) && enabled && !hidden;
-  const wantedRef = useRef(wanted);
-  wantedRef.current = wanted;
   const deviceUdidRef = useRef(deviceUdid);
   deviceUdidRef.current = deviceUdid;
   const urlRef = useRef<string | null>(null);
   urlRef.current = url;
+  /** A start is in flight: what the reader says is about the address it replaces. */
+  const dialingRef = useRef(false);
+  /** Why the stream failed last, for when the automatic reconnects run out. */
+  const failureRef = useRef<string | null>(null);
 
   // Before, a viewer whose capture ended kept a dead address — a frozen
   // picture, or "Connecting video" for ever — and only switching tabs asked
   // the service again. Now it asks again by itself.
-  const { gaveUp, scheduleRecover, noteRecovered } = useStreamRecovery({
-    wantedRef,
-    reconnect,
+  const { gaveUp, isRecovering, scheduleRecover, forget } = useStreamRecovery({
+    wanted,
+    pin: runtimePinRef.current,
+    redial,
     // Out of tries: say so. Left `idle` with its old address, the column
     // would call the frozen picture live and offer no Reconnect.
-    onGiveUp: () => setState((current) => (current === "error" || current === "paused" ? current : "stalled")),
+    onGiveUp: () => {
+      if (failureRef.current) {
+        setState("error");
+        forwardError(failureRef.current);
+        return;
+      }
+      setState((current) => (current === "error" || current === "paused" ? current : "stalled"));
+    },
     resetKey: deviceUdid,
   });
+
+  const reconnect = useCallback(() => {
+    forget();
+    failureRef.current = null;
+    setError(null);
+    redial();
+  }, [forget, redial]);
+
+  // A viewer that shows a failure keeps showing it while it asks again by itself.
+  const showStarting = useCallback(() => {
+    setState((current) => (
+      isRecovering() && (current === "stalled" || current === "error") ? current : "starting"
+    ));
+  }, [isRecovering]);
 
   // The service says this device's capture ended while we still want it.
   useEffect(() => {
@@ -325,8 +346,8 @@ export function useAppleDeviceStream({
     sawFrameRef.current = false;
     lastFrameAtRef.current = 0;
     connectedAtRef.current = Date.now();
-    setState("starting");
-    setError(null);
+    dialingRef.current = true;
+    showStarting();
 
     const run = async () => {
       const status = await window.ade.iosSimulator.startStream(
@@ -360,6 +381,8 @@ export function useAppleDeviceStream({
       if (!resolved.url) {
         throw new Error(resolved.error ?? "The live view returned no address.");
       }
+      dialingRef.current = false;
+      setReconnectNonce(dial);
       setUrl(resolved.url);
       setToken(streamToken);
       setSize({
@@ -377,12 +400,26 @@ export function useAppleDeviceStream({
 
     void run().catch((caught: unknown) => {
       if (cancelled) return;
-      // A terminal failure of the run this effect owns: nothing else will
-      // release the lease, so the viewer does not pin the count above zero and
-      // the last real viewer's stop never fires.
-      releaseLease({ laneId, chatSessionId });
-      setState("error");
-      forwardError(caught instanceof Error ? caught.message : String(caught));
+      dialingRef.current = false;
+      const message = caught instanceof Error ? caught.message : String(caught);
+      if (isAppleDeviceOffError(message)) {
+        // Watching never boots a device, so nothing is left to ask for. Nothing
+        // else will release the lease either: without this the count stays
+        // above zero and the last real viewer's stop never fires.
+        connectedAtRef.current = 0;
+        forget();
+        releaseLease({ laneId, chatSessionId });
+        setState("error");
+        forwardError(message);
+        return;
+      }
+      failureRef.current = message;
+      // The first failure shows at once; the ones while recovering wait for the last try.
+      if (!isRecovering()) {
+        setState("error");
+        forwardError(message);
+      }
+      scheduleRecover();
     });
 
     return () => {
@@ -392,51 +429,53 @@ export function useAppleDeviceStream({
     bitrateKbpsCap,
     chatSessionId,
     deviceUdid,
+    dial,
+    forget,
     forwardError,
     hidden,
+    isRecovering,
     laneId,
     machineName,
     leaseRef,
-    reconnectNonce,
     releaseLease,
     runtimePinRef,
+    scheduleRecover,
+    showStarting,
     wanted,
   ]);
 
   const noteFrame = useCallback(() => {
     lastFrameAtRef.current = Date.now();
     sawFrameRef.current = true;
-    noteRecovered();
+    failureRef.current = null;
+    forget();
+    setError(null);
     setHasFrame(true);
     for (const listener of frameListenersRef.current) listener();
     setState((current) => (current === "live" ? current : "live"));
-  }, [noteRecovered]);
+  }, [forget]);
 
   const handleReaderStatus = useCallback((next: H264StreamStatus, nextError: string | null) => {
-    if (next === "error") {
-      setState("error");
-      forwardError(nextError);
-      return;
-    }
     if (next === "connecting") {
       connectedAtRef.current = Date.now();
-      setState((current) => (current === "paused" ? current : "starting"));
+      showStarting();
       return;
     }
-    if (next === "stopped") {
+    if (next === "error" || next === "stopped") {
       // With no address the reader has nothing to stop: it says "stopped"
       // just for mounting. Taken as news, it turned a start still in flight
       // into `idle`, which no watchdog watches — "Connecting video" for ever.
-      if (!urlRef.current) return;
-      setState((current) => (current === "paused" ? current : "idle"));
-      // The body ended under a viewer that still wants it: the capture went
-      // away. Ask for it again rather than keep a dead address.
-      if (wantedRef.current) scheduleRecover();
+      if (!urlRef.current || dialingRef.current) return;
+      if (next === "error") failureRef.current = nextError;
+      setState((current) => (current === "starting" || current === "live" ? "idle" : current));
+      // The body ended or broke under a viewer that still wants it. Ask for it
+      // again rather than keep a dead address.
+      scheduleRecover();
       return;
     }
     // `playing` is reported once per stream; `noteFrame`, called per drawn
     // frame, is what promotes the column to `live` and feeds the watchdogs.
-  }, [forwardError, scheduleRecover]);
+  }, [scheduleRecover, showStarting]);
 
   const handleDimensions = useCallback((next: { width: number; height: number }) => {
     setSize((current) => (
@@ -470,22 +509,17 @@ export function useAppleDeviceStream({
   // paused or absent device costs nothing.
   useEffect(() => {
     if (!wanted) return;
-    if (state !== "starting" && state !== "live") return;
     const timer = window.setInterval(() => {
-      const now = Date.now();
-      if (!sawFrameRef.current) {
-        const connectedAt = connectedAtRef.current;
-        if (connectedAt > 0 && now - connectedAt > APPLE_FIRST_FRAME_TIMEOUT_MS) {
-          setState("stalled");
-          // Nothing ever drew: re-read the stream rather than wait on it.
-          scheduleRecover();
-        }
-        return;
-      }
-      if (now - lastFrameAtRef.current > APPLE_FRAME_STALL_MS) setState("stalled");
+      // Frames stopped, or never came: say so, and ask for the stream again.
+      // `connectedAt` is 0 when nothing was asked for.
+      const since = sawFrameRef.current ? lastFrameAtRef.current : connectedAtRef.current;
+      const limit = sawFrameRef.current ? APPLE_FRAME_STALL_MS : APPLE_FIRST_FRAME_TIMEOUT_MS;
+      if (since === 0 || Date.now() - since <= limit) return;
+      setState((current) => (current === "error" || current === "paused" ? current : "stalled"));
+      scheduleRecover();
     }, 500);
     return () => window.clearInterval(timer);
-  }, [scheduleRecover, state, wanted]);
+  }, [scheduleRecover, wanted]);
 
   // Only the host-encoded backend counts its own frames, so a slow poll is the
   // only thing that keeps fps and bitrate honest on the chip.

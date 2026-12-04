@@ -960,7 +960,14 @@ final class CaptureEngine {
                 encoder.encode(pixelBuffer: buffer, presentationTime: time)
             },
             onError: { [weak self] error in
-                self?.emit(
+                guard let self else { return }
+                // The host ends the lane's run on this event, so a capture a
+                // newer one has replaced must not report its own end.
+                self.lock.lock()
+                let replaced = self.streams[laneId].map { $0.server !== server } ?? false
+                self.lock.unlock()
+                guard !replaced else { return }
+                self.emit(
                     DriverEvent(
                         event: "stream-error",
                         fields: ["laneId": .string(laneId), "message": .string("\(error)")]

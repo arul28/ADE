@@ -5,7 +5,7 @@ import { useAppStore } from "../../state/appStore";
 import { useGracefulStreamLease } from "../device/useGracefulStreamLease";
 import { useStreamRecovery } from "../device/useStreamRecovery";
 import { androidStreamLeaseKey, androidStreamLeases } from "./androidStreamLease";
-import type { AndroidStreamState } from "./androidDeviceState";
+import { describeAndroidError, type AndroidStreamState } from "./androidDeviceState";
 
 /**
  * The Android pane's live view: an address, a token, a first-frame watchdog,
@@ -98,6 +98,8 @@ export function useAndroidDeviceStream({
   const [size, setSize] = useState<{ width: number | null; height: number | null }>({ width: null, height: null });
   const [fps, setFps] = useState<number | null>(null);
   const [bitrateKbps, setBitrateKbps] = useState<number | null>(null);
+  /** Each ask to the brain; the reader redials when one answers (`reconnectNonce`). */
+  const [dial, setDial] = useState(0);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [reconnecting, setReconnectingRaw] = useState(false);
   const reconnectingRef = useRef(false);
@@ -130,26 +132,42 @@ export function useAndroidDeviceStream({
     },
   });
 
-  const reconnect = useCallback(() => {
-    sawFrameRef.current = false;
-    connectedAtRef.current = 0;
-    setReconnectNonce((nonce) => nonce + 1);
-  }, []);
+  const redial = useCallback(() => setDial((current) => current + 1), []);
 
   const wanted = Boolean(laneId && avdName) && enabled && !hidden;
-  const wantedRef = useRef(wanted);
-  wantedRef.current = wanted;
   const urlRef = useRef<string | null>(null);
   urlRef.current = url;
+  /** A start is in flight: what the reader says is about the address it replaces. */
+  const dialingRef = useRef(false);
+  /** Why the stream failed last, for when the automatic reconnects run out. */
+  const failureRef = useRef<string | null>(null);
 
-  const { gaveUp, scheduleRecover, noteRecovered } = useStreamRecovery({
-    wantedRef,
-    reconnect,
+  const { gaveUp, isRecovering, scheduleRecover, forget } = useStreamRecovery({
+    wanted,
+    pin: runtimePinRef.current,
+    redial,
     onGiveUp: () => {
-      if (stateRef.current !== "error" && stateRef.current !== "paused") setState("stalled");
+      if (failureRef.current) {
+        setState("error");
+        onErrorRef.current(failureRef.current);
+      } else if (stateRef.current !== "error" && stateRef.current !== "paused") setState("stalled");
     },
     resetKey: avdName,
   });
+
+  const reconnect = useCallback(() => {
+    forget();
+    failureRef.current = null;
+    redial();
+  }, [forget, redial]);
+
+  // A viewer that shows a failure, or a picture marked "Reconnecting", keeps
+  // showing it while it asks again by itself.
+  const showStarting = useCallback(() => {
+    if (reconnectingRef.current) return;
+    if (isRecovering() && (stateRef.current === "stalled" || stateRef.current === "error")) return;
+    setState("starting");
+  }, [isRecovering, setState]);
 
   // The brain says the lane's stream stopped while we still want it. The brain
   // restarts a crashed scrcpy server by itself (3 a minute); this covers the
@@ -190,7 +208,8 @@ export function useAndroidDeviceStream({
     let cancelled = false;
     sawFrameRef.current = false;
     connectedAtRef.current = Date.now();
-    setState("starting");
+    dialingRef.current = true;
+    showStarting();
 
     const run = async () => {
       // `startStream` joins a running stream; it mints the viewer's token.
@@ -203,6 +222,8 @@ export function useAndroidDeviceStream({
       const resolved = await api.resolveStreamUrl(status.transport.url, runtimePinRef.current);
       if (cancelled) return;
       if (!resolved.url) throw new Error(resolved.error ?? "The live view returned no address.");
+      dialingRef.current = false;
+      setReconnectNonce(dial);
       setUrl(resolved.url);
       setToken(status.transport.token);
       setSize({ width: status.transport.width || null, height: status.transport.height || null });
@@ -212,44 +233,70 @@ export function useAndroidDeviceStream({
 
     void run().catch((caught: unknown) => {
       if (cancelled) return;
-      releaseLease();
-      setState("error");
-      onErrorRef.current(caught instanceof Error ? caught.message : String(caught));
+      dialingRef.current = false;
+      const message = caught instanceof Error ? caught.message : String(caught);
+      if (describeAndroidError(message).code === "ANDROID_NOT_RUNNING") {
+        // Watching never boots an emulator, so nothing is left to ask for.
+        connectedAtRef.current = 0;
+        forget();
+        releaseLease();
+        setState("error");
+        onErrorRef.current(message);
+        return;
+      }
+      failureRef.current = message;
+      // The first failure shows at once; the ones while recovering wait for the last try.
+      if (!isRecovering()) {
+        setState("error");
+        onErrorRef.current(message);
+      }
+      scheduleRecover();
     });
     return () => {
       cancelled = true;
     };
-  }, [avdName, hidden, laneId, leaseRef, reconnectNonce, releaseLease, runtimePinRef, setState, wanted]);
+  }, [
+    avdName,
+    dial,
+    forget,
+    hidden,
+    isRecovering,
+    laneId,
+    leaseRef,
+    releaseLease,
+    runtimePinRef,
+    scheduleRecover,
+    setState,
+    showStarting,
+    wanted,
+  ]);
 
   // Called per drawn frame: refs only, and a state write only on a transition.
   const noteFrame = useCallback(() => {
     lastFrameAtRef.current = Date.now();
     if (!sawFrameRef.current) {
       sawFrameRef.current = true;
-      noteRecovered();
+      failureRef.current = null;
+      forget();
     }
     setReconnecting(false);
     setState("live");
-  }, [noteRecovered, setReconnecting, setState]);
+  }, [forget, setReconnecting, setState]);
 
   const handleReaderStatus = useCallback((next: H264StreamStatus, nextError: string | null) => {
-    if (next === "error") {
-      setState("error");
-      onErrorRef.current(nextError);
-      return;
-    }
     if (next === "connecting") {
       connectedAtRef.current = Date.now();
-      if (stateRef.current !== "paused") setState("starting");
+      showStarting();
       return;
     }
-    if (next === "stopped") {
+    if (next === "error" || next === "stopped") {
       // The reader says "stopped" just for mounting with no address.
-      if (!urlRef.current) return;
-      if (stateRef.current !== "paused") setState("idle");
-      if (wantedRef.current) scheduleRecover();
+      if (!urlRef.current || dialingRef.current) return;
+      if (next === "error") failureRef.current = nextError;
+      if (stateRef.current === "starting" || stateRef.current === "live") setState("idle");
+      scheduleRecover();
     }
-  }, [scheduleRecover, setState]);
+  }, [scheduleRecover, setState, showStarting]);
 
   const handleDimensions = useCallback((next: { width: number; height: number }) => {
     setSize((current) => (current.width === next.width && current.height === next.height ? current : next));
@@ -257,7 +304,7 @@ export function useAndroidDeviceStream({
 
   // The first-frame watchdog, only while a stream is wanted.
   useEffect(() => {
-    if (!wanted || (state !== "starting" && state !== "live")) return undefined;
+    if (!wanted) return undefined;
     const timer = window.setInterval(() => {
       const now = Date.now();
       // After the first frame, silence alone is not a stall: a still screen
@@ -267,12 +314,12 @@ export function useAndroidDeviceStream({
       if (sawFrameRef.current) return;
       const connectedAt = connectedAtRef.current;
       if (connectedAt > 0 && now - connectedAt > ANDROID_FIRST_FRAME_TIMEOUT_MS) {
-        setState("stalled");
+        if (stateRef.current !== "error") setState("stalled");
         scheduleRecover();
       }
     }, 500);
     return () => window.clearInterval(timer);
-  }, [scheduleRecover, setState, state, wanted]);
+  }, [scheduleRecover, setState, wanted]);
 
   /*
    * "Reconnecting": live, but the picture froze because the link did.
@@ -305,8 +352,10 @@ export function useAndroidDeviceStream({
     const readSince = statusReadSinceRef.current;
     const linkSilent = statusReadFailedRef.current
       || (readSince > 0 && now - readSince >= ANDROID_FRAME_STALL_MS);
-    if (linkSilent || (hostFps != null && hostFps > 0)) setReconnecting(true);
-  }, [setReconnecting]);
+    if (!linkSilent && !hostFps) return;
+    setReconnecting(true);
+    scheduleRecover();
+  }, [scheduleRecover, setReconnecting]);
 
   // fps for the status strip: a slow read while the picture is live and on
   // screen. It doubles as the link check above, so one read at a time: a

@@ -15524,6 +15524,9 @@ const adeBridge = {
     // Account-level, so no pin: a signed NoMac link to a running DAEX Cloud Mac's screen (watch only unless `control`). Null from an older server.
     macView: (instanceId: string, input?: { control?: boolean }): Promise<CloudMacViewLink | null> =>
       ipcRenderer.invoke(IPC.cloudMacView, { instanceId, control: input?.control === true }),
+    // A page this window frames, so no pin.
+    macViewPictureInPicture: (url: string, on: boolean): Promise<boolean> =>
+      ipcRenderer.invoke(IPC.cloudMacViewPictureInPicture, { url, on }),
     redeemInvite: (code: string): Promise<CloudInviteRedeemOutcome> => ipcRenderer.invoke(IPC.cloudRedeemInvite, { code }),
     openBillingPortal: (): Promise<{ opened: boolean }> => ipcRenderer.invoke(IPC.cloudOpenBillingPortal),
     openFreeUnlock: (): Promise<{ opened: boolean; unlocked: boolean }> => ipcRenderer.invoke(IPC.cloudOpenFreeUnlock),

@@ -37,6 +37,8 @@ final class MacDesktopLiveSession: ObservableObject {
   }
 
   let botScreen: BotScreen?
+  /// The computer whose screen this is, for the waiting lines ("the Mac", "the PC").
+  let hostName: String
 
   /// The label the host records for this viewer. Deliberately generic: the
   /// device's own name ("Arul's iPhone") is user-identifying, and the host
@@ -55,11 +57,19 @@ final class MacDesktopLiveSession: ObservableObject {
   /// Bumped by every stop so a subscribe still in flight cannot land its reply
   /// on a session that was torn down while it waited.
   private var generation = 0
+  private weak var service: SyncService?
+  private var retryPolicy = AppleStreamRetryPolicy()
+  private var firstFrameTask: Task<Void, Never>?
+  /// The host still has a subscription that drew nothing.
+  private var firstFrameMissed = false
+  /// The host sends a keyframe every two seconds once its encoder runs.
+  private static let firstFrameTimeout: TimeInterval = 10
 
-  init(laneId: String, subscriptionId: String, viewerLabel: String?, botScreen: BotScreen? = nil) {
+  init(laneId: String, subscriptionId: String, viewerLabel: String?, hostName: String, botScreen: BotScreen? = nil) {
     self.laneId = laneId
     self.subscriptionId = subscriptionId
     self.viewerLabel = viewerLabel
+    self.hostName = hostName
     self.botScreen = botScreen
     if let botScreen, botScreen.width > 0, botScreen.height > 0 {
       pictureWidth = botScreen.width
@@ -82,14 +92,31 @@ final class MacDesktopLiveSession: ObservableObject {
 
   // MARK: - Lifecycle
 
+  /// The person asked, so the automatic tries start over.
+  func reconnect(using service: SyncService) async {
+    retryPolicy.reset()
+    await start(using: service)
+  }
+
   /// Confirms the lane has a display, then asks the host to start pushing.
   func start(using service: SyncService) async {
     guard !isStarting else { return }
+    self.service = service
     isStarting = true
     defer { isStarting = false }
     generation += 1
     let token = generation
     phase = .connecting
+    if firstFrameMissed {
+      // The host answers a repeated id with the live subscription, so that one ends first.
+      firstFrameMissed = false
+      if let botScreen {
+        await service.botScreenUnsubscribe(machineKey: botScreen.machineKey, subscriptionId: subscriptionId)
+      } else {
+        try? await service.macDesktopStreamUnsubscribe(laneId: laneId, subscriptionId: subscriptionId)
+      }
+      guard token == generation else { return }
+    }
     if let botScreen {
       // The home refuses a scout with no screen open: watching never starts one.
       do {
@@ -104,10 +131,10 @@ final class MacDesktopLiveSession: ObservableObject {
           pictureWidth = width
           pictureHeight = height
         }
-        phase = .waitingForKeyframe
+        subscribed()
       } catch {
         guard token == generation else { return }
-        phase = .failed(error.localizedDescription)
+        retryOrFail(error.localizedDescription)
       }
       return
     }
@@ -134,10 +161,47 @@ final class MacDesktopLiveSession: ObservableObject {
         pictureWidth = width
         pictureHeight = height
       }
-      phase = .waitingForKeyframe
+      subscribed()
     } catch {
       guard token == generation else { return }
-      phase = .failed(Self.message(for: error))
+      if (error as NSError).userInfo["ADEErrorCode"] as? String == "unsupported_action" {
+        phase = .failed(Self.message(for: error))
+      } else {
+        retryOrFail(Self.message(for: error))
+      }
+    }
+  }
+
+  private func subscribed() {
+    retryPolicy.streamOpened(at: Date())
+    // Its first frame can land before the reply.
+    if phase == .connecting { awaitFirstFrame() }
+  }
+
+  private func awaitFirstFrame() {
+    phase = .waitingForKeyframe
+    firstFrameTask?.cancel()
+    firstFrameTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(Self.firstFrameTimeout))
+      guard !Task.isCancelled, let self, self.phase == .waitingForKeyframe else { return }
+      self.firstFrameMissed = true
+      self.retryOrFail("The picture didn't start.")
+    }
+  }
+
+  /// Subscribes again by itself a few times, then shows why it can't. Every call needs the
+  /// machine's live connection, so a retry never wakes a sleeping computer.
+  private func retryOrFail(_ message: String) {
+    guard let delay = retryPolicy.nextDelay(transient: true, started: true, visible: true) else {
+      phase = .failed(message)
+      return
+    }
+    phase = .connecting
+    let token = generation
+    Task { [weak self] in
+      try? await Task.sleep(for: .seconds(delay))
+      guard let self, token == self.generation, let service = self.service else { return }
+      await self.start(using: service)
     }
   }
 
@@ -146,6 +210,8 @@ final class MacDesktopLiveSession: ObservableObject {
   func stop(using service: SyncService) {
     generation += 1
     isStarting = false
+    firstFrameTask?.cancel()
+    retryPolicy.reset()
     service.unregisterMacDesktopStream(subscriptionId: subscriptionId)
     if let botScreen {
       let id = subscriptionId
@@ -186,7 +252,7 @@ final class MacDesktopLiveSession: ObservableObject {
     guard ended.subscriptionId == subscriptionId else { return }
     switch ended.reason {
     case "unsubscribed":
-      phase = .idle
+      if !isStarting { phase = .idle }
     case "connection_closed":
       // The socket is gone; the sheet's reconnect path re-subscribes. Keep the
       // last frame on screen rather than flashing the placeholder.
@@ -194,7 +260,7 @@ final class MacDesktopLiveSession: ObservableObject {
     case "stopped", "display_destroyed":
       phase = .ended(reason: ended.reason, message: ended.message)
     default:
-      phase = .failed(ended.message ?? "The desktop stream stopped.")
+      retryOrFail(ended.message ?? "The desktop stream stopped.")
     }
   }
 
@@ -206,14 +272,15 @@ final class MacDesktopLiveSession: ObservableObject {
       pictureWidth = config.width
       pictureHeight = config.height
     }
-    if !hasFrame {
-      phase = .waitingForKeyframe
+    if !hasFrame, phase != .waitingForKeyframe {
+      awaitFirstFrame()
     }
   }
 
   private func noteFrame(_ record: MacDesktopStreamRecord) {
     switch feeder.feed(annexB: record.data, keyframe: record.keyframe, seq: record.seq) {
     case .enqueued:
+      retryPolicy.frameDecoded(at: Date())
       if !hasFrame {
         hasFrame = true
       }
@@ -328,7 +395,7 @@ struct MacDesktopLivePicture: View {
     )
     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("This lane's macOS desktop")
+    .accessibilityLabel("This lane's screen")
   }
 
   @ViewBuilder
@@ -337,7 +404,7 @@ struct MacDesktopLivePicture: View {
       switch session.phase {
       case .connecting:
         ProgressView()
-        Text("Connecting to the Mac…")
+        Text("Connecting to \(session.hostName)…")
       case .waitingForKeyframe:
         ProgressView()
         Text("Starting the picture…")

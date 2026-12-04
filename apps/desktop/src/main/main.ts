@@ -3,6 +3,7 @@
 import "../shared/envAliasesInit";
 import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../shared/envAliases";
 import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneViewIpc";
+import { reportCloudMacViewPages } from "./services/adeCloud/cloudMacViewPage";
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
 import { registerQuickPrompt, type QuickPromptProjectTarget } from "./services/quickPrompt/registerQuickPrompt";
@@ -1708,6 +1709,8 @@ async function createWindow(args: {
       args.logger?.warn("renderer.dev_cache_clear_skipped", { waitMs: DEV_CACHE_CLEAR_WAIT_MS });
     }
   }
+
+  reportCloudMacViewPages(win.webContents);
 
   // Block unexpected external navigation/window creation.
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
