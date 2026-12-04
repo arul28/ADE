@@ -385,4 +385,63 @@ describe("automation rules that follow the account", () => {
     expect(store.read()?.rows).toEqual([]);
     expect(account.get(NEW_SCOPE, "automations.rule.ghost")).toBeUndefined();
   });
+
+  it("preserves migrated rules through proof expiry on a checkout still using the old remote without copying back", async () => {
+    const OLD_SCOPE = "repo:github.com/acme/widgets";
+    const NEW_SCOPE = "repo:github.com/acme/gadgets";
+    const relay = createRelay();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-rule-old-remote-"));
+    roots.push(root);
+    const account = createAccountSettingsStore({
+      adeDir: path.join(root, "machine"),
+      relay: relay as never,
+      getAccountUserId: () => "user-1",
+      getDeviceId: () => "mac-old",
+    });
+    let proofActive = true;
+    const store = createAutomationRuleAccountStore({
+      backend: account,
+      readOriginUrl: () => "https://github.com/acme/widgets.git",
+      thisComputer: () => ({ deviceId: "mac-old", name: "Mac Old" }),
+      projectRoot: root,
+      accountUserId: () => "user-1",
+      statePath: path.join(root, "rules.state.json"),
+      repositoryKeys: () => ({
+        own: OLD_SCOPE,
+        write: proofActive ? NEW_SCOPE : OLD_SCOPE,
+        read: proofActive ? [NEW_SCOPE, OLD_SCOPE] : [OLD_SCOPE],
+        unproven: proofActive ? [] : [NEW_SCOPE],
+        aliasesKnown: proofActive,
+      }),
+    });
+
+    account.set(OLD_SCOPE, "automations.rule.nightly", rule("nightly", "from-old"));
+    account.set(OLD_SCOPE, "automations.home.nightly", { deviceId: "mac-old", name: "Mac Old", chosenAt: "2026-11-09T10:00:00Z" });
+    await account.sync();
+    expect(store.read()?.rows.map((row) => (row.value as { prompt?: string }).prompt)).toEqual(["from-old"]);
+
+    // Edit under the canonical scope and add a new rule there.
+    expect(store.writeRule(rule("nightly", "edited-on-new"))).toBe(true);
+    expect(store.writeHome("nightly", { deviceId: "mac-new", name: "Mac New", chosenAt: "2026-11-09T11:00:00Z" })).toBe(true);
+    expect(store.writeRule(rule("fresh", "only-on-new"))).toBe(true);
+    await account.sync();
+    expect(store.read()?.rows.map((row) => (row.value as { prompt?: string }).prompt).sort()).toEqual(["edited-on-new", "only-on-new"]);
+
+    // Proof expires while this checkout still points at OLD_SCOPE: preserve the
+    // migrated snapshot, never revert to the stale OLD_SCOPE row, and never
+    // copy NEW_SCOPE rules back to the unproved OLD_SCOPE address.
+    proofActive = false;
+    const expiredRead = store.read();
+    expect(expiredRead?.rows.map((row) => (row.value as { prompt?: string }).prompt).sort()).toEqual(["edited-on-new", "only-on-new"]);
+    const nightlyExpired = expiredRead?.rows.find((row) => (row.value as { id?: string }).id === "nightly");
+    expect((nightlyExpired?.home as { deviceId?: string } | undefined)?.deviceId).toBe("mac-new");
+    expect(account.get(OLD_SCOPE, "automations.rule.fresh")).toBeUndefined();
+    expect(store.writeRule(rule("blocked", "unproved"))).toBe(false);
+    expect(account.get(OLD_SCOPE, "automations.rule.blocked")).toBeUndefined();
+
+    // Once proof refreshes, live reads and writes resume on NEW_SCOPE.
+    proofActive = true;
+    expect(store.writeRule(rule("nightly", "after-refresh"))).toBe(true);
+    expect(store.read()?.rows.map((row) => (row.value as { prompt?: string }).prompt).sort()).toEqual(["after-refresh", "only-on-new"]);
+  });
 });

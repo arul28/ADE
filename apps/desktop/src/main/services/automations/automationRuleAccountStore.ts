@@ -153,7 +153,7 @@ export type AutomationPendingConfirmation = {
 
 type LocalState = {
   /** This computer's read-only copy of the account's rows, for while signed out. */
-  copy?: { scope: string; accountUserId: string | null; fingerprint: string; rows: AutomationAccountRow[] } | null;
+  copy?: { scope: string; ownScope?: string; accountUserId: string | null; fingerprint: string; rows: AutomationAccountRow[] } | null;
   /** Writes waiting for a sync to confirm them. */
   pending?: AutomationPendingConfirmation[];
   /** Run counts the account refused (signed out), by rule, to send after sign-in. */
@@ -359,10 +359,25 @@ export function createAutomationRuleAccountStore(args: {
    * remote. `complete` is false while a copy was refused, so the next read
    * tries again rather than leaving the rest behind.
    */
+  const migratedCopyForExpiredProof = (
+    resolved: RepositoryKeys,
+    state: LocalState,
+    userId: string | null,
+  ): NonNullable<LocalState["copy"]> | null => {
+    const copy = state.copy;
+    if (!copy || !userId) return null;
+    if (copy.accountUserId && copy.accountUserId !== userId) return null;
+    if (resolved.write !== resolved.own) return null;
+    if (copy.ownScope !== resolved.own) return null;
+    if (copy.scope === resolved.own) return null;
+    return copy;
+  };
+
   const followRemoteChange = (
     where: string,
     sourceScopes: readonly string[],
     state: LocalState,
+    own: string,
   ): { copied: number; complete: boolean } => {
     const sources: string[] = [];
     const seen = new Set<string>([where]);
@@ -372,9 +387,11 @@ export function createAutomationRuleAccountStore(args: {
       sources.push(candidate);
     }
     const previous = state.copy?.scope;
+    const sameOwnRemote = Boolean(state.copy?.ownScope && state.copy.ownScope === own);
     if (
       previous
       && !seen.has(previous)
+      && !sameOwnRemote
       && (!state.copy?.accountUserId || state.copy.accountUserId === accountUserId())
     ) {
       seen.add(previous);
@@ -461,7 +478,9 @@ export function createAutomationRuleAccountStore(args: {
       const rows = args.backend.revision?.();
       if (typeof rows !== "number") return null;
       const resolved = repoKeys();
-      return `${rows}|${accountUserId() ?? ""}|${resolved ? resolved.read.join(",") : ""}|${thisDevice().deviceId ?? ""}|${stateWrites}`;
+      const userId = accountUserId();
+      const expired = resolved && migratedCopyForExpiredProof(resolved, readState(), userId) ? "|migrated-unproved" : "";
+      return `${rows}|${userId ?? ""}|${resolved ? resolved.read.join(",") : ""}|${thisDevice().deviceId ?? ""}|${stateWrites}${expired}`;
     },
 
     accountUserId,
@@ -497,10 +516,14 @@ export function createAutomationRuleAccountStore(args: {
       if (!userId) {
         // Shown and run as they were; edits wait in `.ade/local.yaml`.
         const copy = state.copy;
-        if (copy && (copy.scope === where || resolved.read.includes(copy.scope))) {
+        if (copy && (copy.scope === where || resolved.read.includes(copy.scope) || copy.ownScope === resolved.own)) {
           return { fingerprint: `signed-out|${copy.fingerprint}`, rows: copy.rows, signedOut: true };
         }
         return { fingerprint: "signed-out", rows: [], signedOut: true };
+      }
+      const migratedCopy = migratedCopyForExpiredProof(resolved, state, userId);
+      if (migratedCopy) {
+        return { fingerprint: `migrated-unproved|${migratedCopy.fingerprint}`, rows: migratedCopy.rows, signedOut: false };
       }
       let current: { fingerprint: string; rows: AutomationAccountRow[] };
       let copyComplete = true;
@@ -508,7 +531,7 @@ export function createAutomationRuleAccountStore(args: {
         // Copy rules filed under proved old aliases (or the last scope this
         // checkout read) onto the canonical write scope so they survive once
         // an old address's fresh proof expires.
-        const followed = followRemoteChange(where, resolved.read, state);
+        const followed = followRemoteChange(where, resolved.read, state, resolved.own);
         copyComplete = followed.complete;
         current = listRows(resolved.read);
       } catch (error) {
@@ -520,8 +543,8 @@ export function createAutomationRuleAccountStore(args: {
       const copy = state.copy;
       // An unfinished copy after a remote change keeps the old scope, so the
       // next read finishes it.
-      if (copyComplete && (!copy || copy.fingerprint !== current.fingerprint || copy.accountUserId !== userId || copy.scope !== where)) {
-        writeState({ ...readState(), copy: { scope: where, accountUserId: userId, fingerprint: current.fingerprint, rows: current.rows } });
+      if (copyComplete && (!copy || copy.fingerprint !== current.fingerprint || copy.accountUserId !== userId || copy.scope !== where || copy.ownScope !== resolved.own)) {
+        writeState({ ...readState(), copy: { scope: where, ownScope: resolved.own, accountUserId: userId, fingerprint: current.fingerprint, rows: current.rows } });
       }
       return { fingerprint: current.fingerprint, rows: current.rows, signedOut: false };
     },
@@ -550,6 +573,7 @@ export function createAutomationRuleAccountStore(args: {
     deletedRuleStamps(): Map<string, string> {
       const resolved = repoKeys();
       if (!resolved || !args.backend.deletedKeys) return new Map();
+      if (migratedCopyForExpiredProof(resolved, readState(), accountUserId())) return new Map();
       try {
         const stamps = new Map<string, string>();
         for (const currentScope of resolved.read) {
@@ -574,7 +598,8 @@ export function createAutomationRuleAccountStore(args: {
      * `flushRunCounts` after sign-in, so a later home cannot run past the limit.
      */
     writeRunCount(ruleId: string, count: number): boolean {
-      const where = repoKeys()?.write ?? null;
+      const resolved = repoKeys();
+      const where = resolved?.write ?? null;
       const keep = () => {
         const owner = accountUserId() ?? readState().copy?.accountUserId ?? null;
         updateState((state) => {
@@ -584,7 +609,8 @@ export function createAutomationRuleAccountStore(args: {
         });
         return false;
       };
-      if (!where || !accountUserId()) return keep();
+      const userId = accountUserId();
+      if (!resolved || !where || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return keep();
       try {
         const ok = args.backend.set(where, automationRuleRunsKey(ruleId), { count: Math.floor(count), at: new Date(now()).toISOString() }) !== false;
         return ok || keep();
@@ -616,6 +642,7 @@ export function createAutomationRuleAccountStore(args: {
     deletedRuleKeys(): Set<string> {
       const resolved = repoKeys();
       if (!resolved || !args.backend.deletedKeys) return new Set();
+      if (migratedCopyForExpiredProof(resolved, readState(), accountUserId())) return new Set();
       try {
         const keys = new Set<string>();
         for (const currentScope of resolved.read) {
@@ -634,8 +661,10 @@ export function createAutomationRuleAccountStore(args: {
 
     /** Store one rule's content. False when the account refused it or there is no remote. */
     writeRule(rule: Record<string, unknown> & { id: string }): boolean {
-      const where = repoKeys()?.write ?? null;
-      if (!where || !accountUserId()) return false;
+      const resolved = repoKeys();
+      const userId = accountUserId();
+      const where = resolved?.write ?? null;
+      if (!resolved || !where || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return false;
       try {
         const ok = args.backend.set(where, automationRuleAccountKey(rule.id), rule) !== false;
         if (ok) args.onWrite?.();
@@ -651,8 +680,10 @@ export function createAutomationRuleAccountStore(args: {
 
     /** Store which computer runs a rule. */
     writeHome(ruleId: string, home: AutomationRuleHome): boolean {
-      const where = repoKeys()?.write ?? null;
-      if (!where || !accountUserId()) return false;
+      const resolved = repoKeys();
+      const userId = accountUserId();
+      const where = resolved?.write ?? null;
+      if (!resolved || !where || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return false;
       try {
         const ok = args.backend.set(where, automationRuleHomeKey(ruleId), home) !== false;
         if (ok) args.onWrite?.();
@@ -669,7 +700,8 @@ export function createAutomationRuleAccountStore(args: {
     /** Delete one rule and its home on every computer. False when the account refused it. */
     remove(ruleId: string): boolean {
       const resolved = repoKeys();
-      if (!resolved || !accountUserId()) return false;
+      const userId = accountUserId();
+      if (!resolved || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return false;
       try {
         let ok = true;
         let anyRemoved = false;

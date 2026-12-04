@@ -11,7 +11,14 @@ if [[ "${ADE_APPIMAGE_CLI:-}" == 1 ]]; then
       if [[ -z "${DAEX_HOME:-}" && -z "${ADE_HOME:-}" ]]; then
         if [[ "$channel" == alpha ]]; then
           if [[ -d "$HOME/.daex-alpha" ]]; then
-            if [[ -d "$HOME/.ade-alpha" && ! -L "$HOME/.daex-alpha" && ! -L "$HOME/.ade-alpha" ]] \
+            if [[ -L "$HOME/.daex-alpha" ]]; then
+              if [[ -d "$HOME/.ade-alpha" && ! -L "$HOME/.ade-alpha" ]] \
+                && [[ "$(readlink -f -- "$HOME/.daex-alpha")" != "$(readlink -f -- "$HOME/.ade-alpha")" ]]; then
+                export ADE_HOME="$HOME/.ade-alpha"
+              else
+                export ADE_HOME="$HOME/.daex-alpha"
+              fi
+            elif [[ -d "$HOME/.ade-alpha" && ! -L "$HOME/.ade-alpha" ]] \
               && [[ ! -e "$HOME/.daex-alpha/projects.json" && ! -e "$HOME/.daex-alpha/secrets" ]] \
               && [[ -e "$HOME/.ade-alpha/projects.json" || -e "$HOME/.ade-alpha/secrets" ]]; then
               export ADE_HOME="$HOME/.ade-alpha"

@@ -29,16 +29,29 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
 esac
 
 # Same rule as resolveDefaultAdeHome / chooseAdeDirName (`adeDirNames.ts`):
-# prefer `.daex*` unless only `.ade*` exists (real dir or working symlink) or
-# both are real dirs and only `.ade*` holds machine state (`projects.json` or
-# `secrets`). `-d` follows working links and skips dangling links.
+# prefer `.daex*` unless only `.ade*` exists (real dir or working symlink),
+# `.daex*` is a symlink pointing elsewhere beside a real `.ade*`, or both are
+# real dirs and only `.ade*` holds machine state (`projects.json` or `secrets`).
+# `-d` follows working links and skips dangling links.
 home_holds_state() {
   [ -e "$1/projects.json" ] || [ -e "$1/secrets" ]
 }
 
+same_real_dir() {
+  a=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+  b=$(CDPATH= cd -P -- "$2" 2>/dev/null && pwd -P) || return 1
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
+
 default_daex_home() {
   if [ -d "$USER_HOME/$1" ]; then
-    if [ -d "$USER_HOME/$2" ] && [ ! -L "$USER_HOME/$1" ] && [ ! -L "$USER_HOME/$2" ] \
+    if [ -L "$USER_HOME/$1" ]; then
+      if [ -d "$USER_HOME/$2" ] && [ ! -L "$USER_HOME/$2" ] && ! same_real_dir "$USER_HOME/$1" "$USER_HOME/$2"; then
+        printf '%s' "$USER_HOME/$2"
+      else
+        printf '%s' "$USER_HOME/$1"
+      fi
+    elif [ -d "$USER_HOME/$2" ] && [ ! -L "$USER_HOME/$2" ] \
       && ! home_holds_state "$USER_HOME/$1" && home_holds_state "$USER_HOME/$2"; then
       printf '%s' "$USER_HOME/$2"
     else
