@@ -2028,6 +2028,17 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     web: "browser",
     group: "Sound",
   },
+  {
+    id: "notifications.notch",
+    label: "Notch",
+    keywords: ["notch", "peek", "macbook", "dynamic island", "banner", "quick prompt"],
+    tab: "notifications",
+    anchor: "notch",
+    // This Mac's own screen, kept by its main process. A browser tab cannot draw there.
+    scope: "machine",
+    web: "hidden",
+    group: "Notch",
+  },
 
   // ── Activity ─────────────────────────────────────────────────────────────
   {

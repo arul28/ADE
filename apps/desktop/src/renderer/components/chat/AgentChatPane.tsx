@@ -1874,8 +1874,10 @@ function prepareDraftLaunch(snapshot: DraftLaunchSnapshot): PreparedDraftLaunch 
 /**
  * Where a sent draft's departing chrome lives: the whole Work draft surface
  * (its mode switcher sits outside this pane), or just this pane elsewhere.
+ * Nothing departs from the quick prompt: the chat opens in another window.
  */
 function draftDepartingScope(shell: HTMLElement | null): Element | null {
+  if (shell?.closest("[data-draft-stays]")) return null;
   return shell?.closest("[data-work-draft-surface]") ?? shell;
 }
 

@@ -28,6 +28,7 @@ import { KEYBINDING_DEFINITIONS, KEYBINDING_UNASSIGNED } from "./keybindings";
 import { BUILTIN_THEME_IDS } from "./theme/library";
 import { ATTENTION_POLICY_EVENT_KINDS } from "./types/attention";
 import { KEEP_AWAKE_LEVELS } from "./types/keepAwake";
+import { NOTCH_PEEK_SECONDS_MAX, NOTCH_PEEK_SECONDS_MIN } from "./notch";
 import { QUICK_SLOT_COMMAND_IDS, QUICK_SLOT_COUNT } from "./quickSlots";
 import { SPEND_CAP_MAX_USD } from "./spendCap";
 import {
@@ -203,6 +204,14 @@ const APP: SettingValueSpec[] = [
   spec("general.quit-confirmation", "Ask before quitting", toggle, app("quit.ask"), { ask: "computer" }),
   spec("keyboard.quick-prompt", "Quick prompt", toggle, app("quickPrompt.enabled"), { ask: "computer" }),
   spec("keyboard.quick-prompt.key", "Quick prompt key", { type: "text", max: 64, example: "a key, like Alt+Space" }, app("quickPrompt.key"), { entryId: "keyboard.quick-prompt", ask: "computer" }),
+  spec("notifications.notch", "Show chats in the notch", toggle, app("notch.peeks")),
+  spec("notifications.notch.needs-you", "Notch: needs you", toggle, app("notch.needsYou"), { entryId: "notifications.notch" }),
+  spec("notifications.notch.done", "Notch: done", toggle, app("notch.done"), { entryId: "notifications.notch" }),
+  spec("notifications.notch.failed", "Notch: failed", toggle, app("notch.failed"), { entryId: "notifications.notch" }),
+  spec("notifications.notch.settled", "Notch: merged", toggle, app("notch.settled"), { entryId: "notifications.notch" }),
+  spec("notifications.notch.seconds", "Notch: seconds a chat stays", number(NOTCH_PEEK_SECONDS_MIN, NOTCH_PEEK_SECONDS_MAX), app("notch.seconds"), { entryId: "notifications.notch" }),
+  spec("notifications.notch.sound", "Notch: sound", toggle, app("notch.sound"), { entryId: "notifications.notch" }),
+  spec("notifications.notch.quick-prompt", "Quick prompt drops from the notch", toggle, app("notch.quickPrompt"), { entryId: "notifications.notch" }),
   spec("general.capture-gesture", "Capture with a key gesture", toggle, computer("captureGesture.enabled"), { ask: "computer" }),
 ];
 

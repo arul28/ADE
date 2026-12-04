@@ -44,6 +44,22 @@ change it) and a **screenshot** button.
   before it has read the first. Two project windows do the same today. The
   pop-up narrows it by reading the saved record again at each show.
 
+## From the notch (macOS)
+
+On a Mac whose built-in screen has a notch, a press over that screen grows
+the notch down into a black shape at once, and the box shows inside it once
+painted, fading in as the shape settles; every hide fades it out as the
+notch goes back up. The shape follows the box's size (a second line, the
+"Started" card). Elsewhere (an external screen, the lid closed, a Mac with
+no notch) the centred pop-up is unchanged. The black shape is the notch
+helper's (`native/ADENotchHelper`, `services/notch/notchHelper.ts`); the box
+is still this pop-up window, placed under the notch and raised over the
+helper's panel (`notchAware` in `registerQuickPrompt.ts`). Design and wire
+protocol: [docs/plans/daex-notch.md](../../plans/daex-notch.md). The setting
+"Quick prompt drops from the notch" (Notifications › Notch) turns it off.
+`DAEX_NOTCH=0` keeps the helper off; `DAEX_NOTCH_SIMULATE=1` draws a notch on a
+screen with none, for development.
+
 ## How it works
 
 | Piece | Where | Does |

@@ -263,6 +263,7 @@ enum WorkSettingsCatalog {
     "notifications.live-activities": Setting(path: "Notifications › Live Activities", locked: false),
     "notifications.escalation": Setting(path: "Notifications › Escalate to phone", locked: false),
     "notifications.completion-sound": Setting(path: "Notifications › Completion chime", locked: false),
+    "notifications.notch": Setting(path: "Notifications › Notch", locked: false),
     "activity.sounds": Setting(path: "Notifications › Activity sounds", locked: false),
     "activity.hide-details": Setting(path: "Notifications › Hide previews", locked: false),
     "activity.dock-badge": Setting(path: "Notifications › Dock badge counts", locked: false),

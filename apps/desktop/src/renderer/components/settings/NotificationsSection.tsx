@@ -44,6 +44,7 @@ import {
   type NotificationScopeCollection,
 } from "./ActivitySettingsControls";
 import { AiFeaturesSection } from "./AiFeaturesSection";
+import { NotchSection } from "./NotchSection";
 import { ProjectSettingsNotice } from "./ProjectSettingsNotice";
 import { isStandaloneSettings } from "./settingsManifest";
 import { Banner } from "../ui/notice";
@@ -552,6 +553,7 @@ export function NotificationsSection() {
                 />
               )}
             />
+            <NotchSection />
             <ActivityPrivacySection model={model} />
             {isStandaloneSettings() ? (
               <ProjectSettingsNotice

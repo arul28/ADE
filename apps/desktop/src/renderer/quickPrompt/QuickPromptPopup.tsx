@@ -5,7 +5,7 @@ import { DialogHost } from "../components/ui/dialog/confirm";
 import { ToastStack } from "../components/app/toast/ToastStack";
 import { WorkStartSurface } from "../components/terminals/WorkStartSurface";
 import type { OpenProjectBinding, ProjectInfo } from "../../shared/types";
-import { QUICK_PROMPT_COPY, type QuickPromptOpenInMain, type QuickPromptShow } from "../../shared/quickPrompt";
+import { QUICK_PROMPT_COPY, type QuickPromptBox, type QuickPromptOpenInMain, type QuickPromptShow } from "../../shared/quickPrompt";
 import { QUICK_PROMPT_ROUTE_HASH } from "../../shared/quickPromptRoute";
 import { laneDisplayName } from "../../shared/laneDisplayName";
 import {
@@ -58,6 +58,68 @@ const SOLID_SELECTOR = [
   "select",
   "[contenteditable='true']",
 ].join(",");
+/**
+ * What the box is, for its size: the bar's row, the composer, what hangs under
+ * it (the launch shelf: machine and lane), and any card. A notch grows to hold
+ * exactly this (`QuickPromptBox`).
+ */
+const BOX_SELECTOR = [
+  "[data-quick-prompt-bar] > div",
+  "[data-chat-composer-wrapper]",
+  "[data-chat-composer-wrapper] ~ [data-draft-depart]",
+  "[data-quick-prompt-solid]",
+].join(", ");
+
+/**
+ * The box as last reported to main. From the notch, the whole box takes
+ * clicks, gaps between its parts too: they are the notch's black, and a click
+ * there passing through would land on the app behind and close the box.
+ */
+let lastReportedBox: QuickPromptBox | null = null;
+
+function insideNotchBox(x: number, y: number): boolean {
+  const box = lastReportedBox;
+  if (!box || !("quickPromptNotch" in document.documentElement.dataset)) return false;
+  return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
+}
+
+/** The union of the box's parts on screen, in CSS pixels; null before anything is drawn. */
+function measureBox(): QuickPromptBox | null {
+  let left = Number.POSITIVE_INFINITY;
+  let top = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const element of document.querySelectorAll(BOX_SELECTOR)) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    left = Math.min(left, rect.left);
+    top = Math.min(top, rect.top);
+    right = Math.max(right, rect.right);
+    bottom = Math.max(bottom, rect.bottom);
+  }
+  if (!Number.isFinite(left) || right <= left || bottom <= top) return null;
+  return { x: Math.round(left), y: Math.round(top), width: Math.round(right - left), height: Math.round(bottom - top) };
+}
+
+/**
+ * Hanging from a notch, the box is drawn as the notch's own surface
+ * (`quickPromptPopup.css`): the attribute switches the look, and the band's
+ * size goes to CSS in the page's own pixels.
+ */
+function applyNotchLook(notch: QuickPromptShow["notch"], zoomFactor: number): void {
+  const root = document.documentElement;
+  if (!notch) {
+    delete root.dataset.quickPromptNotch;
+    root.style.removeProperty("--qp-notch-width");
+    root.style.removeProperty("--qp-notch-height");
+    return;
+  }
+  const factor = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  root.dataset.quickPromptNotch = "";
+  root.style.setProperty("--qp-notch-width", `${Math.round(notch.width / factor)}px`);
+  root.style.setProperty("--qp-notch-height", `${Math.round(notch.height / factor)}px`);
+}
+
 /** Something open over the box that Escape should close first. */
 const OPEN_LAYER_SELECTOR = "[role='menu'], [role='listbox'], [role='dialog'], [data-composer-overflow-menu]";
 type Started = QuickPromptDraftLaunch;
@@ -254,6 +316,7 @@ function QuickPromptPopup() {
       setProjectKey(show.projectKey);
       void (async () => {
         const zoomFactor = applyStoredZoom();
+        applyNotchLook(show.notch ?? null, zoomFactor);
         // A launch card stays only over its own project's box; another
         // project's press gets its own box, and the launch goes on in Work.
         const keepsCard = sameProject && cardAwaitsResult(viewRef.current);
@@ -283,7 +346,8 @@ function QuickPromptPopup() {
           await nextFrame();
         }
         if (!isCurrent()) return;
-        bridge.ready({ seq: show.seq, zoomFactor });
+        lastReportedBox = measureBox();
+        bridge.ready({ seq: show.seq, zoomFactor, box: lastReportedBox });
         if (keepsCard) focusStartedCard();
         else focusComposer();
       })();
@@ -331,7 +395,7 @@ function QuickPromptPopup() {
       if (!root?.contains(target)) return true;
       return target.closest(SOLID_SELECTOR) != null;
     };
-    const onMove = (event: MouseEvent) => set(!isSolid(event.target));
+    const onMove = (event: MouseEvent) => set(!isSolid(event.target) && !insideNotchBox(event.clientX, event.clientY));
     // Outside the window nothing passes through, so a drag that comes in
     // (a file from another app) reaches the box.
     const onLeave = () => set(false);
@@ -342,6 +406,38 @@ function QuickPromptPopup() {
       document.documentElement.removeEventListener("mouseleave", onLeave);
     };
   }, []);
+
+  // ── While on screen, the box's size goes to main whenever it changes (a
+  // second line, an attachment, the "Started" card), so a notch around it
+  // follows. Observers only: nothing runs while the box holds still.
+  useEffect(() => {
+    const bridge = popupBridge();
+    if (!bridge || !visible) return undefined;
+    let last = "";
+    let frame = 0;
+    const report = () => {
+      frame = 0;
+      const box = measureBox();
+      if (!box) return;
+      const key = `${box.x},${box.y},${box.width},${box.height}`;
+      if (key === last) return;
+      last = key;
+      lastReportedBox = box;
+      bridge.box(box);
+    };
+    const schedule = () => {
+      if (frame === 0) frame = requestAnimationFrame(report);
+    };
+    // The parts are found again whenever the view changes (the composer
+    // gives way to a card), which re-runs this effect.
+    const resize = new ResizeObserver(schedule);
+    for (const element of document.querySelectorAll(BOX_SELECTOR)) resize.observe(element);
+    schedule();
+    return () => {
+      if (frame !== 0) cancelAnimationFrame(frame);
+      resize.disconnect();
+    };
+  }, [visible, view.kind, composerKey, composerReady]);
 
   // ── Escape hides the pop-up (the draft stays) unless a menu or dialog is open.
   useEffect(() => {
@@ -521,6 +617,7 @@ function QuickPromptPopup() {
         // finishing keeps running; a new key gives the next prompt a fresh box.
         <div
           className="relative min-h-0 flex-1"
+          data-draft-stays=""
           style={isCardView(view) ? { display: "none" } : undefined}
         >
           <WorkStartSurface

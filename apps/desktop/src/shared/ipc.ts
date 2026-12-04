@@ -128,9 +128,16 @@ export const IPC = {
   quickPromptPopupBusy: "ade.quickPrompt.popup.busy",
   quickPromptPopupHold: "ade.quickPrompt.popup.hold",
   quickPromptPopupPointer: "ade.quickPrompt.popup.pointer",
+  quickPromptPopupBox: "ade.quickPrompt.popup.box",
   quickPromptPopupPicking: "ade.quickPrompt.popup.picking",
   quickPromptPopupOpenInMain: "ade.quickPrompt.popup.openInMain",
   quickPromptPopupScreenshot: "ade.quickPrompt.popup.screenshot",
+  // The notch (`shared/notch.ts`): Settings, and a project window's report of
+  // the chats that just entered Focus's top area.
+  notchGetStatus: "ade.notch.getStatus",
+  notchSetSettings: "ade.notch.setSettings",
+  notchStatusChanged: "ade.notch.statusChanged",
+  notchReport: "ade.notch.report",
   attentionGetSnapshot: "ade.attention.getSnapshot",
   attentionAcknowledge: "ade.attention.acknowledge",
   attentionReportPresence: "ade.attention.reportPresence",

@@ -88,6 +88,7 @@ vi.mock("electron", () => ({
 }));
 
 const { registerQuickPrompt } = await import("./registerQuickPrompt");
+const { createProjectWindowOpener } = await import("./projectWindowOpener");
 
 const RENDERER_URL = "http://localhost:5199/";
 const KEY = "Control+Shift+F8";
@@ -124,6 +125,10 @@ function start(saved: { enabled: boolean; accelerator: string | null }) {
     owner: localWindow as InstanceType<typeof electron.FakeBrowserWindow> | null,
     broughtForward: [] as unknown[],
   };
+  // Keyed as main keys a project window: its binding's key.
+  const windowTarget = (win: unknown) => (win === remoteWindow
+    ? { ownerWindowId: remoteWindow.id, key: REMOTE_BINDING.key, project: null, binding: REMOTE_BINDING }
+    : { ownerWindowId: localWindow.id, key: "local:/Users/me/repo-a", project: null, binding: null });
   registered = registerQuickPrompt({
     logger,
     globalStatePath: statePath,
@@ -133,16 +138,16 @@ function start(saved: { enabled: boolean; accelerator: string | null }) {
     popupWebPreferences: () => ({}),
     projectWindows: () => [localWindow as never, remoteWindow as never],
     ownerWindow: () => windows.owner as never,
-    // Keyed as main keys a project window: its binding's key.
-    windowTarget: (win) => {
-      if (win === (remoteWindow as never)) {
-        return { ownerWindowId: remoteWindow.id, key: REMOTE_BINDING.key, project: null, binding: REMOTE_BINDING };
-      }
-      return { ownerWindowId: localWindow.id, key: "local:/Users/me/repo-a", project: null, binding: null };
-    },
+    windowTarget,
     bindPopupSession: () => {},
     releasePopupSession: () => {},
-    bringForward: (win) => { windows.broughtForward.push(win); },
+    opener: createProjectWindowOpener({
+      projectWindows: () => [localWindow as never, remoteWindow as never],
+      ownerWindow: () => windows.owner as never,
+      windowKey: (win) => windowTarget(win).key,
+      bringForward: (win) => { windows.broughtForward.push(win); },
+    }),
+    notch: { notch: () => null, send: () => {}, setQuickPromptOn: () => {}, onLost: () => {} },
     openProjectWindow: () => {},
   });
   const setSettings = (patch: unknown) =>

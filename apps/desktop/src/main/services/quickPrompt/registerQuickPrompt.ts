@@ -7,10 +7,11 @@ import {
   keyboardPlatformOf,
   quickPromptKeyState,
   quickPromptSupport,
+  readQuickPromptBox,
   readQuickPromptOpenInMain,
   readQuickPromptPopupHideReason,
   sanitizeQuickPromptSettings,
-  type QuickPromptOpenInWindow,
+  type QuickPromptBox,
   type QuickPromptSettings,
   type QuickPromptSettingsPatch,
   type QuickPromptStatus,
@@ -23,6 +24,9 @@ import { createTrustedIpcHandle } from "../ipc/trustedRendererSender";
 import { createQuickPromptHotkey } from "./quickPromptHotkey";
 import { takeQuickPromptScreenshot } from "./quickPromptScreenshot";
 import { createQuickPromptPopupWindow, isQuickPromptWindow, type QuickPromptPopupWindowHandle } from "./quickPromptWindow";
+import type { NotchInfo } from "../notch/notchHelper";
+import type { QuickPromptNotch } from "../notch/notchService";
+import type { ProjectWindowOpener } from "./projectWindowOpener";
 import {
   createQuickPromptWindowController,
   quickPromptPopupBounds,
@@ -31,6 +35,34 @@ import {
 } from "./quickPromptWindowController";
 
 export type QuickPromptProjectTarget = QuickPromptTarget<ProjectInfo, OpenProjectBinding>;
+
+/** The shape has mostly grown by now; the box shows no sooner, so it never pokes out of a small one. */
+const NOTCH_GROW_MS = 200;
+/** The box fades in as the shape settles, and out as the shape starts back up, instead of popping. */
+const NOTCH_FADE_IN_MS = 140;
+const NOTCH_FADE_OUT_MS = 90;
+
+/** Steps a window's opacity at about 60 Hz; returns a cancel. */
+function fadeWindow(win: BrowserWindow, from: number, to: number, ms: number, done?: () => void): () => void {
+  const started = performance.now();
+  let timer: NodeJS.Timeout | null = null;
+  const step = (): void => {
+    if (win.isDestroyed()) return;
+    const t = Math.min(1, (performance.now() - started) / ms);
+    win.setOpacity(from + (to - from) * t);
+    if (t < 1) {
+      timer = setTimeout(step, 16);
+      return;
+    }
+    timer = null;
+    done?.();
+  };
+  step();
+  return () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+}
 
 /**
  * The quick prompt in main: the person's setting, the key, and the pop-up
@@ -69,10 +101,12 @@ export function registerQuickPrompt(args: {
   /** The pop-up's window session becomes a copy of the target's (its project, binding and local roots). */
   bindPopupSession: (popupWindowId: number, target: QuickPromptProjectTarget) => void;
   releasePopupSession: (popupWindowId: number) => void;
-  /** Bring one project window to the front, DAEX with it. */
-  bringForward: (win: BrowserWindow) => void;
+  /** Hands a chat or route to a project window and brings it forward. */
+  opener: ProjectWindowOpener;
   /** A press with no project window open (macOS keeps running with none): open one, as the Dock icon does. */
   openProjectWindow: () => void;
+  /** The notch (macOS) the box may drop from. */
+  notch: QuickPromptNotch;
 }): {
   dispose: () => void;
   /** Whether a project the pop-up asked for may still take it: not once a later press showed it again. */
@@ -109,6 +143,135 @@ export function registerQuickPrompt(args: {
   /** A project picked in the pop-up is opening (another machine's can take seconds). */
   let pickPending = false;
 
+  // ── The notch (macOS): on a press over the built-in screen with a notch,
+  // the notch grows down at once and the box shows inside it once painted
+  // (docs/plans/daex-notch.md). The helper only draws the black shape; the box
+  // is this same pop-up window, placed under the notch and raised over it.
+  /** The box's place in the window as the page last measured it in a notch show, in CSS pixels, and that page's zoom. */
+  let lastBox: QuickPromptBox | null = null;
+  let lastZoom = 1;
+  /** This show hangs from that notch: set at the press, kept until the hide. */
+  let notchShow: { notch: NotchInfo; openedAt: number } | null = null;
+  // The box's notch look is see-through: with no black shape behind it, it goes.
+  args.notch.onLost(() => {
+    if (notchShow) controller.hide("notch-gone");
+  });
+  const boxInPoints = (box: QuickPromptBox, zoom: number): QuickPromptBox => ({
+    x: box.x * zoom,
+    y: box.y * zoom,
+    width: box.width * zoom,
+    height: box.height * zoom,
+  });
+  /** The notch, when the press is on its screen. */
+  const notchUnderPointer = (): NotchInfo | null => {
+    const notch = args.notch.notch();
+    if (!notch) return null;
+    const bounds = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).bounds;
+    const onIt = notch.centerX >= bounds.x && notch.centerX <= bounds.x + bounds.width && Math.abs(notch.top - bounds.y) < 2;
+    return onIt ? notch : null;
+  };
+  /** Picks the notch for a press that is about to open, so its show names it. */
+  const armNotch = (): void => {
+    const phase = controller.state().phase;
+    if (phase === "shown" || phase === "pending") return;
+    const notch = notchUnderPointer();
+    notchShow = notch ? { notch, openedAt: performance.now() } : null;
+  };
+  const openNotch = (): void => {
+    if (!notchShow) return;
+    notchShow.openedAt = performance.now();
+    const box = lastBox ? boxInPoints(lastBox, lastZoom) : null;
+    args.notch.send({ type: "compose-open", ...(box ? { width: box.width, height: box.height } : {}) });
+  };
+  const resizeNotch = (): void => {
+    if (!notchShow || !lastBox) return;
+    const box = boxInPoints(lastBox, lastZoom);
+    args.notch.send({ type: "compose-resize", width: box.width, height: box.height });
+  };
+  const closeNotch = (): void => {
+    if (!notchShow) return;
+    notchShow = null;
+    args.notch.send({ type: "compose-close" });
+  };
+  /**
+   * The pop-up window, notch-aware: shown over the notch's shape (a higher
+   * level) and no sooner than the shape has room for it; hidden or gone, the
+   * notch goes back up.
+   */
+  const notchAware = (handle: QuickPromptPopupWindowHandle): QuickPromptPopupWindowHandle => {
+    const win = handle.window;
+    let showTimer: NodeJS.Timeout | null = null;
+    let cancelFade: (() => void) | null = null;
+    /** A hide still fading out: it finishes at once if anything else happens meanwhile. */
+    let fadingHide: { opening: boolean } | null = null;
+    /** Only a notch show or hide ever touches the window's opacity. */
+    let faded = false;
+    const settle = (): void => {
+      if (showTimer) clearTimeout(showTimer);
+      showTimer = null;
+      cancelFade?.();
+      cancelFade = null;
+      if (fadingHide) {
+        const options = fadingHide;
+        fadingHide = null;
+        handle.hide(options);
+      }
+      if (faded && !win.isDestroyed()) win.setOpacity(1);
+      faded = false;
+    };
+    const showFaded = (bounds: Parameters<QuickPromptPopupWindowHandle["show"]>[0]): void => {
+      if (win.isDestroyed()) return;
+      faded = true;
+      win.setOpacity(0);
+      handle.show(bounds);
+      cancelFade = fadeWindow(win, 0, 1, NOTCH_FADE_IN_MS, () => {
+        cancelFade = null;
+      });
+    };
+    return {
+      ...handle,
+      show(bounds) {
+        settle();
+        if (!win.isDestroyed()) win.setAlwaysOnTop(true, notchShow ? "pop-up-menu" : "floating");
+        if (!notchShow) {
+          handle.show(bounds);
+          return;
+        }
+        const wait = Math.max(0, notchShow.openedAt + NOTCH_GROW_MS - performance.now());
+        if (wait <= 0) {
+          showFaded(bounds);
+          return;
+        }
+        showTimer = setTimeout(() => {
+          showTimer = null;
+          showFaded(bounds);
+        }, wait);
+      },
+      hide(options) {
+        const fromNotch = notchShow != null;
+        settle();
+        closeNotch();
+        // Something opens in DAEX: the pop-up is gone before DAEX comes forward.
+        if (!fromNotch || options.opening || win.isDestroyed() || !win.isVisible()) {
+          handle.hide(options);
+          return;
+        }
+        // Out with the shape: the box fades while the notch starts back up.
+        fadingHide = options;
+        faded = true;
+        cancelFade = fadeWindow(win, 1, 0, NOTCH_FADE_OUT_MS, () => {
+          cancelFade = null;
+          settle();
+        });
+      },
+      destroy() {
+        settle();
+        closeNotch();
+        handle.destroy();
+      },
+    };
+  };
+
   // ── The pop-up window. Another DAEX window taking the keyboard hides it;
   // that listener exists only while a pop-up does.
   let popupWindow: QuickPromptPopupWindowHandle | null = null;
@@ -120,7 +283,7 @@ export function registerQuickPrompt(args: {
 
   const controller = createQuickPromptWindowController<ProjectInfo, OpenProjectBinding>({
     create: (target, events) => {
-      const handle = createQuickPromptPopupWindow({
+      const handle = notchAware(createQuickPromptPopupWindow({
         platform: process.platform,
         url: args.popupUrl(),
         webPreferences: args.popupWebPreferences(),
@@ -131,6 +294,7 @@ export function registerQuickPrompt(args: {
         events: {
           ...events,
           onGone: () => {
+            closeNotch();
             args.releasePopupSession(windowId);
             app.removeListener("browser-window-focus", onOtherWindowFocus);
             if (popupWindow === handle) {
@@ -140,7 +304,7 @@ export function registerQuickPrompt(args: {
             events.onGone();
           },
         },
-      });
+      }));
       const windowId = handle.window.id;
       popupWindow = handle;
       popupEvents = events;
@@ -157,13 +321,25 @@ export function registerQuickPrompt(args: {
     },
     sendShow: (handle, show) => {
       pickPending = false;
-      handle.send(IPC.quickPromptPopupShow, show);
+      const notch = notchShow ? { width: notchShow.notch.width, height: notchShow.notch.height } : null;
+      handle.send(IPC.quickPromptPopupShow, { ...show, notch });
     },
     sendHidden: (handle) => handle.send(IPC.quickPromptPopupHidden),
     target: () => args.windowTarget(args.ownerWindow()),
     placement: (zoomFactor) => {
       const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-      return quickPromptPopupBounds(display.workArea, QUICK_PROMPT_POPUP_SIZE, zoomFactor);
+      const centred = quickPromptPopupBounds(display.workArea, QUICK_PROMPT_POPUP_SIZE, zoomFactor);
+      if (!notchShow || !lastBox) return centred;
+      // The box's middle under the notch's, its top at the screen's top: its
+      // first row is the band beside the notch.
+      const { notch } = notchShow;
+      const box = boxInPoints(lastBox, zoomFactor);
+      return {
+        x: Math.round(notch.centerX - (box.x + box.width / 2)),
+        y: Math.round(notch.top - box.y),
+        width: centred.width,
+        height: centred.height,
+      };
     },
     projectWindowCount: () => args.projectWindows().length,
     setTimer: (callback, ms) => {
@@ -185,15 +361,14 @@ export function registerQuickPrompt(args: {
       }
     }
     checkMode = null;
-    if (controller.press() === "no-window") args.openProjectWindow();
-  };
-
-  /** The project window an open goes to: the one showing the press's project, else the one in use. */
-  const windowForOpen = (projectKey: string | null): BrowserWindow | null => {
-    const owner = args.ownerWindow();
-    if (!projectKey) return owner;
-    if (owner && args.windowTarget(owner).key === projectKey) return owner;
-    return args.projectWindows().find((win) => args.windowTarget(win).key === projectKey) ?? owner;
+    armNotch();
+    const outcome = controller.press();
+    if (outcome === "opening") openNotch();
+    else if (outcome === "hidden") closeNotch();
+    else {
+      notchShow = null;
+      args.openProjectWindow();
+    }
   };
 
   const hotkey = createQuickPromptHotkey({
@@ -252,6 +427,7 @@ export function registerQuickPrompt(args: {
   // Register at launch only when it is on (the person's choice, else the default).
   if (settings.enabled && support.supported) {
     hotkey.apply(settings);
+    args.notch.setQuickPromptOn(true);
     for (const win of args.projectWindows()) watchProjectWindow(win);
     // Windows already loaded hear it now; one still loading hears it on load.
     broadcastStatus(status());
@@ -288,6 +464,7 @@ export function registerQuickPrompt(args: {
       }
       settings = next;
     }
+    args.notch.setQuickPromptOn(settings.enabled && support.supported);
     if (!settings.enabled) controller.dispose();
     else for (const win of args.projectWindows()) watchProjectWindow(win);
     const result = status();
@@ -317,9 +494,16 @@ export function registerQuickPrompt(args: {
     if (popupWindow && popupWindow.webContentsId === event.sender.id) popupEvents?.onLoaded();
   });
   popupOn(IPC.quickPromptPopupReady, (event, input) => {
-    const record = input && typeof input === "object" ? input as { seq?: unknown; zoomFactor?: unknown } : {};
+    const record = input && typeof input === "object" ? input as { seq?: unknown; zoomFactor?: unknown; box?: unknown } : {};
     if (typeof record.seq !== "number") return;
     const zoomFactor = typeof record.zoomFactor === "number" ? record.zoomFactor : Number.NaN;
+    // The box first: the notch grows to it and the window is placed by it.
+    const box = readQuickPromptBox(record.box);
+    if (box && notchShow && controller.ownsWebContents(event.sender.id)) {
+      lastBox = box;
+      if (Number.isFinite(zoomFactor) && zoomFactor > 0) lastZoom = zoomFactor;
+      resizeNotch();
+    }
     controller.ready(event.sender.id, record.seq, zoomFactor);
   });
   popupOn(IPC.quickPromptPopupHide, (_event, input) => {
@@ -331,6 +515,12 @@ export function registerQuickPrompt(args: {
   popupOn(IPC.quickPromptPopupPointer, (event, through) => {
     if (popupWindow && popupWindow.webContentsId === event.sender.id) popupWindow.setPointerThrough(through === true);
   });
+  popupOn(IPC.quickPromptPopupBox, (_event, input) => {
+    const box = readQuickPromptBox(input);
+    if (!box || !notchShow) return;
+    lastBox = box;
+    resizeNotch();
+  });
   popupOn(IPC.quickPromptPopupPicking, (event) => {
     if (popupWindow && popupWindow.webContentsId === event.sender.id) pickPending = true;
   });
@@ -338,20 +528,14 @@ export function registerQuickPrompt(args: {
     if (!fromPopup(event, IPC.quickPromptPopupOpenInMain)) throw new Error("Only the quick prompt may ask.");
     const open = readQuickPromptOpenInMain(input);
     if (!open) return { ok: false };
-    const target = windowForOpen(open.projectKey);
-    const project = open.projectKey && args.windowTarget(target).key !== open.projectKey
-      ? popupProjects.get(open.projectKey) ?? null
-      : null;
-    // Checked before the hide: with no window to take it, the pop-up stays
-    // on screen to say so, and the windows a Mac hid for it stay as they are.
-    if (!target || target.isDestroyed() || target.webContents.isDestroyed()) {
+    // Hidden only once a window takes it: with none, the pop-up stays on
+    // screen to say so, and the windows a Mac hid for it stay as they are.
+    const taken = args.opener.open(open, (key) => popupProjects.get(key) ?? null, () => controller.hide("open"));
+    if (!taken) {
       logger.warn("quick_prompt.open_no_window", { kind: open.kind });
       return { ok: false };
     }
-    controller.hide("open");
-    args.bringForward(target);
-    target.webContents.send(IPC.quickPromptOpenInWindow, { ...open, project } satisfies QuickPromptOpenInWindow);
-    logger.info("quick_prompt.open_in_window", { kind: open.kind, pinned: open.kind === "chat" && open.pin != null, opensProject: project != null });
+    logger.info("quick_prompt.open_in_window", { kind: open.kind, pinned: open.kind === "chat" && open.pin != null });
     return { ok: true };
   });
   ipcMain.handle(IPC.quickPromptPopupScreenshot, async (event) => {

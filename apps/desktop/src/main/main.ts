@@ -7,6 +7,8 @@ import { reportCloudMacViewPages } from "./services/adeCloud/cloudMacViewPage";
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
 import { registerQuickPrompt, type QuickPromptProjectTarget } from "./services/quickPrompt/registerQuickPrompt";
+import { registerNotch, type NotchService } from "./services/notch/notchService";
+import { createProjectWindowOpener } from "./services/quickPrompt/projectWindowOpener";
 import { QUICK_PROMPT_ROUTE_HASH } from "../shared/quickPromptRoute";
 import { focusedProjectWindow, focusedWindowExceptPopup, isProjectWindow, liveProjectWindows, markProjectWindow } from "./projectWindows";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
@@ -410,7 +412,8 @@ import {
   resolveAttentionScope,
   type AttentionScopeTarget,
 } from "../shared/attention/attentionScope";
-import { createProjectSettingsKeyReader } from "../../../ade-cli/src/services/push/projectSettingsKey";
+import { peerGitRemoteIdentity } from "./services/github/githubSshAlias";
+import { createProjectSettingsKeyReader, repositorySettingsKey } from "../../../ade-cli/src/services/push/projectSettingsKey";
 import type { AppContext } from "./services/ipc/registerIpc";
 import fs from "node:fs";
 import net from "node:net";
@@ -2753,7 +2756,8 @@ app.whenReady().then(async () => {
     updates: ReturnType<typeof createAutoUpdateService> | null;
     quit: ReturnType<typeof createQuitPrompt> | null;
     quickPrompt: ReturnType<typeof registerQuickPrompt> | null;
-  } = { updates: null, quit: null, quickPrompt: null };
+    notch: NotchService | null;
+  } = { updates: null, quit: null, quickPrompt: null, notch: null };
   /** Windows: this desktop runs elevated, so the background service cannot reach it. */
   let elevatedDesktop = false;
   ipcMain.handle(IPC.appGetElevatedDesktop, (event) => {
@@ -2786,6 +2790,7 @@ app.whenReady().then(async () => {
         updates: () => appHeldSettings.updates,
         quit: () => appHeldSettings.quit,
         quickPrompt: () => appHeldSettings.quickPrompt,
+        notch: () => appHeldSettings.notch,
       }),
       // `ade scene preview`: a hidden, isolated window per render. The fonts
       // come from the packaged renderer's assets, or the packages in a dev run.
@@ -8131,6 +8136,19 @@ app.whenReady().then(async () => {
     }
     return null;
   };
+  const postDesktopNotification = (title: string, body: string | null | undefined, onClick: () => void): void => {
+    const notification = new Notification({ title, ...(body ? { body } : {}) });
+    liveDesktopAlertNotifications.add(notification);
+    const release = () => liveDesktopAlertNotifications.delete(notification);
+    notification.on("click", () => {
+      release();
+      onClick();
+    });
+    notification.on("close", release);
+    notification.show();
+    // A notification the user never touches still has to let go.
+    setTimeout(release, 10 * 60_000).unref?.();
+  };
   const desktopAlertPresenter = createDesktopAlertPresenter({
     isSupported: () => Notification.isSupported(),
     // A project window, never the quick prompt pop-up: it shows no toasts.
@@ -8144,32 +8162,29 @@ app.whenReady().then(async () => {
         : null;
     },
     show: (alert, onClick) => {
-      try {
-        const ownerId = readAccountOwnerId();
-        const notification = new Notification({ title: alert.title, ...(alert.body ? { body: alert.body } : {}) });
-        liveDesktopAlertNotifications.add(notification);
-        const release = () => liveDesktopAlertNotifications.delete(notification);
-        notification.on("click", () => {
-          release();
-          // `open` runs synchronously inside onClick and reads this, so the
-          // account the notification was shown under travels with the click.
-          desktopAlertClickOwner = ownerId;
-          try {
-            onClick();
-          } finally {
-            desktopAlertClickOwner = undefined;
-          }
-        });
-        notification.on("close", release);
-        notification.show();
-        // A notification the user never touches still has to let go.
-        setTimeout(release, 10 * 60_000).unref?.();
-      } catch (error) {
-        logMachineEvent("warn", "attention.desktop_alert_failed", {
-          kind: alert.kind,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      const ownerId = readAccountOwnerId();
+      const post = () => {
+        try {
+          postDesktopNotification(alert.title, alert.body, () => {
+            // `open` runs synchronously inside onClick and reads this, so the
+            // account the notification was shown under travels with the click.
+            desktopAlertClickOwner = ownerId;
+            try {
+              onClick();
+            } finally {
+              desktopAlertClickOwner = undefined;
+            }
+          });
+        } catch (error) {
+          logMachineEvent("warn", "attention.desktop_alert_failed", {
+            kind: alert.kind,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      };
+      // The notch shows some of these instead of the banner.
+      if (appHeldSettings.notch) appHeldSettings.notch.banner(alert, post);
+      else post();
     },
     toastInFocusedWindow: (alert) => {
       const focused = focusedProjectWindow();
@@ -11968,7 +11983,59 @@ app.whenReady().then(async () => {
     const key = session.binding?.key ?? (session.project ? `local:${session.project.rootPath}` : null);
     return { ownerWindowId: win.id, key, project: session.project, binding: session.binding };
   };
+  const projectWindowOpener = createProjectWindowOpener({
+    projectWindows: liveProjectWindows,
+    ownerWindow: quickPromptOwnerWindow,
+    windowKey: (win) => quickPromptWindowTarget(win).key,
+    bringForward: (win) => {
+      activateAdeApp();
+      foregroundAttentionWindow(win);
+    },
+  });
+  const openProjectWindow = () => {
+    activateAdeApp();
+    void openAdeWindow().catch(() => undefined);
+  };
+  const notchProjectSettingsKey = createProjectSettingsKeyReader();
+  // The notch: chats that land on the person's desk peek out of it, and the
+  // quick prompt drops from it (docs/plans/daex-notch.md).
+  const notch = appHeldSettings.notch = registerNotch({
+    logger: getMachineMainLogger(),
+    globalStatePath,
+    savedSettings: saved.notch,
+    mayBeOnByDefault: app.isPackaged && deeplinkChannel === null,
+    projectWindows: liveProjectWindows,
+    windowProject: quickPromptWindowTarget,
+    daexInFront: () => Boolean(focusedWindowExceptPopup()),
+    openInWindow: (open, projectOf) => {
+      if (projectWindowOpener.open(open, projectOf)) return;
+      activateAdeApp();
+      void openAdeWindow().then(() => projectWindowOpener.open(open, projectOf)).catch((error: unknown) => {
+        logMachineEvent("warn", "notch.open_window_failed", { error: error instanceof Error ? error.message : String(error) });
+      });
+    },
+    notificationProjectIds: (project) => {
+      const ids = project.kind === "local"
+        ? [notchProjectSettingsKey(project.rootPath, null), deriveProjectId(project.rootPath)]
+        : [repositorySettingsKey(peerGitRemoteIdentity(project.gitOriginUrl)), project.projectId];
+      return ids.filter((id): id is string => Boolean(id));
+    },
+    notificationMachineKey: readNotificationMachineKey,
+    accountOwnerId: readAccountOwnerId,
+    notificationPreferences: () => {
+      const ownerId = readAccountOwnerId();
+      if (!ownerId) return null;
+      return attentionPreferencesForAlerts?.ownerId === ownerId ? attentionPreferencesForAlerts.preferences : "loading";
+    },
+    deviceId: () => ipcBridge?.getLocalMachineIdentity().deviceId ?? null,
+    showBanner: (title, body, onClick) => {
+      if (!Notification.isSupported()) return;
+      postDesktopNotification(title, body, onClick);
+    },
+  });
   quickPromptPicks = appHeldSettings.quickPrompt = registerQuickPrompt({
+    notch: notch.quickPrompt,
+    opener: projectWindowOpener,
     logger: getMachineMainLogger(),
     globalStatePath,
     savedSettings: saved.quickPrompt,
@@ -11998,14 +12065,7 @@ app.whenReady().then(async () => {
     releasePopupSession: (popupWindowId) => {
       quickPromptPopupSessions.delete(popupWindowId);
     },
-    bringForward: (win) => {
-      activateAdeApp();
-      foregroundAttentionWindow(win);
-    },
-    openProjectWindow: () => {
-      activateAdeApp();
-      void openAdeWindow().catch(() => undefined);
-    },
+    openProjectWindow,
   });
   // The account bridge is available on the welcome screen, before any project
   // context has initialized the API-key service. Bind the machine credential

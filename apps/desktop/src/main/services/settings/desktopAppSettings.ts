@@ -1,4 +1,5 @@
 import type { DesktopAppSettingsPort } from "../../../shared/desktopAppSettings";
+import { defaultNotchSettings, type NotchEventKind, type NotchSettings, type NotchSettingsPatch, type NotchStatus } from "../../../shared/notch";
 import type { QuickPromptSettings, QuickPromptSettingsPatch, QuickPromptStatus } from "../../../shared/quickPrompt";
 import { DEFAULT_AUTO_UPDATE_PREFERENCES, type AutoUpdatePreferences } from "../../../shared/types";
 import {
@@ -6,6 +7,13 @@ import {
   type BuiltInBrowserSettings,
   type BuiltInBrowserSettingsPatch,
 } from "../../../shared/types/builtInBrowser";
+
+const NOTCH_EVENT: Readonly<Record<string, NotchEventKind>> = {
+  "notch.needsYou": "needs_you",
+  "notch.done": "done",
+  "notch.failed": "failed",
+  "notch.settled": "settled",
+};
 
 /** The settings this app holds itself, each through the service Settings uses. */
 export function createDesktopAppSettings(deps: {
@@ -16,6 +24,7 @@ export function createDesktopAppSettings(deps: {
   /** Built after the bridge starts, so each is read per call. */
   updates(): { getPreferences(): AutoUpdatePreferences; setPreferences(next: unknown): AutoUpdatePreferences } | null;
   quit(): { asksBeforeQuit(): boolean; setAskBeforeQuit(ask: boolean): boolean } | null;
+  notch(): { settings(): NotchSettings; setSettings(patch: NotchSettingsPatch): NotchStatus } | null;
   quickPrompt(): { settings(): QuickPromptSettings; setSettings(patch: QuickPromptSettingsPatch): QuickPromptStatus } | null;
 }): DesktopAppSettingsPort {
   const ready = <T>(service: T | null): T => {
@@ -36,6 +45,14 @@ export function createDesktopAppSettings(deps: {
         case "quit.ask": return ready(deps.quit()).asksBeforeQuit();
         case "quickPrompt.enabled": return ready(deps.quickPrompt()).settings().enabled;
         case "quickPrompt.key": return ready(deps.quickPrompt()).settings().accelerator;
+        case "notch.peeks": return ready(deps.notch()).settings().peeks;
+        case "notch.needsYou":
+        case "notch.done":
+        case "notch.failed":
+        case "notch.settled": return ready(deps.notch()).settings().events[NOTCH_EVENT[setting]!];
+        case "notch.seconds": return ready(deps.notch()).settings().seconds;
+        case "notch.sound": return ready(deps.notch()).settings().sound;
+        case "notch.quickPrompt": return ready(deps.notch()).settings().quickPrompt;
       }
     },
     async set(setting, value) {
@@ -71,6 +88,24 @@ export function createDesktopAppSettings(deps: {
         }
         case "quickPrompt.key":
           keyTaken(ready(deps.quickPrompt()).setSettings({ accelerator: text }));
+          return;
+        case "notch.peeks":
+          ready(deps.notch()).setSettings({ peeks: on(true) });
+          return;
+        case "notch.needsYou":
+        case "notch.done":
+        case "notch.failed":
+        case "notch.settled":
+          ready(deps.notch()).setSettings({ events: { [NOTCH_EVENT[setting]!]: on(true) } });
+          return;
+        case "notch.seconds":
+          ready(deps.notch()).setSettings({ seconds: typeof value === "number" ? value : defaultNotchSettings(true).seconds });
+          return;
+        case "notch.sound":
+          ready(deps.notch()).setSettings({ sound: on(false) });
+          return;
+        case "notch.quickPrompt":
+          ready(deps.notch()).setSettings({ quickPrompt: on(true) });
           return;
       }
     },

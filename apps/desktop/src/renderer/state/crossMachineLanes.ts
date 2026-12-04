@@ -1600,6 +1600,24 @@ function isDocumentVisible(): boolean {
   return typeof document === "undefined" || document.visibilityState !== "hidden";
 }
 
+/** Held while the notch shows chats to a person in another app. */
+let readsWhileHidden = 0;
+
+/**
+ * Lets change events read other machines in a hidden window too. The cadence
+ * poll still stops: only what a machine announces is read.
+ */
+export function setCrossMachineReadWhileHidden(): () => void {
+  readsWhileHidden += 1;
+  return () => {
+    readsWhileHidden -= 1;
+  };
+}
+
+function mayReadOnEvent(): boolean {
+  return readsWhileHidden > 0 || isDocumentVisible();
+}
+
 function bindingKeysOf(bindings: readonly OpenProjectBinding[] | null | undefined): string {
   return (bindings ?? []).map((binding) => binding.key).join("\n");
 }
@@ -2346,7 +2364,7 @@ function wantedSessionFeeds(targets: readonly UnionReadTarget[]): Map<string, { 
 /** The union's event feeds of the other machines (`crossMachineSessionFeeds.ts`). */
 const sessionFeeds = createSessionFeeds({
   attached: () => runtime.refCount > 0,
-  visible: isDocumentVisible,
+  visible: mayReadOnEvent,
   generation: () => runtime.generation,
   connection: (targetId) => runtime.connections.find((candidate) => candidate.target.id === targetId),
   slice: (machineId) => rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId],
@@ -2478,7 +2496,7 @@ function scheduleRefresh(depth: LaneReadDepth = "identity", sessionRead: Session
   // Hidden windows read nothing at all. The visibility listener in `attach`
   // calls straight back here on the way in, so the list is refreshed once,
   // immediately, when it can actually be seen again.
-  if (!isDocumentVisible()) {
+  if (!mayReadOnEvent()) {
     if (force && runtime.refreshTimer) {
       clearTimeout(runtime.refreshTimer);
       runtime.refreshTimer = null;

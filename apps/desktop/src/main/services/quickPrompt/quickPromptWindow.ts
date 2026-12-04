@@ -122,7 +122,10 @@ export function quickPromptPopupWindowOptions(platform: NodeJS.Platform): Browse
     skipTaskbar: true,
     alwaysOnTop: true,
     title: `${BRAND.NAME} quick prompt`,
-    ...(platform === "darwin" ? { type: "panel", hiddenInMissionControl: true } : {}),
+    // `enableLargerThanScreen` lets a frameless window sit where it is put,
+    // over the menu bar too: from the notch, the box's first row is the band
+    // beside the notch. Without it macOS moves the window below the menu bar.
+    ...(platform === "darwin" ? { type: "panel", hiddenInMissionControl: true, enableLargerThanScreen: true } : {}),
     ...(platform === "win32" ? { type: "toolbar" } : {}),
   };
 }

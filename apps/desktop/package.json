@@ -21,9 +21,10 @@
     "build:desktop-driver": "node ./scripts/build-mac-desktop-driver.mjs",
     "build:mac-icons": "node ./scripts/build-mac-icons.mjs",
     "check:mac-icons": "node ./scripts/build-mac-icons.mjs --check",
-    "build:mac-native": "npm run build:desktop-driver && npm run build:capture-helper && npm run build:sim-helper && npm run build:ade-media && npm run build:music-host:mac",
+    "build:mac-native": "npm run build:desktop-driver && npm run build:capture-helper && npm run build:notch-helper && npm run build:sim-helper && npm run build:ade-media && npm run build:music-host:mac",
     "test:desktop-driver": "swift test --package-path ./native/ADEDesktopDriver",
     "build:capture-helper": "node ./scripts/build-capture-helper.mjs",
+    "build:notch-helper": "node ./scripts/build-notch-helper.mjs",
     "build:capture-helper:win": "node ./scripts/build-capture-helper-win.mjs",
     "build:music-host:win": "node ./scripts/build-music-host-win.mjs",
     "build:music-host:mac": "node ./scripts/build-music-host-mac.mjs",
@@ -391,6 +392,7 @@
         "filter": [
           "ade-capture-helper",
           "ade-capture-helper.exe",
+          "ade-notch-helper",
           "ade-sim-helper",
           "ade-media",
           "ade-desktop-driver.exe"
@@ -569,6 +571,10 @@
             "page/**/*",
             "page-spotify/**/*"
           ]
+        },
+        {
+          "from": "native/ADENotchHelper/Logos",
+          "to": "native/notch-logos"
         }
       ]
     },

@@ -14,6 +14,14 @@ export const DESKTOP_APP_SETTINGS = [
   "quit.ask",
   "quickPrompt.enabled",
   "quickPrompt.key",
+  "notch.peeks",
+  "notch.needsYou",
+  "notch.done",
+  "notch.failed",
+  "notch.settled",
+  "notch.seconds",
+  "notch.sound",
+  "notch.quickPrompt",
 ] as const;
 export type DesktopAppSetting = (typeof DESKTOP_APP_SETTINGS)[number];
 export type DesktopAppSettingValue = string | number | boolean | null;
