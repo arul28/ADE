@@ -35,7 +35,7 @@ import { ADE_CLOUD_PLACE_ID, ProvidersPlaceProvider, SettingsMachineScopeProvide
 import { SettingsSearchAnchorsContext } from "../settings/settingsSearchContext";
 import { useSettingsMachinePage } from "../settings/SettingsMachinesNav";
 import { SettingsMachinesContext, settingsMachineNames, type ProviderPageLink, type SettingsMachinesValue } from "../settings/machines/settingsMachinesContext";
-import { providerDescriptor } from "../settings/providers/descriptors";
+import { settingsProviderLabel } from "../settings/providers/providerLabels";
 import { BRAND } from "../../../shared/brand";
 import { MachinePicker, reachableMachines } from "../settings/ProvidersMachinePicker";
 import { useProjectMachines, type ProjectMachine } from "../../state/projectMachines";
@@ -948,7 +948,7 @@ export function SettingsPage({
                 {providersPlace === "computer" && pageMachine
                   ? (
                     <>
-                      {(openProvider ? providerDescriptor(openProvider)?.label : null) ?? "AI tools"} on{" "}
+                      {(openProvider ? settingsProviderLabel(openProvider) : null) ?? "AI tools"} on{" "}
                       <span data-ph-mask="">{pageMachine.isThisMachine ? "this computer" : machinesValue.machineNames.get(pageMachine.machineId) ?? pageMachine.machineName}</span>
                     </>
                   )

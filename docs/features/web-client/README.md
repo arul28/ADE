@@ -141,7 +141,12 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
 **Build and host**
 
 - `apps/desktop/vite.webclient.config.ts`: the build (writes
-  `apps/desktop/dist/web-client`) and dev-server proxies.
+  `apps/desktop/dist/web-client`) and dev-server proxies. Uses
+  `vite.webclientBootChunks.ts` (static-closure signed-in `webclient-app-boot`
+  chunk with a `generateBundle` check that signed-out chunks never reach it),
+  `vite.phosphorPrune.ts` (shared with the desktop Vite build to strip unused
+  `light`/`thin` Phosphor SVG variants), and explicit `webclient-boot` /
+  `webclient-gate` / `webclient-sync` chunk groups.
 - `apps/desktop/scripts/check-webclient-entry.mjs`: the first-load guard (no
   eager Monaco/graph/terminal/Markdown chunks; entry ≤ 1000 KB, and ≤ 900 KB in
   CI's `build` job, so pull requests that each pass are unlikely to block a

@@ -6,7 +6,7 @@ import { adeTipGroup, machineTipOrder, runTipAction, tipActionAvailable, tipInde
 import { markTipTried } from "../../../onboarding/situationalSuggestions";
 import { useFoundFeatures } from "../../../onboarding/foundFeatures";
 import { foundAt } from "../../../../shared/foundFeatures";
-import { openAdeTips } from "../../onboarding/tips/AdeTipsDialog";
+import { openAdeTips } from "../../onboarding/tips/adeTipsEvents";
 import { useGoTo } from "../../onboarding/spotlight/useGoTo";
 import { AdeTourCursorArt } from "../../onboarding/tour/AdeTourCursorArt";
 import { useWidgetPreview } from "../HomeWidgetGrid";

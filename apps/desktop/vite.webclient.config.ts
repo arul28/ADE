@@ -5,8 +5,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sceneThreePlugin } from "./vite.sceneThree";
 import { startupReport } from "./vite.startupReport";
+import { phosphorPrunePlugin } from "./vite.phosphorPrune";
+import { webclientBootChunks } from "./vite.webclientBootChunks";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appBootChunks = webclientBootChunks();
 
 /**
  * Cloudflare Pages serves the site from the outDir root: the entry must be
@@ -237,6 +240,11 @@ export default defineConfig({
     devTestSession(),
     cloudflarePagesOutput(),
     sceneThreePlugin(),
+    phosphorPrunePlugin([
+      path.resolve(__dirname, "src/renderer"),
+      path.resolve(__dirname, "src/shared"),
+    ]),
+    appBootChunks.plugin,
     startupReport({
       entryHtml: path.resolve(__dirname, "src/renderer/webclient.html"),
       reportFile: path.resolve(__dirname, "dist/web-client-startup.json"),
@@ -363,7 +371,7 @@ export default defineConfig({
               name: "vendor-icons",
               priority: 45,
               entriesAware: true,
-              entriesAwareMergeThreshold: 25_000,
+              entriesAwareMergeThreshold: 40_000,
               test: /[\\/]node_modules[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](csr|defs)[\\/]/,
             },
             {
@@ -373,12 +381,59 @@ export default defineConfig({
                 const norm = id.replace(/\\/g, "/");
                 return (
                   /\/src\/renderer\/webclient\/(account\/(client|sessionStore|devTestSession)|preConnectAnalytics|sync\/envStore|shell\/(ScreenShell|shellTokens|cloudPlanLink|pendingTarget|linkStash)|adapter\/account)\.tsx?$/.test(norm)
-                  || /\/src\/shared\/(brand|packageChannel|accountDirectory|codedError|expectedError|webClientPaths|latestByTrack|cloudClientHeaders|sentry\/(capture|logBridge|guardrails|expectedFailure|scrub))\.tsx?$/.test(norm)
+                  || /\/src\/shared\/(brand|packageChannel|accountDirectory|codedError|expectedError|webClientPaths|latestByTrack|cloudClientHeaders|clientUpdateGate|sentry\/(capture|logBridge|guardrails|expectedFailure|scrub))\.tsx?$/.test(norm)
                   || /\/src\/renderer\/lib\/(webClientMode|adeAvailability|scrollingIndicator|animationPhaseAlignment|staleChunkReload)\.tsx?$/.test(norm)
                   || /\/apps\/account-directory\/src\/(clientMinimumContract|latestReleasesContract|cloud\/(billingPaths|errorCodes|pricingHeader))\.ts$/.test(norm)
                 );
               },
             },
+            {
+              // Coalesce the signed-out sign-in screen's ~25 small shared chunks
+              // (backdrop, scene, appearance, Clerk sign-in) into one chunk so
+              // first paint does not pay 25+ extra HTTP round trips.
+              name: "webclient-gate",
+              priority: 38,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                return (
+                  /\/src\/renderer\/components\/onboarding\/(WebSignInGate|GlassSignInCard|ClerkSignInPanel|GateBackdrop|useSignInFlow)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/components\/app\/AppearanceRoot\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/components\/ui\/AdeWordmark\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/components\/terminals\/(WorkToolPickerBackdrop|workToolPickerBackdropRenderer|workToolPickerBackdropShader|backdropCanvasPool)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/scene\/(useScene|scenePalette|SceneImageLayer|scenePreferences|sceneLibrary|sceneMedia|sceneResolver|sceneStorage)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/webclient\/account\/(clerkFrontendApi|clerkCaptcha|useClerkSignIn)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/lib\/(account|accountLogin|platform|format|formatting)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/state\/appearanceStore\.tsx?$/.test(norm)
+                  || /\/src\/shared\/theme\.ts$/.test(norm)
+                );
+              },
+            },
+            {
+              // Coalesce the signed-in web client sync/workspace/adapter layer
+              // into one chunk (excluding the boot modules above and `shell/`)
+              // so signed-in startup does not make 70+ small HTTP requests.
+              name: "webclient-sync",
+              priority: 35,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                if (/\/src\/renderer\/webclient\/(sync\/envStore|adapter\/account)\.ts$/.test(norm)) return false;
+                return (
+                  /\/src\/renderer\/webclient\/(sync|workspace|adapter)\//.test(norm)
+                  || /\/src\/renderer\/webclient\/account\/(cloudApi|leaseMonitor)\.ts$/.test(norm)
+                );
+              },
+            },
+            {
+              // Merge remaining small third-party libraries strictly by exact
+              // entry set (`entriesAwareMergeThreshold: 0`) so signed-out never
+              // pulls workspace libraries while shared pages avoid micro-chunks.
+              name: "vendor-misc",
+              priority: 30,
+              entriesAware: true,
+              entriesAwareMergeThreshold: 0,
+              test: /[\\/]node_modules[\\/]/,
+            },
+            ...appBootChunks.groups,
           ],
         },
       },

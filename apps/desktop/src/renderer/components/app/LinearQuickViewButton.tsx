@@ -25,8 +25,10 @@ import { cn } from "../ui/cn";
 import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { LinearMark, LINEAR_BRAND } from "../lanes/linearBrand";
 import { requestIssueCreate } from "../../lib/issueCreateRequests";
+import { preloadIssueLaunchHost } from "./IssueLaunchHost";
 import { useIssueTopBarPreferences } from "../issues/issueTopBarPreferences";
 import type { BatchProgress } from "./LinearIssueBrowser";
+import { linearBrowserIssueToLaneIssue } from "./linearIssueBrowserModel";
 import { buildLinearLaunchIssue, findIssueConflicts } from "../../lib/linearBatchLaunch";
 
 const LinearPaneModal = React.lazy(() => import("./LinearPaneModal").then((m) => ({ default: m.LinearPaneModal })));
@@ -379,6 +381,7 @@ export function LinearQuickViewButton({
   }, [loadVisibility, visible, activeProjectRoot, visibilityRetryIntervalMs, shouldAutoCheckVisibility, accountAnswered]);
 
   const openQuickView = useCallback(() => {
+    preloadIssueLaunchHost();
     if (cachedQuickViewRef.current) {
       setQuickView(cachedQuickViewRef.current);
     }
@@ -395,24 +398,18 @@ export function LinearQuickViewButton({
   // the shared launch dialog is cancelled.
   const handleBatchLaunchOpen = useCallback(
     (issues: Array<NormalizedLinearIssue | LaneLinearIssue>, options: { laneOnly?: boolean; fromPane?: boolean }) => {
-      void (async () => {
-        const needsConvert = issues.some((issue) => "raw" in issue);
-        const convert = needsConvert
-          ? (await import("./LinearIssueBrowser")).linearBrowserIssueToLaneIssue
-          : null;
-        const launchIssues = issues.map((issue) => buildLinearLaunchIssue(
-          "raw" in issue && convert ? convert(issue) : issue as LaneLinearIssue,
-        ));
-        const request = requestIssueLaunch(launchIssues, {
-          laneOnly: options.laneOnly === true,
-          returnToLinearPane: options.fromPane !== false,
-          ...(onOpenHarnessSettings ? { onOpenHarnessSettings } : {}),
-        });
-        if (!request) return;
-        launchRequestNonceRef.current = request.nonce;
-        setBatchModalOpen(true);
-        setOpen(false);
-      })();
+      const launchIssues = issues.map((issue) => buildLinearLaunchIssue(
+        "raw" in issue ? linearBrowserIssueToLaneIssue(issue) : issue,
+      ));
+      const request = requestIssueLaunch(launchIssues, {
+        laneOnly: options.laneOnly === true,
+        returnToLinearPane: options.fromPane !== false,
+        ...(onOpenHarnessSettings ? { onOpenHarnessSettings } : {}),
+      });
+      if (!request) return;
+      launchRequestNonceRef.current = request.nonce;
+      setBatchModalOpen(true);
+      setOpen(false);
     },
     [onOpenHarnessSettings],
   );

@@ -33,7 +33,9 @@ import { findBranchPullRequest, formatRelativeTime, indexPullRequestsByBranch } 
 import { linearIssueLaneName, resolveLinearIssueBranchName } from "../../../shared/linearIssueBranch";
 import { branchExistsForLinearIssue } from "./linearIssueDisplay";
 import { LinearMark } from "./linearBrand";
-import { LinearIssueSelectModal } from "../app/LinearIssueSelectModal";
+const LinearIssueSelectModal = React.lazy(() =>
+  import("../app/LinearIssueSelectModal").then((m) => ({ default: m.LinearIssueSelectModal })),
+);
 import { laneHolderLabel, laneHoldingBranch, startSourceBranch } from "./laneStartOptions";
 import { isMacPlatform, modifierKeyLabel } from "../../lib/platform";
 import type { LaneMachineOption } from "./laneMachines";
@@ -869,17 +871,21 @@ export function CreateLaneDialog({
 
       </div>
     </LaneDialogShell>
-    <LinearIssueSelectModal
-      open={issuePickerOpen}
-      ariaLabel="Attach Linear issue"
-      projectRoot={projectRoot}
-      selectedIssue={selectedLinearIssue}
-      actionLabel="Attach issue"
-      actionBusyLabel="Attaching issue"
-      onOpenChange={setIssuePickerOpen}
-      onSelectIssue={setSelectedLinearIssue}
-      onOpenLinearSettings={onOpenLinearSettings}
-    />
+    {issuePickerOpen ? (
+      <React.Suspense fallback={null}>
+        <LinearIssueSelectModal
+          open
+          ariaLabel="Attach Linear issue"
+          projectRoot={projectRoot}
+          selectedIssue={selectedLinearIssue}
+          actionLabel="Attach issue"
+          actionBusyLabel="Attaching issue"
+          onOpenChange={setIssuePickerOpen}
+          onSelectIssue={setSelectedLinearIssue}
+          onOpenLinearSettings={onOpenLinearSettings}
+        />
+      </React.Suspense>
+    ) : null}
     </>
   );
 }

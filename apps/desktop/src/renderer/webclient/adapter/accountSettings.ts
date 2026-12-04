@@ -182,23 +182,22 @@ export function createAccountSettingsNamespace(
 
   const patchCachedRow = (lease: SessionLease, row: AccountSettingRow) => {
     if (!accountClient?.isSessionLeaseCurrent(lease)) return;
-    const nowMs = Date.now();
     for (const cacheKey of [row.scope, ""]) {
       const existing = scopeCache.get(cacheKey);
       if (!existing || !accountClient.isSessionLeaseCurrent(existing.lease)) continue;
       const next = existing.rows.filter((candidate) => !(candidate.scope === row.scope && candidate.key === row.key));
       next.push(row);
-      scopeCache.set(cacheKey, { lease: existing.lease, rows: next, fetchedAtMs: nowMs });
+      // Preserve the original fetchedAtMs so local writes cannot starve the next remote poll.
+      scopeCache.set(cacheKey, { lease: existing.lease, rows: next, fetchedAtMs: existing.fetchedAtMs });
     }
   };
 
   const deleteCachedRow = (scope: string, key: string) => {
-    const nowMs = Date.now();
     for (const cacheKey of [scope, ""]) {
       const existing = scopeCache.get(cacheKey);
       if (!existing || !accountClient?.isSessionLeaseCurrent(existing.lease)) continue;
       const next = existing.rows.filter((candidate) => !(candidate.scope === scope && candidate.key === key));
-      scopeCache.set(cacheKey, { lease: existing.lease, rows: next, fetchedAtMs: nowMs });
+      scopeCache.set(cacheKey, { lease: existing.lease, rows: next, fetchedAtMs: existing.fetchedAtMs });
     }
   };
 

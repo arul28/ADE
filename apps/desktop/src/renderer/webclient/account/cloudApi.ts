@@ -1,7 +1,9 @@
 import { createCloudApiClient, type CloudApiClient } from "../../../shared/cloudApiClient";
 import type { BrowserAccountClient } from "./client";
 
-export type WebCloudApiHost = Pick<BrowserAccountClient, "cloudApiTransport">;
+export type WebCloudApiHost =
+  | Pick<BrowserAccountClient, "cloudApiTransport">
+  | { cloudApi: () => CloudApiClient | null };
 
 const clients = new WeakMap<WebCloudApiHost, { baseUrl: string; client: CloudApiClient }>();
 
@@ -13,7 +15,10 @@ const clients = new WeakMap<WebCloudApiHost, { baseUrl: string; client: CloudApi
  * `cloudAdPriceWords.ts` (~46 KB raw) before anyone signs in.
  */
 export function webAccountCloudApi(accountClient: WebCloudApiHost): CloudApiClient | null {
-  const transport = accountClient.cloudApiTransport();
+  if ("cloudApi" in accountClient && typeof accountClient.cloudApi === "function") {
+    return accountClient.cloudApi();
+  }
+  const transport = (accountClient as Pick<BrowserAccountClient, "cloudApiTransport">).cloudApiTransport();
   if (!transport) return null;
   const cached = clients.get(accountClient);
   if (cached?.baseUrl === transport.baseUrl) return cached.client;

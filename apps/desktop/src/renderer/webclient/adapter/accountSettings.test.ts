@@ -119,4 +119,45 @@ describe("webclient accountSettings adapter", () => {
     }
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
+
+  it("does not extend cache TTL on local writes so remote changes still refresh after the TTL", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-03T02:00:00Z"));
+      const client = makeAccountClient(1);
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            settings: [{ scope: ACCOUNT_SCOPE_ALL, key: "theme", value: "dark", updatedAt: "2026-12-03T02:00:00Z" }],
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            ok: true,
+            updatedAt: "2026-12-03T02:00:10Z",
+            results: [{ status: "ok", row: { scope: ACCOUNT_SCOPE_ALL, key: "theme", value: "light", updatedAt: "2026-12-03T02:00:10Z" } }],
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            settings: [{ scope: ACCOUNT_SCOPE_ALL, key: "theme", value: "remote", updatedAt: "2026-12-03T02:00:16Z" }],
+          }),
+        );
+
+      const ns = createAccountSettingsNamespace(undefined, client);
+      await ns.list({ scope: ACCOUNT_SCOPE_ALL });
+
+      // Local write 10 s later patches the row in place without resetting fetchedAtMs.
+      vi.advanceTimersByTime(10_000);
+      await ns.set({ scope: ACCOUNT_SCOPE_ALL, key: "theme", value: "light" });
+
+      // Another 6 s later (16 s since initial GET, past the 15 s TTL), list() must re-fetch.
+      vi.advanceTimersByTime(6_000);
+      const refreshed = await ns.list({ scope: ACCOUNT_SCOPE_ALL });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(refreshed.ok && refreshed.value[0]?.value).toBe("remote");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -56,7 +56,7 @@ const ClipboardDeeplinkBanner = React.lazy(() => import("./ClipboardDeeplinkBann
 const OnboardingBootstrap = React.lazy(() => import("../onboarding/OnboardingBootstrap").then((module) => ({ default: module.OnboardingBootstrap })));
 const OnboardingTourHost = React.lazy(() => import("../onboarding/tour/OnboardingTourHost").then((module) => ({ default: module.OnboardingTourHost })));
 const OnboardingHintHost = React.lazy(() => import("../onboarding/hints/OnboardingHintHost").then((module) => ({ default: module.OnboardingHintHost })));
-const AdeTipsDialogHost = React.lazy(() => import("../onboarding/tips/AdeTipsDialog").then((module) => ({ default: module.AdeTipsDialogHost })));
+import { AdeTipsDialogHost } from "../onboarding/tips/AdeTipsDialogHost";
 const SpotlightHost = React.lazy(() => import("../onboarding/spotlight/SpotlightHost").then((module) => ({ default: module.SpotlightHost })));
 const FoundFeatureToastHost = React.lazy(() => import("../onboarding/tips/FoundFeatureToasts").then((module) => ({ default: module.FoundFeatureToastHost })));
 import { LaunchGate } from "../onboarding/LaunchGate";
@@ -2250,9 +2250,9 @@ export function App() {
             <AdeTipsDialogHost />
             <FoundFeatureToastHost />
             <SpotlightHost />
+            <LaneShareSheetHost />
             {!isWebClientMode() ? (
               <>
-                <LaneShareSheetHost />
                 <OnboardingTourHost />
                 <OnboardingHintHost />
                 <BrowserAgentAccessPromptHost />

@@ -21,7 +21,7 @@ import { accountCloudLaunchesAvailable } from "../../state/accountCloudLaunches"
 import { useOwnWebComputers } from "../../state/ownComputers";
 import { SettingsManagerPage } from "./primitives/SettingsManagerPage";
 import { SettingsSection } from "./primitives/SettingsRows";
-import { providerDescriptor } from "./providers/descriptors";
+import { isSettingsProviderId } from "./providers/providerLabels";
 import { GeneralPage } from "./general/GeneralPage";
 import {
   MachineUnavailableNotice,
@@ -193,7 +193,7 @@ function AgentsTabContent() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requested = searchParams.get("provider")?.trim() || providerIdFromHash(location.hash);
-  const providerId = requested && providerDescriptor(requested) ? requested : null;
+  const providerId = requested && isSettingsProviderId(requested) ? requested : null;
   const harnessesOpen =
     searchParams.get("harnesses") === "1" || decodeSettingsHash(location.hash) === HARNESSES_ANCHOR;
 

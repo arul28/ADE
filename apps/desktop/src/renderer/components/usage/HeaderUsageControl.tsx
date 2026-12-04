@@ -31,42 +31,11 @@ import { useUsageHeaderPreferences } from "./usageHeaderPreferences";
 import { humanizeProvider } from "./usageProviderNames";
 import { HeaderCloudRing, headerCloudTitle } from "./HeaderCloudMeter";
 import { useCloudAccount } from "../../state/cloudAccountStore";
+import { LazyUsageProviderLogo as ProviderLogo } from "./LazyUsageProviderLogo";
 
 const HeaderUsagePopoverContent = lazy(() =>
   import("./HeaderUsagePopoverContent").then((m) => ({ default: m.HeaderUsagePopoverContent })),
 );
-
-type ToolLogosModule = typeof import("../terminals/ToolLogos");
-let cachedToolLogos: ToolLogosModule | null = null;
-let toolLogosPromise: Promise<ToolLogosModule> | null = null;
-
-function loadToolLogos(): Promise<ToolLogosModule> {
-  if (cachedToolLogos) return Promise.resolve(cachedToolLogos);
-  if (!toolLogosPromise) {
-    toolLogosPromise = import("../terminals/ToolLogos").then((mod) => {
-      cachedToolLogos = mod;
-      return mod;
-    });
-  }
-  return toolLogosPromise;
-}
-
-function ProviderLogo({ provider, size = 14 }: { provider: UsageProvider; size?: number }) {
-  const [mod, setMod] = useState<ToolLogosModule | null>(() => cachedToolLogos);
-  useEffect(() => {
-    if (mod) return undefined;
-    let cancelled = false;
-    void loadToolLogos().then((loaded) => {
-      if (!cancelled) setMod(loaded);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [mod]);
-  if (!mod) return null;
-  const Logo = mod.usageProviderLogo(provider);
-  return <Logo size={size} />;
-}
 
 const WARNING_COLOR = "var(--color-warning)";
 

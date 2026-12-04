@@ -1,5 +1,5 @@
 import { createElement, type ComponentType } from "react";
-import Cursor from "@lobehub/icons/es/Cursor";
+import { Cursor } from "@lobehub/icons";
 import type {
   AiSettingsStatus,
   CloudAgent,

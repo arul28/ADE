@@ -58,7 +58,9 @@ export function IssueLaunchHostContent({ initialRequest }: { initialRequest?: Pe
   const selectLane = useAppStore((state) => state.selectLane);
   const launchPromptClipboardEnabled = useAppStore((state) => state.promptClipboardCopyEnabled);
   const projectBinding = useAppStore((state) => state.projectBinding);
-  const [request, setRequest] = useState<PendingIssueLaunchRequest | null>(null);
+  const [request, setRequest] = useState<PendingIssueLaunchRequest | null>(
+    () => takePendingIssueLaunchRequest() ?? initialRequest ?? null,
+  );
   const [states, setStates] = useState<Map<string, BatchLaunchItemState>>(new Map());
   // A batch with no machine pin goes to the tab's copy. Readiness events come
   // from the machine the last batch went to.
@@ -83,7 +85,7 @@ export function IssueLaunchHostContent({ initialRequest }: { initialRequest?: Pe
   }, []);
 
   useEffect(() => {
-    const pending = takePendingIssueLaunchRequest() ?? initialRequest ?? null;
+    const pending = takePendingIssueLaunchRequest();
     if (pending) setRequest(pending);
     return subscribeIssueLaunchRequests((next) => {
       clearPendingIssueLaunchRequest();
@@ -93,7 +95,7 @@ export function IssueLaunchHostContent({ initialRequest }: { initialRequest?: Pe
       batchMachineByIssueRef.current.clear();
       batchMachineByLaneIdRef.current.clear();
     });
-  }, [initialRequest, updateStates]);
+  }, [updateStates]);
 
   useEffect(() => {
     const eventPin = readinessPinRef.current;
