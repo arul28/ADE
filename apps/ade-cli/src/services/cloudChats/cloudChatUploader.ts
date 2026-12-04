@@ -724,7 +724,11 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       }
       for (const row of body.chats ?? []) {
         if (typeof row.chatId !== "string") continue;
-        if (await apply(row.chatId, row.settledAt ?? null).catch(() => false)) applied += 1;
+        const changed = await apply(row.chatId, row.settledAt ?? null).catch((error: unknown) => {
+          log?.warn("cloud.chat_settle_apply_failed", { sessionId: row.chatId, error: error instanceof Error ? error.name : "unknown" });
+          return false;
+        });
+        if (changed) applied += 1;
       }
       cursor = typeof body.nextCursor === "string" && body.nextCursor ? body.nextCursor : null;
       if (!cursor) break;
