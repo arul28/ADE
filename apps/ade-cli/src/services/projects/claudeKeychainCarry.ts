@@ -152,7 +152,7 @@ function keychainForRun(deadline: number, keychainPath?: string) {
   const call = (command: string, args: string[], input?: string) => {
     const left = deadline - Date.now();
     if (left <= 0) throw new KeychainDidNotAnswer();
-    return spawnSync(command, args, { input, timeout: left, maxBuffer: KEYCHAIN_MAX_BUFFER });
+    return spawnSync(command, args, { input, timeout: left, maxBuffer: KEYCHAIN_MAX_BUFFER, windowsHide: true });
   };
   const read = (service: string, account: string): Buffer | null => {
     const result = call(SECURITY, ["find-generic-password", "-a", account, "-s", service, "-w", ...kcArgs]);
@@ -187,15 +187,50 @@ function keychainForRun(deadline: number, keychainPath?: string) {
   const writeAndVerifyRaw = (service: string, account: string, secret: Buffer, options: { replace?: boolean } = {}): void => {
     write(service, account, secret, options);
     const verifyRaw = read(service, account);
-    if (verifyRaw === null || Buffer.compare(printedValue(verifyRaw), secret) !== 0) {
+    if (verifyRaw === null || Buffer.compare(decodeKeychainRawBytes(verifyRaw), secret) !== 0) {
       throw new KeychainDidNotAnswer();
     }
   };
   return { read, remove, write, writeAndVerifyJson, writeAndVerifyRaw };
 }
 
-/** The printed value without its newline: what Claude Code reads back from `-w`. */
-const printedValue = (raw: Buffer): Buffer => Buffer.from(raw.toString("utf8").replace(/\r?\n$/, ""), "utf8");
+/**
+ * Decodes raw bytes printed by `security find-generic-password -w` for
+ * non-JSON items (such as Claude Code overflow slices). `security -w` prints
+ * UTF-8 text verbatim when all bytes are printable ASCII, and prints even-length
+ * hex whenever the stored bytes contain control characters or non-ASCII bytes.
+ */
+function decodeKeychainRawBytes(raw: Buffer): Buffer {
+  const text = raw.toString("utf8").replace(/\r?\n$/, "");
+  if (text.length > 0 && text.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(text)) {
+    const decoded = Buffer.from(text, "hex");
+    for (let i = 0; i < decoded.length; i += 1) {
+      const b = decoded[i]!;
+      if (b < 0x20 || b >= 0x7f) return decoded;
+    }
+  }
+  return Buffer.from(text, "utf8");
+}
+
+function copyOverflowSlots(
+  keychain: ReturnType<typeof keychainForRun>,
+  oldService: string,
+  newService: string,
+  account: string,
+): boolean {
+  let wroteAny = false;
+  for (const slot of OVERFLOW_SLOTS) {
+    const oldOverflow = keychain.read(`${oldService}-overflow-${slot}`, account);
+    if (!oldOverflow) continue;
+    const expected = decodeKeychainRawBytes(oldOverflow);
+    const to = `${newService}-overflow-${slot}`;
+    const existingOverflow = keychain.read(to, account);
+    if (existingOverflow !== null && Buffer.compare(decodeKeychainRawBytes(existingOverflow), expected) === 0) continue;
+    keychain.writeAndVerifyRaw(to, account, expected, { replace: existingOverflow !== null });
+    wroteAny = true;
+  }
+  return wroteAny;
+}
 
 /** True when a decoded Claude Keychain JSON object directly carries an OAuth access token. */
 function hasDirectClaudeAccessToken(jsonBuf: Buffer): boolean {
@@ -254,18 +289,7 @@ export function carryClaudeKeychainLogins(
       // overflow slots when the new main item is an exact copy of the old one.
       if (existingNewDecoded) {
         if (Buffer.compare(existingNewDecoded, oldSecret) !== 0) continue;
-        let repairedOverflow = false;
-        for (const slot of OVERFLOW_SLOTS) {
-          const oldOverflow = keychain.read(`${oldService}-overflow-${slot}`, account);
-          if (!oldOverflow) continue;
-          const expected = printedValue(oldOverflow);
-          const to = `${newService}-overflow-${slot}`;
-          const existingOverflow = keychain.read(to, account);
-          if (existingOverflow !== null && Buffer.compare(printedValue(existingOverflow), expected) === 0) continue;
-          keychain.writeAndVerifyRaw(to, account, expected, { replace: existingOverflow !== null });
-          repairedOverflow = true;
-        }
-        if (repairedOverflow) {
+        if (copyOverflowSlots(keychain, oldService, newService, account)) {
           result.carried += 1;
           result.repaired += 1;
         }
@@ -276,15 +300,7 @@ export function carryClaudeKeychainLogins(
       // (e.g. cut off by the v1 `security -i` line limit). Copy/repair overflow
       // items first so a reader never sees a pointer with missing parts.
       const replacingBroken = existingNewRaw !== null;
-      for (const slot of OVERFLOW_SLOTS) {
-        const oldOverflow = keychain.read(`${oldService}-overflow-${slot}`, account);
-        if (!oldOverflow) continue;
-        const expected = printedValue(oldOverflow);
-        const to = `${newService}-overflow-${slot}`;
-        const existingOverflow = keychain.read(to, account);
-        if (existingOverflow !== null && Buffer.compare(printedValue(existingOverflow), expected) === 0) continue;
-        keychain.writeAndVerifyRaw(to, account, expected, { replace: existingOverflow !== null });
-      }
+      copyOverflowSlots(keychain, oldService, newService, account);
       keychain.writeAndVerifyJson(newService, account, oldSecret, { replace: replacingBroken });
       result.carried += 1;
       if (replacingBroken) result.repaired += 1;

@@ -68,6 +68,7 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
 
   afterEach(() => {
     for (const dir of dirs.splice(0)) {
+      spawnSync("/usr/bin/security", ["delete-keychain", path.join(dir, "throwaway.keychain-db")]);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -97,7 +98,7 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
         note: "café 🚀 \"quotes\" \\slash\nnewline",
       },
     }), "utf8");
-    const longOverflow = Buffer.from(`overflow-chunk-${"C".repeat(5000)}`, "utf8");
+    const longOverflow = Buffer.from(`overflow-chunk-café\n-${"C".repeat(5000)}`, "utf8");
     const repairLogin = Buffer.from(JSON.stringify({
       claudeAiOauth: { accessToken: `sk-ant-oat01-${"R".repeat(6000)}`, refreshToken: "ref-repair" },
     }), "utf8");
@@ -128,7 +129,9 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
     expect(decodeKeychainSecret(carriedMain!)?.toString("utf8")).toBe(longLogin.toString("utf8"));
 
     const carriedOverflow = readItem(keychainPath, `${newSvc("long-fresh")}-overflow-a`, account);
-    expect(carriedOverflow?.toString("utf8").trim()).toBe(longOverflow.toString("utf8"));
+    expect(carriedOverflow).not.toBeNull();
+    const overflowHex = carriedOverflow!.toString("utf8").trim();
+    expect(Buffer.from(overflowHex, "hex").toString("utf8")).toBe(longOverflow.toString("utf8"));
 
     const repairedMain = readItem(keychainPath, newSvc("truncated-repair"), account);
     expect(repairedMain).not.toBeNull();
@@ -140,5 +143,5 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
     // Old-gone stays untouched (still unreadable) so the app asks for a new sign-in.
     const untouchedGone = readItem(keychainPath, newSvc("old-gone"), account);
     expect(untouchedGone?.toString("utf8").trim()).toBe(truncated.toString("utf8"));
-  });
+  }, 15_000);
 });

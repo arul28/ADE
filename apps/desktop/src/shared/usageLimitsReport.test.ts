@@ -104,7 +104,7 @@ describe("buildUsageLimitsReport", () => {
         instanceId: "claude",
         email: "primary@example.com",
         login: "signed_out",
-        readingFrom: { label: "Mac Studio", checkedAt: "2026-10-23T11:55:00.000Z" },
+        readingFrom: { machineKey: "studio", label: "Mac Studio", checkedAt: "2026-10-23T11:55:00.000Z" },
         machines: [{ label: "Mac Studio", checkedAt: "2026-10-23T11:55:00.000Z" }],
       }],
       windows: [

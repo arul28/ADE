@@ -10789,7 +10789,11 @@ function noteClaudeLoginEnd(managed: ManagedChatSession, metadata: ClaudeResultM
  * the top-bar chip update immediately on this computer — even when another
  * computer can still read that account's usage.
  */
-function noteClaudeSessionAuthState(managed: ManagedChatSession, broken: boolean): void {
+function noteClaudeSessionAuthState(
+  managed: ManagedChatSession,
+  broken: boolean,
+  logger: Logger,
+): void {
   if (managed.session.provider !== "claude") return;
   try {
     const store = getMachineProviderInstanceStore();
@@ -10797,8 +10801,9 @@ function noteClaudeSessionAuthState(managed: ManagedChatSession, broken: boolean
     if (resolved.fellBack) return;
     if (broken) reportProviderAccountAuthFailure("claude", resolved.instance.id);
     else reportProviderAccountAuthRestored("claude", resolved.instance.id);
-  } catch {
+  } catch (error) {
     // Never disturb the chat turn if the machine instance store is unreadable.
+    logger.warn("agent_chat.claude_auth_state_update_failed", { error: getErrorMessage(error) });
   }
 }
 
@@ -38628,7 +38633,7 @@ export function createAgentChatService(args: {
       const metadata = extractClaudeResultMetadata(resultMsg);
       logClaudeStartupFailure(logger, managed, metadata, turnId);
       noteClaudeLoginEnd(managed, metadata, logger);
-      if (!resultMsg.is_error) noteClaudeSessionAuthState(managed, false);
+      if (!resultMsg.is_error) noteClaudeSessionAuthState(managed, false, logger);
       const idleVersionRejection = detectClaudeVersionRejectionInMessage(resultMsg);
       if (idleVersionRejection) {
         void handleClaudeChatVersionRejection(managed, runtime, idleVersionRejection, { turnId, restart: null });
@@ -38991,7 +38996,7 @@ export function createAgentChatService(args: {
         if (login === "absent") {
           pendingClaudeKeychainRetry.delete(sessionId);
           reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
-          noteClaudeSessionAuthState(managed, true);
+          noteClaudeSessionAuthState(managed, true, logger);
           emitChatEvent(managed, { type: "error", message: CLAUDE_RUNTIME_AUTH_ERROR, turnId });
           return;
         }
@@ -41229,7 +41234,7 @@ export function createAgentChatService(args: {
           const metadata = extractClaudeResultMetadata(resultMsg);
           logClaudeStartupFailure(logger, managed, metadata, turnId);
           noteClaudeLoginEnd(managed, metadata, logger);
-          if (!resultMsg.is_error) noteClaudeSessionAuthState(managed, false);
+          if (!resultMsg.is_error) noteClaudeSessionAuthState(managed, false, logger);
           resultCanonicalModel = metadata.canonicalModel;
           resultModelProvider = metadata.modelProvider;
           resultApiErrorStatus = metadata.apiErrorStatus;
@@ -41753,7 +41758,7 @@ export function createAgentChatService(args: {
             });
           }
           reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
-          noteClaudeSessionAuthState(managed, true);
+          noteClaudeSessionAuthState(managed, true, logger);
         } else if (!(runtime.sdkSessionId && isClaudeStaleSessionError(effectiveError))) {
           // A thread Claude no longer has (a restored or moved chat) is not
           // Claude failing: the recovery below opens a new thread.
@@ -56995,7 +57000,7 @@ export function createAgentChatService(args: {
           sdkSessionId: runtime.sdkSessionId,
         });
         reportProviderRuntimeReady("claude");
-        noteClaudeSessionAuthState(managed, false);
+        noteClaudeSessionAuthState(managed, false, logger);
         emitChatEvent(managed, {
           type: "system_notice",
           noticeKind: "info",
@@ -57006,7 +57011,7 @@ export function createAgentChatService(args: {
         if (warmupStopped()) return; // expected — teardown killed the warm query
         if (isClaudeRuntimeAuthError(error)) {
           reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
-          noteClaudeSessionAuthState(managed, true);
+          noteClaudeSessionAuthState(managed, true, logger);
           emitChatEvent(managed, {
             type: "system_notice",
             noticeKind: "auth",

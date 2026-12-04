@@ -170,6 +170,8 @@ struct ADEUsageAccountDetailSheet: View {
           row("Plan", segment.account?.plan ?? "Unknown")
           if segment.account?.notSignedInHere == true {
             row("Signed in", "Only on \(segment.account?.readingFrom?.label ?? "another computer")")
+          } else if segment.account?.login == "signed_out" {
+            row("Signed in", "Not signed in on this computer")
           }
           row("Read on", segment.account?.machines.map(\.label).joined(separator: " · ") ?? "Your primary machine")
           row("Left", "\(Int(segment.percentLeft.rounded()))%")

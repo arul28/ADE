@@ -293,6 +293,14 @@ renew.
   the base account is left out until its Keychain item was read.
 - A 401 drops only the cached access token
   (`invalidateCachedClaudeCredentials`).
+- When a Claude turn, prewarm, or CLI poll fails authentication on this
+  computer (`reportProviderAccountAuthFailure`), DAEX immediately marks that
+  account `signed_out` locally — even when another computer supplies live
+  peer readings (`readingFrom`). The top-bar chip names the signed-out
+  account and jumps straight to its Settings card (`Sign in`), the computer
+  list omits this computer as signed in, and `daex usage` keeps
+  `state: "signed_out"`. A subsequent successful turn or prewarm clears the
+  mark (`reportProviderAccountAuthRestored`).
 - "Couldn't refresh Claude — showing last reading" means a fresh poll returned
   no windows while unexpired windows exist (a transient 5xx, timeout or 429); it
   self-heals.

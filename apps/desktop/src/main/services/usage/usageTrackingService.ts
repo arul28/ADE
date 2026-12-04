@@ -5606,8 +5606,8 @@ export function createUsageTrackingService({
             brokenByAccountId.add(usageAccountId({ provider, instanceId: instance.id }));
           }
         }
-      } catch {
-        // ignore unreadable store
+      } catch (error) {
+        logger.warn("usage.account_login_sync_store_failed", { provider, error: getErrorMessage(error) });
       }
     }
     let changed = false;

@@ -45,7 +45,9 @@ function fakeKeychainCall(command: string, args: string[], input?: string): { st
   }
   const value = keychain.get(service);
   if (value === undefined) return { status: 44, stdout: "" };
-  return { status: 0, stdout: args.includes("-w") ? `${value}\n` : "" };
+  const raw = Buffer.from(value, "utf8");
+  const needsHex = raw.some((b) => b < 0x20 || b >= 0x7f);
+  return { status: 0, stdout: args.includes("-w") ? `${needsHex ? raw.toString("hex") : value}\n` : "" };
 }
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -126,12 +128,12 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
   it("copies a login's overflow items before the main item that points at them", async () => {
     movedHome(["org"]);
     keychain.set(oldName("org"), login("org"));
-    keychain.set(`${oldName("org")}-overflow-a`, "sealed-part-a");
+    keychain.set(`${oldName("org")}-overflow-a`, "sealed-part-café\nline2");
 
     await start();
 
     expect(written).toEqual([`${newName("org")}-overflow-a`, newName("org")]);
-    expect(keychain.get(`${newName("org")}-overflow-a`)).toBe("sealed-part-a");
+    expect(keychain.get(`${newName("org")}-overflow-a`)).toBe("sealed-part-café\nline2");
     expect(keychain.get(newName("org"))).toBe(login("org"));
   });
 
