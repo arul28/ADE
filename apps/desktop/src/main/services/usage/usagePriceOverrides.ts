@@ -40,8 +40,8 @@ export type UsagePriceOverridesFile = PriceOverridesList & {
   accountUserId?: string;
   /** The list this computer had before an account's replaced it. */
   own?: PriceOverridesList;
-  /** `own` has joined an account's list. Once is enough: a price removed there must not come back. */
-  ownJoined?: true;
+  /** The accounts whose list `own` has joined. Once each is enough: a price removed there must not come back. */
+  ownJoined?: string[];
   /** Models changed while the account could not be asked; they join its list when it can. */
   unsent?: { accountUserId: string; models: string[] };
 };
@@ -119,7 +119,7 @@ function loadPriceOverrides(): LoadedPriceOverrides {
     file = parsePriceOverridesFile(raw);
     if (isRecord(raw) && typeof raw.accountUserId === "string") file.accountUserId = raw.accountUserId;
     if (isRecord(raw) && isRecord(raw.own)) file.own = parsePriceOverridesFile(raw.own);
-    if (isRecord(raw) && raw.ownJoined === true) file.ownJoined = true;
+    if (isRecord(raw) && Array.isArray(raw.ownJoined)) file.ownJoined = raw.ownJoined.filter((id): id is string => typeof id === "string");
     if (isRecord(raw) && isRecord(raw.unsent) && typeof raw.unsent.accountUserId === "string" && Array.isArray(raw.unsent.models)) {
       file.unsent = { accountUserId: raw.unsent.accountUserId, models: raw.unsent.models.filter((key): key is string => typeof key === "string") };
     }
@@ -185,9 +185,10 @@ const listOf = ({ version, prices, aliases }: PriceOverridesList): PriceOverride
 const ownList = (file: UsagePriceOverridesFile): PriceOverridesList | undefined => file.accountUserId ? file.own : listOf(file);
 
 /** `list` as the account's copy here, keeping aside the list this computer made itself. */
-function asAccountFile(list: PriceOverridesList, userId: string, before: UsagePriceOverridesFile): UsagePriceOverridesFile {
+function asAccountFile(list: PriceOverridesList, userId: string, before: UsagePriceOverridesFile, joined = true): UsagePriceOverridesFile {
   const own = ownList(before);
-  return { ...listOf(list), accountUserId: userId, ...(own ? { own, ownJoined: true } : {}) };
+  const accounts = joined ? [...new Set([...(before.ownJoined ?? []), userId])] : before.ownJoined;
+  return { ...listOf(list), accountUserId: userId, ...(own ? { own } : {}), ...(own && accounts?.length ? { ownJoined: accounts } : {}) };
 }
 
 /** The account's list, or undefined when it has none this build can read. */
@@ -217,10 +218,11 @@ export function syncAccountPriceOverrides(): void {
   const file = loadPriceOverrides().file;
   const unsent = file.unsent?.accountUserId === userId ? file.unsent.models : [];
   let list = readAccountList(account);
-  const own = file.ownJoined ? undefined : ownList(file);
+  const own = file.ownJoined?.includes(userId) ? undefined : ownList(file);
   const onlyHere = own && list
     ? [...Object.keys(own.prices), ...Object.keys(own.aliases)].filter((key) => !(key in list!.prices) && !(key in list!.aliases))
     : [];
+  let joined = onlyHere.length === 0;
   if (unsent.length > 0 || onlyHere.length > 0) {
     // Merging into a list this computer has not read yet could undo another computer's change.
     if (!account.ready()) return;
@@ -234,14 +236,17 @@ export function syncAccountPriceOverrides(): void {
       }
       return fitsAccount(merged) ? merged : null;
     };
-    const merged = join(onlyHere) ?? (unsent.length > 0 && onlyHere.length > 0 ? join([]) : null);
+    const all = join(onlyHere);
+    // Too long for the account with them: they wait in `own` until there is room.
+    const merged = all ?? (unsent.length > 0 && onlyHere.length > 0 ? join([]) : null);
+    joined ||= all !== null;
     if (merged) {
       if (!account.write(ACCOUNT_SCOPE_ALL, PRICE_OVERRIDES_ACCOUNT_KEY, merged, { expectedAccountUserId: userId })) return;
       list = merged;
     }
   }
   let next: UsagePriceOverridesFile;
-  if (list) next = asAccountFile(list, userId, file);
+  if (list) next = asAccountFile(list, userId, file, joined);
   else if (file.accountUserId && file.accountUserId !== userId) next = file.own ?? emptyPriceOverridesFile();
   else return;
   if (JSON.stringify(next) === JSON.stringify(file)) return;
@@ -317,7 +322,8 @@ export function updateUsagePriceOverrides(change: {
     if (!account.write(ACCOUNT_SCOPE_ALL, PRICE_OVERRIDES_ACCOUNT_KEY, list, { expectedAccountUserId: userId })) {
       throw new AdeExpectedError(`${BRAND.NAME} couldn't save this price to your account. Try again.`, "user");
     }
-    savePriceOverridesFile(asAccountFile(list, userId, before));
+    // A first list is made from `own`; a later one has joined it, or it waits for room.
+    savePriceOverridesFile(asAccountFile(list, userId, before, before.accountUserId !== userId));
     return readUsagePriceOverrides();
   }
   // Signed out, or the account has not answered yet: the change waits here for

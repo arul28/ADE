@@ -18,6 +18,8 @@ const FAILURE_BACKOFF_BASE_MS = 30_000;
 const FAILURE_BACKOFF_MAX_MS = 10 * 60_000;
 /** This computer is offline, so no relay needs the rest: just under a tick, so it catches up once it is back. */
 const OFFLINE_BACKOFF_MS = 25_000;
+/** No way to the network at all. A timeout or a reset can be the relay in trouble, and backs off. */
+const OFFLINE_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "ENETDOWN", "EHOSTUNREACH"]);
 /** A relay that answered 429 asked to be left alone for at least this long. */
 const RATE_LIMITED_BACKOFF_MIN_MS = 60_000;
 /**
@@ -449,8 +451,8 @@ export function createAccountCacheStore<
   let backoffAccountUserId: string | null = null;
   /** Whether the current sync attempt failed with a 429 (sets a longer backoff). */
   let lastErrorRateLimited = false;
-  /** Whether it failed without reaching the relay at all. */
-  let lastErrorUnreachable = false;
+  /** Whether it failed because this computer is offline. */
+  let lastErrorOffline = false;
   /** The pending post-write upload, and whether one is owed after the sync in flight. */
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushAfterInFlight = false;
@@ -763,8 +765,8 @@ export function createAccountCacheStore<
     const accountUserId = config.getAccountUserId();
     if (backoffAccountUserId !== accountUserId) consecutiveFailures = 0;
     backoffAccountUserId = accountUserId;
-    if (lastErrorUnreachable) {
-      backoffUntilMs = Date.now() + OFFLINE_BACKOFF_MS;
+    if (lastErrorOffline) {
+      backoffUntilMs = Math.max(backoffUntilMs, Date.now() + OFFLINE_BACKOFF_MS);
       return;
     }
     consecutiveFailures += 1;
@@ -829,12 +831,12 @@ export function createAccountCacheStore<
 
   const noteError = (error: unknown): void => {
     lastErrorRateLimited = isRecord(error) && error.status === 429;
-    lastErrorUnreachable = isRecord(error) && error.name === "PushRelayUnreachableError";
+    lastErrorOffline = isRecord(error) && typeof error.code === "string" && OFFLINE_CODES.has(error.code);
   };
 
   async function runSync(): Promise<AccountCacheSyncStatus> {
     lastErrorRateLimited = false;
-    lastErrorUnreachable = false;
+    lastErrorOffline = false;
     if (!config.hasRelay()) return "unavailable";
     const entryAccountUserId = config.getAccountUserId();
     if (!entryAccountUserId) return "unavailable";

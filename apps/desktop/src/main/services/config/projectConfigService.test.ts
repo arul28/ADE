@@ -1891,10 +1891,11 @@ describe("projectConfigService - settings that follow the account", () => {
     expect(all.map(paused)).toEqual([true, false, true]);
   });
 
-  it("a whole-account setting keeps the value only this computer had in a notice, and the notice can put it back", () => {
+  it.each([ORIGIN, null])("a whole-account setting keeps the value only this computer had in a notice, and the notice can put it back (remote: %s)", (origin) => {
     const store = makeAccountStore();
     store.rows.set("all|ai.chat.sendOnEnter", false);
     const late = makeComputer("late", store, { ai: { chat: { sendOnEnter: true } } });
+    late.origin.url = origin;
     const value = () => late.service.get().effective.ai?.chat?.sendOnEnter;
     // A save before the first move must not lose it either.
     late.edit((local) => { local.github = { autoMapByBranch: true }; });

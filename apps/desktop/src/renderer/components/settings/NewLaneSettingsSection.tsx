@@ -359,7 +359,7 @@ function BranchNameRows({
       {lines.map(({ ids, naming }, index) => (
         <BranchPatternRow
           key={ids[0]}
-          where={(flush) => computers.length < 2 ? machineName : (
+          where={(flush) => computers.length < 2 && (showShared || !project) ? machineName : (
             <WhereButton
               setting="Branch names"
               computers={computers}

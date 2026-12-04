@@ -261,7 +261,7 @@ export function createProjectConfigAccountLayer(args: {
       if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !stillMirrored(saved, key, key.coerce(here))) return null;
       if (!own || !key.takenOffRow) return row;
       const takenOff = takenOffHere(target, key);
-      const projects = [...asList(key.coerce(here)), ...asList(oldValue)].filter((item) => !takenOff.includes(item));
+      const projects = asList(older ? oldValue : key.coerce(here)).filter((item) => !takenOff.includes(item));
       return { ...own, value: [...new Set([...projects, ...asList(ownValue)])] };
     } catch (error) {
       readFailed("get", error);
@@ -321,9 +321,14 @@ export function createProjectConfigAccountLayer(args: {
 
   const asList = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 
-  /** What to keep after a change to `saved`. Without a repository only the mirror marks: the notices and the first move are the repository's. */
-  const keptState = (target: Target, saved: LayerState): LayerState =>
-    target.hasRepo || !state ? saved : { ...state, mirrored: saved.mirrored, mirroredValues: saved.mirroredValues };
+  /** What to keep after a change to `saved`. When the repository can't be read for a moment, its first move and notices stay. */
+  const keptState = (target: Target, saved: LayerState): LayerState => {
+    if (target.hasRepo || !state?.scope) return saved;
+    const added = state.account === saved.account
+      ? saved.conflicts.filter((entry) => !state!.conflicts.some((old) => old.row === entry.row))
+      : [];
+    return { ...state, mirrored: saved.mirrored, mirroredValues: saved.mirroredValues, conflicts: [...state.conflicts, ...added] };
+  };
 
   /** A row's value as the file holds it: an empty list is no entry. */
   const asFileValue = (value: unknown): unknown => Array.isArray(value) && value.length === 0 ? undefined : value;
@@ -712,7 +717,7 @@ export function createProjectConfigAccountLayer(args: {
      * null), so a failed write leaves the old marks.
      */
     mirror(file: ProjectConfigFile): { file: ProjectConfigFile | null; commit: () => void } {
-      const target = active();
+      const target = signedIn();
       if (!target) return { file: null, commit: () => {} };
       const saved = readState(target);
       const now = Date.now();
@@ -732,7 +737,7 @@ export function createProjectConfigAccountLayer(args: {
         next = key.write(next, value);
         changed = true;
       }
-      for (const key of keysFor(target, [file])) {
+      for (const key of target.hasRepo ? keysFor(target, [file]) : []) {
         const here = key.read(file);
         if (here !== undefined && key.hold(here)) continue;
         const value = accountValue(target, key);
@@ -766,7 +771,8 @@ export function createProjectConfigAccountLayer(args: {
         next = key.write(next, combined);
         changed = true;
       }
-      return { file: changed ? next : null, commit: () => writeState(saved) };
+      const kept = keptState(target, saved);
+      return { file: changed ? next : null, commit: () => writeState(kept) };
     },
 
     /**
@@ -774,9 +780,9 @@ export function createProjectConfigAccountLayer(args: {
      * from the account's when it moved, and a value that stays in `file`.
      */
     notices(file: ProjectConfigFile): ProjectConfigAccountNotice[] {
-      const target = active();
+      const target = signedIn();
       if (!target) return [];
-      const keys = keysFor(target, [file]);
+      const keys = target.hasRepo ? keysFor(target, [file]) : [];
       const out: ProjectConfigAccountNotice[] = [];
       const saved = readState(target);
       for (const entry of saved.conflicts) {
@@ -804,18 +810,18 @@ export function createProjectConfigAccountLayer(args: {
      * `refused`: the account store refused the value, and the notice stays.
      */
     resolve(row: string, choice: "use_local" | "keep", file: ProjectConfigFile): "resolved" | "missing" | "refused" {
-      const target = active();
+      const target = signedIn();
       if (!target) return "missing";
       const pending = readState(target);
       const entry = pending.conflicts.find((candidate) => candidate.row === row);
       if (!entry) return "missing";
       if (choice === "use_local") {
         const key = homedKeys.find((candidate) => candidate.row === row)
-          ?? keysFor(target, []).find((candidate) => candidate.row === row)
-          ?? buildCollectionKeys(rules, [], [row])[0];
+          ?? (target.hasRepo ? keysFor(target, []).find((candidate) => candidate.row === row) ?? buildCollectionKeys(rules, [], [row])[0] : undefined);
         const value = key?.coerce(entry.localValue);
         if (!key || value === undefined) return "missing";
         const home = key.home ? homeRow(key) : null;
+        if (home === null && !target.hasRepo) return "missing";
         const here = key.read(file);
         const put = (scope: string, at: string, next: unknown) => attempt(() => target.backend.set(scope, at, next));
         const shown = home === null ? undefined : rowInEffect(target, pending, key, here)?.value ?? key.toRow(here);

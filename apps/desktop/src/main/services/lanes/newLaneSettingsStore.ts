@@ -507,8 +507,11 @@ export function createNewLaneSettingsStore(args: {
       if (!where.signedIn) throw new AdeExpectedError("Sign in to share branch names with your other projects.", "user");
       const before = branchNames();
       const naming = asBranchNaming(everywhere)!;
+      const sameComputers = before.computers.length === computers.length
+        && before.computers.every((entry) => sameNaming(entry.naming, computers.find(({ computer }) => computer === entry.computer)?.naming));
       // A change to one computer leaves the shared names alone: another computer may have just changed them.
-      if (before.projects !== "all" || !sameNaming(before.everywhere, naming)) {
+      // With nothing else changed, the person picked the names in effect, which makes them a choice.
+      if (before.projects !== "all" || !sameNaming(before.everywhere, naming) || (sameComputers && !allBranchNaming())) {
         save(ACCOUNT_SCOPE_ALL, BRANCH_NAMES_KEY, naming);
         writeChanged(BRANCH_NAMES_COPY_KEY, naming);
         writeChanged(BRANCH_PATTERN_KEY, naming.branchPattern);
