@@ -23,7 +23,7 @@ import {
 } from "./contract";
 import { readClerkUser } from "./email";
 import { FAVICON_TIMEOUT_MS, adOfGravity, inlineFavicon, modelUsageOf, pickOfIndex } from "./gravityAd";
-import { STALE_CLAIM_MS, TURN_TTL_MS, claimRetry, claimTurn, readTurn, releaseTurn, saveTurn, type StoredTurn } from "./sponsoredTurns";
+import { STALE_CLAIM_MS, TURN_TTL_MS, claimRetry, claimTurn, markTurnShown, readTurn, releaseTurn, saveTurn, type StoredTurn } from "./sponsoredTurns";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { utcDay } from "./plans";
 import { readCloudSettings, type CloudSettings } from "./settings";
@@ -1070,7 +1070,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   let waited = false;
   const whenAnswered = () => {
     waited = true;
-    return turnWhenAnswered(env, userId, chatId, turnId, placementId, now, answerBy);
+    return turnWhenAnswered(env, userId, chatId, turnId, placementId, format, now, answerBy);
   };
   const late = () => waited && Date.now() + ASK_COST_MS > answerBy;
   let backed = false;
@@ -1118,7 +1118,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     await backCard({ at });
     if (!atSend) await meterStartsOver();
   };
-  let stored = await readTurn(env, userId, chatId, turnId, placementId, now);
+  let stored = await readTurn(env, userId, chatId, turnId, placementId, format, now);
   // A request for this reply still out (the send's ask, or another screen's): its answer, once in.
   if (!atSend && stored && (stored.state === "pending" || stored.state === "retrying")) stored = await whenAnswered();
   // When this request took the turn for its second request (`claimRetry`): the row's claim time, which
@@ -1149,7 +1149,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (await claimRetry(env, userId, chatId, turnId, format, placementId, claimAt, from)) return { took: claimAt, over: from === "pending", sendAt: from === "send_no_fill" ? found.claimedAt : null };
     // The dead first claim answered meanwhile with the send's no card: that one, once, never as a dead claim.
     if (from === "pending") {
-      const again = await readTurn(env, userId, chatId, turnId, placementId, now);
+      const again = await readTurn(env, userId, chatId, turnId, placementId, format, now);
       if (again?.state === "send_no_fill" && await claimRetry(env, userId, chatId, turnId, format, placementId, claimAt, "send_no_fill")) return { took: claimAt, over: false, sendAt: again.claimedAt };
     }
     return { found: await whenAnswered() };
@@ -1164,8 +1164,25 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   if (retryAt == null && !atSend && stored && (stored.state === "pending" || (stored.state === "retrying" && Date.now() - stored.claimedAt <= STALE_CLAIM_MS))) {
     return none("unavailable");
   }
+  /**
+   * The card this reply's-end ask draws (made only while its place is on screen): marked shown on this
+   * placement first, so a reply shows its one card once, on whichever surface reaches it first
+   * (`markTurnShown`). One shown on another surface meanwhile is no card here. A mark that failed shows
+   * nothing yet (`unavailable`, never kept: the app asks again at its next look), so no surface draws a
+   * card it doesn't hold. The ask at the send draws nothing and marks nothing.
+   */
+  const drawn = async (answer: CloudSponsoredAdAnswer): Promise<Response> => {
+    if (atSend || !answer.ad) return json(answer);
+    try {
+      if (!(await markTurnShown(env, userId, chatId, turnId, placementId))) return none("no_fill");
+    } catch (error) {
+      reportCloudFailure("cloud.sponsored.shown_failed", { message: error instanceof Error ? error.message : "unknown" });
+      return none("unavailable");
+    }
+    return json(answer);
+  };
   // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
-  const kept = (answer: CloudSponsoredAdAnswer) => (answer.ad && !answer.ad.test && outsideCountryList(env, who.country) ? none("country") : json(answer));
+  const kept = (found: StoredTurn) => (found.answer.ad && !found.answer.ad.test && outsideCountryList(env, who.country) ? none("country") : drawn(found.answer));
   /**
    * The turn's row as another request left it: its answer, or no card yet (`unavailable`) while one is
    * still out or none is kept. A second request that never answered (its Worker stopped) was the
@@ -1176,7 +1193,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // A request went for this turn at its claim: its answer, read here, makes this ask a card request then.
     await keptCard(found.claimedAt);
     if (found.state === "retrying") return none("no_fill");
-    return found.state === "answer" ? kept(found.answer) : none("no_fill");
+    return found.state === "answer" ? kept(found) : none("no_fill");
   };
   if (retryAt == null && stored) return keptOf(stored);
   // A first claim of its own, made now (after any wait above, then only with time left for its request).
@@ -1250,15 +1267,15 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // A DAEX Free Models chat keeps it as no card (the send's: the reply's end may ask once more), so asking
     // this turn again never starts the meter over again. Any other first claim goes, so a later ask may try.
     if (free) {
-      if (!(await saveTurn(env, userId, chatId, turnId, claimedAt, { ad: null, reason: "no_fill" }, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, now));
+      if (!(await saveTurn(env, userId, chatId, turnId, claimedAt, { ad: null, reason: "no_fill" }, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, format, now));
       return none("no_fill");
     }
     await releaseTurn(env, userId, chatId, turnId, claimedAt);
     return none("unavailable");
   }
   // Its claim was taken over meanwhile (`claimRetry`, a stale claim): the turn's kept answer, never a second card.
-  if (!(await saveTurn(env, userId, chatId, turnId, claimedAt, answer, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, now));
-  return json(answer);
+  if (!(await saveTurn(env, userId, chatId, turnId, claimedAt, answer, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, format, now));
+  return drawn(answer);
 }
 
 /** A timed or routed ask the server could not answer in time, or whose proof it could not write: the app asks again this soon. */
@@ -1551,13 +1568,13 @@ const ANSWER_BY_MS = 8_000;
 const TURN_WAIT_STEP_MS = 250;
 
 /** The reply's row once no request for it is out, or as it is at `answerBy` (this request's one wait). */
-async function turnWhenAnswered(env: GravityEnv, userId: string, chatId: string, turnId: string, placementId: string, now: number, answerBy: number): Promise<StoredTurn | null> {
-  let stored = await readTurn(env, userId, chatId, turnId, placementId, now);
+async function turnWhenAnswered(env: GravityEnv, userId: string, chatId: string, turnId: string, placementId: string, format: CloudSponsoredFormat, now: number, answerBy: number): Promise<StoredTurn | null> {
+  let stored = await readTurn(env, userId, chatId, turnId, placementId, format, now);
   while (stored && (stored.state === "pending" || stored.state === "retrying") && Date.now() + TURN_WAIT_STEP_MS <= answerBy) {
     // A claim never answered (its Worker stopped) won't be: no use waiting for it.
     if (Date.now() - stored.claimedAt > STALE_CLAIM_MS) break;
     await new Promise((resolve) => setTimeout(resolve, TURN_WAIT_STEP_MS));
-    stored = await readTurn(env, userId, chatId, turnId, placementId, now);
+    stored = await readTurn(env, userId, chatId, turnId, placementId, format, now);
   }
   return stored;
 }
