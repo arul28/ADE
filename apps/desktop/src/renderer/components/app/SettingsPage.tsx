@@ -485,10 +485,12 @@ export function SettingsPage({
     if (targetMachine === ADE_CLOUD_PLACE_ID && next !== "agents") nextParams.delete("machine");
     else if (targetMachine && (next === "machines" || next === "agents" || targetMachine !== THIS_MACHINE_ID)) nextParams.set("machine", targetMachine);
     else nextParams.delete("machine");
-    navigate(
-      { pathname: location.pathname, search: `?${nextParams.toString()}`, hash: hash ? `#${hash}` : "" },
-      { replace: true },
-    );
+    React.startTransition(() => {
+      navigate(
+        { pathname: location.pathname, search: `?${nextParams.toString()}`, hash: hash ? `#${hash}` : "" },
+        { replace: true },
+      );
+    });
   }, [location.pathname, navigate, searchParams]);
 
   // Scroll a hash target into view once its tab is mounted. Resolving through
@@ -1034,13 +1036,19 @@ export function SettingsPage({
             <SettingsMachineScopeProvider key={pageScope.machineId} scope={pageScope}>
               <ProvidersPlaceProvider place={providersPlace}>
                 <SettingsSearchAnchorsContext.Provider value={searchAnchors}>
-                  {machinePending ? null : <TabContent tab={section} machine={pageScope} standalone={standalone} />}
+                  {machinePending ? null : (
+                    <React.Suspense fallback={<div className="h-32 w-full animate-pulse rounded-lg bg-muted/20" />}>
+                      <TabContent tab={section} machine={pageScope} standalone={standalone} />
+                    </React.Suspense>
+                  )}
                 </SettingsSearchAnchorsContext.Provider>
               </ProvidersPlaceProvider>
             </SettingsMachineScopeProvider>
           ) : (
             <SettingsSearchAnchorsContext.Provider value={searchAnchors}>
-              <TabContent tab={section} machine={null} standalone={standalone} />
+              <React.Suspense fallback={<div className="h-32 w-full animate-pulse rounded-lg bg-muted/20" />}>
+                <TabContent tab={section} machine={null} standalone={standalone} />
+              </React.Suspense>
             </SettingsSearchAnchorsContext.Provider>
           )}
         </div>

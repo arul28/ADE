@@ -1,7 +1,16 @@
 import React from "react";
 import { COLORS, SANS_FONT, cardStyle } from "./shellTokens";
-import { AdeWordmark } from "../../components/ui/AdeWordmark";
 import { BRAND } from "../../../shared/brand";
+
+/**
+ * Wordmark image for pre-app boot screens. Reads the document's `data-theme`
+ * directly instead of importing `appearanceStore` + the full theme library
+ * (~75 KB) into the entry bundle before the sign-in card or workspace loads.
+ */
+function shellWordmarkSrc(): string {
+  const isLight = typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "light";
+  return `${import.meta.env.BASE_URL}${isLight ? "logo-light.png" : "logo.png"}`;
+}
 
 /**
  * Full-viewport surface for the pre-app screens (sign-in, machine +
@@ -34,8 +43,9 @@ export function ScreenShell({
       }}
     >
       {/* Page logo, pinned top-left. */}
-      <AdeWordmark
+      <img
         alt={BRAND.NAME}
+        src={shellWordmarkSrc()}
         draggable={false}
         style={{ position: "fixed", top: 24, left: 28, height: 38, width: "auto", objectFit: "contain", pointerEvents: "none" }}
       />
@@ -73,5 +83,48 @@ export function ScreenShell({
         {footer ? <div style={{ justifySelf: "start" }}>{footer}</div> : null}
       </div>
     </div>
+  );
+}
+
+export function ProgressScreen({ title, message, done = [] }: { title: string; message: string; done?: readonly string[] }) {
+  const row: React.CSSProperties = {
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    fontFamily: SANS_FONT,
+    fontSize: 13,
+    lineHeight: 1.4,
+  };
+  return (
+    <ScreenShell title={title}>
+      <div role="status" aria-live="polite" style={{ display: "grid", gap: 12 }}>
+        {done.map((step, index) => (
+          // The list only grows, so the position is a stable key.
+          <div key={index} style={{ ...row, color: COLORS.textMuted }}>
+            <svg aria-hidden width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: 0 }}>
+              <path d="M3 7.4l2.6 2.6L11 4.4" stroke={COLORS.success} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            {step}
+          </div>
+        ))}
+        <div style={{ ...row, color: COLORS.textPrimary }}>
+          <span
+            aria-hidden
+            style={{
+              flexShrink: 0,
+              width: 14,
+              height: 14,
+              boxSizing: "border-box",
+              borderRadius: "50%",
+              border: "2px solid color-mix(in srgb, var(--color-fg) 20%, transparent)",
+              borderTopColor: "var(--color-accent)",
+              animation: "ade-web-spin 0.8s steps(24) infinite",
+            }}
+          />
+          {message}
+        </div>
+        <style>{"@keyframes ade-web-spin { to { transform: rotate(360deg); } }"}</style>
+      </div>
+    </ScreenShell>
   );
 }

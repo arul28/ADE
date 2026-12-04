@@ -287,12 +287,101 @@ export default defineConfig({
     // uploaded, then deleted before deploy (see deploy-web.yml).
     sourcemap: process.env.ADE_BUILD_SOURCEMAPS === "1" ? "hidden" : false,
     cssMinify: "lightningcss",
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         index: path.resolve(__dirname, "src/renderer/webclient.html"),
         // Framed by ade-app.dev/open; its own small entry (see webclient/linkStatus).
         "link-status": path.resolve(__dirname, "src/renderer/link-status.html"),
-      }
+      },
+      output: {
+        // Coalesce micro-chunks by layer without pulling lazy workspace code
+        // into the signed-out startup bundle. Without this, Rolldown emits
+        // hundreds of <5 KB chunks (160+ individual icon files, ~30 Radix
+        // primitives, ~40 markdown helpers, ~25 boot helpers).
+        codeSplitting: {
+          groups: [
+            {
+              // Keep Rolldown's CJS/ESM runtime helpers in a tiny shared chunk
+              // rather than letting them land inside a lazy vendor group like
+              // `vendor-router`, which would force every chunk to import it.
+              name: "runtime-helpers",
+              priority: 70,
+              test: /^\0/,
+            },
+            {
+              name: "vendor-react",
+              priority: 60,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                return (
+                  /\/node_modules\/(react|react-dom|scheduler)\//.test(norm)
+                  && !/react-dom[-/]server|react-dom[-/]static|server\.browser/.test(norm)
+                );
+              },
+            },
+            {
+              name: "vendor-icons-gate",
+              priority: 55,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                if (!norm.includes("/node_modules/@phosphor-icons/react/")) return false;
+                return (
+                  norm.includes("/dist/lib/")
+                  || /(AppleLogo|ArrowRight|CircleNotch|GithubLogo|WarningCircle|IconBase|IconContext)\./.test(norm)
+                );
+              },
+            },
+            {
+              name: "vendor-radix",
+              priority: 50,
+              test: /[\\/]node_modules[\\/]@radix-ui[\\/]/,
+            },
+            {
+              name: "vendor-router",
+              priority: 50,
+              test: /[\\/]node_modules[\\/](react-router|react-router-dom|@remix-run[\\/]router)[\\/]/,
+            },
+            {
+              name: "vendor-state",
+              priority: 50,
+              test: /[\\/]node_modules[\\/](zustand|use-sync-external-store)[\\/]/,
+            },
+            {
+              name: "vendor-tanstack",
+              priority: 50,
+              test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+            },
+            {
+              name: "vendor-markdown",
+              priority: 50,
+              test: /[\\/]node_modules[\\/](react-markdown|remark-|rehype-|unified|unist-|mdast-|hast-|micromark|vfile|property-information|comma-separated-tokens|space-separated-tokens|trim-lines|decode-named-character-reference|character-entities|bail|trough|is-plain-obj|devlop|ccount|escape-string-regexp|markdown-table|longest-streak|zwitch)[\\/]/,
+            },
+            {
+              // Coalesce Phosphor icon leaf modules by the exact set of entries
+              // that import them so each page only downloads the icons it uses
+              // without firing 100+ tiny per-icon HTTP requests.
+              name: "vendor-icons",
+              priority: 45,
+              entriesAware: true,
+              entriesAwareMergeThreshold: 25_000,
+              test: /[\\/]node_modules[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](csr|defs)[\\/]/,
+            },
+            {
+              name: "webclient-boot",
+              priority: 40,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                return (
+                  /\/src\/renderer\/webclient\/(account\/(client|sessionStore|devTestSession)|preConnectAnalytics|sync\/envStore|shell\/(ScreenShell|shellTokens|cloudPlanLink|pendingTarget|linkStash)|adapter\/account)\.tsx?$/.test(norm)
+                  || /\/src\/shared\/(brand|packageChannel|accountDirectory|codedError|expectedError|webClientPaths|latestByTrack|cloudClientHeaders|sentry\/(capture|logBridge|guardrails|expectedFailure|scrub))\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/lib\/(webClientMode|adeAvailability|scrollingIndicator|animationPhaseAlignment|staleChunkReload)\.tsx?$/.test(norm)
+                  || /\/apps\/account-directory\/src\/(clientMinimumContract|latestReleasesContract|cloud\/(billingPaths|errorCodes|pricingHeader))\.ts$/.test(norm)
+                );
+              },
+            },
+          ],
+        },
+      },
     }
   }
 });

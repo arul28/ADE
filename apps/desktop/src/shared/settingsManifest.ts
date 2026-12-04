@@ -13,7 +13,7 @@
  * once. `settingsManifest.test.ts` asserts the anchors and aliases stay live.
  */
 
-import { MCP_CATALOGUE } from "./mcpCatalogue";
+import { MCP_CATALOGUE_SETTINGS_INDEX } from "./mcpCatalogueIndex";
 import { PROVIDER_DISPLAY_NAME } from "./providers";
 
 /**
@@ -473,12 +473,12 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   // (or its row, once added). GitHub, Linear and Jira are their own entries.
   // Named only by brand: "mcp server" in 70 labels would bury MCP servers
   // itself in `ade settings find`.
-  ...MCP_CATALOGUE.filter((entry) => !entry.native).map((entry): SettingEntry => ({
-    id: mcpCatalogueSettingsEntryId(entry.id),
-    label: entry.name,
-    keywords: [entry.publisher],
+  ...MCP_CATALOGUE_SETTINGS_INDEX.map(([id, name, publisher]): SettingEntry => ({
+    id: mcpCatalogueSettingsEntryId(id),
+    label: name,
+    keywords: [publisher],
     tab: "integrations",
-    anchor: mcpCatalogueAnchor(entry.id),
+    anchor: mcpCatalogueAnchor(id),
     scope: "account",
     web: "hidden",
     group: "MCP servers",

@@ -1,5 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MCP_CATALOGUE_ENTRIES } from "../../../shared/mcpCatalogueEntries";
+import { MCP_CATALOGUE_SETTINGS_INDEX } from "../../../shared/mcpCatalogueIndex";
 import { isMacPlatform } from "../../lib/platform";
 import {
   availableSettingsEntries,
@@ -569,5 +571,12 @@ describe("standalone settings availability", () => {
       clearStandaloneSettingsResolver(installed);
     }
     expect(availableSettingsEntries().some((entry) => isProjectScoped(entry.scope))).toBe(true);
+  });
+
+  it("keeps MCP_CATALOGUE_SETTINGS_INDEX in sync with MCP_CATALOGUE_ENTRIES", () => {
+    const expected = MCP_CATALOGUE_ENTRIES
+      .filter((entry) => !entry.native)
+      .map((entry) => [entry.id, entry.name, entry.publisher]);
+    expect(MCP_CATALOGUE_SETTINGS_INDEX).toEqual(expected);
   });
 });

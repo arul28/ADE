@@ -47,9 +47,9 @@ import {
 } from "./ownedLinkResolution";
 import { accountProjectIdOfTarget } from "../../../shared/deeplinks";
 import type { WebOwnedLinkState } from "../workspace/WebWorkspaceContext";
-import { ScreenShell } from "./ScreenShell";
+import { ProgressScreen, ScreenShell } from "./ScreenShell";
 import { installSessionLifecycleChrome } from "./sessionLifecycleChrome";
-import { COLORS, SANS_FONT, primaryButton } from "./shellTokens";
+import { primaryButton } from "./shellTokens";
 // Not from `state/repositoryScope`: that module pulls the app store into the
 // signed-out page.
 import { requirePin } from "../../lib/requirePin";
@@ -250,9 +250,16 @@ type Phase =
 export function WebClientRoot({
   client,
   accountClient: providedAccountClient,
+  initialAccount,
+  initialWasCallback,
+  initialPendingTarget,
 }: {
   client: AdeSyncClient;
   accountClient?: BrowserAccountClient;
+  /** Supplied by `WebClientBoot` after it already completed `accountClient.bootstrap()`. */
+  initialAccount?: BrowserAccountSnapshot;
+  initialWasCallback?: boolean;
+  initialPendingTarget?: DeeplinkTarget | null;
 }) {
   const [accountClient] = useState(
     () => providedAccountClient ?? new BrowserAccountClient(),
@@ -264,12 +271,14 @@ export function WebClientRoot({
     () => new WebMachineSessionManager(client, accountClient, undefined, catalogStore),
   );
   const [phase, setPhase] = useState<Phase>(() => (
-    window.location.pathname === "/account/callback"
-      ? { kind: "signing-in" }
-      : { kind: "booting", message: "Restoring your workspace…" }
+    initialAccount
+      ? { kind: "booting", message: "Opening your projects…" }
+      : window.location.pathname === "/account/callback"
+        ? { kind: "signing-in" }
+        : { kind: "booting", message: "Restoring your workspace…" }
   ));
   const [account, setAccount] = useState<BrowserAccountSnapshot>(
-    () => accountClient.getSnapshot(),
+    () => initialAccount ?? accountClient.getSnapshot(),
   );
   const promptHistoryAccountId = accountEnvironmentOwner(account);
   const sentPromptHistory = useMemo(() => createAccountSentPromptHistory(promptHistoryAccountId), [promptHistoryAccountId]);
@@ -294,6 +303,11 @@ export function WebClientRoot({
   const federatedAccountKeyRef = useRef<string | null>(null);
   const federatedAdapterDisposeRef = useRef<() => void>(() => {});
   const federatedAdapterGenerationRef = useRef(0);
+  const initialBootRef = useRef({
+    account: initialAccount,
+    wasCallback: initialWasCallback,
+    pendingTarget: initialPendingTarget,
+  });
   const accountRef = useRef(account);
   const pendingTargetRef = useRef<DeeplinkTarget | null>(null);
   // Set by the signed-in boot, before the workspace mounts.
@@ -689,86 +703,95 @@ export function WebClientRoot({
     let disposed = false;
 
     void (async () => {
-      // A plan picked on ADE's website (`?cloudPlan=`) or a return from Stripe
-      // (`?cloudReturn=`): kept through the sign-in, then out of the address bar.
-      const cloudLinkInUrl = cloudLinkFromSearch(window.location.search);
-      if (cloudLinkInUrl) stashCloudLink(cloudLinkInUrl);
-      stripCloudLinkParams();
-      if (LEGACY_PATHS.has(window.location.pathname)) {
-        window.history.replaceState(null, "", "/");
-      }
-      const path = window.location.pathname;
+      let path = window.location.pathname;
       const landingUrl = window.location.href;
-      const signInRoute = path === WEB_CLIENT_SIGN_IN_PATH || path === WEB_CLIENT_SIGN_IN_RETURN_PATH;
-      // A sign-in started on a computer (the desktop app, `ade login`) opens
-      // this page with its authorize URL in `?continue=`. The card signs the
-      // person in to Clerk and goes on there; this browser's own ADE Web
-      // session, signed in or not, plays no part.
-      const handoff = signInRoute ? accountClient.signInHandoff(window.location.search) : null;
-      const handoffFapiBase = handoff ? accountClient.clerkFrontendApiBase() : null;
-      if (handoff && handoffFapiBase) {
-        const { WebSignInScreen } = await import("../../components/onboarding/WebSignInGate");
-        if (disposed) return;
-        const account = createAccountNamespace(accountClient);
-        Object.assign(window.ade, {
-          account: {
-            ...account,
-            // The card's fallback button (Clerk unreachable) must finish the
-            // computer's sign-in on Clerk's own page, not sign this browser in
-            // to ADE Web.
-            startLogin: async () => {
-              window.location.assign(handoff.hostedUrl);
-              return {
-                sessionId: "browser-redirect",
-                authorizeUrl: handoff.hostedUrl,
-                expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-              };
+      let resumeOAuth = false;
+      let wasCallback = initialBootRef.current.wasCallback ?? path === "/account/callback";
+      let snapshot: BrowserAccountSnapshot;
+      if (initialBootRef.current.account) {
+        pendingTargetRef.current = initialBootRef.current.pendingTarget ?? readPendingTarget();
+        snapshot = initialBootRef.current.account;
+      } else {
+        // A plan picked on ADE's website (`?cloudPlan=`) or a return from Stripe
+        // (`?cloudReturn=`): kept through the sign-in, then out of the address bar.
+        const cloudLinkInUrl = cloudLinkFromSearch(window.location.search);
+        if (cloudLinkInUrl) stashCloudLink(cloudLinkInUrl);
+        stripCloudLinkParams();
+        if (LEGACY_PATHS.has(window.location.pathname)) {
+          window.history.replaceState(null, "", "/");
+        }
+        path = window.location.pathname;
+        const signInRoute = path === WEB_CLIENT_SIGN_IN_PATH || path === WEB_CLIENT_SIGN_IN_RETURN_PATH;
+        // A sign-in started on a computer (the desktop app, `ade login`) opens
+        // this page with its authorize URL in `?continue=`. The card signs the
+        // person in to Clerk and goes on there; this browser's own ADE Web
+        // session, signed in or not, plays no part.
+        const handoff = signInRoute ? accountClient.signInHandoff(window.location.search) : null;
+        const handoffFapiBase = handoff ? accountClient.clerkFrontendApiBase() : null;
+        if (handoff && handoffFapiBase) {
+          const { WebSignInScreen } = await import("../../components/onboarding/WebSignInGate");
+          if (disposed) return;
+          const account = createAccountNamespace(accountClient);
+          Object.assign(window.ade, {
+            account: {
+              ...account,
+              // The card's fallback button (Clerk unreachable) must finish the
+              // computer's sign-in on Clerk's own page, not sign this browser in
+              // to ADE Web.
+              startLogin: async () => {
+                window.location.assign(handoff.hostedUrl);
+                return {
+                  sessionId: "browser-redirect",
+                  authorizeUrl: handoff.hostedUrl,
+                  expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+                };
+              },
             },
-          },
-        });
-        // `?surface=` goes along to Google, GitHub or Apple and back, where a new account is made.
-        const handoffSurface = handoffSignupSurface(window.location.search);
-        const setup: ClerkSignInSetup = {
-          fapiBase: handoffFapiBase,
-          fresh: handoff.fresh,
-          oauthReturnUrl: `${window.location.origin}${WEB_CLIENT_SIGN_IN_RETURN_PATH}?continue=${encodeURIComponent(handoff.continueUrl)}${handoffSurface ? `&surface=${handoffSurface}` : ""}`,
-          resumeOAuth: path === WEB_CLIENT_SIGN_IN_RETURN_PATH,
-          ...(handoffSurface ? { signupOrigin: { surface: handoffSurface, source: webSignupSource(), entry: webSignupEntry() } } : {}),
-          finish: (decorate) => {
-            window.location.assign(decorate(handoff.continueUrl));
-          },
-        };
-        setPhase({
-          kind: "signed-out",
-          SignIn: function ComputerSignIn() {
-            return <WebSignInScreen clerk={setup} subtitle={`Sign in to finish setting up ${BRAND.NAME} on your computer.`} />;
-          },
-        });
-        return;
-      }
-      const resumeOAuth = path === WEB_CLIENT_SIGN_IN_RETURN_PATH;
-      if (signInRoute) window.history.replaceState(null, "", WELCOME_PATH);
-      const linkInUrl = path === "/open" || isAppRoute(path);
-      // A link in this URL replaces any stored one. A stored link keeps its
-      // own age, so revisiting ADE Web does not keep an abandoned link alive.
-      const pendingTarget = path === "/open"
-        ? parseOpenTarget(window.location.search)
-        : isAppRoute(path)
-          ? parseWebPath(`${path}${window.location.search}`)
-          : readPendingTarget();
-      pendingTargetRef.current = pendingTarget;
-      if (linkInUrl) stashPendingTarget(pendingTarget);
+          });
+          // `?surface=` goes along to Google, GitHub or Apple and back, where a new account is made.
+          const handoffSurface = handoffSignupSurface(window.location.search);
+          const setup: ClerkSignInSetup = {
+            fapiBase: handoffFapiBase,
+            fresh: handoff.fresh,
+            oauthReturnUrl: `${window.location.origin}${WEB_CLIENT_SIGN_IN_RETURN_PATH}?continue=${encodeURIComponent(handoff.continueUrl)}${handoffSurface ? `&surface=${handoffSurface}` : ""}`,
+            resumeOAuth: path === WEB_CLIENT_SIGN_IN_RETURN_PATH,
+            ...(handoffSurface ? { signupOrigin: { surface: handoffSurface, source: webSignupSource(), entry: webSignupEntry() } } : {}),
+            finish: (decorate) => {
+              window.location.assign(decorate(handoff.continueUrl));
+            },
+          };
+          setPhase({
+            kind: "signed-out",
+            SignIn: function ComputerSignIn() {
+              return <WebSignInScreen clerk={setup} subtitle={`Sign in to finish setting up ${BRAND.NAME} on your computer.`} />;
+            },
+          });
+          return;
+        }
+        resumeOAuth = path === WEB_CLIENT_SIGN_IN_RETURN_PATH;
+        if (signInRoute) window.history.replaceState(null, "", WELCOME_PATH);
+        const linkInUrl = path === "/open" || isAppRoute(path);
+        // A link in this URL replaces any stored one. A stored link keeps its
+        // own age, so revisiting ADE Web does not keep an abandoned link alive.
+        const pendingTarget = path === "/open"
+          ? parseOpenTarget(window.location.search)
+          : isAppRoute(path)
+            ? parseWebPath(`${path}${window.location.search}`)
+            : readPendingTarget();
+        pendingTargetRef.current = pendingTarget;
+        if (linkInUrl) stashPendingTarget(pendingTarget);
 
-      const wasCallback = path === "/account/callback";
-      if (!wasCallback) {
-        // A stored session means the signed-in workspace is coming: start its
-        // download now, alongside the session restore, instead of after it.
-        void accountClient.hasPersistedSession().then((restorable) => {
-          if (restorable && !disposed) preloadWorkspaceModules();
-        });
+        wasCallback = path === "/account/callback";
+        if (!wasCallback) {
+          // A stored session means the signed-in workspace is coming: start its
+          // download now, alongside the session restore, instead of after it.
+          void accountClient.hasPersistedSession().then((restorable) => {
+            if (restorable && !disposed) preloadWorkspaceModules();
+          });
+        }
+        snapshot = await accountClient.bootstrap();
+        if (disposed) return;
       }
-      const snapshot = await accountClient.bootstrap();
-      if (disposed) return;
       setAccount(snapshot);
       const signedInUserId = browserAccountIsSignedIn(snapshot.state) ? snapshot.userId : null;
       // Sent from this page itself: no computer may be connected yet (`preConnectAnalytics.ts`).
@@ -1243,47 +1266,4 @@ function answerWithin(check: Promise<boolean | null>): Promise<boolean | null> {
 /** "Connecting to Studio…" once it is over: "Connecting to Studio". */
 function finishedStepText(message: string): string {
   return message.replace(/…$/, "");
-}
-
-function ProgressScreen({ title, message, done = [] }: { title: string; message: string; done?: readonly string[] }) {
-  const row: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    fontFamily: SANS_FONT,
-    fontSize: 13,
-    lineHeight: 1.4,
-  };
-  return (
-    <ScreenShell title={title}>
-      <div role="status" aria-live="polite" style={{ display: "grid", gap: 12 }}>
-        {done.map((step, index) => (
-          // The list only grows, so the position is a stable key.
-          <div key={index} style={{ ...row, color: COLORS.textMuted }}>
-            <svg aria-hidden width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: 0 }}>
-              <path d="M3 7.4l2.6 2.6L11 4.4" stroke={COLORS.success} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            {step}
-          </div>
-        ))}
-        <div style={{ ...row, color: COLORS.textPrimary }}>
-          <span
-            aria-hidden
-            style={{
-              flexShrink: 0,
-              width: 14,
-              height: 14,
-              boxSizing: "border-box",
-              borderRadius: "50%",
-              border: "2px solid color-mix(in srgb, var(--color-fg) 20%, transparent)",
-              borderTopColor: "var(--color-accent)",
-              animation: "ade-web-spin 0.8s steps(24) infinite",
-            }}
-          />
-          {message}
-        </div>
-        <style>{"@keyframes ade-web-spin { to { transform: rotate(360deg); } }"}</style>
-      </div>
-    </ScreenShell>
-  );
 }

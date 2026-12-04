@@ -27,11 +27,19 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
 **Boot and shell**
 
 - `main.tsx`: installs a pending `window.ade` before shared modules import,
-  then mounts `shell/WebClientRoot.tsx`.
-- `shell/WebClientRoot.tsx`: boot (retired `/pair`, `/hub` routes go to
-  `/work`), account bootstrap and privacy pruning before any saved environment
-  shows, the lease monitor, the federated adapter, `/open` targets, owned links.
-  Signed out it loads no workspace code (see Gotchas).
+  then mounts `shell/WebClientBoot.tsx`.
+- `shell/WebClientBoot.tsx`: signed-out boot shell. Runs account bootstrap and
+  IndexedDB privacy pruning directly against `WebClientEnvStore` without
+  importing the sync client, `WebMachineSessionManager`, or workspace shell.
+  Returning signed-in sessions preload `WebClientRoot`, the federated adapter,
+  and `App` in parallel with `accountClient.bootstrap()`.
+- `shell/WebClientRoot.tsx`: signed-in workspace host (retired `/pair`, `/hub`
+  routes go to `/work`), the lease monitor, the federated adapter, `/open`
+  targets, owned links.
+- `account/cloudApi.ts`: lazy-loaded DAEX Cloud server API client factory
+  (`webAccountCloudApi`) backed by `accountClient.cloudApiTransport()`, kept
+  out of `account/client.ts` so signed-out startup never pulls `cloudApiClient`
+  or the full cloud contract.
 - `shell/webRoutes.ts`, `pendingTarget.ts`, `linkStash.ts`,
   `ownedLinkResolution.ts`, `WebOwnedLinkBanner.tsx`, `cloudPlanLink.ts`,
   `WebCloudPlanLink.tsx`: deeplinks.
@@ -85,7 +93,9 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
   `infra/proxy.ts` (stand-ins for missing members).
 - Namespaces: `agentChat.ts`, `personalChats.ts`, `lanes.ts`, `git.ts`,
   `prs.ts`, `files.ts`, `sessionsPty.ts`, `project.ts`, `app.ts`, `misc.ts`,
-  `account.ts`, `attention.ts`, `analytics.ts`, `providerAccounts.ts`,
+  `account.ts`, `accountSettings.ts` (session-fenced 15 s read cache, in-flight
+  `GET` deduplication, and microtask-batched `PUT` writes via `itemResults`),
+  `attention.ts`, `analytics.ts`, `providerAccounts.ts`,
   `macDesktop.ts`, `appControl.ts` (watch only), `githubStub.ts`, `search.ts`,
   `remoteRuntime.ts`, `reconnectHold.ts`, `sessionLifecycleSupport.ts`
   (the lifecycle overlay is `renderer/lib/sessionLifecycleOverlay.ts`, shared

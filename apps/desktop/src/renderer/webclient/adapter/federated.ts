@@ -26,6 +26,7 @@ import {
 } from "../../../shared/machineAddress";
 import { isWebRuntimePinUnroutableError } from "./runtimePinGuard";
 import { browserAccountIsSignedIn, type BrowserAccountClient } from "../account/client";
+import { webAccountCloudApi } from "../account/cloudApi";
 import { AdeSyncError, type AdeSyncClient } from "../sync";
 import { WebMachineConnectSkipped, type WebMachineSessionManager } from "../workspace/WebMachineSessionManager";
 import { createAdeWebAdapter, type AdeWebAdapter } from "./index";
@@ -490,9 +491,9 @@ export function createFederatedWebAdapter({
   // resting cloud computer, reads with no computer awake. Its GitHub reads use
   // the fallback adapter's GitHub client, which follows the account's grant.
   const adeCloudReader = createAdeCloudAccountReader({
-    cloud: () => accountClient.cloudApi(),
+    cloud: () => webAccountCloudApi(accountClient),
     github: () => fallbackAdapter.ade.githubDirect?.request ?? null,
-    accountCall: () => ((call) => runAdeCloudAccountCall(accountClient.cloudApi(), call)) as AdeCloudAccountCallFn,
+    accountCall: () => ((call) => runAdeCloudAccountCall(webAccountCloudApi(accountClient), call)) as AdeCloudAccountCallFn,
   });
 
   /** One adapter per binding the account answers, over a stand-in client that never dials. */
@@ -1139,7 +1140,7 @@ export function createFederatedWebAdapter({
   // machine the person disconnected and never parks another one for room.
   /** The account server's ADE Cloud computer with this machine key, or null (none, or no answer). */
   const serverComputerOf = async (machineKey: string) => {
-    const api = accountClient.cloudApi();
+    const api = webAccountCloudApi(accountClient);
     if (!api) return null;
     const computers = await api.listComputers().catch(() => null);
     return computers?.find((entry) => sameMachineKey(entry.metadata?.ade_machine_key ?? "", machineKey)) ?? null;
@@ -1235,7 +1236,7 @@ export function createFederatedWebAdapter({
             getClient: (targetId) => manager.getClient(targetId),
             machineKey: key,
             wakeThroughServer: async (machineKey) => {
-              const api = accountClient.cloudApi();
+              const api = webAccountCloudApi(accountClient);
               const computer = serverComputer ?? await serverComputerOf(machineKey);
               if (!api || !computer) return false;
               await api.wake(computer.id);
@@ -1327,7 +1328,7 @@ export function createFederatedWebAdapter({
   // this browser's own account token. No computer is asked, and none wakes
   // except through the server's queue.
   const cloudApiOrThrow = () => {
-    const api = accountClient.cloudApi();
+    const api = webAccountCloudApi(accountClient);
     if (!api) throw markExpected(new Error(`Sign in to ${BRAND.NAME} to use ${BRAND.CLOUD_NAME}.`), "user");
     return api;
   };
@@ -1342,14 +1343,14 @@ export function createFederatedWebAdapter({
       }
     },
     projectOverview: async ({ origin }) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       return api ? await api.projectOverview(origin) : null;
     },
     savedSessions: async (args) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       return api ? await api.savedSessions(args) : null;
     },
-    accountCall: ((call) => runAdeCloudAccountCall(accountClient.cloudApi(), call)) as AdeCloudAccountCallFn,
+    accountCall: ((call) => runAdeCloudAccountCall(webAccountCloudApi(accountClient), call)) as AdeCloudAccountCallFn,
   };
   // The desktop's `cloud.sendChatMessage` and `cloud.serverLaunchStatus`
   // (`registerCloudIpc.ts`), the same answers from this browser.

@@ -1,5 +1,5 @@
 import { createElement, type ComponentType } from "react";
-import { Cursor } from "@lobehub/icons";
+import Cursor from "@lobehub/icons/es/Cursor";
 import type {
   AiSettingsStatus,
   CloudAgent,
@@ -7,7 +7,7 @@ import type {
   CloudAgentStatus,
   CursorCloudFleetEvent,
 } from "../../../../shared/types";
-import { DevinMark } from "../../shared/ProviderLogos";
+import { DevinMark } from "../../shared/DevinMark";
 import { BRAND } from "../../../../shared/brand";
 
 /**

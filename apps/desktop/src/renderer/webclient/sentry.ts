@@ -12,7 +12,20 @@
  * (`startWebClientSentrySession`), so the signed-out page sends no session
  * envelope (the cold-load request budget counts it).
  */
-import * as Sentry from "@sentry/react";
+import {
+  addBreadcrumb,
+  addIntegration,
+  browserSessionIntegration,
+  captureException,
+  captureFeedback,
+  flush,
+  getClient,
+  init,
+  lastEventId,
+  logger,
+  setTags,
+  withScope,
+} from "@sentry/react";
 import { connectSentry, setSentryUserResolver } from "../../shared/sentry/capture";
 import { resolveReleaseChannel } from "../../shared/packageChannel";
 import { SENTRY_DATA_COLLECTION, SENTRY_DSNS, sentryCommonTags, sentryReleaseName } from "../../shared/sentry/config";
@@ -33,7 +46,7 @@ export function initWebClientSentry(): void {
     packaged: import.meta.env.PROD,
     version,
   });
-  Sentry.init({
+  init({
     dsn: SENTRY_DSNS.web,
     release: sentryReleaseName(version),
     environment: import.meta.env.PROD ? "production" : "development",
@@ -56,11 +69,23 @@ export function initWebClientSentry(): void {
     beforeSendSpan: hooks.beforeSendSpan,
     beforeSendLog: hooks.beforeSendLog,
   });
-  connectSentry(Sentry);
+  // Pass only the methods `capture.ts` calls, not a `import * as Sentry`
+  // namespace object, so the bundler tree-shakes unused integrations/features
+  // (Replay, Feedback UI, Tracing, Profiler) out of this chunk.
+  connectSentry({
+    withScope,
+    captureException,
+    addBreadcrumb,
+    flush,
+    captureFeedback,
+    lastEventId,
+    getClient,
+    logger,
+  });
   // No team-install marker in a browser. A development build that opted in
   // (`?ade_sentry_dev=1`) is still internal. No `arch`: a browser does not
   // say it reliably.
-  Sentry.setTags({
+  setTags({
     ...sentryCommonTags({
       surface: "web",
       client: "web",
@@ -84,9 +109,9 @@ let sessionStarted = false;
  */
 export function startWebClientSentrySession(): void {
   sessionWanted = true;
-  if (sessionStarted || !Sentry.getClient()) return;
+  if (sessionStarted || !getClient()) return;
   sessionStarted = true;
-  Sentry.addIntegration(Sentry.browserSessionIntegration());
+  addIntegration(browserSessionIntegration());
 }
 
 /**

@@ -1600,6 +1600,42 @@ Requests, JS and heap are still above their ceilings, as they were before this
 change. The Sentry chunk is 442 KB of the JS and needs the owner decision noted
 above.
 
+### Web client speed pass (signed-out, signed-in boot, Settings)
+
+Measured on 2026-12-03 on the Mac Studio (Chrome/158, load average 12–14).
+Before is `0982988253` (main after PR #2952); after is this branch
+(`daex/web-client-speed`). Ceilings are unchanged; every signed-out metric is
+now under its ceiling without changing error reporting or delaying Sentry
+(named `@sentry/react` imports let Rolldown tree-shake Replay/Tracing/Feedback
+from 442 KB down to 93 KB).
+
+**Signed-out cold load** (`npm run bench:webclient -- --skip-build --skip-chat --runs 3`, median):
+
+| Metric | Before (`0982988253`) | After | Ceiling |
+|---|---:|---:|---:|
+| Startup size, raw (KB, `check-webclient-entry.mjs`) | 585.5 (44 JS files) | 269.2 (5 JS files) | 900 in CI, 1,000 at deploy |
+| Cold signed-out requests | 95 | 49 | 60 |
+| Cold signed-out transfer (KB) | 1,643.2 | 957.0 | 2,000 |
+| Cold signed-out JS (KB) | 1,292.7 | 620.2 | 950 |
+| Cold signed-out heap after GC (MB) | 4.2 | 3.3 | 3.5 |
+| Sign-in card visible (ms) | 128.9 | 122.3 | 190 |
+| Long-task total (ms) | 0 | 0 | 10 |
+
+**Signed-in production boot & Settings** (same production `dist/web-client` in
+headless Chrome with an IndexedDB-seeded test session and local CDP mock for
+account-directory + push-relay, plus static chunk graphs):
+
+| Metric | Before (`0982988253`) | After |
+|---|---:|---:|
+| Signed-in cold boot: static requests / JS requests | 580 / 544 | 444 / 415 |
+| Signed-in cold boot: JS / total static (KB) | 7,079.2 / 8,460.9 | 4,954.5 / 6,231.6 |
+| Signed-in cold boot: heap after GC (MB) | 24.57 | 18.52 |
+| Signed-in cold boot: mounted (ms) / long tasks | 343.6 / 0 ms | 298.8 / 0 ms |
+| Signed-in cold boot: API calls (`GET` / `PUT` `/attention/account/settings`) | 149 (108 GET, 31 PUT) | 14 (1 GET, 3 PUT) |
+| Signed-in warm boot: API calls (`GET /attention/account/settings`) | 22 (10 GET) | 13 (1 GET) |
+| `App` static chunk graph (raw / gzip) | 5,976.3 KB / 1,968.7 KB | 3,182.8 KB / 1,102.5 KB |
+| `SettingsPage` static chunk graph (raw / gzip) | 7,845.8 KB / 2,463.1 KB | 3,018.6 KB / 986.9 KB |
+
 ### Under load: four projects open
 
 The rows above used one project and three chats. These used four real
