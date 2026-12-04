@@ -18,9 +18,24 @@ type CopilotModel = {
   supportedContextTiers?: unknown;
   /** Copilot's own price band for its picker: `low`, `medium`, `high` or `very_high`. */
   modelPickerPriceCategory?: unknown;
+  /** Copilot's own picker group: `lightweight`, `versatile` or `powerful`. */
+  modelPickerCategory?: unknown;
+  /** Notices about the model; `model_pending_deprecation` says it is being retired. */
+  infoMessages?: unknown;
 };
 
 const COPILOT_PRICE_BANDS = new Set(["low", "medium", "high", "very_high"]);
+const COPILOT_CATEGORIES = ["powerful", "versatile", "lightweight"] as const;
+
+/** Copilot's retirement notice for a model (`infoMessages[].code: "model_pending_deprecation"`), or null. */
+function copilotRetiringNote(model: CopilotModel): string | null {
+  if (!Array.isArray(model.infoMessages)) return null;
+  for (const entry of model.infoMessages) {
+    const row = entry && typeof entry === "object" ? entry as { code?: unknown; message?: unknown } : null;
+    if (row?.code === "model_pending_deprecation") return typeof row.message === "string" && row.message.trim() ? row.message.trim() : "Being retired.";
+  }
+  return null;
+}
 
 /** One context tier's prompt budget (SDK 2 removed its old name, `contextMax`). */
 type CopilotTierPrices = { maxPromptTokens?: unknown };
@@ -84,6 +99,10 @@ function copilotModelDescriptor(model: CopilotModel, id: string): ModelDescripto
     ...(typeof model.modelPickerPriceCategory === "string" && COPILOT_PRICE_BANDS.has(model.modelPickerPriceCategory)
       ? { costTier: model.modelPickerPriceCategory as NonNullable<ModelDescriptor["costTier"]> }
       : {}),
+    ...((COPILOT_CATEGORIES as readonly unknown[]).includes(model.modelPickerCategory)
+      ? { copilotCategory: model.modelPickerCategory as NonNullable<ModelDescriptor["copilotCategory"]> }
+      : {}),
+    ...(copilotRetiringNote(model) ? { retiringNote: copilotRetiringNote(model)! } : {}),
     color: "#8250df",
     providerRoute: "copilot-sdk",
     providerModelId: id,
@@ -108,7 +127,17 @@ export function copilotSdkModelDescriptors(models: readonly unknown[], auto?: un
     seen.add(id);
     rows.push(copilotModelDescriptor(model, id));
   }
-  const descriptors = rows.length ? rows : COPILOT_AUTO_ONLY.map((model) => copilotModelDescriptor(model, "auto"));
+  // Copilot's picker order: Auto (or Copilot Fusion) first, then its groups
+  // (powerful, versatile, lightweight), models being retired last; the
+  // account's own order within a group.
+  const rank = (descriptor: ModelDescriptor): number => {
+    if (descriptor.providerModelId === "auto") return -1;
+    if (descriptor.retiringNote) return COPILOT_CATEGORIES.length + 1;
+    const group = descriptor.copilotCategory ? COPILOT_CATEGORIES.indexOf(descriptor.copilotCategory) : -1;
+    return group === -1 ? COPILOT_CATEGORIES.length : group;
+  };
+  const ordered = rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row);
+  const descriptors = ordered.length ? ordered : COPILOT_AUTO_ONLY.map((model) => copilotModelDescriptor(model, "auto"));
   const autoTiers = copilotAutoTierOptionsFromMetadata(auto);
   // Copilot's own pickers show "Copilot Fusion" in Auto's place when the
   // account is offered a Fusion tier (High or Max, enabled or not), and
@@ -167,7 +196,8 @@ export const COPILOT_MODELS_TTL_MS = 6 * 60 * 60_000;
 // 2: context tiers and windows read from `billing.tokenPrices`.
 // 3: the Auto row carries the account's Auto profiles (`copilotAutoTiers`).
 // 4: names the Copilot login it was read under (`login`); a v3 list may be another account's.
-const COPILOT_MODELS_CACHE_VERSION = 4;
+// 5: rows carry Copilot's picker group, price band and retirement notice, in its order.
+const COPILOT_MODELS_CACHE_VERSION = 5;
 const COPILOT_MODELS_CACHE_FILE = "copilot-model-catalog-cache.json";
 
 /** `login` is Copilot's own current login when the list was read (`host:login`), or null when it had none (the GitHub CLI's). */

@@ -87783,6 +87783,9 @@ export function createAgentChatService(args: {
           contextWindow: d.contextWindow,
           ...(d.longContextWindow ? { longContextWindow: d.longContextWindow } : {}),
           ...(d.copilotAutoTiers ? { copilotAutoTiers: d.copilotAutoTiers } : {}),
+          ...(d.copilotCategory ? { copilotCategory: d.copilotCategory } : {}),
+          ...(d.costTier ? { costTier: d.costTier } : {}),
+          ...(d.retiringNote ? { retiringNote: d.retiringNote } : {}),
         }));
       } catch (error) {
         logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
@@ -88469,6 +88472,9 @@ export function createAgentChatService(args: {
                   ...(descriptor.copilotAutoTiers ?? entry?.info.copilotAutoTiers
                     ? { copilotAutoTiers: descriptor.copilotAutoTiers ?? entry?.info.copilotAutoTiers }
                     : {}),
+                  ...(descriptor.copilotCategory ?? entry?.info.copilotCategory ? { copilotCategory: descriptor.copilotCategory ?? entry?.info.copilotCategory } : {}),
+                  ...(descriptor.costTier ?? entry?.info.costTier ? { costTier: descriptor.costTier ?? entry?.info.costTier } : {}),
+                  ...(descriptor.retiringNote ?? entry?.info.retiringNote ? { retiringNote: descriptor.retiringNote ?? entry?.info.retiringNote } : {}),
                 } : {}),
                 isAvailable: Boolean(entry),
                 connected: providerMeta?.connected ?? Boolean(entry),

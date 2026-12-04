@@ -166,7 +166,7 @@ renderer or iOS.
     send `balance`.
   - **Only the account's tiers.** The worker's `models` read is the whole
     `models.list` answer, and its `auto.tiers[]` rides on the Auto row of the
-    model catalog (`copilotAutoTiers`, cache version 4, which also names the
+    model catalog (`copilotAutoTiers`, cache version 5, which also names the
     Copilot login the list was read under), per machine. A tier
     Copilot hides from pickers is left out; one it lists but refuses (`status.enabled:
     false`, e.g. "This tier is not available for the user's Copilot plan") is

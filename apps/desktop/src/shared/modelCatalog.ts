@@ -9,6 +9,7 @@ import {
   droidCliLineGroupFromModelId,
   droidCliLineGroupLabel,
   formatPiProviderLabel,
+  liveCopilotModelIdsInOrder,
   resolveProviderGroupForModel,
   type CursorCliLineGroup,
   type DroidCliLineGroup,
@@ -467,5 +468,8 @@ export function buildProviderGroupBlocks(
 }
 
 export function createModelOrderMap(): Map<string, number> {
-  return new Map(MODEL_REGISTRY.map((model, index) => [model.id, index]));
+  const order = new Map(MODEL_REGISTRY.map((model, index) => [model.id, index]));
+  // Copilot's live rows keep the order its list gave (its own picker order).
+  for (const id of liveCopilotModelIdsInOrder()) if (!order.has(id)) order.set(id, order.size);
+  return order;
 }

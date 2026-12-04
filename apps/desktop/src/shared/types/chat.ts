@@ -4752,6 +4752,10 @@ export type AgentChatModelInfo = {
   longContextWindow?: number;
   /** Copilot Auto only: the profiles this machine's Copilot account may pick. */
   copilotAutoTiers?: AgentChatCopilotAutoTierOption[];
+  /** Copilot's picker group, price band and retirement notice for the model. */
+  copilotCategory?: "lightweight" | "versatile" | "powerful";
+  costTier?: "low" | "medium" | "high" | "very_high";
+  retiringNote?: string;
   cursorCliVariants?: Array<{
     modelId: string;
     reasoningEffort?: string;

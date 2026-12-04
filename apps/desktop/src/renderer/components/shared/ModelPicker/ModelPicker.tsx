@@ -238,6 +238,23 @@ export type ModelPickerProps = {
   onOpenRequestHandled?: () => void;
 };
 
+/**
+ * Copilot's rows in the order its catalog gives them (Copilot's own picker
+ * order: Copilot Fusion, then its Powerful, Versatile and Lightweight groups,
+ * models being retired last), in the slots Copilot rows already hold. Every
+ * other row keeps its place.
+ */
+function withCopilotCatalogOrder(models: ModelDescriptor[], catalog: readonly ModelDescriptor[]): ModelDescriptor[] {
+  const rank = new Map<string, number>();
+  for (const model of catalog) if (model.family === "github-copilot") rank.set(model.id, rank.size);
+  if (rank.size === 0) return models;
+  const copilot = models
+    .filter((model) => model.family === "github-copilot")
+    .sort((a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+  let next = 0;
+  return models.map((model) => (model.family === "github-copilot" ? copilot[next++]! : model));
+}
+
 export const ModelPicker = memo(function ModelPicker({
   value,
   emptyLabel = "Select model",
@@ -538,7 +555,7 @@ export const ModelPicker = memo(function ModelPicker({
     const merged = new Map<string, ModelDescriptor>();
     for (const model of fallbackModels) merged.set(model.id, model);
     for (const model of catalogModels.models) merged.set(model.id, model);
-    return [...merged.values()];
+    return withCopilotCatalogOrder([...merged.values()], catalogModels.models);
   }, [models, availableModelIds, value, filter, catalogMode, catalogModels.models, catalogScopeKey, constrainToAvailableModelIds, skipRuntimeCatalogFilter]);
 
   const effectiveValue = useMemo<string>(() => {
