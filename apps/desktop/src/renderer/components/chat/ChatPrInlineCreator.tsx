@@ -209,7 +209,10 @@ export const ChatPrInlineCreator = React.memo(function ChatPrInlineCreator({
         title: resolvedTitle,
         body,
         draft: false,
-        includeAdeLink,
+        // Only state the choice when the person made one. An untouched form
+        // lets prService follow the saved github.prDeeplinkFooter, so a slow or
+        // failed settings read can never override a disabled footer.
+        ...(includeAdeLinkTouchedRef.current ? { includeAdeLink } : {}),
         ...(linearIssue ? { closeLinearIssueOnMerge: true } : {}),
         ...(resolvedBaseBranch ? { baseBranch: resolvedBaseBranch } : {}),
       }, requireChatPin(pin));

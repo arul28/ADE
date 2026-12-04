@@ -1947,4 +1947,17 @@ describe("projectConfigService - settings that follow the account", () => {
     laptopOther.service.moveSettingsToAccount();
     expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([[], ["cursor"], ["droid"]]);
   });
+
+  it("a computer setting follows the account-wide default row until this computer overrides it", () => {
+    const store = makeAccountStore();
+    // The Settings toggle saves the account-wide default; a computer that never
+    // chose its own value must read it from prService's projectConfig snapshot.
+    store.rows.set("all|prs.deeplinkFooter", false);
+    const laptop = makeComputer("laptop", store, {});
+    expect(laptop.service.get().effective.github?.prDeeplinkFooter).toBe(false);
+
+    // This computer's own row wins over the account default.
+    store.rows.set(`all|${accountDeviceSettingKey("laptop", "prs.deeplinkFooter")}`, true);
+    expect(laptop.service.get().effective.github?.prDeeplinkFooter).toBe(true);
+  });
 });

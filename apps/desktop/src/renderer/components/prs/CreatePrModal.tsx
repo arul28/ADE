@@ -586,7 +586,10 @@ export function CreatePrModal({
           title,
           body,
           draft: normalDraft,
-          includeAdeLink: normalIncludeAdeLink,
+          // Only state the choice when the person made one. An untouched form
+          // lets prService follow the saved github.prDeeplinkFooter, so a slow
+          // or failed settings read can never override a disabled footer.
+          ...(normalIncludeAdeLinkTouchedRef.current ? { includeAdeLink: normalIncludeAdeLink } : {}),
           ...(linearIssue ? { closeLinearIssueOnMerge: normalCloseLinearIssueOnMerge } : {}),
           ...(normalBaseBranch.trim() ? { baseBranch: normalBaseBranch.trim() } : {}),
           ...(allowDirtyWorktree ? { allowDirtyWorktree: true } : {})

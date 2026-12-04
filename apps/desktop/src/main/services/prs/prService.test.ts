@@ -489,6 +489,11 @@ function installPullRequestRowStore(db: ReturnType<typeof makeMockDb>, initialRo
       }
       return undefined;
     }
+    if (text.includes("update pull_requests") && text.includes("deeplink_footer_opted_out = ?")) {
+      const row = rows.find((entry) => entry.id === params[1] && entry.project_id === params[2]);
+      if (row) row.deeplink_footer_opted_out = params[0];
+      return undefined;
+    }
     if (!text.includes("insert into pull_requests(")) return undefined;
     rows.push({
       id: params[0],
@@ -7940,6 +7945,91 @@ describe("prService.createFromLane", () => {
 
     const forcedOnCall = vi.mocked(ghService.apiRequest).mock.calls.at(-1)?.[0] as { body: { body: string } };
     expect(forcedOnCall.body.body).toContain("<!-- ade:link v=1");
+  });
+
+  it("keeps a per-PR footer opt-out after creation when a chat later rewrites the body", async () => {
+    const db = makeMockDb();
+    const rows = installPullRequestRowStore(db);
+    const prNumber = 99;
+    const prUrl = `https://github.com/${REPO.owner}/${REPO.name}/pull/${prNumber}`;
+    const pullBody = "Description the agent rewrote.";
+    const patchBodies: string[] = [];
+    const apiRequest = vi.fn(async (args: { method: string; path: string; body?: { body?: string } }) => {
+      if (args.method === "POST" && args.path.endsWith("/pulls")) {
+        return {
+          data: {
+            number: prNumber,
+            html_url: prUrl,
+            node_id: "PR_node99",
+            title: "My PR",
+            state: "open",
+            draft: false,
+            merged_at: null,
+            body: args.body?.body ?? "",
+            head: { ref: "my-feature" },
+            base: { ref: "main" },
+            additions: 1,
+            deletions: 0,
+          },
+          response: { status: 201, headers: new Headers() },
+        };
+      }
+      if (args.method === "PATCH" && args.path.endsWith(`/pulls/${prNumber}`)) {
+        patchBodies.push(String(args.body?.body ?? ""));
+        return { data: {}, response: { status: 200, headers: new Headers() } };
+      }
+      if (args.method === "GET" && args.path.endsWith(`/pulls/${prNumber}`)) {
+        return {
+          data: {
+            number: prNumber,
+            html_url: prUrl,
+            state: "open",
+            body: pullBody,
+            head: { ref: "my-feature", repo: { owner: { login: REPO.owner }, name: REPO.name } },
+            base: { ref: "main", repo: { owner: { login: REPO.owner }, name: REPO.name } },
+          },
+          response: { status: 200, headers: new Headers() },
+        };
+      }
+      return { data: [], response: { status: 200, headers: new Headers() } };
+    });
+    const pullRequestGet = db.get.getMockImplementation();
+    db.get.mockImplementation((sql: string, params: unknown[] = []) => {
+      const text = String(sql);
+      if (text.includes("select id") && text.includes("from terminal_sessions")) return { id: params[0] };
+      if (text.includes("select lane_id, tool_type from terminal_sessions")) {
+        return { lane_id: LANE_ID, tool_type: "claude-chat" };
+      }
+      return pullRequestGet?.(sql, params) ?? null;
+    });
+    const { service } = buildService({ db, githubService: makeGithubService({ apiRequest }) });
+
+    await service.createFromLane({
+      laneId: LANE_ID,
+      title: "My PR",
+      body: "description",
+      draft: false,
+      allowDirtyWorktree: true,
+      includeAdeLink: false,
+    });
+
+    const row = rows.find((entry) => Number(entry.github_pr_number) === prNumber);
+    expect(row?.deeplink_footer_opted_out).toBe(1);
+    expect(patchBodies.some((body) => body.includes("<!-- ade:link"))).toBe(false);
+
+    // The chat's `gh pr edit --body` triggers shell body repair with the body
+    // above; the per-PR opt-out must keep the footer out.
+    const repaired = await service.repairShellPrBody({
+      sessionId: "chat-1",
+      repoOwner: null,
+      repoName: null,
+      prNumber,
+      listOwnedProof: () => [],
+      linkProofToPr: () => {},
+    });
+
+    expect(repaired).toEqual({ status: "unchanged" });
+    expect(patchBodies.some((body) => body.includes("<!-- ade:link"))).toBe(false);
   });
 
   it("blocks PR creation when the remote branch has newer commits", async () => {

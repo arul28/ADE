@@ -186,6 +186,8 @@ terminal byte-fraction scroll). Search emits chat anchors as the persisted
   `github.prDeeplinkFooter` is enabled (default `true`, configurable across the
   account or per computer in Settings › Lanes › Pull requests, and overridable
   per PR via the PR create UI or `daex prs create --no-daex-link` / `--daex-link`).
+  The per-PR choice is stored on the PR row, so a later chat
+  `gh pr edit --body` (shell body repair) or link cannot undo it.
   `daex prs create` returns `githubUrl` and `adeUrl`; agents put both in their
   handoff.
 - `ClipboardDeeplinkBanner.tsx` shows a compact floating pill (auto-dismissing
