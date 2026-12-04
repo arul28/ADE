@@ -10,6 +10,7 @@ import {
   GH_UPLOAD_NEEDS_GH_LOGIN,
   publishProofIntoPullRequestBody,
   publishProofToPullRequest,
+  resolveProofUploadPlan,
 } from "./proofPublish";
 import { createGithubSessionEnv } from "../../desktop/src/main/services/github/githubSessionEnv";
 import { createGithubShellTokenServer, githubShellTokenEndpointPath } from "../../desktop/src/main/services/github/githubShellShim";
@@ -340,5 +341,99 @@ describe("ghUploadEnv", () => {
       await server.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("falls back to a saved PAT on use=upload, and to hosted R2 when only an App token exists", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-gh-upload-pat-"));
+    let pat: string | null = "ghp_savedPat";
+    const session = createGithubSessionEnv({
+      answersShells: false,
+      readAccountAppToken: async () => "ghu_appUserToken",
+      peekAccountAppToken: () => "ghu_appUserToken",
+      peekAccountGhToken: () => null,
+      peekAccountPatToken: () => pat,
+      readGrant: Object.assign(async () => ({ installed: true }), { peek: () => null }) as never,
+      readRepoOwner: async () => "acme",
+      hasOwnGhLogin: () => false,
+    });
+    const endpoint = githubShellTokenEndpointPath({ sockDir: path.join(dir, "sock"), adeDir: dir, pid: process.pid });
+    const server = createGithubShellTokenServer({ endpoint, answer: () => session.tokenForOwner });
+    try {
+      expect(server.start()).toBe(endpoint);
+      await vi.waitFor(() => expect(server.isListening()).toBe(true));
+      const shell = { GH_CONFIG_DIR: path.join(dir, "gh"), ADE_GH_TOKEN_ENDPOINT: endpoint };
+
+      const patUpload = await ghUploadEnv(shell);
+      expect(patUpload.GH_TOKEN).toBe("ghp_savedPat");
+
+      pat = null;
+      const uploader = vi.fn(async () => "https://directory.example/pr-proof/0123456789abcdef0123456789abcdef.png");
+      const plan = await resolveProofUploadPlan(shell, { uploadHostedFile: uploader });
+      expect(plan.mode).toBe("hosted");
+    } finally {
+      await server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("posts hosted proof URLs without --attach in comment and PR body modes", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-hosted-proof-"));
+    const proofDir = path.join(root, ".ade", "artifacts", "computer-use");
+    fs.mkdirSync(proofDir, { recursive: true });
+    fs.writeFileSync(path.join(proofDir, "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    let commentArgs: string[] = [];
+    let commentBody = "";
+    const commentRun = ((_cmd: string, args: readonly string[], opts?: { cwd?: string }) => {
+      if (args[0] === "pr" && args[1] === "view") {
+        return { status: 0, stdout: "https://github.com/acme/repo/pull/9\n" };
+      }
+      if (args[0] === "pr" && args[1] === "comment") {
+        commentArgs = [...args];
+        commentBody = fs.readFileSync(path.join(opts!.cwd!, "body.md"), "utf8");
+        return { status: 0, stdout: "https://github.com/acme/repo/pull/9#issuecomment-1\n" };
+      }
+      return { status: 1, stderr: "unexpected" };
+    }) as unknown as Run;
+
+    const hostedUrl = "https://directory.example/pr-proof/0123456789abcdef0123456789abcdef.png";
+    const commentResult = publishProofToPullRequest({
+      pr: "9",
+      projectRoot: root,
+      env: {},
+      run: commentRun,
+      hostedUrls: new Map([["pic-1", hostedUrl]]),
+      artifacts: [artifact({ id: "pic-1", title: "After", uri: ".ade/artifacts/computer-use/shot.png" })],
+    });
+    expect(commentResult.posted.map((p) => p.id)).toEqual(["pic-1"]);
+    expect(commentArgs).not.toContain("--attach");
+    expect(commentBody).toContain(`![After](${hostedUrl})`);
+
+    let editArgs: string[] = [];
+    let editBody = "";
+    const editRun = ((_cmd: string, args: readonly string[], opts?: { cwd?: string }) => {
+      if (args[0] === "pr" && args[1] === "view") {
+        return { status: 0, stdout: JSON.stringify({ url: "https://github.com/acme/repo/pull/9", body: "Look:\n![After](ade-proof://pic-1)\n" }) };
+      }
+      if (args[0] === "pr" && args[1] === "edit") {
+        editArgs = [...args];
+        editBody = fs.readFileSync(path.join(opts!.cwd!, "body.md"), "utf8");
+        return { status: 0, stdout: "" };
+      }
+      return { status: 1, stderr: "unexpected" };
+    }) as unknown as Run;
+
+    const bodyResult = publishProofIntoPullRequestBody({
+      pr: "9",
+      projectRoot: root,
+      env: {},
+      run: editRun,
+      hostedUrls: new Map([["pic-1", hostedUrl]]),
+      artifacts: [artifact({ id: "pic-1", title: "After", uri: ".ade/artifacts/computer-use/shot.png" })],
+    });
+    expect(bodyResult.posted.map((p) => p.id)).toEqual(["pic-1"]);
+    expect(editArgs).not.toContain("--attach");
+    expect(editBody).toContain(`![After](${hostedUrl})<!-- ade-proof:pic-1 -->`);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });

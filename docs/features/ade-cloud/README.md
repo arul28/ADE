@@ -74,7 +74,7 @@ Server (`apps/account-directory/src/cloud/`): `routes.ts`, `store.ts`,
 `plans.ts`, `credits.ts`, `phones.ts`, `billing.ts`, `cron.ts`, `provider.ts`
 (the only code that knows Agent 37's API), `contract.ts`, `chats.ts`,
 `chatMessages.ts`, `sessionCopies.ts`, `gitSummaries.ts`, `mentionSnapshots.ts`,
-`forkCapsules.ts`,
+`forkCapsules.ts`, `prProof.ts`,
 `projectOverview.ts`, `seal.ts`, `launches.ts`, `launchMessages.ts`,
 `launchFiles.ts`, `moves.ts`, `laneBackups.ts`, `computerDeleteAfter.ts`, `idleCleanup.ts`,
 `planCleanup.ts`, `updates.ts`, `computerStatus.ts`, `automations.ts`,

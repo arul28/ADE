@@ -3593,6 +3593,7 @@ export async function createAdeRuntime(args: {
               // a client shows them while this computer rests.
               settings: cloudChatRowSettingsOf(summary),
               laneColor,
+              settledAt: row.settledAt ?? null,
             };
           },
           flushTranscript: () => flushAllQueuedTranscriptWrites(),

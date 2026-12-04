@@ -253,6 +253,7 @@ export type CloudProvider = {
   deleteSavedChat(args: CloudSavedChatDeleteArgs): Promise<void>;
   /** Deletes a lane's saved chats, CLI/shell copies, capsules, Git summary and `@` menu under one machine key. */
   deleteSavedChatsForLane(args: { machineKey: string; laneId: string }): Promise<void>;
+  settleSavedChats(args: { machineKey: string; chatIds: string[]; settled: boolean }): Promise<{ ok: true; chatIds: string[]; settledAt: string | null }>;
   /** The ADE Cloud iPhone (`/cloud/phone`): who may use it, the plan's minutes, the live phone. */
   /** `chat`: also what that chat's phones used this period (`CloudPhoneState.chatUse`, from a server that keeps it). */
   phoneState?(input?: { chat?: string }): Promise<CloudPhoneState>;

@@ -163,8 +163,12 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 ade_owner=\${${GH_SHIM_OWNER_ENV}:-}
 case $ade_owner in *[!A-Za-z0-9-]*) ade_owner= ;; esac
+ade_use=
+for ade_arg in "$@"; do
+  case $ade_arg in --attach|--attach=*) ade_use="&use=${GH_TOKEN_USE_UPLOAD}"; break ;; esac
+done
 ade_unreached=
-ade_tok=$(curl -q -sf --noproxy '*' --max-time ${SHIM_CLIENT_TIMEOUT_SEC} --unix-socket "$${GH_TOKEN_ENDPOINT_ENV}" "http://localhost/v1/token?owner=$ade_owner" </dev/null 2>/dev/null) || { ade_tok=; ade_unreached=1; }
+ade_tok=$(curl -q -sf --noproxy '*' --max-time ${SHIM_CLIENT_TIMEOUT_SEC} --unix-socket "$${GH_TOKEN_ENDPOINT_ENV}" "http://localhost/v1/token?owner=$ade_owner$ade_use" </dev/null 2>/dev/null) || { ade_tok=; ade_unreached=1; }
 # A sandbox that blocks the endpoint (Codex plan mode, for one) would leave
 # only gh's own "run gh auth login" message, which is the wrong fix.
 [ -n "$ade_unreached" ] && printf '%s\\n' "gh: DAEX could not reach its GitHub token from here (this command's sandbox may block it); running gh without it. Do not run gh auth login." >&2
@@ -338,13 +342,14 @@ function hasOwnGhLogin() {
 
 const UNREACHED = { unreached: true };
 
-function askToken() {
+function askToken(use) {
   const endpoint = (envValue(ENDPOINT_ENV) || "").trim();
   if (!endpoint) return Promise.resolve(null);
   const ownerValue = (envValue(OWNER_ENV) || "").trim();
   const owner = OWNER.test(ownerValue) ? ownerValue : "";
+  const query = "/v1/token?owner=" + owner + (use ? "&use=" + use : "");
   return new Promise((resolve) => {
-    const request = http.request({ socketPath: endpoint, path: "/v1/token?owner=" + owner, method: "GET", agent: false, timeout: ${SHIM_CLIENT_TIMEOUT_SEC * 1000} }, (response) => {
+    const request = http.request({ socketPath: endpoint, path: query, method: "GET", agent: false, timeout: ${SHIM_CLIENT_TIMEOUT_SEC * 1000} }, (response) => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", (chunk) => { if (body.length < 4096) body += chunk; });
@@ -405,7 +410,8 @@ async function ghMode(args) {
   if (hasOwnToken() || hasOwnGhLogin()) return runGh(real, args, env);
   // gh will not save, switch or remove a login while GH_TOKEN is set.
   if (args[0] === "auth" && ${JSON.stringify(GH_LOGIN_COMMANDS)}.includes(args[1])) return runGh(real, args, env);
-  const token = await askToken();
+  const wantsUpload = args.some((arg) => arg === "--attach" || arg.startsWith("--attach="));
+  const token = await askToken(wantsUpload ? ${JSON.stringify(GH_TOKEN_USE_UPLOAD)} : "");
   if (token === UNREACHED) {
     // A sandbox that blocks the endpoint (Codex plan mode, for one) would
     // leave only gh's own "run gh auth login" message, which is the wrong fix.
@@ -427,7 +433,7 @@ function readStdin() {
 
 async function answerGit() {
   if (hasOwnToken() || hasOwnGhLogin()) return;
-  const token = await askToken();
+  const token = await askToken("");
   if (typeof token === "string") process.stdout.write("username=x-access-token\\npassword=" + token + "\\n");
 }
 

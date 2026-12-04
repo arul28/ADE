@@ -1097,6 +1097,29 @@ extension SyncService {
     resolveCloudMachineKeys()
   }
 
+  /// Settles or unsettles a saved DAEX Cloud chat on the account server when
+  /// its computer is deleted or not connected (ADE-325), without waking it.
+  /// Returns `true` when handled via the account server.
+  func settleSavedCloudChatIfApplicable(sessionId: String, settled: Bool) async throws -> Bool {
+    guard let index = cloudSavedChats.firstIndex(where: { $0.chatId == sessionId }) else { return false }
+    let row = cloudSavedChats[index]
+    let machineKey = row.machineKey
+    // If a live connected machine owns this chat right now, let the live RPC path handle it.
+    let computerDeleted = row.computer?.isDeleted == true
+    let hasLiveHost = !computerDeleted && focusedMachineKey?.lowercased() == machineKey.lowercased() && connectionState == .connected
+    if hasLiveHost { return false }
+    guard let client = await cloudServerClient() else { return false }
+    let result = try await client.settleSavedChats(machineKey: machineKey, chatIds: [sessionId], settled: settled)
+    if result.chatIds.contains(sessionId) {
+      for i in cloudSavedChats.indices where cloudSavedChats[i].chatId == sessionId && cloudSavedChats[i].machineKey.lowercased() == machineKey.lowercased() {
+        cloudSavedChats[i].settledAt = result.settledAt
+      }
+      objectWillChange.send()
+      resolveCloudMachineKeys()
+    }
+    return true
+  }
+
   /// The `cloudDeletedLaneTicks` key of one deleted saved chat; lane keys are plain lane ids.
   private static func deletedChatKey(machineKey: String?, chatId: String) -> String {
     "chat:\(machineKey ?? "")/\(chatId)"
@@ -1887,6 +1910,7 @@ extension SyncService {
           toolType: nonEmptyTrimmed(row.toolType) ?? "claude-chat",
           status: .idle,
           lastActivityAt: activity,
+          settledAt: nonEmptyTrimmed(row.settledAt),
           // As on desktop: a chat that waits on the person reads Needs you, a
           // turn its computer's sleep or delete cut reads Stopped, and a turn
           // that died on an error reads Failed.

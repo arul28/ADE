@@ -2291,7 +2291,10 @@ export function createPrService({
     patchBody: async (repo, prNumber, body) => {
       await githubService.apiRequest({ method: "PATCH", path: `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`, body: { body } });
     },
-    runGh: (ghArgs, opts) => runGh(ghArgs, opts),
+    runGh: (ghArgs, opts) => runGh(ghArgs, {
+      ...opts,
+      preferUploadToken: ghArgs.some((arg) => arg === "--attach" || arg.startsWith("--attach=")),
+    }),
   });
 
   /**
@@ -8633,13 +8636,18 @@ export function createPrService({
 
   type GhRunResult = { exitCode: number; stdout: string; stderr: string };
 
-  const runGh = async (ghArgs: string[], opts: { cwd: string; timeoutMs?: number }): Promise<GhRunResult> => {
+  const runGh = async (ghArgs: string[], opts: { cwd: string; timeoutMs?: number; preferUploadToken?: boolean }): Promise<GhRunResult> => {
     const timeoutMs = opts.timeoutMs ?? 90_000;
     let ghToken: string | null = null;
-    try {
-      ghToken = await githubService.getTokenOrThrowAsync();
-    } catch {
-      ghToken = null;
+    if (opts.preferUploadToken) {
+      ghToken = (githubService as { readUploadToken?: () => string | null }).readUploadToken?.() ?? null;
+    }
+    if (!ghToken) {
+      try {
+        ghToken = await githubService.getTokenOrThrowAsync();
+      } catch {
+        ghToken = null;
+      }
     }
     return await new Promise<GhRunResult>((resolve) => {
       let stdout = "";

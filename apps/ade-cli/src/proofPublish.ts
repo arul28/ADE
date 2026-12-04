@@ -36,6 +36,7 @@ import {
 } from "../../desktop/src/main/services/github/githubSessionEnv";
 import { GH_TOKEN_ENDPOINT_ENV, GH_TOKEN_USE_UPLOAD } from "../../desktop/src/main/services/github/githubShellShim";
 import { BRAND } from "../../desktop/src/shared/brand";
+import { CLOUD_PATHS, type CloudPrProofUploadResponse } from "../../account-directory/src/cloud/contract";
 
 export type ProofPublishResult = {
   prUrl: string;
@@ -141,6 +142,112 @@ export async function ghUploadEnv(env: NodeJS.ProcessEnv = process.env): Promise
   return env;
 }
 
+export type HostedPrProofUploader = (filePath: string, contentType: string) => Promise<string>;
+
+export type ProofUploadPlan =
+  | { mode: "gh-attach"; env: NodeJS.ProcessEnv }
+  | { mode: "hosted"; env: NodeJS.ProcessEnv; uploadHostedFile: HostedPrProofUploader };
+
+const EXT_TO_HOSTED_MIME: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+};
+
+/**
+ * Resolves how proof files will be uploaded: GitHub's native `gh --attach`
+ * when a personal `gh` login or PAT is available, else DAEX's hosted R2
+ * fallback (`POST /cloud/pr-proof`) when only the DAEX GitHub App token exists.
+ */
+export async function resolveProofUploadPlan(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { uploadHostedFile?: HostedPrProofUploader | null } = {},
+): Promise<ProofUploadPlan> {
+  try {
+    const uploadEnv = await ghUploadEnv(env);
+    return { mode: "gh-attach", env: uploadEnv };
+  } catch (error) {
+    if (error instanceof ProofPublishError && error.message === GH_UPLOAD_NEEDS_GH_LOGIN && options.uploadHostedFile) {
+      return { mode: "hosted", env, uploadHostedFile: options.uploadHostedFile };
+    }
+    throw error;
+  }
+}
+
+/** Uploads one proof file to `POST /cloud/pr-proof` and returns its public URL. */
+export async function uploadProofFileToDaexCloud(
+  filePath: string,
+  contentType: string,
+  auth: {
+    baseUrl: string;
+    getAccessToken: () => Promise<string | null>;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<string> {
+  const token = (await auth.getAccessToken())?.trim() || "";
+  if (!token) {
+    throw new ProofPublishError(GH_UPLOAD_NEEDS_GH_LOGIN);
+  }
+  const bytes = await fs.promises.readFile(filePath);
+  const fetchFn = auth.fetchImpl ?? fetch;
+  const endpoint = `${auth.baseUrl.replace(/\/+$/, "")}${CLOUD_PATHS.prProof}`;
+  const response = await fetchFn(endpoint, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": contentType,
+    },
+    body: bytes,
+    signal: AbortSignal.timeout(GH_TIMEOUTS_MS.upload),
+  });
+  const payload = await response.json().catch(() => null) as (CloudPrProofUploadResponse & { error?: { message?: string } }) | null;
+  if (!response.ok) {
+    const detail = payload?.error?.message?.trim() || `HTTP ${response.status}`;
+    throw new ProofPublishError(`${BRAND.CLOUD_NAME} proof upload failed: ${detail}`);
+  }
+  const url = typeof payload?.url === "string" ? payload.url.trim() : "";
+  if (!/^https?:\/\//.test(url)) {
+    throw new ProofPublishError(`${BRAND.CLOUD_NAME} proof upload returned an invalid URL.`);
+  }
+  return url;
+}
+
+/**
+ * Validates, stages, and uploads each publishable artifact via `uploadHostedFile`,
+ * returning a map of `artifactId -> public HTTPS URL` for `publishProofToPullRequest`
+ * / `publishProofIntoPullRequestBody`.
+ */
+export async function uploadArtifactsForHostedPrProof(args: {
+  artifacts: PublishableArtifact[];
+  projectRoot: string;
+  uploadHostedFile: HostedPrProofUploader;
+}): Promise<Map<string, string>> {
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), "ade-proof-hosted-"));
+  const urls = new Map<string, string>();
+  try {
+    let index = 0;
+    for (const artifact of args.artifacts) {
+      index += 1;
+      const staged = stageProofFile(artifact, args.projectRoot, staging, index);
+      if ("skip" in staged) continue;
+      const ext = path.extname(staged.file).toLowerCase();
+      const mime = EXT_TO_HOSTED_MIME[ext];
+      if (!mime) continue;
+      const hostedUrl = await args.uploadHostedFile(path.join(staging, staged.file), mime);
+      urls.set(artifact.id, hostedUrl);
+    }
+    return urls;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 /**
  * Posts the artifacts to the PR as one comment and returns what went up and
  * what was left out, with the reason. Throws when nothing could be posted or
@@ -157,11 +264,14 @@ export function publishProofToPullRequest(args: {
   cwd?: string;
   /** From {@link ghUploadEnv}. Every call uses it, so `replace` finds the comments it posted. */
   env: NodeJS.ProcessEnv;
+  /** Pre-uploaded hosted URLs (`artifactId -> https://...`), bypassing `gh --attach`. */
+  hostedUrls?: ReadonlyMap<string, string>;
   run?: typeof spawnSync;
 }): ProofPublishResult {
   const run = args.run ?? spawnSync;
   const env = args.env;
-  assertGhSupportsAttach(run);
+  const useHosted = args.hostedUrls != null;
+  if (!useHosted) assertGhSupportsAttach(run);
 
   const view = run("gh", ["pr", "view", args.pr, "--json", "url", "--jq", ".url"], {
     encoding: "utf8",
@@ -188,11 +298,20 @@ export function publishProofToPullRequest(args: {
         skipped.push({ id: artifact.id, reason: staged.skip });
         continue;
       }
+      const hostedUrl = useHosted ? args.hostedUrls?.get(artifact.id) ?? null : null;
+      if (useHosted && !hostedUrl) {
+        skipped.push({ id: artifact.id, reason: "unsupported file type for hosted upload" });
+        continue;
+      }
       if (staged.warning) warnings.push(staged.warning);
       const { file, bytes, caption } = staged;
       posted.push({ id: artifact.id, caption, file, bytes });
-      lines.push(`![${caption}](./${file})`, "", caption, "");
-      attachArgs.push("--attach", `./${file}`);
+      if (hostedUrl) {
+        lines.push(`![${caption}](${hostedUrl})`, "", caption, "");
+      } else {
+        lines.push(`![${caption}](./${file})`, "", caption, "");
+        attachArgs.push("--attach", `./${file}`);
+      }
     }
     if (!posted.length) {
       throw new ProofPublishError(
@@ -287,30 +406,50 @@ export function publishProofIntoPullRequestBody(args: {
   cwd?: string;
   /** From {@link ghUploadEnv}. */
   env: NodeJS.ProcessEnv;
+  /** Pre-uploaded hosted URLs (`artifactId -> https://...`), bypassing `gh --attach`. */
+  hostedUrls?: ReadonlyMap<string, string>;
   run?: typeof spawnSync;
 }): ProofPublishResult {
   const run = args.run ?? spawnSync;
   const env = args.env;
-  assertGhSupportsAttach(run);
+  const useHosted = args.hostedUrls != null;
+  if (!useHosted) assertGhSupportsAttach(run);
   const { url: prUrl, body } = readPullRequestBody(args.pr, { cwd: args.cwd, env, run });
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), "ade-proof-publish-"));
   try {
     const { rewritten, posted, skipped, warnings } = stagePrBodyProof({ body, artifacts: args.artifacts, projectRoot: args.projectRoot, staging });
-    if (!posted.length) {
+    let finalBody = rewritten;
+    let finalPosted = posted;
+    if (useHosted) {
+      finalPosted = [];
+      for (const entry of posted) {
+        const hostedUrl = args.hostedUrls?.get(entry.id) ?? null;
+        if (!hostedUrl) {
+          skipped.push({ id: entry.id, reason: "unsupported file type for hosted upload" });
+          continue;
+        }
+        finalBody = finalBody.split(`./${entry.file}`).join(hostedUrl);
+        finalPosted.push(entry);
+      }
+    }
+    if (!finalPosted.length) {
       throw new ProofPublishError(
         `nothing to upload: ${skipped.map((entry) => `${entry.id} (${entry.reason})`).join("; ") || "the PR text cites no proof"}`,
       );
     }
-    fs.writeFileSync(path.join(staging, "body.md"), rewritten);
+    fs.writeFileSync(path.join(staging, "body.md"), finalBody);
+    const editArgs = useHosted
+      ? ["pr", "edit", prUrl, "--body-file", "body.md"]
+      : ["pr", "edit", prUrl, "--body-file", "body.md", ...finalPosted.flatMap((entry) => ["--attach", `./${entry.file}`])];
     const edit = run(
       "gh",
-      ["pr", "edit", prUrl, "--body-file", "body.md", ...posted.flatMap((entry) => ["--attach", `./${entry.file}`])],
+      editArgs,
       { encoding: "utf8", cwd: staging, env, timeout: GH_TIMEOUTS_MS.upload },
     );
     if (edit.status !== 0) {
       throw new ProofPublishError(`gh pr edit failed: ${ghFailure(edit, `exit ${edit.status}`)}`);
     }
-    return { prUrl, commentUrl: null, posted, skipped, warnings };
+    return { prUrl, commentUrl: null, posted: finalPosted, skipped, warnings };
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }

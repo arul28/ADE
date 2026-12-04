@@ -2544,6 +2544,8 @@ export function createGithubService({
     peekAccountAppToken: () => cliOnly() ? null : accountApp.peekToken(),
     // The account's copy of a `gh` login, for an owner without the App.
     peekAccountGhToken: () => ghAccountSync.readAccountToken(),
+    // Saved PAT fallback for PR proof uploads (`use=upload`).
+    peekAccountPatToken: () => readStoredPatToken(),
     readGrant: readAppIssueGrant,
     readRepoOwner: async () => (await detectRepo().catch(() => null))?.owner ?? null,
     peekRepoOwner: () => peekGithubRepoOwnerFromGitConfig(projectRoot),
@@ -2950,6 +2952,13 @@ export function createGithubService({
     sessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.forSession(env),
     /** The same from cached values only (a synchronous environment build). */
     peekSessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.peekForSession(env),
+    /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT), or null. */
+    readUploadToken: (): string | null => {
+      const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
+      if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+      const pat = readStoredPatToken()?.trim() || null;
+      return pat && !/^gh[us]_/.test(pat) ? pat : null;
+    },
     verifyStoredPat,
 
     async getBackgroundRequestPauseUntilMs(): Promise<number | null> {

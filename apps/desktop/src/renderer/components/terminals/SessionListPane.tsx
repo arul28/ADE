@@ -43,6 +43,7 @@ import {
 } from "../../state/crossMachineLanes";
 import { SupersededLifecycleWriteError, withOptimisticLifecycle } from "../../state/sessionLifecycleOptimism";
 import { settleLifecyclePatch, unsettleLifecyclePatch } from "../../lib/sessionLifecycleOverlay";
+import { savedChatsSettleMachineKey, settleSavedCloudChats } from "../../state/cloudSavedChatsSync";
 import { resolveLaneAccentColor } from "../../../shared/laneColorPalette";
 import { resolveOpenInTarget } from "../../../shared/editorTargets";
 import { LaneCloudMarker } from "./LaneMachineMarker";
@@ -1921,7 +1922,11 @@ export const SessionListPane = React.memo(function SessionListPane({
     const results = await Promise.allSettled(groups.map((group) => withOptimisticLifecycle(
       group.ids,
       settleLifecyclePatch(),
-      () => window.ade.sessions.settleMany(group.ids, group.pin),
+      () => {
+        const savedMachineKey = savedChatsSettleMachineKey(group.pin);
+        if (savedMachineKey) return settleSavedCloudChats(savedMachineKey, group.ids, true);
+        return window.ade.sessions.settleMany(group.ids, group.pin);
+      },
       { action: "settle", applied: (changed) => changed },
     )));
     const settledGroups: SettleMachineGroup[] = [];
@@ -1942,7 +1947,14 @@ export const SessionListPane = React.memo(function SessionListPane({
     const results = await Promise.allSettled(groups.map((group) => withOptimisticLifecycle(
       group.ids,
       unsettleLifecyclePatch(),
-      () => window.ade.sessions.unsettleMany(group.ids, group.pin),
+      async () => {
+        const savedMachineKey = savedChatsSettleMachineKey(group.pin);
+        if (savedMachineKey) {
+          await settleSavedCloudChats(savedMachineKey, group.ids, false);
+          return;
+        }
+        await window.ade.sessions.unsettleMany(group.ids, group.pin);
+      },
       { action: "unsettle" },
     )));
     rereadForeignMachines(groups);

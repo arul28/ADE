@@ -2029,6 +2029,8 @@ export function createHeadlessGitHubService(
     peekAccountAppToken: () => cliOnly() ? null : accountApp.peekToken(),
     // The account's copy of a `gh` login, for an owner without the App.
     peekAccountGhToken: () => ghAccountSync.readAccountToken(),
+    // Saved PAT fallback for PR proof uploads (`use=upload`).
+    peekAccountPatToken: () => readCredentialWithState(credentialStore, tokenKey).value,
     readGrant: readAppIssueGrant,
     readRepoOwner: async () => (await detectGitHubRepoAsync(projectRoot).catch(() => null))?.owner ?? null,
     // A chat's environment is built synchronously. Without this, the first
@@ -2663,6 +2665,13 @@ export function createHeadlessGitHubService(
     sessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.forSession(env),
     /** The same from cached values only (a synchronous environment build). */
     peekSessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.peekForSession(env),
+    /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT), or null. */
+    readUploadToken: (): string | null => {
+      const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
+      if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+      const pat = readCredentialWithState(credentialStore, tokenKey).value?.trim() || null;
+      return pat && !/^gh[us]_/.test(pat) ? pat : null;
+    },
     async getAppInstallationStatus(args = {}) {
       const owner = args.owner?.trim();
       const name = args.name?.trim();

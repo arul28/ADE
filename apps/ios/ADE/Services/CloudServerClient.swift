@@ -302,10 +302,12 @@ struct CloudSavedChatRow: Decodable, Equatable {
   /// lane shows in its own color. Nil from an older server or computer, or
   /// anything that isn't a `#rrggbb` hex.
   let laneColor: String?
+  /// ISO timestamp when this saved chat was settled (ADE-325), or nil.
+  var settledAt: String?
 
   private enum CodingKeys: String, CodingKey {
     case machineKey, chatId, instanceId, title, laneId, laneName, status, toolType, provider, model
-    case projectKey, projectId, projectRoot, lastActivityAt, lastSeq, updatedAt, computer, parentChatId, spawnKind, settings, laneColor
+    case projectKey, projectId, projectRoot, lastActivityAt, lastSeq, updatedAt, computer, parentChatId, spawnKind, settings, laneColor, settledAt
   }
 
   init(from decoder: Decoder) throws {
@@ -332,6 +334,7 @@ struct CloudSavedChatRow: Decodable, Equatable {
     spawnKind = c.lenient(String.self, forKey: .spawnKind)
     settings = c.lenient([String: RemoteJSONValue].self, forKey: .settings)
     laneColor = cloudLaneColor(c.lenient(String.self, forKey: .laneColor))
+    settledAt = c.lenient(String.self, forKey: .settledAt)
   }
 }
 
@@ -837,6 +840,24 @@ struct CloudServerClient {
     } catch Failure.noAccess {
       return
     }
+  }
+
+  /// Response from `POST /cloud/chats/:m/settle` (ADE-325).
+  struct SavedChatsSettleResult: Decodable {
+    let ok: Bool
+    let chatIds: [String]
+    let settledAt: String?
+  }
+
+  /// Settles or unsettles saved chats on the account server without waking a computer (`POST /cloud/chats/:m/settle`).
+  func settleSavedChats(machineKey: String, chatIds: [String], settled: Bool) async throws -> SavedChatsSettleResult {
+    struct RequestBody: Encodable {
+      let chatIds: [String]
+      let settled: Bool
+    }
+    let body = try JSONEncoder().encode(RequestBody(chatIds: chatIds, settled: settled))
+    let data = try await send("POST", "cloud/chats/\(segment(machineKey))/settle", body: body, timeout: 30)
+    return try JSONDecoder().decode(SavedChatsSettleResult.self, from: data)
   }
 
   /// Wakes (or starts) a computer. Answers its status: `running` once up.

@@ -26,7 +26,7 @@ import { MachineConnectError } from "../../shared/machineAddress";
 import { adeCloudEnabled } from "./cloudAccess";
 import { cloudBoxForMachine } from "../components/remoteTargets/cloudMachineModel";
 import { watchedCloudMachines } from "../components/remoteTargets/useCloudMachines";
-import { SAVED_CHATS_MACHINE_PREFIX, cloudLaneColorOf } from "../../shared/cloudSavedChats";
+import { SAVED_CHATS_MACHINE_PREFIX, cloudLaneColorOf, savedChatsMachineKey } from "../../shared/cloudSavedChats";
 import { isAdeAvailable } from "../lib/adeAvailability";
 import {
   cloudConnectionMachineKey,
@@ -968,6 +968,64 @@ export function savedChatAwareAgentChatApi(api: AgentChatApi): AgentChatApi {
   const wrapped = withSavedChatReads(api, window.ade?.cloud?.savedChats, machineOnline, reach);
   wrappedApis.set(api, wrapped);
   return wrapped;
+}
+
+/**
+ * The saved-chats machine key when a settle/unsettle for `pin` should go to
+ * the account server instead of dialing a remote runtime (a deleted or resting
+ * DAEX Cloud computer). Null when the machine is online or not a cloud copy.
+ */
+export function savedChatsSettleMachineKey(pin: OpenProjectBinding | null | undefined): string | null {
+  if (pin?.kind !== "remote") return null;
+  const fromSynthetic = savedChatsMachineKey(pin.targetId);
+  if (fromSynthetic) return fromSynthetic;
+  if (!machineOnline(pin.targetId)) {
+    const fromConnection = cloudConnectionMachineKey(pin.targetId);
+    if (fromConnection) return fromConnection;
+  }
+  return null;
+}
+
+/**
+ * Settles or unsettles saved DAEX Cloud chats on the account server without
+ * waking a computer (ADE-325), then patches the local saved slices immediately
+ * so the row moves to/from the Settled shelf without waiting for the next poll.
+ */
+export async function settleSavedCloudChats(
+  machineKey: string,
+  chatIds: readonly string[],
+  settled: boolean,
+): Promise<string[]> {
+  const api = window.ade?.cloud?.savedChats?.settle;
+  if (!api) {
+    throw new Error("Settling saved chats isn't available right now.");
+  }
+  const ids = [...new Set(chatIds.filter(Boolean))];
+  if (ids.length === 0) return [];
+  const result = await api({ machineKey, chatIds: ids, settled });
+  const changed = new Set(result.chatIds);
+  if (changed.size > 0) {
+    const store = rootAppStoreApi.getState();
+    const targetMachineKey = machineKey.toLowerCase();
+    for (const [sliceId, entry] of Object.entries(store.crossMachineLanesByMachineId)) {
+      const sliceKey = (savedChatsMachineKey(sliceId) ?? cloudConnectionMachineKey(sliceId))?.toLowerCase();
+      if (sliceKey !== targetMachineKey) continue;
+      let touched = false;
+      const nextSessions = entry.sessions.map((session) => {
+        if (!changed.has(session.id)) return session;
+        touched = true;
+        return {
+          ...session,
+          settledAt: result.settledAt,
+          ...(settled ? {} : { settleOverride: session.settleOverride === "settled" ? null : session.settleOverride }),
+        };
+      });
+      if (touched) {
+        store.mergeCrossMachineLanes({ ...entry, sessions: nextSessions });
+      }
+    }
+  }
+  return result.chatIds;
 }
 
 /**
