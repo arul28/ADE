@@ -160,4 +160,64 @@ describe("webclient accountSettings adapter", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not let an overlapping GET started during an in-flight PUT overwrite the newly saved cache", async () => {
+    const client = makeAccountClient(1);
+    let resolvePut!: (res: Response) => void;
+    let resolveStaleGet!: (res: Response) => void;
+
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          settings: [{ scope: ACCOUNT_SCOPE_ALL, key: "theme", value: "dark", updatedAt: "2026-12-03T02:00:00Z" }],
+        }),
+      )
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolvePut = resolve; }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveStaleGet = resolve; }))
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          settings: [{ scope: ACCOUNT_SCOPE_ALL, key: "theme", value: "light", updatedAt: "2026-12-03T02:00:01Z" }],
+        }),
+      );
+
+    const ns = createAccountSettingsNamespace(undefined, client);
+    // Initial read seeds the cache with "dark".
+    await ns.list({ scope: ACCOUNT_SCOPE_ALL });
+
+    // Start PUT ("light") and wait until fetch #2 is actually in flight.
+    const writePromise = ns.set({ scope: ACCOUNT_SCOPE_ALL, key: "theme", value: "light" });
+    await vi.waitFor(() => {
+      expect(typeof resolvePut).toBe("function");
+    });
+
+    // Start an overlapping GET for an uncached scope while PUT is still in flight.
+    const overlappingGet = ns.list({ scope: "other" });
+    await vi.waitFor(() => {
+      expect(typeof resolveStaleGet).toBe("function");
+    });
+
+    // Finish PUT first (patches cache), then finish the stale GET afterwards.
+    resolvePut(
+      jsonResponse(200, {
+        ok: true,
+        updatedAt: "2026-12-03T02:00:01Z",
+      }),
+    );
+    await writePromise;
+
+    resolveStaleGet(
+      jsonResponse(200, {
+        settings: [{ scope: "other", key: "stale", value: "old", updatedAt: "2026-12-03T02:00:00Z" }],
+      }),
+    );
+    await overlappingGet;
+
+    // A subsequent read of "other" must NOT reuse the stale response that overlapped the in-flight PUT.
+    const after = await ns.list({ scope: "other" });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(after.ok).toBe(true);
+    // And the patched "theme" row in ACCOUNT_SCOPE_ALL is intact.
+    const allAfter = await ns.list({ scope: ACCOUNT_SCOPE_ALL });
+    expect(allAfter.ok && allAfter.value.find((r) => r.key === "theme")?.value).toBe("light");
+  });
 });

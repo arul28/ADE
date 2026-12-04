@@ -57,6 +57,13 @@ const OnboardingBootstrap = React.lazy(() => import("../onboarding/OnboardingBoo
 const OnboardingTourHost = React.lazy(() => import("../onboarding/tour/OnboardingTourHost").then((module) => ({ default: module.OnboardingTourHost })));
 const OnboardingHintHost = React.lazy(() => import("../onboarding/hints/OnboardingHintHost").then((module) => ({ default: module.OnboardingHintHost })));
 import { AdeTipsDialogHost } from "../onboarding/tips/AdeTipsDialogHost";
+import {
+  isHintOpen,
+  isTourOpen,
+  ONBOARDING_HINT_IDS,
+  readOnboardingProgress,
+  subscribeOnboardingProgress,
+} from "../../onboarding/onboardingProgress";
 const SpotlightHost = React.lazy(() => import("../onboarding/spotlight/SpotlightHost").then((module) => ({ default: module.SpotlightHost })));
 const FoundFeatureToastHost = React.lazy(() => import("../onboarding/tips/FoundFeatureToasts").then((module) => ({ default: module.FoundFeatureToastHost })));
 import { LaunchGate } from "../onboarding/LaunchGate";
@@ -2175,6 +2182,18 @@ function BrowserHashRouteBridge() {
   return null;
 }
 
+function OnboardingGuidedHelpHosts() {
+  const progress = React.useSyncExternalStore(subscribeOnboardingProgress, readOnboardingProgress);
+  const tourOpen = isTourOpen(progress);
+  const hintOpen = ONBOARDING_HINT_IDS.some((id) => isHintOpen(id, progress));
+  return (
+    <React.Suspense fallback={null}>
+      {tourOpen ? <OnboardingTourHost /> : null}
+      {hintOpen ? <OnboardingHintHost /> : null}
+    </React.Suspense>
+  );
+}
+
 export function App() {
   const projectRoot = useAppStore(selectActiveProjectRoot);
 
@@ -2224,11 +2243,9 @@ export function App() {
         >
           {/* Switches the whole look at the times set in Appearance › Schedule. */}
           <AppearanceScheduleHost />
-          {!isWebClientMode() ? (
-            <React.Suspense fallback={null}>
-              <OnboardingBootstrap />
-            </React.Suspense>
-          ) : null}
+          <React.Suspense fallback={null}>
+            <OnboardingBootstrap />
+          </React.Suspense>
           <AppNavigationBridge />
           <CrossRepoPrBanner />
           {!isWebClientMode() ? (
@@ -2251,10 +2268,9 @@ export function App() {
             <FoundFeatureToastHost />
             <SpotlightHost />
             <LaneShareSheetHost />
+            <OnboardingGuidedHelpHosts />
             {!isWebClientMode() ? (
               <>
-                <OnboardingTourHost />
-                <OnboardingHintHost />
                 <BrowserAgentAccessPromptHost />
                 <QuitPromptHost />
                 <GitFolderTrustPromptHost />

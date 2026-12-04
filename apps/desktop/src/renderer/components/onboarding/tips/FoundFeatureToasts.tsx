@@ -46,12 +46,15 @@ export function FoundFeatureToastHost() {
       if (!mayAnnounce(found, now)) return;
       void import("../../../onboarding/adeTips").then(({ ADE_TIPS, adeTipGroup, foundProgress }) => {
         if (!active) return;
+        const currentNow = Date.now();
+        const currentFound = foundFeaturesNow();
+        if (!mayAnnounce(currentFound, currentNow)) return;
         const tips = ids.map((id) => ADE_TIPS.find((tip) => tip.id === id)).filter((tip) => tip != null);
         const first = tips[0];
         if (!first) return;
-        const { found: count, total } = foundProgress(found);
+        const { found: count, total } = foundProgress(currentFound);
         const TipIcon = first.icon;
-        markUnaskedShown(now);
+        markUnaskedShown(currentNow);
         showToast({
           id: "feature-found",
           tone: "accent",

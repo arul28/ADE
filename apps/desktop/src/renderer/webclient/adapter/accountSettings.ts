@@ -222,6 +222,7 @@ export function createAccountSettingsNamespace(
     }
 
     const genAtStart = cache.generation;
+    const startedDuringWrite = writesInFlight > 0;
     const request = (async (): Promise<AccountSettingRow[] | null> => {
       const rows: AccountSettingRow[] = [];
       let cursor: string | null = null;
@@ -239,7 +240,12 @@ export function createAccountSettingsNamespace(
         if (!answer.truncated || !answer.cursor || answer.cursor === cursor) break;
         cursor = answer.cursor;
       }
-      if (cache.generation === genAtStart && accountClient.isSessionLeaseCurrent(lease)) {
+      if (
+        !startedDuringWrite
+        && writesInFlight === 0
+        && cache.generation === genAtStart
+        && accountClient.isSessionLeaseCurrent(lease)
+      ) {
         scopeCache.set(cacheKey, { lease, rows, fetchedAtMs: Date.now() });
       }
       return rows;
@@ -268,6 +274,7 @@ export function createAccountSettingsNamespace(
   // in-memory cache has been updated with the written rows.
   let pendingWrites: QueuedWrite[] = [];
   let flushScheduled = false;
+  let writesInFlight = 0;
 
   const flushWrites = async () => {
     flushScheduled = false;
@@ -298,23 +305,30 @@ export function createAccountSettingsNamespace(
         for (const item of chunk) for (const resolve of item.resolves) resolve(unavailable);
         continue;
       }
+      writesInFlight += 1;
       cache.generation += 1;
       const sentAt = new Date().toISOString();
       const refusal: { code: string | null } = { code: null };
       const useItemResults = chunk.length > 1;
-      const answer = await relay("PUT", "/attention/account/settings", {
-        deviceId: WEB_SETTINGS_DEVICE_ID,
-        sentAt,
-        ...(useItemResults ? { itemResults: true } : {}),
-        settings: chunk.map((item) => ({
-          scope: item.scope,
-          key: item.key,
-          value: item.value,
-          changedAt: item.changedAt,
-        })),
-      }, (code) => {
-        refusal.code = code;
-      }) as RelayWriteResponse | null;
+      let answer: RelayWriteResponse | null = null;
+      try {
+        answer = await relay("PUT", "/attention/account/settings", {
+          deviceId: WEB_SETTINGS_DEVICE_ID,
+          sentAt,
+          ...(useItemResults ? { itemResults: true } : {}),
+          settings: chunk.map((item) => ({
+            scope: item.scope,
+            key: item.key,
+            value: item.value,
+            changedAt: item.changedAt,
+          })),
+        }, (code) => {
+          refusal.code = code;
+        }) as RelayWriteResponse | null;
+      } finally {
+        writesInFlight -= 1;
+        cache.generation += 1;
+      }
 
       if (!answer) {
         const outcome: WriteOutcome = !useItemResults && refusal.code === BOTS_LIMIT_CODE
@@ -403,11 +417,18 @@ export function createAccountSettingsNamespace(
       });
     },
     remove: async (args) => {
+      writesInFlight += 1;
       cache.generation += 1;
-      const answer = await relay(
-        "DELETE",
-        `/attention/account/settings/${encodeURIComponent(args.scope)}/${encodeURIComponent(args.key)}`,
-      );
+      let answer: unknown;
+      try {
+        answer = await relay(
+          "DELETE",
+          `/attention/account/settings/${encodeURIComponent(args.scope)}/${encodeURIComponent(args.key)}`,
+        );
+      } finally {
+        writesInFlight -= 1;
+        cache.generation += 1;
+      }
       if (!answer) return unavailable;
       deleteCachedRow(args.scope, args.key);
       notify();

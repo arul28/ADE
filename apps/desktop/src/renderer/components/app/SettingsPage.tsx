@@ -320,7 +320,6 @@ export function SettingsPage({
   // sidebar opens both on every computer);
   // undefined keeps whatever the URL has.
   const navigateToTab = useCallback((next: SettingsTabId, hash?: string, machineId?: string | null, page?: ProviderPageLink) => {
-    setSection(next);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set("tab", next);
     // A provider's page belongs to the link that opened it.
@@ -344,6 +343,7 @@ export function SettingsPage({
     else if (targetMachine && (next === "machines" || next === "agents" || targetMachine !== THIS_MACHINE_ID)) nextParams.set("machine", targetMachine);
     else nextParams.delete("machine");
     React.startTransition(() => {
+      setSection(next);
       navigate(
         { pathname: location.pathname, search: `?${nextParams.toString()}`, hash: hash ? `#${hash}` : "" },
         { replace: true },
