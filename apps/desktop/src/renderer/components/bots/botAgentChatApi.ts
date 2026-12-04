@@ -25,6 +25,7 @@ import { botsSnapshot, forgetBotSendQueued, isBotSendQueued, noteBotSendQueued, 
 import { noteAdeCloudQueuedSend, refreshAdeCloudChatQueue, rememberAdeCloudChatAddress } from "../../state/adeCloudChatQueue";
 import { queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
+import { parseCtoCopyTailEnvelopes } from "../../../shared/ctoTailParser";
 import type { PersonalChatStreamEventsResult } from "../../../shared/types";
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
 
@@ -655,9 +656,38 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     getEventHistory: async (args: { sessionId: string; maxEvents?: number; maxBytes?: number }): Promise<AgentChatEventHistorySnapshot> => {
       if (home.resting) {
         const page = await savedRead();
-        return await withHeld(args.sessionId, page
-          ? savedChatSnapshot(page, args.sessionId)
-          : { sessionId: args.sessionId, events: [], truncated: false, sessionFound: true, hasOlderHistory: false, tailStartOffset: 0 } as AgentChatEventHistorySnapshot);
+        if (page) return await withHeld(args.sessionId, savedChatSnapshot(page, args.sessionId));
+        // A scout moved onto DAEX Cloud whose new computer has not booted yet
+        // has no saved chat under its new key yet: render the account copy's
+        // carried tail (waking nothing) so it never shows an empty welcome.
+        let tailEvents: AgentChatEventEnvelope[] = [];
+        try {
+          const origin = botsSnapshot().byId.get(botId)?.project?.origin ?? undefined;
+          const answer = await window.ade?.adeCloud?.accountCall?.({
+            call: "botCopy",
+            botId,
+            ...(origin ? { origin } : {}),
+          });
+          const copy = answer?.ok && answer.result?.available ? answer.result.copy : null;
+          if (copy?.tail) {
+            tailEvents = parseCtoCopyTailEnvelopes(copy.tail, {
+              sessionId: args.sessionId,
+              savedAt: copy.savedAt ?? null,
+              fromName: copy.ownerName ?? null,
+              includeNotice: true,
+            });
+          }
+        } catch {
+          // Best effort: fall back to held/empty.
+        }
+        return await withHeld(args.sessionId, {
+          sessionId: args.sessionId,
+          events: tailEvents,
+          truncated: false,
+          sessionFound: true,
+          hasOlderHistory: false,
+          tailStartOffset: 0,
+        } as AgentChatEventHistorySnapshot);
       }
       return await call<AgentChatEventHistorySnapshot>("getEventHistory", args);
     },

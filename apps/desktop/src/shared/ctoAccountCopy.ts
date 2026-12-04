@@ -40,6 +40,19 @@ export type CtoAccountCopyRoutine = {
   check?: string;
 };
 
+/**
+ * The scout's chat on the home that wrote this copy: used by a new home to
+ * fetch and import the full verbatim conversation transcript (from the
+ * account's saved chats when moving off DAEX Cloud, or from the old home over
+ * peer sync when online). Missing in copies from older builds.
+ */
+export type CtoAccountCopySourceChat = {
+  sessionId: string;
+  machineKey?: string | null;
+  cloudInstanceId?: string | null;
+  eventCount?: number;
+};
+
 export type CtoAccountCopy = {
   v: 1;
   /** The sync device id of the machine that wrote it: the CTO's home then. */
@@ -84,6 +97,8 @@ export type CtoAccountCopy = {
    */
   toolUse?: SessionToolUse[];
   models?: BotCopyModels | null;
+  /** The scout's chat on the home that wrote this copy, for full transcript transfer on move. */
+  sourceChat?: CtoAccountCopySourceChat | null;
 };
 
 export type CtoAccountCopyStory = {
@@ -101,9 +116,18 @@ export type CtoAccountCopyStatus = {
   ownerIsThisMachine: boolean;
 };
 
+export type CtoAdoptFromHomeHint = {
+  deviceId?: string | null;
+  machineKey?: string | null;
+  cloudInstanceId?: string | null;
+  sessionId?: string | null;
+};
+
 export type CtoAdoptAccountCopyArgs = {
   /** The account's new home record, so this machine's settings agree before its next sync. */
   home?: unknown;
+  /** Previous home details from the mover, used when the old copy predates `sourceChat`. */
+  fromHome?: CtoAdoptFromHomeHint | null;
 };
 
 export type CtoAdoptAccountCopyResult = {
@@ -112,4 +136,8 @@ export type CtoAdoptAccountCopyResult = {
   /** The machine the copy came from, when it was restored. */
   fromName: string | null;
   savedAt: string | null;
+  /** How the conversation transcript arrived on the new home. */
+  transcript?: "full" | "tail" | "none" | "already";
+  /** Number of events imported into this home's scout chat during the adopt. */
+  importedEvents?: number;
 };

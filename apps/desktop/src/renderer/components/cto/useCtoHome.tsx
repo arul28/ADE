@@ -202,7 +202,16 @@ export function useCtoHome(active: boolean): CtoHomeState {
     let adopted: CtoAdoptAccountCopyResult | null = null;
     const adopt = window.ade?.cto?.adoptAccountCopy;
     if (adopt) {
-      adopted = await adopt({ home: record }, ctoFolderPin(machine)).catch(() => null);
+      const prior = stored.record;
+      const fromHome = prior
+        ? {
+          deviceId: prior.deviceId ?? null,
+          machineKey: null,
+          cloudInstanceId: ctoHomeCloudInstanceId(prior),
+          sessionId: null,
+        }
+        : null;
+      adopted = await adopt({ home: record, ...(fromHome ? { fromHome } : {}) }, ctoFolderPin(machine)).catch(() => null);
     }
     setStored({ key: storeKey, loaded: true, record, localOnly: !synced });
     return adopted;

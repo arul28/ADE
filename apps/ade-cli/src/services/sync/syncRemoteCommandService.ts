@@ -7672,7 +7672,10 @@ function registerCtoRemoteCommands({ args, register }: RemoteCommandRegistration
   register("cto.adoptAccountCopy", { viewerAllowed: true, queueable: false }, async (payload) => {
     const copy = args.ctoAccountCopyService?.() ?? null;
     if (!copy) return { restored: false, fromName: null, savedAt: null };
-    return await copy.adopt({ home: payload.home });
+    const fromHome = payload.fromHome && typeof payload.fromHome === "object" && !Array.isArray(payload.fromHome)
+      ? (payload.fromHome as import("../../../../desktop/src/shared/ctoAccountCopy").CtoAdoptFromHomeHint)
+      : null;
+    return await copy.adopt({ home: payload.home, ...(fromHome ? { fromHome } : {}) });
   });
   register("cto.getAccountCopyStatus", { viewerAllowed: true }, async () =>
     args.ctoAccountCopyService?.()?.status()

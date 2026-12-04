@@ -2410,9 +2410,46 @@ struct BotCopyToolUse: Decodable {
   struct Copy: Decodable {
     var toolUse: [SessionToolUse]?
     var savedAt: String?
+    var ownerName: String?
+    var tail: String?
   }
   var available: Bool
   var copy: Copy?
+}
+
+struct BotCopyTailTurn: Identifiable, Equatable {
+  let id: Int
+  let isUser: Bool
+  let text: String
+}
+
+/// Parses the account copy's `tail` (`User: …` / `Assistant: …` blocks) so a
+/// scout moved onto DAEX Cloud shows its carried conversation on iPhone even
+/// before its new cloud computer boots.
+func parseBotCopyTailTurns(_ tail: String?) -> [BotCopyTailTurn] {
+  guard let raw = tail?.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
+        !raw.isEmpty
+  else { return [] }
+  let blocks = raw.components(separatedBy: "\n\n")
+  var turns: [BotCopyTailTurn] = []
+  for block in blocks {
+    let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { continue }
+    let lower = trimmed.lowercased()
+    if lower.hasPrefix("user:") {
+      let body = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !body.isEmpty { turns.append(BotCopyTailTurn(id: turns.count, isUser: true, text: body)) }
+    } else if lower.hasPrefix("assistant:") {
+      let body = String(trimmed.dropFirst(10)).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !body.isEmpty { turns.append(BotCopyTailTurn(id: turns.count, isUser: false, text: body)) }
+    } else if var last = turns.popLast() {
+      last = BotCopyTailTurn(id: last.id, isUser: last.isUser, text: "\(last.text)\n\n\(trimmed)")
+      turns.append(last)
+    } else {
+      turns.append(BotCopyTailTurn(id: turns.count, isUser: false, text: trimmed))
+    }
+  }
+  return turns
 }
 
 extension CloudServerClient {

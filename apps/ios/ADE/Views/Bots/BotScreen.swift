@@ -351,6 +351,8 @@ struct BotScreen: View {
   @State private var firstAttachments: [WorkChatInputAttachment] = []
   @State private var firstSending = false
   @State private var firstError: String?
+  @State private var carriedTailTurns: [BotCopyTailTurn] = []
+  @State private var carriedFromName: String?
 
   init(botId: String, fixture: BotScreenFixture? = nil, onCloseColumn: (() -> Void)? = nil) {
     self.botId = botId
@@ -536,29 +538,75 @@ struct BotScreen: View {
     }
   }
 
-  /// A cloud scout with no chat yet: the person tells it its job, which
-  /// starts its computer.
+  /// A cloud scout with no computer yet: shows its carried conversation if it
+  /// moved here from another home, or asks for its first message if brand new.
   private func firstMessagePage(_ bot: BotSummary, view: BotHomeView) -> some View {
     VStack(spacing: 0) {
       GeometryReader { space in
         ScrollView {
-          VStack(spacing: 12) {
-            BotAvatarView(look: bot.look, size: 112, state: .signature, label: bot.name)
-            Text("What should \(bot.name) do?")
-              .font(.system(.title2, design: .rounded).weight(.bold))
-              .foregroundStyle(ADEColor.textPrimary)
-              .multilineTextAlignment(.center)
-            Text("Tell it its job. Its \(Brand.cloudName) computer starts with this first message.")
-              .font(.subheadline)
-              .foregroundStyle(ADEColor.textSecondary)
-              .multilineTextAlignment(.center)
-              .frame(maxWidth: 340)
+          if !carriedTailTurns.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+              HStack(spacing: 8) {
+                BotAvatarView(look: bot.look, size: 28, state: .still, label: bot.name)
+                Text(carriedFromName.map { "Moved from \($0) · Send a message to wake \(bot.name) on \(Brand.cloudName)." }
+                  ?? "Send a message to wake \(bot.name) on \(Brand.cloudName).")
+                  .font(.caption)
+                  .foregroundStyle(ADEColor.textSecondary)
+              }
+              .padding(.horizontal, 12)
+              .padding(.vertical, 8)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(ADEColor.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+              ForEach(carriedTailTurns) { turn in
+                HStack {
+                  if turn.isUser { Spacer(minLength: 40) }
+                  Text(turn.text)
+                    .font(.body)
+                    .foregroundStyle(turn.isUser ? Color.white : ADEColor.textPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                      turn.isUser ? ADEColor.accent : ADEColor.surface,
+                      in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                  if !turn.isUser { Spacer(minLength: 40) }
+                }
+              }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          } else {
+            VStack(spacing: 12) {
+              BotAvatarView(look: bot.look, size: 112, state: .signature, label: bot.name)
+              Text("What should \(bot.name) do?")
+                .font(.system(.title2, design: .rounded).weight(.bold))
+                .foregroundStyle(ADEColor.textPrimary)
+                .multilineTextAlignment(.center)
+              Text("Tell it its job. Its \(Brand.cloudName) computer starts with this first message.")
+                .font(.subheadline)
+                .foregroundStyle(ADEColor.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 28)
+            .frame(maxWidth: .infinity, minHeight: space.size.height)
           }
-          .padding(.horizontal, 24)
-          .padding(.vertical, 28)
-          .frame(maxWidth: .infinity, minHeight: space.size.height)
         }
         .scrollBounceBehavior(.basedOnSize)
+      }
+      .task(id: "\(bot.id)|\(bot.home?.chosenAt ?? "")") {
+        guard fixture == nil else { return }
+        guard let client = await syncService.cloudServerClient() else { return }
+        let origin = bot.kind == .cto ? bot.project?.origin : nil
+        if let summary = try? await client.botCopyToolUse(botId: bot.id, origin: origin), summary.available {
+          carriedTailTurns = parseBotCopyTailTurns(summary.copy?.tail)
+          carriedFromName = nonEmptyTrimmed(summary.copy?.ownerName)
+        } else {
+          carriedTailTurns = []
+          carriedFromName = nil
+        }
       }
       if let firstError {
         Text(firstError)

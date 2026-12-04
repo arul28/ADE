@@ -392,6 +392,7 @@ export type BotsCallMethod =
   | "getNeeds"
   | "getAttention"
   | "adoptAccountCopy"
+  | "flushAccountCopy"
   | "ask"
   | "computerView"
   | `chat.${string}`;

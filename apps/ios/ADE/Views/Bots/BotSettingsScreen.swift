@@ -898,6 +898,19 @@ struct BotMovePage: View {
     error = nil
     defer { busy = false }
     let next = picked.home()
+    let previousHome = bot.home
+    let fromHome: [String: Any]? = previousHome.map { prior in
+      var dict: [String: Any] = [:]
+      if let deviceId = prior.deviceId { dict["deviceId"] = deviceId }
+      if let machineKey = prior.machineKey { dict["machineKey"] = machineKey }
+      if let instanceId = prior.instanceId { dict["cloudInstanceId"] = instanceId }
+      if let sessionId = bot.status?.sessionId { dict["sessionId"] = sessionId }
+      return dict
+    }
+    // Best-effort flush of any debounced notes/turns on an online non-resting old home.
+    if let previousHome, !previousHome.isCloud {
+      _ = try? await syncPublishes.service.botsCall(bot, method: "flushAccountCopy")
+    }
     do {
       try await store.write(BotRegistryWrite(part: .home, botId: bot.id, value: next.json))
     } catch let failure {
@@ -912,16 +925,18 @@ struct BotMovePage: View {
     // The new home may not have the row yet: ask it a few times.
     var moved = bot
     moved.home = next
+    var adoptArgs: [String: Any] = ["home": next.json]
+    if let fromHome, !fromHome.isEmpty { adoptArgs["fromHome"] = fromHome }
     for attempt in 0..<3 {
       do {
-        _ = try await syncPublishes.service.botsCall(moved, method: "adoptAccountCopy", args: ["home": next.json])
+        _ = try await syncPublishes.service.botsCall(moved, method: "adoptAccountCopy", args: adoptArgs)
         dismiss()
         return
       } catch {
         if attempt < 2 { try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (attempt + 1))) }
       }
     }
-    note = "\(bot.name) lives on \(picked.name) now. Its notes and chat come along once that computer catches up."
+    note = "\(bot.name) lives on \(picked.name) now. Its notes and conversation come along once that computer catches up."
   }
 }
 

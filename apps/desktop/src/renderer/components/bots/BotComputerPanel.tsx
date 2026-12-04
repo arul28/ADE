@@ -460,21 +460,60 @@ const ADOPT_TRIES = 3;
 
 const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
+function fromHomeHintOf(bot: BotSummary): {
+  deviceId: string | null;
+  machineKey: string | null;
+  cloudInstanceId: string | null;
+  sessionId: string | null;
+} | null {
+  const home = bot.home;
+  if (!home) return null;
+  if (home.kind === "cloud") {
+    return {
+      deviceId: home.deviceId ?? null,
+      machineKey: home.machineKey ?? null,
+      cloudInstanceId: home.instanceId ?? null,
+      sessionId: bot.status?.sessionId ?? null,
+    };
+  }
+  return {
+    deviceId: home.deviceId ?? null,
+    machineKey: null,
+    cloudInstanceId: null,
+    sessionId: bot.status?.sessionId ?? null,
+  };
+}
+
 /**
- * Moves a scout to another home: the registry's `home` row (account data, no
- * pin; the old home refuses its turns from then on, by that row), then the
- * new home takes it from the account copy (notes, routines, the chat's last
- * turns), as the CTO's move does. The new home may not have the row yet: it
- * is asked a few times. A DAEX Cloud home takes the copy when its computer
- * starts, with the next message.
+ * Moves a scout to another home: flushes the old live home's latest account
+ * copy (never waking a resting cloud computer), writes the registry's `home`
+ * row (account data, no pin; the old home refuses its turns from then on),
+ * then has the new home take notes, routines and the full conversation. A
+ * DAEX Cloud home takes the copy and conversation when its computer starts.
  */
-async function moveBotHome(bot: BotSummary, next: BotHome, target: BotMachineTarget | null): Promise<{ adopted: boolean }> {
+async function moveBotHome(
+  bot: BotSummary,
+  next: BotHome,
+  target: BotMachineTarget | null,
+  previousLiveTarget: BotMachineTarget | null,
+): Promise<{ adopted: boolean }> {
+  const fromHome = fromHomeHintOf(bot);
+  // Best-effort flush of any debounced notes/turns on the old live home before the home row flips.
+  if (previousLiveTarget) {
+    await Promise.race([
+      window.ade.bots.call({ botId: bot.id, method: "flushAccountCopy" }, previousLiveTarget).catch(() => null),
+      pause(2_500),
+    ]);
+  }
   await writeBotPart({ part: "home", botId: bot.id, value: next });
   void refreshBots();
   if (next.kind === "cloud" || !target) return { adopted: false };
   for (let attempt = 0; attempt < ADOPT_TRIES; attempt += 1) {
     try {
-      await window.ade.bots.call({ botId: bot.id, method: "adoptAccountCopy", args: { home: next } }, target);
+      await window.ade.bots.call(
+        { botId: bot.id, method: "adoptAccountCopy", args: { home: next, ...(fromHome ? { fromHome } : {}) } },
+        target,
+      );
       return { adopted: true };
     } catch {
       if (attempt < ADOPT_TRIES - 1) await pause(1500 * (attempt + 1));
@@ -500,7 +539,9 @@ function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }
     const next = picked.home();
     try {
       const target = resolve({ home: next }).target;
-      const { adopted } = await moveBotHome(bot, next, target);
+      const previous = resolve({ home: bot.home });
+      const previousLiveTarget = previous.live && !previous.resting ? previous.target : null;
+      const { adopted } = await moveBotHome(bot, next, target, previousLiveTarget);
       if (next.kind !== "cloud" && !adopted) {
         setNote(`${bot.name} lives on ${picked.label} now. Its notes and chat come along once that computer catches up.`);
         setBusy(false);

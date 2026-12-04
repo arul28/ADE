@@ -1998,7 +1998,7 @@ function buildCtoStateDomainService(runtime: AdeRuntime): OpaqueService | null {
     adoptAccountCopy: async (args?: CtoAdoptAccountCopyArgs): Promise<CtoAdoptAccountCopyResult> => {
       const copy = runtime.ctoAccountCopyService;
       if (!copy) return { restored: false, fromName: null, savedAt: null };
-      return await copy.adopt({ home: args?.home });
+      return await copy.adopt({ home: args?.home, ...(args?.fromHome ? { fromHome: args.fromHome } : {}) });
     },
     getAccountCopyStatus: async (): Promise<CtoAccountCopyStatus> =>
       runtime.ctoAccountCopyService?.status()

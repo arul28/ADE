@@ -93,6 +93,11 @@ import { createBotDeferredQueue, type DeferredAsk, type DeferredAttempt } from "
 import { createBotStatusThrottle } from "./botStatusThrottle";
 import { adoptChatAsBot, BotAdoptError } from "./botAdoptChat";
 import { createBotPushes, type BotNotifyResult, type BotPushNotice } from "./botPush";
+import { proveCloudBotConversationSafe, transferMovedBotTranscript, type BotTranscriptImportSink } from "./botTranscriptTransfer";
+import { resolveBotsStateRoot, resolveMachineAdeLayout } from "../projects/machineLayout";
+import { botMemoryRoot } from "../../../../desktop/src/main/services/cto/botServices";
+import type { CtoAccountCopy, CtoAdoptFromHomeHint } from "../../../../desktop/src/shared/ctoAccountCopy";
+import type { CtoConversationImportResult } from "../../../../desktop/src/main/services/cto/ctoAccountCopyService";
 import { botNoticeLine } from "../../../../desktop/src/shared/botPush";
 import { customNotificationProblem } from "../../../../desktop/src/shared/types/attention";
 import type { PrSummary } from "../../../../desktop/src/shared/types/prs";
@@ -603,7 +608,17 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       case "adoptAccountCopy": {
         const copy = host.set.accountCopy;
         if (!copy || !("adopt" in copy)) return { restored: false, fromName: null, savedAt: null };
-        return await (copy as { adopt(args: { home?: unknown }): Promise<unknown> }).adopt({ home: args.home });
+        const fromHome = isRecord(args.fromHome) ? (args.fromHome as CtoAdoptFromHomeHint) : null;
+        return await (copy as { adopt(args: { home?: unknown; fromHome?: CtoAdoptFromHomeHint | null }): Promise<unknown> }).adopt({
+          home: args.home,
+          ...(fromHome ? { fromHome } : {}),
+        });
+      }
+      case "flushAccountCopy": {
+        const copy = host.set.accountCopy;
+        if (!copy || !("save" in copy)) return { flushed: false };
+        await (copy as { save(reason: string): Promise<void> }).save("move_out");
+        return { flushed: true };
       }
       case "computerView": {
         // What the scout already has open; starts nothing.
@@ -927,6 +942,93 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   };
 
   /**
+   * Read-only transcript export from a former home: serves `chat.getEventHistory`
+   * / `chat.getEventHistoryPage` for a scout that moved away, ONLY if this
+   * computer already holds that scout's local chat (a local checkout for a
+   * project CTO, or a bots-scope memory folder on disk). Never boots for a
+   * scout this computer never held.
+   */
+  const readFormerHomeHistory = async (
+    botId: BotId,
+    bot: BotSummary,
+    method: "chat.getEventHistory" | "chat.getEventHistoryPage",
+    args: Record<string, unknown>,
+  ): Promise<unknown | null> => {
+    try {
+      let chat: AgentChatService | null = null;
+      let lookupBotId: BotId | null = botId;
+      if (bot.kind === "cto") {
+        const project = localProjectOf(botId, bot);
+        if (project) {
+          const { runtime } = await deps.scopes.get(project.projectId);
+          chat = runtime.agentChatService ?? null;
+          lookupBotId = null;
+        }
+      }
+      if (!chat) {
+        const stateRoot = resolveBotsStateRoot(resolveMachineAdeLayout());
+        if (!fs.existsSync(botMemoryRoot(stateRoot, botId))) return null;
+        const scope = deps.botsScope();
+        const runtime = scope ? (await scope.bootedRuntime() ?? (await scope.runtimeForDelivery?.().catch(() => null) ?? null)) : null;
+        chat = runtime?.agentChatService ?? null;
+        lookupBotId = botId;
+      }
+      if (!chat) return null;
+      const requestedId = typeof args.sessionId === "string" && args.sessionId.trim() ? args.sessionId.trim() : null;
+      const sessions = await chat.listBotSessions(lookupBotId);
+      const sessionId = (requestedId && sessions.some((row) => row.sessionId === requestedId) ? requestedId : null)
+        ?? sessions[0]?.sessionId
+        ?? null;
+      if (!sessionId) return null;
+      if (method === "chat.getEventHistory") {
+        return await chat.getChatEventHistory(sessionId, {
+          ...(typeof args.maxEvents === "number" ? { maxEvents: args.maxEvents } : {}),
+          ...(typeof args.maxBytes === "number" ? { maxBytes: args.maxBytes } : {}),
+        });
+      }
+      return await chat.getChatEventHistoryPage(sessionId, {
+        beforeOffset: Number(args.beforeOffset),
+        ...(typeof args.beforeSequence === "number" ? { beforeSequence: args.beforeSequence } : {}),
+        ...(typeof args.maxBytes === "number" ? { maxBytes: args.maxBytes } : {}),
+      } as Parameters<AgentChatService["getChatEventHistoryPage"]>[1]);
+    } catch (error) {
+      logger.warn("bots.former_home_history_read_failed", { botId, error: errorText(error) });
+      return null;
+    }
+  };
+
+  /** Pulls and imports a moved scout's conversation onto this home's chat service. */
+  const importConversation = async (args: {
+    botId: BotId;
+    chatBotId: BotId | null;
+    copy: CtoAccountCopy;
+    fromHome?: CtoAdoptFromHomeHint | null;
+    laneId?: string | null;
+    importIntoChat: BotTranscriptImportSink;
+  }): Promise<CtoConversationImportResult> => {
+    const bot = registry.get(args.botId);
+    return await transferMovedBotTranscript(
+      {
+        cloudApi: deps.cloudApi,
+        machineBridge: deps.machineBridge,
+        localDeviceId: deps.localDeviceId,
+        localMachineKey: deps.localMachineKey,
+        logger,
+      },
+      {
+        botId: args.botId,
+        chatBotId: args.chatBotId,
+        copy: args.copy,
+        fromHome: args.fromHome,
+        statusSessionId: bot?.status?.sessionId ?? null,
+        modelId: bot?.brain?.modelId ?? null,
+        laneId: args.laneId ?? null,
+        importIntoChat: args.importIntoChat,
+      },
+    );
+  };
+
+  /**
    * `bots.call` on this brain: one method on a scout hosted HERE, after the
    * policy check. `ask` answers a `BotAskResult`, never throws a refusal.
    */
@@ -948,6 +1050,15 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       if (!text) throw new BotCallError(`A new ${BRAND.BOT_NOUN}'s first message can't be empty.`, "invalid_params", "params");
       const delivery = await queuePersonStart(req.botId, text);
       return { started: true, sessionId: null, delivery };
+    }
+    // A scout that moved to another home keeps its old transcript readable on
+    // its former home so the new home can pull the full conversation cleanly.
+    if (
+      (resolution.kind === "machine" || resolution.kind === "cloud")
+      && (req.method === "chat.getEventHistory" || req.method === "chat.getEventHistoryPage")
+    ) {
+      const former = await readFormerHomeHistory(req.botId, resolution.bot, req.method, isRecord(req.args) ? req.args : {});
+      if (former) return former;
     }
     if (resolution.kind !== "local") {
       const message = resolution.kind === "deleted"
@@ -1558,7 +1669,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     };
   };
 
-  // A scout that moved here off DAEX Cloud frees the computer it left (through the account server).
+  // A scout that moved here off DAEX Cloud frees the computer it left (through the account server),
+  // ONLY after its whole conversation is proved readable from this new home or the account.
   const leftComputers = createBotComputerReleaser({
     listBots: () => (registry.available() ? registry.read().bots : []),
     hostsHere: (botId) => {
@@ -1571,6 +1683,44 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       }
     },
     cloudApi: deps.cloudApi,
+    proveConversationSafe: async (bot, computer, api) => {
+      return await proveCloudBotConversationSafe({
+        bot,
+        computer,
+        api,
+        logger,
+        ensureAdoptedAndImported: async (hint) => {
+          const resolution = resolve(bot.id);
+          if (resolution.kind !== "local") return { adopted: false, localEventCount: 0 };
+          const host = await localHost(bot.id, resolution);
+          const copyService = host.set.accountCopy;
+          const chatBotId = host.host === "project" ? null : bot.id;
+          const countLocalEvents = async (): Promise<number> => {
+            const session = (await host.chat.listBotSessions(chatBotId))[0];
+            if (!session) return 0;
+            const history = await host.chat.getChatEventHistory(session.sessionId, { maxEvents: 5 }).catch(() => null);
+            return history?.events?.length ?? 0;
+          };
+          let adopted = !copyService || copyService.isTakenForCurrentHome();
+          let localEventCount = await countLocalEvents();
+          if (!adopted || (hint.sessionId && localEventCount === 0)) {
+            if (copyService) {
+              await copyService.adopt({
+                home: bot.home,
+                fromHome: {
+                  machineKey: hint.machineKey,
+                  cloudInstanceId: hint.cloudInstanceId,
+                  sessionId: hint.sessionId,
+                },
+              });
+              adopted = copyService.isTakenForCurrentHome();
+            }
+            localEventCount = await countLocalEvents();
+          }
+          return { adopted, localEventCount };
+        },
+      });
+    },
     logger,
   });
 
@@ -1759,6 +1909,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     attachBrain,
     ctoInOtherFolder,
     claimCtoFolder,
+    importConversation,
     /** Registry reads for `bots.list`: never throws. */
     list: (): BotRegistryParse => registry.read(),
     /** False on a brain with no account settings store (`bots.list` says so instead of an empty list). */
@@ -1804,4 +1955,13 @@ export type ScoutsLink = {
   chatTarget: (botId: BotId) => { projectId: string } | null;
   ctoInOtherFolder: (botId: BotId, projectId: string) => { rootPath: string } | null;
   claimCtoFolder: (botId: BotId, projectId: string) => Promise<void>;
+  /** Pulls and imports a moved scout's (or project CTO's) conversation onto this home. */
+  importConversation?: (args: {
+    botId: BotId;
+    chatBotId: BotId | null;
+    copy: CtoAccountCopy;
+    fromHome?: CtoAdoptFromHomeHint | null;
+    laneId?: string | null;
+    importIntoChat: BotTranscriptImportSink;
+  }) => Promise<CtoConversationImportResult>;
 };

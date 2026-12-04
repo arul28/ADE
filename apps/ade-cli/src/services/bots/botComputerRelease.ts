@@ -23,6 +23,7 @@
  * One computer list per new home, never per registry change: status rows
  * change every few seconds.
  */
+import type { CloudInstance } from "../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import type { CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
 import type { BotHome, BotId, BotSummary } from "../../../../desktop/src/shared/types/bots";
@@ -53,7 +54,17 @@ export type BotComputerReleaseDeps = {
   listBots: () => readonly BotSummary[];
   /** True when this brain is the scout's home now (`router.resolve(...).kind === "local"`). */
   hostsHere: (botId: BotId) => boolean;
-  cloudApi: () => Promise<Pick<CloudApiClient, "listComputers" | "deleteComputer"> | null>;
+  cloudApi: () => Promise<Pick<CloudApiClient, "listComputers" | "deleteComputer" | "savedChats" | "savedChat"> | null>;
+  /**
+   * Safety gate: returns `{ safe: true }` only once the left computer's whole
+   * conversation is proved readable from the new home and/or the account.
+   * When provided and `{ safe: false }`, the computer is kept and retried later.
+   */
+  proveConversationSafe?: (
+    bot: BotSummary,
+    computer: CloudInstance,
+    api: Pick<CloudApiClient, "savedChats" | "savedChat">,
+  ) => Promise<{ safe: boolean; reason: string }>;
   logger: Logger;
   now?: () => number;
   /** Timers, for a test with fake time. */
@@ -132,10 +143,27 @@ export function createBotComputerReleaser(deps: BotComputerReleaseDeps) {
           retry = true;
           continue;
         }
+        // Never free the left computer until its conversation is proved readable from the new home or account.
+        if (deps.proveConversationSafe) {
+          const proof = await deps.proveConversationSafe(bot, computer, api).catch((error: unknown) => ({
+            safe: false,
+            reason: errorText(error),
+          }));
+          if (!proof.safe) {
+            deps.logger.info("bots.left_computer_waits_for_conversation", {
+              botId,
+              instanceId: computer.id,
+              reason: proof.reason,
+            });
+            retry = true;
+            continue;
+          }
+        }
         try {
           await api.deleteComputer(computer.id, {
             who: `${BRAND.NAME} (the ${BRAND.BOT_NOUN} ${bot.name} moved to ${bot.home.name})`,
             reason: BOT_MOVED_DELETE_REASON,
+            keepChats: true,
             onlyIfRestedAt: restedAt,
           });
           deps.logger.info("bots.left_computer_freed", { botId, instanceId: computer.id });
