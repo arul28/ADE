@@ -30,19 +30,19 @@ const SAVED_TUNNELS_MAX = 64;
 
 type SavedTunnel = RemoteLoopbackTunnel & { savedAt: number };
 
-/** Read once per renderer, then kept in step with every write. */
-let savedTunnelsCache: Record<string, SavedTunnel> | null = null;
-
+/**
+ * Read from storage every time, not cached: another window of this app saves
+ * its own tabs' tunnels here too, and at most 64 small entries parse in
+ * microseconds.
+ */
 function readSavedTunnels(): Record<string, SavedTunnel> {
   if (isWebClientMode()) return {};
-  if (savedTunnelsCache) return { ...savedTunnelsCache };
   try {
     const parsed = JSON.parse(window.localStorage.getItem(SAVED_TUNNELS_KEY) ?? "{}") as unknown;
-    savedTunnelsCache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, SavedTunnel> : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, SavedTunnel> : {};
   } catch {
-    savedTunnelsCache = {};
+    return {};
   }
-  return { ...savedTunnelsCache };
 }
 
 function writeSavedTunnels(saved: Record<string, SavedTunnel>): void {
@@ -50,7 +50,6 @@ function writeSavedTunnels(saved: Record<string, SavedTunnel>): void {
   const newest = Object.entries(saved)
     .sort(([, a], [, b]) => (b.savedAt ?? 0) - (a.savedAt ?? 0))
     .slice(0, SAVED_TUNNELS_MAX);
-  savedTunnelsCache = Object.fromEntries(newest);
   try {
     if (newest.length === 0) window.localStorage.removeItem(SAVED_TUNNELS_KEY);
     else window.localStorage.setItem(SAVED_TUNNELS_KEY, JSON.stringify(Object.fromEntries(newest)));
@@ -68,8 +67,8 @@ function writeSavedTunnels(saved: Record<string, SavedTunnel>): void {
 export function browserTabDisplayUrl(tabId: string | null | undefined, url: string | null | undefined): string | null {
   const text = (url ?? "").trim();
   if (!text) return null;
-  if (!tabId || isWebClientMode()) return text;
-  const tunnel = (savedTunnelsCache ?? readSavedTunnels())[tabId];
+  if (!tabId) return text;
+  const tunnel = readSavedTunnels()[tabId];
   return (tunnel && displayUrlForTunnel(text, tunnel)) || text;
 }
 
@@ -92,7 +91,6 @@ function saveTunnelChanges(previous: TabTunnelMap, next: TabTunnelMap): void {
 }
 
 registerAccountOwnedCache("browserTabTunnels", () => {
-  savedTunnelsCache = {};
   try {
     window.localStorage.removeItem(SAVED_TUNNELS_KEY);
   } catch {
@@ -158,7 +156,7 @@ export function useBrowserTabTunnels(
   useEffect(() => {
     const pin = remotePinRef.current;
     const describe = window.ade?.builtInBrowser?.describeOwnForward;
-    if (!pin || !remotePinKey || typeof describe !== "function" || !tabs) return;
+    if (!pin || !remotePinKey || !tabs) return;
     // A tab is asked about once per stay on a forward address. One that left
     // (another site, then Back) is asked again: its mapping was dropped when
     // it left, so the old answer no longer stands.
@@ -188,6 +186,9 @@ export function useBrowserTabTunnels(
         onRecoveredRef.current(tab.id);
         continue;
       }
+      // A host that cannot describe its forwards (an older preload) still
+      // gets the saved tunnels above.
+      if (typeof describe !== "function") continue;
       const checkKey = `${remotePinKey}|${tab.id}|${parsed.url.host}`;
       if (checkedRef.current.has(checkKey)) continue;
       checkedRef.current.add(checkKey);

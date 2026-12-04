@@ -400,6 +400,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Tunnels a case saved for its tabs must not describe the next case's tabs.
+  window.localStorage.removeItem("ade.browser.tabTunnels.v1");
   // Claim registries are module state: a panel that unmounted without its
   // effect cleanup running would answer the next case's command.
   resetAppMenuCommandsForTests();
@@ -499,6 +501,44 @@ describe("ChatBuiltInBrowserPanel", () => {
     );
     // A human-typed URL is its own approval, so no bar appears.
     expect(screen.queryByText(/Agent wants to reach port/)).toBeNull();
+  });
+
+  it("describes a tab restored on an old forward as the other machine's, and reloads it through a new tunnel", async () => {
+    // Forwards die with the app; main restores the tab at the forward address
+    // it last loaded. The tunnel saved for that tab id brings back the remote
+    // address, and Reload must not reload the dead port.
+    window.localStorage.setItem("ade.browser.tabTunnels.v1", JSON.stringify({
+      "tab-restored": {
+        machineKey: "target-studio",
+        machineLabel: "Mac Studio",
+        remotePort: 3000,
+        remoteOrigin: "http://localhost:3000",
+        localPort: 52999,
+        localOrigin: "http://127.0.0.1:52999",
+        savedAt: 1,
+      },
+    }));
+    const { api } = installBrowserApi();
+    const restored = statusWith({
+      activeTabId: "tab-restored",
+      url: "http://127.0.0.1:52999/app",
+      tabs: [makeBuiltInBrowserTab({ id: "tab-restored", url: "http://127.0.0.1:52999/app", title: null })],
+    });
+    api.getStatus.mockResolvedValue(restored);
+
+    render(<ChatBuiltInBrowserPanel sessionId="chat-1" runtimePin={REMOTE_PIN} />);
+
+    const urlInput = screen.getByLabelText("DAEX browser URL") as HTMLInputElement;
+    await waitFor(() => expect(urlInput.value).toBe("http://localhost:3000/app"));
+    expect((await screen.findByTestId("browser-url-tunnel")).textContent).toContain("Mac Studio");
+
+    fireEvent.click(screen.getByLabelText("Reload"));
+    await waitFor(() => expect(api.localizeRemoteUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "http://localhost:3000/app" }),
+      REMOTE_PIN,
+    ));
+    expect(api.navigate).toHaveBeenCalledWith(expect.objectContaining({ url: "http://localhost:3000/app" }), REMOTE_PIN);
+    expect(api.reload).not.toHaveBeenCalled();
   });
 
   it("hands the OS the loaded URL, not the tunneled origin on display", async () => {
