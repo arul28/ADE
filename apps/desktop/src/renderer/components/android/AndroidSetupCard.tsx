@@ -15,7 +15,7 @@ import { useAndroidSdkSetup } from "./useAndroidSdkSetup";
 import { BRAND } from "../../../shared/brand";
 
 /**
- * "Set up Android on this machine" (plan §5 "SDK missing"): a checklist of
+ * "Set up Android" (plan §5 "SDK missing"): a checklist of
  * what a boot needs, each line found or missing with its size, the install
  * folder with a pencil, "Review licences & install", "Use mine…", and the
  * install's progress in the same card. Settings › Android devices shows the
@@ -242,7 +242,7 @@ export function AndroidSetupCard({
     >
       <div className="flex min-w-0 items-baseline gap-2">
         <p className="min-w-0 flex-1 font-sans text-sm font-medium leading-5 text-fg">
-          {!sdk.found ? "Set up Android on this machine" : plan && !somethingMissing ? "Android is ready" : "Finish setting up Android"}
+          {!sdk.found ? "Set up Android" : plan && !somethingMissing ? "Android is ready" : "Finish setting up Android"}
         </p>
         {machineName ? <span className="shrink-0 font-sans text-[11px] text-muted-fg">on {machineName}</span> : null}
         {setup.loading ? <span className="shrink-0 text-muted-fg" aria-label="Checking"><Spinner /></span> : null}
@@ -343,7 +343,7 @@ export function AndroidSetupCard({
             id: "android-setup-repository",
             tone: "warning",
             title: "Google's SDK repository is not reachable",
-            detail: "Check this machine's internet connection, then retry. You can also use an SDK you already have.",
+            detail: "Check the internet connection, then retry. You can also use an SDK you already have.",
             error: plan.repositoryError,
             actions: [{ label: "Retry", onClick: setup.refresh }],
           }}

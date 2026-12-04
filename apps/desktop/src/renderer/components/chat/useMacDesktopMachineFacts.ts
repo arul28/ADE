@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 
 import type { OpenProjectBinding } from "../../../shared/types";
-import { machineNameForBinding } from "../../../shared/machineIdentity";
+import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
+import { useAppStore } from "../../state/appStore";
 import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
 
 /**
@@ -9,13 +10,11 @@ import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
  *
  * The version matters for exactly one failure: a brain older than this app has
  * no `mac_desktop` domain, and the only useful sentence then names the machine
- * and the ADE running on it. `CrossMachineMachineLanes` carries the machine's
- * name, the machine list the version — neither alone is the whole answer.
+ * and the ADE running on it.
  *
  * Read through a ref-like effect keyed on the target id, never on the pin
  * object: callers hand in a fresh binding object on many renders, and this is
- * not a poller. A binding-less pin is This computer, which never reaches the
- * missing-domain path.
+ * not a poller.
  */
 export type MacDesktopMachineFacts = {
   machineName: string;
@@ -35,9 +34,13 @@ export function macDesktopMachineVersion(
 export function useMacDesktopMachineFacts(
   pin: OpenProjectBinding | null,
 ): MacDesktopMachineFacts {
-  const entry = useMachineEntryForBinding(pin);
+  // eslint-disable-next-line no-restricted-syntax -- with no pin, the screen's machine IS the tab's.
+  const bound = useAppStore((state) => state.projectBinding);
+  const binding = pin ?? bound;
+  const label = useMachineLabelForBinding(binding);
+  const machineName = useMachineEntryForBinding(binding)?.machineName?.trim() || label;
   const [machineVersion, setMachineVersion] = useState<string | null>(null);
-  const targetId = pin?.kind === "remote" ? pin.targetId : null;
+  const targetId = binding?.kind === "remote" ? binding.targetId : null;
 
   useEffect(() => {
     if (!targetId) {
@@ -63,7 +66,6 @@ export function useMacDesktopMachineFacts(
     };
   }, [targetId]);
 
-  const machineName = entry?.machineName?.trim() || machineNameForBinding(pin);
   return useMemo(
     () => ({ machineName, machineVersion }),
     [machineName, machineVersion],

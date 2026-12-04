@@ -63,11 +63,6 @@ extension SyncService {
     }
   }
 
-  /// The name of the machine a lane lives on, when it is not the focused one.
-  func appleLaneMachineName(laneId: String) -> String? {
-    appleLaneConnection(laneId: laneId)?.hostName
-  }
-
   /// The lane's device, app, stream, recording and owner, as one snapshot.
   ///
   /// `disconnectOnTimeout: false` for the same reason `fetchWorkToolsLaneState`

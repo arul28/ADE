@@ -333,6 +333,9 @@ export const MOBILE_SYNC_OPTIONAL_REMOTE_COMMAND_ACTIONS = [
   // hides its Dev servers list.
   "workTools.listDevServers",
   "workTools.openBrowserTab",
+  // A person watching a screen here keeps a DAEX Cloud computer awake. Optional:
+  // an older brain omits it and stops by its own idle rule.
+  "workTools.noteWatching",
   // Edit your own PR comment. Optional: the phone hides Edit against an older brain.
   "prs.updateComment",
   // A skill chip's SKILL.md, read from the chat's machine. Optional: an older

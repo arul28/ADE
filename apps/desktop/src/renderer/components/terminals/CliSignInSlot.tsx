@@ -17,7 +17,8 @@
  */
 import { useCallback, useRef, useState } from "react";
 import type { OpenProjectBinding, TerminalSessionSummary, TerminalSignInNeed } from "../../../shared/types";
-import { machineIdForBinding, machineNameForBinding, THIS_MACHINE_ID } from "../../../shared/machineIdentity";
+import { machineIdForBinding, THIS_MACHINE_ID } from "../../../shared/machineIdentity";
+import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { LAUNCH_PROFILE_TITLE } from "../../../shared/cliLaunch";
 import { useAppStore } from "../../state/appStore";
 import { isWebClientMode } from "../../lib/webClientMode";
@@ -44,7 +45,7 @@ export function CliSignInSlot({
   const need = session.signInNeeded ?? null;
   const boundBinding = useAppStore((state) => state.projectBinding);
   const binding = runtimePin ?? boundBinding ?? null;
-  const machineName = machineNameForBinding(binding);
+  const machineName = useMachineLabelForBinding(binding);
   const runsHere = !isWebClientMode() && machineIdForBinding(binding) === THIS_MACHINE_ID;
   const pinRef = useRef(runtimePin);
   pinRef.current = runtimePin;

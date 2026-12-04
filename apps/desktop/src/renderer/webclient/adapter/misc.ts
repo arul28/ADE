@@ -1202,6 +1202,7 @@ function createWorkToolsNamespace(call: MiscCall): AdeNamespace<"workTools"> {
     // still reads frames; its input and layout size are refused there.
     readBrowserTabFrame: (args: unknown) => call("workTools.readBrowserTabFrame", args, null),
     sendBrowserTabInput: (args: unknown) => call("workTools.sendBrowserTabInput", args, { ok: false }),
+    noteWatching: async (_pin: unknown, tool?: string) => { await call("workTools.noteWatching", { tool }, null); },
     // The web client has no browser to light up.
     listDevServers: async () => ({ servers: [] }),
     onDevServer: () => () => {},

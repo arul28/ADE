@@ -9190,6 +9190,8 @@ describe("CTO-gated Linear sync commands", () => {
         "workTools.openBrowserTab",
         // Clicking and typing into a desktop's tab is driving it, not viewing.
         "workTools.sendBrowserTabInput",
+        // An open screen keeps a cloud computer awake, which spends the owner's credits.
+        "workTools.noteWatching",
         // Lane resolution can import a lane and pull mutates worktrees —
         // both are host state mutations refused to read-only viewers.
         "ai.cursorCloudResolveLane",

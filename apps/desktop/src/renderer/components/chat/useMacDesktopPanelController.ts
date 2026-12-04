@@ -1138,7 +1138,7 @@ export function useMacDesktopPanelController({
    */
   const openSettingsPane = useCallback((paneId: SystemSettingsPaneId) => {
     const failed = () => {
-      setStatusError("Could not open System Settings on this Mac. Open Privacy & Security yourself.");
+      setStatusError("Could not open System Settings. Open Privacy & Security yourself.");
     };
     const open = window.ade.app.openSystemSettingsPane;
     if (!isAdeAvailable(open)) {

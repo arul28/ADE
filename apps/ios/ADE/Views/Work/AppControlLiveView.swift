@@ -675,6 +675,7 @@ struct AppControlViewer: View {
       updateLifecycle()
       updateIdleTimer()
     }
+    .notesLaneWatching(laneId: laneId, using: syncService)
     .onDisappear {
       stopSession()
       if !isPreview { UIApplication.shared.isIdleTimerDisabled = false }
@@ -750,7 +751,8 @@ struct AppControlViewer: View {
     LiveStageMenuPanel {
       LiveStageMenuHeader(
         title: appControlTagLabel,
-        detail: appControl.map { appControlIsLive($0) ? "Watching · Live" : "Watching · Off" } ?? "Watching"
+        detail: (appControl.map { appControlIsLive($0) ? "Watching · Live" : "Watching · Off" } ?? "Watching")
+          + " · on \(syncService.laneMachineName(laneId: laneId))"
       )
       HStack(spacing: 6) {
         if offersInspect, let session {

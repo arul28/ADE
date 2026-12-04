@@ -138,8 +138,8 @@ export function useWorkToolCatalogState(args: {
   }, [sessionId]);
 
   let chooseUnavailableReason: string | null = null;
-  if (!sessionId) chooseUnavailableReason = "A terminal session picks the machine on each command (--machine).";
-  else if (viewOnly) chooseUnavailableReason = "This chat's machine can't keep a device choice; a pick here only changes what you see.";
+  if (!sessionId) chooseUnavailableReason = "The agent in this terminal picks the computer itself (--machine).";
+  else if (viewOnly) chooseUnavailableReason = "This changes only what you see, not where the agent works.";
 
   const remoteWork = session?.remoteWork;
   const [cleanedMachines, setCleanedMachines] = useState<ReadonlySet<string>>(() => new Set());

@@ -186,6 +186,7 @@ struct MacDesktopViewer: View {
         updateLifecycle()
         updateIdleTimer()
       }
+      .notesLaneWatching(laneId: laneId, using: syncService)
       .onDisappear {
         hintTask?.cancel()
         cloudMac.stop()
@@ -280,10 +281,10 @@ struct MacDesktopViewer: View {
       cloudMacStage(display)
     } else if !syncService.supportsMacDesktopStream(laneId: laneId) {
       stageMessage(syncService.isLaneMachineConnected(laneId: laneId)
-        ? "Live video isn't available from this machine."
-        : "Waiting for the connection to \(macDesktopHostName(desktop))…")
+        ? "Live video isn't available from \(syncService.laneMachineName(laneId: laneId))."
+        : "Waiting for the connection to \(syncService.laneMachineName(laneId: laneId))…")
     } else if desktop?.supported == false {
-      stageMessage("This machine can't host a lane screen.")
+      stageMessage("A lane screen can't run on \(syncService.laneMachineName(laneId: laneId)).")
     } else if let display = desktop?.display {
       if let session {
         ZStack {
@@ -306,7 +307,7 @@ struct MacDesktopViewer: View {
           )
         }
       } else if !syncService.isLaneMachineConnected(laneId: laneId) {
-        stageMessage("Waiting for the connection to \(macDesktopHostName(desktop))…")
+        stageMessage("Waiting for the connection to \(syncService.laneMachineName(laneId: laneId))…")
       } else {
         ProgressView().tint(.white)
       }
@@ -453,7 +454,7 @@ struct MacDesktopViewer: View {
         detail: macDesktopViewerRibbon(
           controlling: controlling,
           lease: desktop?.lease,
-          displayName: desktop?.display?.name
+          machineName: syncService.laneMachineName(laneId: laneId)
         ),
         recording: desktop?.recording?.running == true
       )
@@ -793,7 +794,7 @@ struct MacDesktopViewer: View {
     let next = mountMacDesktopLiveSession(
       laneId: laneId,
       subscriptionId: workLiveStreamSubscriptionId(deviceId: syncService.deviceId, kind: "mac-desktop-viewer", laneId: laneId),
-      hostName: macDesktopHostName(desktop),
+      hostName: syncService.laneMachineName(laneId: laneId),
       using: syncService
     )
     session = next

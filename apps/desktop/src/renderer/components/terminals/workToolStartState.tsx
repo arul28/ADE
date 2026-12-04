@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { useState } from "react";
 import type { DeviceKind } from "../../../shared/types/deviceSources";
 import { cn } from "../ui/cn";
-import { DEVICE_KINDS, railMachineName } from "./workToolCatalog";
+import { DEVICE_KINDS, toolMachineInText, toolMachineLabel } from "./workToolCatalog";
 import { workToolDefinition } from "./workTools";
 import type { ToolMachine } from "./useToolMachines";
 import { MachineOsMark, WorkToolTileMark } from "./workToolTileMarks";
@@ -142,7 +142,7 @@ function StartChoice({
   );
 }
 
-/** The tool's mark on a soft glow, and the machine it runs on under it. */
+/** The tool's mark on a soft glow. */
 function StartHero({ kind, machine, glowing }: { kind: DeviceKind; machine: ToolMachine | null; glowing: boolean }) {
   return (
     <div className="relative">
@@ -163,22 +163,6 @@ function StartHero({ kind, machine, glowing }: { kind: DeviceKind; machine: Tool
       >
         <WorkToolTileMark card={KIND_CARD[kind]} machine={machine} size="38px" />
       </div>
-      {machine ? (
-        <span
-          className={cn(
-            "absolute -bottom-3 left-1/2 inline-flex max-w-[220px] -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1",
-            "bg-[var(--color-surface)] font-sans text-[11.5px] font-medium text-fg/85",
-            "shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-border)_80%,transparent)]",
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", machine.online ? "bg-emerald-400" : "bg-muted-fg/50")}
-          />
-          <MachineOsMark machine={machine} size={11} />
-          <span className="truncate">{railMachineName(machine)}</span>
-        </span>
-      ) : null}
     </div>
   );
 }
@@ -228,7 +212,7 @@ export function WorkToolStartState({
   };
 
   let footer: string;
-  if (offline) footer = `${railMachineName(machine)} is offline. Wake it, then ask again.`;
+  if (offline) footer = `${toolMachineLabel(machine)} is offline. Wake it, then ask again.`;
   else if (asked) footer = "Asked. It shows up here as soon as it's running.";
   else if (onAskAgent) footer = "Or ask for anything in the chat.";
   else footer = `Ask the agent to start the ${noun}, and it shows up here.`;
@@ -239,8 +223,8 @@ export function WorkToolStartState({
       <StartText
         title={asked ? `Starting the ${noun}…` : `No ${noun} running yet`}
         line={viewOnly
-          ? `Showing ${machine.name}. Ask the agent to start one there and watch it here.`
-          : `This chat's ${noun}s run on ${machine.name}. Tell the agent what to do and watch it here.`}
+          ? `Showing ${toolMachineInText(machine)}. Ask the agent to start one there and watch it here.`
+          : `This chat's ${noun}s run on ${toolMachineInText(machine)}. Tell the agent what to do and watch it here.`}
       />
       {onAskAgent ? (
         <div className="flex w-full max-w-[320px] flex-col gap-2">
@@ -304,7 +288,7 @@ export function WorkToolPickMachineState({
       ? `The ${noun} does not run on a cloud Mac`
       : onAdeCloud === "linux" && kind === "android"
         ? "Android needs a full computer"
-        : `This machine can't run the ${noun}`;
+        : `This chat's computer can't run the ${noun}`;
   // What runs it on DAEX Cloud, ahead of the pick line.
   const cloudLead = kind !== "android" ? ""
     : onAdeCloud === "mac" ? `Use a Large ${BRAND.CLOUD_NAME} computer. `
@@ -329,7 +313,7 @@ export function WorkToolPickMachineState({
             <StartChoice
               key={machine.key}
               icon={<MachineOsMark machine={machine} size={15} />}
-              label={railMachineName(machine)}
+              label={toolMachineLabel(machine)}
               detail={machine.online ? "Online" : "Offline"}
               disabled={!machine.online}
               onClick={() => onChoose(machine)}

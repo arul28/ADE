@@ -31,6 +31,40 @@ import { markExpected } from "../../../shared/expectedError";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
 import { captureWebPreConnectStep } from "../preConnectAnalytics";
+import { personActiveWithin } from "../../state/sponsoredPresence";
+
+/** The desktop's own limit (`PERSON_ACTIVE_WITHIN_S`), and the longer one while a framed page has the focus. */
+const PERSON_ACTIVE_MS = 3 * 60_000;
+const PERSON_IN_FRAME_MS = 30 * 60_000;
+
+/**
+ * A cloud Mac's page is another site's: its input never reaches this window,
+ * but a click or key in it activates this page for a few seconds. Looked at
+ * only until the next "still watching" is due.
+ */
+const FRAME_LOOK_MS = 2_000;
+const FRAME_LOOKS = 35;
+let frameInputAt = Number.NEGATIVE_INFINITY;
+let frameLook: number | undefined;
+
+const inFrame = (): boolean => document.activeElement?.tagName === "IFRAME";
+
+function lookForFrameInput(): void {
+  window.clearInterval(frameLook);
+  let left = FRAME_LOOKS;
+  frameLook = window.setInterval(() => {
+    if (inFrame() && navigator.userActivation?.isActive) frameInputAt = Date.now();
+    left -= 1;
+    if (left <= 0) window.clearInterval(frameLook);
+  }, FRAME_LOOK_MS);
+}
+
+/** Whether a person is at this window: the web's answer to the desktop's "still watching" check. */
+function personIsHere(): boolean {
+  lookForFrameInput();
+  const within = inFrame() ? PERSON_IN_FRAME_MS : PERSON_ACTIVE_MS;
+  return document.hasFocus() && (personActiveWithin(within) || Date.now() - frameInputAt <= within);
+}
 
 /**
  * `window.ade.cloud` for the web app: enough for Settings › ADE Cloud (the
@@ -683,6 +717,7 @@ export function createWebCloudNamespace(
     },
     setPhoneProvider: (provider) => billing.setPhoneProvider(provider),
     pickPlanCleanup: (input) => billing.pickPlanCleanup(input),
+    personIsHere: async () => personIsHere(),
     // A running DAEX Cloud Mac's screen, straight from the account server (no pin, no wake), as the desktop asks it.
     macView: async (instanceId, input) => {
       const answer = await runAdeCloudAccountCall(cloudApi(), { call: "macView", instanceId, control: input?.control === true });

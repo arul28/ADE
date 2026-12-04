@@ -187,7 +187,7 @@ describe("WorkToolReadOnlyView", () => {
     render(<WorkToolReadOnlyView tool="browser" laneId="lane-1" runtimePin={LANE_PIN} />);
 
     expect(
-      await screen.findByText("Tools run on the desktop. Open DAEX on your Mac to see them here."),
+      await screen.findByText(/^Tools run on the desktop/),
     ).toBeTruthy();
   });
 
@@ -205,7 +205,7 @@ describe("WorkToolReadOnlyView", () => {
 
   it("does not tell a user with ADE already open to open ADE", async () => {
     // The narrow reason: a desktop IS attached, it just has no window for this
-    // project. "Open ADE on your Mac" would send them to look at an app that is
+    // project. "Open ADE on your computer" would send them to look at an app that is
     // already in front of them — the exact failure the reason exists to avoid,
     // and the wording is shared with the iOS sheet so the two cannot drift.
     installAde({
@@ -218,9 +218,7 @@ describe("WorkToolReadOnlyView", () => {
     render(<WorkToolReadOnlyView tool="browser" laneId="lane-1" runtimePin={LANE_PIN} />);
 
     expect(
-      await screen.findByText(
-        "DAEX Desktop doesn't have this project open. Open it on your Mac to see its tabs.",
-      ),
+      await screen.findByText(/doesn't have this project open/),
     ).toBeTruthy();
   });
 

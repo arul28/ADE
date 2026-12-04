@@ -204,7 +204,7 @@ struct MacDesktopCard: View {
         .accessibilityHint(macDesktop?.linuxDesktop != nil
           ? "Starts this lane's Linux screen"
           : (macDesktop?.windowsDesktop == nil
-            ? "Starts this lane's macOS desktop on your Mac"
+            ? "Starts this lane's macOS desktop"
             : "Starts this lane's private Windows screen on the PC"))
       }
     }
@@ -226,7 +226,7 @@ struct MacDesktopCard: View {
   /// shows while frames are flowing.
   private func macDesktopSubtitle(_ macDesktop: WorkToolsMacDesktopState) -> String? {
     guard let display = macDesktop.display else { return nil }
-    var parts = ["\(display.width) × \(display.height)"]
+    var parts = [syncService.laneMachineName(laneId: laneId), "\(display.width) × \(display.height)"]
     if let stream = macDesktop.stream, stream.running {
       if let bitrate = stream.bitrateKbps, bitrate > 0 {
         parts.append(appleStreamBitrateLabel(kbps: bitrate))
@@ -503,7 +503,7 @@ struct MacDesktopCard: View {
     let session = mountMacDesktopLiveSession(
       laneId: laneId,
       subscriptionId: workLiveStreamSubscriptionId(deviceId: syncService.deviceId, kind: "mac-desktop", laneId: laneId),
-      hostName: macDesktopHostName(macDesktop),
+      hostName: syncService.laneMachineName(laneId: laneId),
       using: syncService
     )
     liveSession = session

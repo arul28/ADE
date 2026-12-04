@@ -56,7 +56,7 @@ import {
 } from "./machineBridge";
 import { SYNC_REMOTE_COMMAND_RESULT_MAX_BYTES } from "../sync/syncProtocol";
 import { isReplaySafeAdeAction } from "../../../../desktop/src/shared/adeActionAccess";
-import { cloudRemoteUseKind } from "../power/cloudKeepAwake";
+import { cloudRemoteUseKind, isStillWatchingCall } from "../power/cloudKeepAwake";
 import { CLEANUP_ADE_TOOLS, isAdeToolWrite } from "../../adeToolAccess";
 import { isRuntimeTransportTimeoutError } from "../../../../desktop/src/shared/runtimeErrors";
 import { remoteActionResult } from "./agentRemoteRpc";
@@ -212,7 +212,7 @@ export function machineCallStartsComputer(method: string, params: Record<string,
     const domain = text(toolArgs.domain);
     const action = text(toolArgs.action);
     // A person watching a tool keeps an awake computer awake; it never starts one.
-    if (domain === "work_tools" && action === "noteWatching") return false;
+    if (isStillWatchingCall(domain, action)) return false;
     return cloudRemoteUseKind(domain, action, toolArgs.args) === "work";
   }
   if (name === "work_copy_file") return true;

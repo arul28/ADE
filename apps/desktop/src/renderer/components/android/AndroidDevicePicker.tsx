@@ -170,7 +170,7 @@ export function AndroidDevicePicker({
           <SectionHeading>This lane</SectionHeading>
           <DevicePickerRefreshButton
             tool="android"
-            tooltip="Re-read this machine's Android devices"
+            tooltip="Re-read the Android devices"
             label="Refresh the Android device list"
             refreshing={refreshing}
             onRefresh={onRefresh}
@@ -215,17 +215,17 @@ export function AndroidDevicePicker({
         ) : null}
       </section>
 
-      <section aria-label="On this machine" data-android-picker-section="On this machine" className="flex min-w-0 flex-col gap-2">
+      <section aria-label="Other devices" data-android-picker-section="Other devices" className="flex min-w-0 flex-col gap-2">
         <h3 className="flex min-w-0 items-center gap-1.5 px-0.5 font-sans text-[11px] font-medium uppercase tracking-[0.08em] text-muted-fg">
-          <span className="min-w-0">On this machine</span>
+          <span className="min-w-0">Other devices</span>
           <span data-android-machine-count="" className="shrink-0 font-normal normal-case tracking-normal text-fg/60">
             {others.length}
           </span>
         </h3>
         {loadingInventory && !inventory ? (
-          <p className="px-0.5 font-sans text-[11px] leading-4 text-muted-fg">Reading this machine's devices…</p>
+          <p className="px-0.5 font-sans text-[11px] leading-4 text-muted-fg">Reading the devices…</p>
         ) : others.length === 0 ? (
-          <p className="px-0.5 font-sans text-[11px] leading-4 text-muted-fg">No other Android devices on this machine.</p>
+          <p className="px-0.5 font-sans text-[11px] leading-4 text-muted-fg">No other Android devices.</p>
         ) : (
           <div
             className="grid min-w-0 gap-2"
@@ -333,7 +333,7 @@ function LaneDeviceCard({
   onRelease: () => void;
 }) {
   const name = lane.avd ? androidAvdLabel(lane.avd) : lane.device?.avdName ?? "Android device";
-  const spec = lane.avd ? androidAvdSpecLine(lane.avd, profiles) : "This AVD is not on this machine any more.";
+  const spec = lane.avd ? androidAvdSpecLine(lane.avd, profiles) : "This AVD is gone.";
   return (
     <div
       data-android-lane-card={lane.device?.avdName ?? ""}
@@ -482,7 +482,7 @@ function ExtraDeviceCard({
 }) {
   const avdName = extra.device.avdName;
   const name = extra.avd ? androidAvdLabel(extra.avd) : avdName;
-  const spec = extra.avd ? androidAvdSpecLine(extra.avd, profiles) : "This AVD is not on this machine any more.";
+  const spec = extra.avd ? androidAvdSpecLine(extra.avd, profiles) : "This AVD is gone.";
   const running = extra.state === "booted" || extra.state === "starting";
   const promote = extra.avd ? () => actions.promote(avdName) : undefined;
   return (

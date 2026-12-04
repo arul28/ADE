@@ -1,7 +1,7 @@
 /**
- * Whether a person is at this window, for timed and routed cards only
- * (`CloudSponsoredCardRules.activeMinutes`): key or pointer input in this
- * window lately. The app's word, like the card's place on screen: the account
+ * Whether a person is at this window, for timed and routed cards
+ * (`CloudSponsoredCardRules.activeMinutes`) and the web client's "still
+ * watching": key or pointer input in this window lately. The app's word, like the card's place on screen: the account
  * server can't see a screen, and keeps its own bounds whatever this says.
  *
  * One timestamp, written by passive listeners in the capture phase. Nothing

@@ -2090,7 +2090,7 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
 
 - **Busy**: a running turn or command, a working agent CLI, setup, a launch, a
   clone, a move or copy, holds in `$ADE_HOME/cloud/holds/*.json`, someone
-  watching a tool (`work_tools.noteWatching`), remote work still running
+  watching a tool (`noteWatching`, from the desktop, the web or the phone), remote work still running
   after 10 s (`cloudRemoteWorkHold.ts`), and a live terminal a chat watches
   (`daex terminal watch`, reason `terminal_watch`), at its prompt or silent,
   for the watch's own lifetime (2 hours by default, 24 at most). A disk grow

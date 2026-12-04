@@ -224,9 +224,6 @@ import {
   useThreadComments,
   waitForThreadCommentSaves,
 } from "./threadCommentsStore";
-const CloneToMachineDialog = lazy(() =>
-  import("../projects/CloneToMachineDialog").then((m) => ({ default: m.CloneToMachineDialog })),
-);
 const ClaudeModUi = lazy(() => import("./ClaudeModUi").then((m) => ({ default: m.ClaudeModUi })));
 const CopilotShellAuthCard = lazy(() =>
   import("./CopilotShellAuthCard").then((m) => ({ default: m.CopilotShellAuthCard })),
@@ -613,7 +610,7 @@ import { chatMentionMenu } from "./chatMentionClientRows";
 import { restingMentionSnapshot } from "./cloudMentionSnapshotCache";
 import { cloudMentionSnapshotFiles } from "../../../shared/cloudMentionSnapshot";
 import { CloudQueueSendCard, type CloudQueueSend } from "./CloudQueueSendCard";
-import { isAdeCloudComputer, useAdeCloudLaneComputers, useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
+import { isAdeCloudComputer, useAdeCloudLaneComputers, useAdeCloudLaneForBinding, useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import {
   LAUNCH_PROFILE_TITLE,
   type CliProvider,
@@ -784,6 +781,10 @@ import { recordStartOnLastMachine } from "./startOnLastMachine";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+
+const CloneToMachineDialog = lazy(() =>
+  import("../projects/CloneToMachineDialog").then((m) => ({ default: m.CloneToMachineDialog })),
+);
 
 /** The reason after a label such as "Delete failed:" when the error says nothing a person can use. */
 const CHAT_NO_ANSWER = "the chat did not answer.";
@@ -22038,6 +22039,8 @@ export function AgentChatPane({
   const activeComposerRuntimeBinding = selectedSessionId
     ? (chatRuntimePin ?? projectBinding)
     : draftExecutionBinding;
+  const appControlMachineName = useMachineLabelForBinding(activeComposerRuntimeBinding);
+  const appControlTitle = appControlMachineName ? `App Control · ${appControlMachineName}` : "App Control";
   // The open chat ran on a lane kept without a computer: Send gives it a new one (`startFreedLaneChat`).
   freedChatLaneRef.current = useCloudLaneWithoutComputerForChat(
     activeComposerRuntimeBinding,
@@ -23715,7 +23718,7 @@ export function AgentChatPane({
   const appControlPanelContent = (
     <>
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-fg/[0.06] px-4 py-2.5">
-        <span className="font-sans text-[12px] font-medium text-fg/80">App Control</span>
+        <span className="min-w-0 truncate font-sans text-[12px] font-medium text-fg/80" title={appControlTitle}>{appControlTitle}</span>
         <button
           type="button"
           className="rounded-md border border-fg/[0.06] bg-fg/[0.03] px-2 py-0.5 font-sans text-[10px] font-medium text-fg/50 transition-colors hover:text-fg/80"

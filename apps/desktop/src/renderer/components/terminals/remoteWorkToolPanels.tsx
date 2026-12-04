@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
 import { remoteWorkUseKey, type RemoteWorkCopyUse } from "../../../shared/chatRemoteWork";
-import { machineNameForBinding } from "../../../shared/machineIdentity";
+import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { remoteWorkReadErrorText, useRemoteWorkReach } from "../../lib/remoteWorkPins";
 import { useAppStore } from "../../state/appStore";
 import type { AppleDriverChat } from "../apple/AppleDevicePane";
@@ -123,12 +123,13 @@ export function useDriverChat(props: {
 }): AppleDriverChat | null {
   const bound = useAppStore((s) => s.projectBinding);
   const { activeSession, panelSessionId, runtimePin } = props;
-  if (!panelSessionId) return null;
   const binding = runtimePin ?? bound;
+  const machineLabel = useMachineLabelForBinding(binding);
+  if (!panelSessionId) return null;
   return {
     sessionId: panelSessionId,
     title: activeSession?.id === panelSessionId ? activeSession.title?.trim() || null : null,
-    machineName: binding?.kind === "remote" ? machineNameForBinding(binding) : null,
+    machineName: binding?.kind === "remote" ? machineLabel : null,
   };
 }
 

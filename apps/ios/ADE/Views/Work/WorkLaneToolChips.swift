@@ -858,14 +858,14 @@ func workToolChipAccessibilityText(_ chip: WorkToolChip) -> String {
   case .simulator:
     return "\(chip.label) running on your Mac. Tap to watch."
   case .browser(let tabCount, let agentUsing):
-    let base = tabCount > 0 ? "Browser on your Mac, \(chip.label)" : "Browser on your Mac"
+    let base = tabCount > 0 ? "Browser on your computer, \(chip.label)" : "Browser on your computer"
     return agentUsing
       ? "\(base). An agent is using the browser. Tap for details."
       : "\(base). Tap for details."
   case .appControl(_, let live):
     return live
-      ? "\(chip.label) on your Mac, live. Tap to watch."
-      : "\(chip.label) on your Mac. Tap for details."
+      ? "\(chip.label) on your computer, live. Tap to watch."
+      : "\(chip.label) on your computer. Tap for details."
   case .macDesktop(let streamLive, let agentDriving):
     var text = chip.desktopPlatformLabel == "Windows" ? "This lane's Windows desktop" : "This lane's macOS desktop"
     if streamLive { text += ", live" }

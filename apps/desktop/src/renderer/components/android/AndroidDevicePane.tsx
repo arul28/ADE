@@ -723,7 +723,7 @@ function AndroidDevicePaneOnMachine({
           />
         );
       case "loading":
-        return <AndroidPaneMessage title="Reading this machine's Android setup…" description={null} busy />;
+        return <AndroidPaneMessage title="Reading the Android setup…" description={null} busy />;
       case "status-failed":
         return (
           <div data-android-status-failed="" className="flex size-full items-start justify-center px-4 py-6">
@@ -733,7 +733,7 @@ function AndroidDevicePaneOnMachine({
                 model={{
                   id: "android-status",
                   tone: "error",
-                  title: "Couldn't read this machine's Android setup.",
+                  title: "Couldn't read the Android setup.",
                   detail: statusError?.sentence ?? null,
                   busy: refreshing,
                   actions: [{ label: "Retry", onClick: refreshAll, disabled: refreshing }],
@@ -745,7 +745,7 @@ function AndroidDevicePaneOnMachine({
       case "unsupported":
         return (
           <AndroidPaneMessage
-            title="This machine can't run the Android emulator."
+            title="The Android emulator can't run on this chat's computer."
             description={status?.unsupportedReason ?? null}
           />
         );
