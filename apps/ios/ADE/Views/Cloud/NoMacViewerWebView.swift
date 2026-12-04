@@ -116,10 +116,19 @@ struct NoMacViewerWebView: UIViewRepresentable {
 
     func keepPicture(of webView: WKWebView) {
       dropPicture()
-      guard let still = webView.snapshotView(afterScreenUpdates: false) else { return }
-      still.frame = webView.bounds
+      let bounds = webView.bounds
+      guard !bounds.isEmpty else { return }
+      // A bitmap: `snapshotView` copies a web page's live layers, which a turn of the phone cuts off.
+      var drawn = false
+      let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+        drawn = webView.drawHierarchy(in: bounds, afterScreenUpdates: false)
+      }
+      guard drawn else { return }
+      let still = UIImageView(image: image)
+      still.frame = bounds
       still.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      still.isUserInteractionEnabled = false
+      still.contentMode = .scaleAspectFit
+      still.backgroundColor = .black
       webView.addSubview(still)
       picture = still
     }
