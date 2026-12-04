@@ -58,7 +58,7 @@ export function createNotchPeeks(deps: {
   const banneredAt = new Map<NotchSubject, number>();
   /** Banners the notch replaced, kept in case the Mac then drops the peek. */
   const replaced = new Map<NotchSubject, () => void>();
-  const drawn = new Map<string, { open: QuickPromptOpenInMain; subjects: NotchSubject[]; summary: string | null }>();
+  const drawn = new Map<string, { open: QuickPromptOpenInMain; subjects: NotchSubject[]; summary: string | null; mayFallBack: () => boolean }>();
   let queue: Queued[] = [];
   let awayTimer: NodeJS.Timeout | null = null;
   let summaries = 0;
@@ -84,17 +84,17 @@ export function createNotchPeeks(deps: {
       claimedAt.delete(subject);
       const post = replaced.get(subject);
       replaced.delete(subject);
-      if (post) showBanner(subject, post);
+      if (post && peek.mayFallBack()) showBanner(subject, post);
     }
   };
 
-  const draw = (peek: NotchPeek, open: QuickPromptOpenInMain, subjects: NotchSubject[], summary: string | null): void => {
-    remember(drawn, peek.id, { open, subjects, summary });
+  const draw = (peek: NotchPeek, open: QuickPromptOpenInMain, subjects: NotchSubject[], summary: string | null, mayFallBack: () => boolean = () => true): void => {
+    remember(drawn, peek.id, { open, subjects, summary, mayFallBack });
     if (!deps.draw(peek)) dropped(peek.id);
   };
 
-  const drawEvent = ({ event, subject }: Queued, hideDetails: boolean): void => {
-    const peek: NotchPeek = hideDetails
+  const drawEvent = ({ event, subject }: Queued, allowed: "show" | "hide-details"): void => {
+    const peek: NotchPeek = allowed === "hide-details"
       ? { id: event.entry, kind: event.kind, title: NOTCH_COPY.hiddenTitle }
       : {
           id: event.entry,
@@ -107,7 +107,9 @@ export function createNotchPeeks(deps: {
           deletions: event.deletions,
           machine: event.machine,
         };
-    draw({ ...peek, avatar: deps.avatar(event.toolType) }, event.open, [subject], null);
+    draw({ ...peek, avatar: deps.avatar(event.toolType) }, event.open, [subject], null,
+      // The banner was written under these choices: hidden or muted since, it stays away.
+      () => deps.allow(event) === allowed);
   };
 
   const stopWaiting = (): void => {
@@ -156,7 +158,7 @@ export function createNotchPeeks(deps: {
         remember(claimedAt, subject, deps.now());
         replaced.delete(subject);
         if (!deps.away()) {
-          drawEvent({ event, subject }, allowed === "hide-details");
+          drawEvent({ event, subject }, allowed);
           continue;
         }
         queue = [...queue.filter((waiting) => !event.sessionId || waiting.event.sessionId !== event.sessionId), { event, subject }];
