@@ -811,7 +811,7 @@ struct MacDesktopViewer: View {
     // Distinct from the sheet's id so the two can never unsubscribe each other.
     let next = mountMacDesktopLiveSession(
       laneId: laneId,
-      subscriptionId: "ios-\(syncService.deviceId)-mac-desktop-viewer-\(laneId)",
+      subscriptionId: workLiveStreamSubscriptionId(deviceId: syncService.deviceId, kind: "mac-desktop-viewer", laneId: laneId),
       hostName: macDesktopHostName(desktop),
       using: syncService
     )
