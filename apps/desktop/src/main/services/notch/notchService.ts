@@ -81,6 +81,8 @@ export function registerNotch(args: {
   notificationProjectIds: (project: OpenProjectBinding) => string[];
   notificationMachineKey: () => string | null;
   deviceId: () => string | null;
+  /** The signed-in account; null signed out. */
+  accountOwnerId: () => string | null;
   showBanner: (title: string, body: string, onClick: () => void) => void;
 }) {
   const { logger } = args;
@@ -112,6 +114,7 @@ export function registerNotch(args: {
   const hasBuiltInScreen = (): boolean => simulate || screen.getAllDisplays().some((display) => display.internal);
   const lost = (): void => {
     for (const listener of lostListeners) listener();
+    peeks.lost();
   };
   const stopHelper = (): void => {
     const had = helper?.notch() != null;
@@ -171,6 +174,7 @@ export function registerNotch(args: {
     settings: () => settings,
     daexInFront: args.daexInFront,
     away: () => Date.now() < caughtUpAt || powerMonitor.getSystemIdleState(IDLE_SECONDS) !== "active",
+    account: args.accountOwnerId,
     allow,
     draw: (peek) => {
       // The lid closed, the helper stopped, or peeks were turned off meanwhile.
@@ -282,7 +286,7 @@ export function registerNotch(args: {
         projectIds: [...projectIds, ...entry.projectIds],
         open: { ...entry.open, projectKey: key },
       })),
-    });
+    }, win.id);
   });
 
   app.once("will-quit", () => {

@@ -23,7 +23,17 @@ export type NotchSubject = string;
 export const notchChatSubject = (sessionId: string, kind: NotchEventKind): NotchSubject => `${sessionId}:${kind}`;
 export const notchMergeSubject = (repo: string, prNumber: number): NotchSubject => `pr:${repo.toLowerCase()}#${prNumber}`;
 
-type Queued = { event: NotchDeskEvent; subject: NotchSubject };
+/** `account`: who was signed in when it came. */
+type Queued = { event: NotchDeskEvent; subject: NotchSubject; account: string | null };
+type Drawn = {
+  open: QuickPromptOpenInMain;
+  subjects: NotchSubject[];
+  summary: string | null;
+  mayFallBack: () => boolean;
+  account: string | null;
+  /** The person had it on screen. */
+  seen: boolean;
+};
 
 function remember<V>(map: Map<string, V>, key: string, value: V): void {
   map.delete(key);
@@ -43,6 +53,8 @@ export function createNotchPeeks(deps: {
   daexInFront: () => boolean;
   /** The screen is locked, or the person has not touched the Mac for a while. */
   away: () => boolean;
+  /** The signed-in account; null signed out. */
+  account: () => string | null;
   /** The person's notification choices for this event (muted chats, quiet hours, hidden details). */
   allow: (event: NotchDeskEvent) => "show" | "hide-details" | "quiet";
   /** False when there is no notch to draw on now. */
@@ -52,13 +64,13 @@ export function createNotchPeeks(deps: {
   /** The summary as a macOS banner, when the notch could not show it. */
   summaryBanner: (detail: string, onClick: () => void) => void;
 }) {
-  const reportedAt = new Map<string, number>();
+  const reported = new Map<string, { at: number; windowId: number }>();
   /** Events the notch took: their banners stay away. */
   const claimedAt = new Map<NotchSubject, number>();
   const banneredAt = new Map<NotchSubject, number>();
   /** Banners the notch replaced, kept in case the Mac then drops the peek. */
   const replaced = new Map<NotchSubject, () => void>();
-  const drawn = new Map<string, { open: QuickPromptOpenInMain; subjects: NotchSubject[]; summary: string | null; mayFallBack: () => boolean }>();
+  const drawn = new Map<string, Drawn>();
   let queue: Queued[] = [];
   let awayTimer: NodeJS.Timeout | null = null;
   let summaries = 0;
@@ -71,13 +83,18 @@ export function createNotchPeeks(deps: {
     post();
   };
 
+  /** Another account's chat does not open in this one. */
+  const openPeek = (peek: Drawn): void => {
+    if (peek.account === deps.account()) deps.open(peek.open);
+  };
+
   /** The peek did not show: its banner does. */
   const dropped = (id: string): void => {
     const peek = drawn.get(id);
     if (!peek) return;
     drawn.delete(id);
     if (peek.summary) {
-      deps.summaryBanner(peek.summary, () => deps.open(peek.open));
+      if (!deps.daexInFront()) deps.summaryBanner(peek.summary, () => openPeek(peek));
       return;
     }
     for (const subject of peek.subjects) {
@@ -89,11 +106,11 @@ export function createNotchPeeks(deps: {
   };
 
   const draw = (peek: NotchPeek, open: QuickPromptOpenInMain, subjects: NotchSubject[], summary: string | null, mayFallBack: () => boolean = () => true): void => {
-    remember(drawn, peek.id, { open, subjects, summary, mayFallBack });
+    remember(drawn, peek.id, { open, subjects, summary, mayFallBack, account: deps.account(), seen: false });
     if (!deps.draw(peek)) dropped(peek.id);
   };
 
-  const drawEvent = ({ event, subject }: Queued, allowed: "show" | "hide-details"): void => {
+  const drawEvent = ({ event, subject }: Pick<Queued, "event" | "subject">, allowed: "show" | "hide-details"): void => {
     const peek: NotchPeek = allowed === "hide-details"
       ? { id: event.entry, kind: event.kind, title: NOTCH_COPY.hiddenTitle }
       : {
@@ -120,7 +137,8 @@ export function createNotchPeeks(deps: {
   /** Back at the Mac: everything that came meanwhile is one line. */
   const showSummary = (): void => {
     // The person's choices may have changed meanwhile: a chat muted on the phone, quiet hours.
-    const waiting = queue.filter(({ event }) => deps.settings().events[event.kind] && deps.allow(event) !== "quiet");
+    const waiting = queue.filter(({ event, account }) =>
+      account === deps.account() && deps.settings().events[event.kind] && deps.allow(event) !== "quiet");
     queue = [];
     stopWaiting();
     // DAEX in front already shows it all.
@@ -141,17 +159,19 @@ export function createNotchPeeks(deps: {
   };
 
   return {
-    report(report: NotchDeskReport): void {
+    report(report: NotchDeskReport, windowId: number): void {
       if (report.left.length > 0 && queue.length > 0) {
         queue = queue.filter(({ event }) => !event.sessionId || !report.left.includes(event.sessionId));
         checkBack();
       }
       for (const event of report.entered) {
         if (deps.daexInFront() || !deps.settings().events[event.kind]) continue;
-        if (recent(reportedAt, event.entry, SAME_ENTRY_MS)) continue;
+        // A window reports one turn's end once, so a chat it names again finished again.
+        const last = reported.get(event.entry);
+        if (last && deps.now() - last.at < SAME_ENTRY_MS && !(event.sessionId && last.windowId === windowId)) continue;
         const allowed = deps.allow(event);
         if (allowed === "quiet") continue;
-        remember(reportedAt, event.entry, deps.now());
+        remember(reported, event.entry, { at: deps.now(), windowId });
         const subject = event.sessionId ? notchChatSubject(event.sessionId, event.kind) : event.entry;
         // Its banner is already on screen.
         if (recent(banneredAt, subject, SAME_EVENT_MS)) continue;
@@ -161,7 +181,7 @@ export function createNotchPeeks(deps: {
           drawEvent({ event, subject }, allowed);
           continue;
         }
-        queue = [...queue.filter((waiting) => !event.sessionId || waiting.event.sessionId !== event.sessionId), { event, subject }];
+        queue = [...queue.filter((waiting) => !event.sessionId || waiting.event.sessionId !== event.sessionId), { event, subject, account: deps.account() }];
         awayTimer ??= setInterval(checkBack, AWAY_CHECK_MS);
         awayTimer.unref?.();
       }
@@ -172,9 +192,20 @@ export function createNotchPeeks(deps: {
         dropped(event.id);
         return;
       }
+      if (event.type === "dismissed") {
+        for (const id of event.ids) {
+          const peek = drawn.get(id);
+          if (peek) peek.seen = true;
+        }
+        return;
+      }
       const peek = drawn.get(event.id);
       drawn.delete(event.id);
-      if (peek) deps.open(peek.open);
+      if (peek) openPeek(peek);
+    },
+    /** The notch went away with peeks on it, or waiting behind the quick prompt. */
+    lost(): void {
+      for (const [id, peek] of [...drawn]) if (!peek.seen) dropped(id);
     },
     /**
      * A macOS banner about to show. It waits for the windows' own report of the

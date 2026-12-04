@@ -45,6 +45,8 @@ export function NotchDeskFeed(): null {
     let timer: number | null = null;
     let stopped = false;
     let first = true;
+    /** What each chat on the desk was last reported as; gone once it left. */
+    const onDesk = new Map<string, string>();
 
     const rosters = (): Roster[] => {
       const root = rootAppStoreApi.getState();
@@ -107,10 +109,13 @@ export function NotchDeskFeed(): null {
         });
         const change = memory.observe(roster.machineKey, roster.sessions, area, baseline);
         left.push(...change.left);
+        for (const id of change.left) onDesk.delete(id);
         for (const entry of change.entered) {
           const lane = roster.lanes.find((candidate) => candidate.id === entry.session.laneId) ?? null;
+          onDesk.set(entry.session.id, entry.entry);
           void notchEventFor(entry, roster.pin, lane).then((event) => {
-            if (!stopped) window.ade.notch?.report({ entered: [event], left: [] });
+            // It may have left the desk while its details were read.
+            if (!stopped && onDesk.get(entry.session.id) === entry.entry) window.ade.notch?.report({ entered: [event], left: [] });
           });
         }
       }

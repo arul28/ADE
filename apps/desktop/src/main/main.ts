@@ -12021,6 +12021,7 @@ app.whenReady().then(async () => {
       return ids.filter((id): id is string => Boolean(id));
     },
     notificationMachineKey: readNotificationMachineKey,
+    accountOwnerId: readAccountOwnerId,
     notificationPreferences: () => {
       const ownerId = readAccountOwnerId();
       if (!ownerId) return null;

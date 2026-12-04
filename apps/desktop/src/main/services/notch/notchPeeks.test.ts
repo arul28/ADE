@@ -26,6 +26,7 @@ function start() {
     settings: () => defaultNotchSettings(true),
     daexInFront: () => false,
     away: () => state.away,
+    account: () => "user-1",
     allow: () => (state.muted ? "quiet" : "show"),
     draw: (peek) => {
       if (state.notch) state.peeks.push(peek.id);
@@ -37,7 +38,9 @@ function start() {
   });
   return {
     state,
-    report: () => peeks.report({ entered: [done], left: [] }),
+    report: (windowId = 1) => peeks.report({ entered: [done], left: [] }, windowId),
+    lose: () => peeks.lost(),
+    timeOut: () => peeks.peekEvent({ type: "dismissed", ids: [state.peeks.at(-1)!] }),
     banner: () => peeks.holdBanner(notchChatSubject("chat-1", "done"), () => { state.banners += 1; }),
     drop: () => peeks.peekEvent({ type: "dropped", id: state.peeks.at(-1)!, reason: "quiet" }),
     wait: (ms: number) => vi.advanceTimersByTime(ms),
@@ -62,7 +65,7 @@ describe("createNotchPeeks", () => {
 
   // The banner and the windows' report come from two processes, in any order.
   it.each<[string, (rig: Rig) => void, { peeks: number; banners: number; summaryBanners: number }]>([
-    ["the notch takes it", (r) => { r.banner(); r.wait(1_000); r.report(); r.report(); }, { peeks: 1, banners: 0, summaryBanners: 0 }],
+    ["the notch takes it", (r) => { r.banner(); r.wait(1_000); r.report(); r.report(2); }, { peeks: 1, banners: 0, summaryBanners: 0 }],
     ["no window reports it", (r) => { r.banner(); }, { peeks: 0, banners: 1, summaryBanners: 0 }],
     ["the report comes after the banner", (r) => { r.banner(); r.wait(NOTCH_BANNER_HOLD_MS); r.report(); }, { peeks: 0, banners: 1, summaryBanners: 0 }],
     ["the Mac drops the peek while the banner waits", (r) => { r.banner(); r.report(); r.drop(); }, { peeks: 1, banners: 1, summaryBanners: 0 }],
@@ -74,6 +77,9 @@ describe("createNotchPeeks", () => {
       r.state.muted = true;
       r.drop();
     }, { peeks: 1, banners: 0, summaryBanners: 0 }],
+    ["one for each turn of a chat that finishes twice", (r) => { r.banner(); r.report(); r.report(2); r.wait(5_000); r.banner(); r.report(); r.report(2); }, { peeks: 2, banners: 0, summaryBanners: 0 }],
+    ["the notch helper crashed before the peek showed", (r) => { r.banner(); r.report(); r.lose(); }, { peeks: 1, banners: 1, summaryBanners: 0 }],
+    ["the notch helper crashed after the peek", (r) => { r.banner(); r.report(); r.timeOut(); r.wait(NOTCH_BANNER_HOLD_MS); r.lose(); }, { peeks: 1, banners: 0, summaryBanners: 0 }],
     ["back from an absence", (r) => { comeBack(r); }, { peeks: 1, banners: 0, summaryBanners: 0 }],
     ["the Mac drops the summary of an absence", (r) => { comeBack(r); r.drop(); }, { peeks: 1, banners: 0, summaryBanners: 1 }],
     ["the lid closed during the absence", (r) => { comeBack(r, () => { r.state.notch = false; }); }, { peeks: 0, banners: 0, summaryBanners: 1 }],
