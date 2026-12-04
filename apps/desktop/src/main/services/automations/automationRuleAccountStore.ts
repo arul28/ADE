@@ -555,6 +555,8 @@ export function createAutomationRuleAccountStore(args: {
      * computer may have taken the rule over without this one seeing it.
      */
     leaseFresh(): boolean {
+      const resolved = repoKeys();
+      if (resolved && migratedCopyForExpiredProof(resolved, readState(), accountUserId())) return false;
       const { lastSyncedAtMs: at, noRelay } = noteSyncTime();
       return noRelay || now() - at <= AUTOMATION_HOME_LEASE_MS;
     },

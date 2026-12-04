@@ -436,11 +436,13 @@ describe("automation rules that follow the account", () => {
     const nightlyExpired = expiredRead?.rows.find((row) => (row.value as { id?: string }).id === "nightly");
     expect((nightlyExpired?.home as { deviceId?: string } | undefined)?.deviceId).toBe("mac-new");
     expect(account.get(OLD_SCOPE, "automations.rule.fresh")).toBeUndefined();
+    expect(store.leaseFresh()).toBe(false);
     expect(store.writeRule(rule("blocked", "unproved"))).toBe(false);
     expect(account.get(OLD_SCOPE, "automations.rule.blocked")).toBeUndefined();
 
     // Once proof refreshes, live reads and writes resume on NEW_SCOPE.
     proofActive = true;
+    expect(store.leaseFresh()).toBe(true);
     expect(store.writeRule(rule("nightly", "after-refresh"))).toBe(true);
     expect(store.read()?.rows.map((row) => (row.value as { prompt?: string }).prompt).sort()).toEqual(["after-refresh", "only-on-new"]);
   });
