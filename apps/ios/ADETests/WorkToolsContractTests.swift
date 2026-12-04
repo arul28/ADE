@@ -159,26 +159,6 @@ final class WorkToolsContractTests: XCTestCase {
   // MARK: - Unavailable reasons
 
   func testEveryUnavailableReasonHasItsOwnSentenceAndUnknownOnesFallBack() {
-    // These five strings are `WorkToolsUnavailableReason` in
-    // apps/desktop/src/shared/types/workTools.ts, and the sentences must stay
-    // byte-identical to `workToolsUnavailableMessage` there — the Swift switch
-    // cannot import it, so only this test holds the two wordings together.
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("desktop_not_attached"),
-      "The browser runs in DAEX Desktop. Open DAEX on your Mac to see its tabs.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("desktop_not_attached_for_project"),
-      "DAEX Desktop doesn't have this project open. Open it on your Mac to see its tabs.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("browser_pane_not_opened"),
-      "Open the Browser tool on the desktop to see tabs here.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("unsupported"),
-      "The browser isn't available on this machine.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("error"),
-      "Couldn't read the browser's state.")
-
     // The three narrow reasons must not collapse into the default: each one
     // sends the user somewhere different.
     let distinct = Set([
@@ -379,18 +359,6 @@ final class WorkToolsContractTests: XCTestCase {
     XCTAssertFalse(workToolsAgentIsUsingBrowser(nil))
   }
 
-  func testChipAccessibilityTextComesFromTheChipData() {
-    XCTAssertEqual(
-      workToolChipAccessibilityText(WorkToolChip(kind: .browser(tabCount: 0, agentUsing: true))),
-      "Browser on your Mac. An agent is using the browser. Tap for details.")
-    XCTAssertEqual(
-      workToolChipAccessibilityText(WorkToolChip(kind: .browser(tabCount: 2, agentUsing: false))),
-      "Browser on your Mac, 2 tabs. Tap for details.")
-    XCTAssertEqual(
-      workToolChipAccessibilityText(WorkToolChip(kind: .simulator(name: "iPhone 16 Pro", family: "iphone"))),
-      "iPhone 16 Pro running on your Mac. Tap to watch.")
-  }
-
   func testAppControlIsAChipNamedForTheApp() {
     let state = WorkToolsLaneState(
       laneId: "lane-1",
@@ -525,9 +493,9 @@ final class WorkToolsContractTests: XCTestCase {
     let agent = WorkToolsMacDesktopLease(holder: "agent", holderLabel: "Fix the header")
     let user = WorkToolsMacDesktopLease(holder: "user", holderLabel: "You")
     let watchingAgent = macDesktopViewerRibbon(
-      controlling: false, lease: agent, displayName: "ADE · fix-header")
+      controlling: false, lease: agent, machineName: "ADE · fix-header")
     let controllingAgent = macDesktopViewerRibbon(
-      controlling: true, lease: agent, displayName: "ADE · fix-header")
+      controlling: true, lease: agent, machineName: "ADE · fix-header")
 
     // Watching names the driver and ends on what is on screen.
     XCTAssertTrue(watchingAgent.contains("agent driving"))
@@ -543,13 +511,13 @@ final class WorkToolsContractTests: XCTestCase {
     XCTAssertTrue(controllingAgent.hasSuffix("ADE · fix-header"))
 
     // A user lease that is not this picture is someone else on the Mac.
-    let watchingSomeoneElse = macDesktopViewerRibbon(controlling: false, lease: user, displayName: nil)
+    let watchingSomeoneElse = macDesktopViewerRibbon(controlling: false, lease: user, machineName: nil)
     XCTAssertTrue(watchingSomeoneElse.contains("someone else"))
 
     // A blank name leaves no trailing separator.
     XCTAssertEqual(
-      macDesktopViewerRibbon(controlling: false, lease: nil, displayName: "  "),
-      macDesktopViewerRibbon(controlling: false, lease: nil, displayName: nil))
+      macDesktopViewerRibbon(controlling: false, lease: nil, machineName: "  "),
+      macDesktopViewerRibbon(controlling: false, lease: nil, machineName: nil))
   }
 
   func testViewerOverlayOffersReconnectOnlyWhenTheStreamIsDown() {

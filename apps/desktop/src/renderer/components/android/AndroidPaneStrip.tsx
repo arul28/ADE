@@ -47,7 +47,7 @@ function openAndroidLog(path: string, machine: AndroidPaneMachine, onError: (err
 function confirmAdbRestart(machineName: string | null): Promise<boolean> {
   return confirmDialog({
     title: "Restart adb?",
-    message: `${BRAND.NAME} stops the adb server on ${machineName ?? "this machine"} and starts a new one with the current adb key. `
+    message: `${BRAND.NAME} stops the adb server on ${machineName ?? "this computer"} and starts a new one with the current adb key. `
       + "Other Android devices, and Android Studio, lose their connection for a few seconds.",
     confirmLabel: "Restart adb",
   });
@@ -149,7 +149,7 @@ export function AndroidPaneStrip({
     return (
       <AndroidDeviceNoticeStrip
         tone="warning"
-        sentence={`${androidLowDiskSentence(lowDisk.neededMb, lowDisk.freeMb)} Free some space on this machine's disk, then start it again.`}
+        sentence={`${androidLowDiskSentence(lowDisk.neededMb, lowDisk.freeMb)} Free some disk space, then start it again.`}
         actions={errorDisk ? [] : [{ label: "Start", onClick: onStart }]}
         onDismiss={dismiss}
       />
@@ -232,7 +232,7 @@ export function AndroidPaneStrip({
         tone="warning"
         sentence={acceleration.detail
           ? `No emulator acceleration: ${acceleration.detail}`
-          : "This machine has no emulator acceleration, so devices run very slowly or not at all."}
+          : "There is no emulator acceleration, so devices run very slowly or not at all."}
         actions={[{ label: "How to fix", variant: "link", href: "https://developer.android.com/studio/run/emulator-acceleration" }]}
         onDismiss={onDismissAcceleration}
       />

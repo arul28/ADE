@@ -47,6 +47,7 @@ import {
   CLOUD_OVERDUE_TIMER_IGNORE_MS,
   cloudBusyHolds,
   cloudKeepAwakePaths,
+  cloudRemoteUseKind,
   createCloudKeepAwake,
   decideCloudBusy,
   holdCloudBusy,
@@ -882,6 +883,16 @@ describe("createBrainKeepAwakeService", () => {
     await poll();
     expect(child?.kill).toHaveBeenCalledTimes(1);
     expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("what another client's call counts as on a cloud computer", () => {
+  it.each([
+    ["a desktop watches a screen", "work_tools", "noteWatching", "work"],
+    ["a phone or the web watches a screen", "workTools", "noteWatching", "work"],
+    ["a phone polls the tools", "workTools", "getLaneState", null],
+  ])("%s", (_name, domain, action, kind) => {
+    expect(cloudRemoteUseKind(domain, action, {})).toBe(kind);
   });
 });
 

@@ -86,7 +86,7 @@ and drives over the helper's H.264 stream.
 
 A **DAEX Cloud** Linux computer runs no simulator. The Apple tool still shows
 for its chat, says "Apple simulators stream here from a Mac", and offers the
-person's Macs in its **Runs on** row (`useToolMachines`,
+person's Macs in its computer menu (`useToolMachines`,
 `workToolStartState.tsx`). That chat's computer shows as "DAEX Cloud". The
 account's cloud iPhone shows as "DAEX Cloud iPhone", with its price from the
 account (`useCloudIphonePrice` in `WorkToolPanelBar.tsx`).

@@ -101,7 +101,7 @@ final class AppleDeviceViewerModel: ObservableObject {
     self.laneId = laneId
     self.chatSessionId = chatSessionId
     if self.status == nil { self.status = status }
-    machineName = syncService.appleLaneMachineName(laneId: laneId)
+    machineName = syncService.laneMachineName(laneId: laneId)
     if let size = Self.initialPixelSize(status: status, ticket: nil) {
       stream.contentPixelSize = size
     }

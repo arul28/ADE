@@ -978,3 +978,75 @@ struct LiveStageRoundButton: View {
     .accessibilityLabel(label)
   }
 }
+
+// MARK: - Still watching
+
+extension View {
+  /// Keeps the lane's DAEX Cloud computer awake while a person watches its
+  /// screen here: once a minute, with a touch in the last 3 minutes, as the
+  /// desktop's "still watching".
+  func notesLaneWatching(laneId: String, using syncService: SyncService) -> some View {
+    modifier(LaneWatchNote(laneId: laneId, syncService: syncService))
+  }
+}
+
+private struct LaneWatchNote: ViewModifier {
+  let laneId: String
+  let syncService: SyncService
+  @State private var touches = LaneWatchTouches()
+
+  func body(content: Content) -> some View {
+    content
+      .background(LaneWatchTouchReader(touches: touches).accessibilityHidden(true))
+      .task(id: laneId) {
+        touches.last = Date()
+        while !Task.isCancelled {
+          if Date().timeIntervalSince(touches.last) < 3 * 60 {
+            await syncService.noteLaneWatching(laneId: laneId)
+          }
+          try? await Task.sleep(for: .seconds(60))
+        }
+      }
+  }
+}
+
+private final class LaneWatchTouches {
+  var last = Date()
+}
+
+/// Sees every touch in the window, also those in a cloud Mac's web page, and takes none.
+private final class LaneWatchTouchObserver: UIGestureRecognizer {
+  var touched: LaneWatchTouches?
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    touched?.last = Date()
+    state = .failed
+  }
+
+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
+private struct LaneWatchTouchReader: UIViewRepresentable {
+  let touches: LaneWatchTouches
+
+  final class Reader: UIView {
+    let observer = LaneWatchTouchObserver()
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+      observer.view?.removeGestureRecognizer(observer)
+      newWindow?.addGestureRecognizer(observer)
+    }
+  }
+
+  func makeUIView(context: Context) -> Reader {
+    let reader = Reader()
+    reader.isUserInteractionEnabled = false
+    reader.observer.touched = touches
+    reader.observer.cancelsTouchesInView = false
+    reader.observer.delaysTouchesEnded = false
+    return reader
+  }
+
+  func updateUIView(_ reader: Reader, context: Context) {}
+}

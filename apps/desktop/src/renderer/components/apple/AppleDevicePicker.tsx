@@ -733,7 +733,7 @@ function CreateSection({
         ) : (
           <p className="min-w-0 break-words font-sans text-[11px] leading-4 text-muted-fg">
             {pickedMissing
-              ? `${missingRuntime!.name} isn't on this Mac. ${BRAND.NAME} downloads what Xcode needs (about 8 GB per runtime), then creates the simulator.`
+              ? `${missingRuntime!.name} isn't installed. ${BRAND.NAME} downloads what Xcode needs (about 8 GB per runtime), then creates the simulator.`
               : "Starts empty. Nothing is copied or downloaded. Deleted with the lane."}
           </p>
         )}

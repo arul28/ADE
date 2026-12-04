@@ -294,6 +294,7 @@ export const PRELOAD_PASS_PINNED_MEMBERS: Record<string, Record<string, number>>
   },
   workTools: {
     getLaneState: 1,
+    noteWatching: 0,
     readBrowserTabFrame: 1,
     readObservationPreview: 1,
     sendBrowserTabInput: 1,

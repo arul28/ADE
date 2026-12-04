@@ -2,7 +2,7 @@ import type { ChatDeviceSources, DeviceKind } from "../../../shared/types/device
 import { deviceKindRunsOnCloud, deviceKindRunsOnPlatform } from "../../../shared/types/deviceSources";
 import { sameMachineKey } from "../../../shared/machineAddress";
 import { compareTextInsensitive } from "../../../shared/formatting";
-import { remoteMachineHostPlatform } from "../../../shared/machineIdentity";
+import { remoteMachineHostPlatform, THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
 import type { AgentChatRemoteWorkUse } from "../../../shared/types/chat";
 import { isRemoteWorkCopyUse, type RemoteWorkCopyUse, type RemoteWorkDeviceFlag } from "../../../shared/chatRemoteWork";
 import { ADE_CLOUD_TOOL_MACHINE, type ToolMachine } from "./useToolMachines";
@@ -266,12 +266,17 @@ export function joinNames(names: readonly string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** How a machine is named on a tile or in a picker: this computer by what it is. */
-export function railMachineName(machine: ToolMachine): string {
-  if (!machine.isViewer) return machine.name;
-  if (machine.platform === "darwin") return "This Mac";
-  if (machine.platform === "win32") return "This PC";
-  return "This computer";
+/**
+ * The name a person sees for a tool's machine, as everywhere else in the app:
+ * "This computer" for the one this window runs on. The agent gets `name`.
+ */
+export function toolMachineLabel(machine: ToolMachine): string {
+  return machine.isViewer ? THIS_MACHINE_NAME : machine.name;
+}
+
+/** `toolMachineLabel` inside a sentence. */
+export function toolMachineInText(machine: ToolMachine): string {
+  return machine.isViewer ? "this computer" : machine.name;
 }
 
 /** What this chat left on other machines, for the one Clean up line. */

@@ -6526,6 +6526,13 @@ function registerWorkToolsRemoteCommands({ args, register }: RemoteCommandRegist
     workToolsStateService.listDevServers({
       laneId: requireString(payload.laneId, "workTools.listDevServers requires laneId."),
     }));
+  // "Still watching" from the phone or the web: the host counts it as use
+  // (`cloudRemoteUseKind`). Owner only: a guest's open screen never spends credits.
+  register(
+    "workTools.noteWatching",
+    { viewerAllowed: false, controllerAllowed: true, queueable: false },
+    async () => workToolsStateService.noteWatching(),
+  );
   // A browser tab's live picture on the phone: each read renews a short watch
   // on the desktop, so frames flow only while the sheet is open. `viewport`
   // (the phone's picture in points) asks the desktop to lay the page out at

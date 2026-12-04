@@ -173,12 +173,11 @@ describe("AppleDeviceMiniPlayer", () => {
     view.unmount();
   });
 
-  it("shows the picture with a dot and no rail", () => {
+  it("shows the picture with no rail", () => {
     render(<AppleDeviceMiniPlayer surface={SURFACE} onOpenInPane={vi.fn()} />);
     act(() => openAppleMiniPlayer(TARGET));
     expect(screen.getByRole("group", { name: "iPhone 17 Pro, floating" })).toBeTruthy();
     expect(screen.getByTestId("apple-stage")).toBeTruthy();
-    expect(document.querySelector("[data-apple-mini-dot='idle']")).toBeTruthy();
     // §7: no rail on the floating player.
     expect(screen.queryByRole("complementary", { name: "Device controls" })).toBeNull();
     // The bar is hidden until the pointer arrives.
@@ -511,7 +510,7 @@ describe("AppleDeviceMiniPlayer, picture in picture", () => {
     expect(node.querySelector("canvas")).toBeTruthy();
     // The concealed screen takes no input, and the hover bar is closed.
     expect(screen.getByTestId("apple-stage").getAttribute("data-stage-interactive")).toBe("false");
-    expect(document.querySelector("[data-apple-mini-dot]")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open in pane" })).toBeNull();
     expect(box(node)).toEqual(before);
     expect(pipSessions[0]!.stop).not.toHaveBeenCalled();
   });

@@ -549,7 +549,7 @@ export function useAppleDeviceStream({
       ? `${Math.round(streamStatus.fps)}fps`
       : null;
     const bitrate = formatBitrate(streamStatus?.bitrateKbps);
-    const where = machineName ? `Encoded on ${machineName}.` : "Encoded on this Mac.";
+    const where = machineName ? `Encoded on ${machineName}.` : "";
     const metrics = [fps, bitrate].filter((part): part is string => Boolean(part)).join(" · ");
     switch (state) {
       case "starting":
@@ -559,7 +559,7 @@ export function useAppleDeviceStream({
       case "stalled":
         return {
           label: "Stalled",
-          detail: metrics ? `${where} ${metrics}` : where,
+          detail: [where, metrics].filter(Boolean).join(" "),
           tone: "error",
         };
       case "error":
@@ -568,7 +568,7 @@ export function useAppleDeviceStream({
       default:
         return {
           label: "Live",
-          detail: metrics ? `${where} ${metrics}` : where,
+          detail: [where, metrics].filter(Boolean).join(" "),
           tone: "active",
         };
     }

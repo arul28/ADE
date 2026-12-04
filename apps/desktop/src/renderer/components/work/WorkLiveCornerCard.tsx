@@ -1221,24 +1221,25 @@ export function WorkLiveCornerCard({
             ) : null}
 
             {/*
-              At rest: one 8px dot. It is the whole chrome, and it is enough —
-              the card's job is to show you the screen, and a title bar over a
+              An 8px dot, only while a recording runs or the page waits for you.
+              The card's job is to show you the screen, and a title bar over a
               picture spends a tenth of it saying what the picture already says.
             */}
-            <span
-              aria-hidden="true"
-              data-live-card-status={recording ? "recording" : handoff ? "handoff" : "idle"}
-              title={recording ? "Recording" : handoff?.detail ?? undefined}
-              className={cn(
-                "pointer-events-none absolute right-2 top-2 h-2 w-2 rounded-full",
-                "shadow-[0_0_0_1px_rgba(0,0,0,0.45)]",
-                "transition-opacity duration-[120ms] ease-out motion-reduce:transition-none",
-                "group-hover:opacity-0 group-focus-within:opacity-0",
-                statusColor ? null : "bg-fg/25",
-                recording ? "[animation:ade-status-pulse_1.6s_steps(1)_infinite] motion-reduce:animate-none" : null,
-              )}
-              style={statusColor ? { background: statusColor } : undefined}
-            />
+            {statusColor ? (
+              <span
+                aria-hidden="true"
+                data-live-card-status={recording ? "recording" : "handoff"}
+                title={recording ? "Recording" : handoff?.detail ?? undefined}
+                className={cn(
+                  "pointer-events-none absolute right-2 top-2 h-2 w-2 rounded-full",
+                  "shadow-[0_0_0_1px_rgba(0,0,0,0.45)]",
+                  "transition-opacity duration-[120ms] ease-out motion-reduce:transition-none",
+                  "group-hover:opacity-0 group-focus-within:opacity-0",
+                  recording ? "[animation:ade-status-pulse_1.6s_steps(1)_infinite] motion-reduce:animate-none" : null,
+                )}
+                style={{ background: statusColor }}
+              />
+            ) : null}
 
             {/* The tool's glyph at rest, the same one its Work tab shows; the pill replaces it on hover. */}
             {Icon ? (

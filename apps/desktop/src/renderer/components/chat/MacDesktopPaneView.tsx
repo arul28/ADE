@@ -15,6 +15,7 @@ import {
   WindowsLogo,
 } from "@phosphor-icons/react";
 import { macDesktopNotParkedSentence } from "./macDesktopActivityText";
+import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 import type { MacDesktopWindow } from "../../../shared/types/macDesktop";
 import { desktopToolProductName } from "../terminals/workTools";
 import { isCloudMacBinding, macDesktopUnsupportedText } from "../terminals/useMacDesktopSupport";
@@ -203,7 +204,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
       <WorkToolEmptyLine
         testId="mac-desktop-unsupported"
         title={(status ? macDesktopUnsupportedText(status, runtimePin) : null)
-          ?? (windowsHost ? `This ${ownerNoun}'s host cannot run a Windows Desktop screen.` : `This ${ownerNoun}'s runtime host cannot host a Mac display.`)}
+          ?? (windowsHost ? `This ${ownerNoun}'s computer can't run a Windows Desktop screen.` : `This ${ownerNoun}'s computer can't run a Mac screen.`)}
       />
     );
   }
@@ -320,7 +321,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
         <MacDesktopStateCard
           testId="mac-desktop-cloud-mac-setup"
           tone="idle"
-          title="This Mac's screen isn't set up yet"
+          title={`The ${CLOUD_MAC_NAME}'s screen isn't set up yet`}
           detail="It sets itself up at its next start. Nothing to allow here."
         />
       );
@@ -1025,11 +1026,10 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
 
       {/* ── Strip ─────────────────────────────────────────────────────────
 
-          One row that holds its line from 600px up: two short text chips on
-          the left, icon buttons on the right, and nothing in between that can
-          grow. `flex-nowrap` is the guarantee; `min-w-0` + `truncate` on the
-          status pill is what it spends when the pane gets narrow. */}
-      <div className={cn(WORK_TOOL_CHROME_ROW, "@container relative flex-nowrap gap-1")}>
+          One row: the dot and the preview toggle on the left, icon buttons on
+          the right. In a pane too narrow for both, the buttons go to a second
+          row, so none of them is cut off. */}
+      <div className={cn(WORK_TOOL_CHROME_ROW, "@container relative h-auto min-h-10 flex-wrap gap-1")}>
         {renderChromeRow("pane")}
       </div>
       {/* Windows Mode B: the seat is the user's own desktop, so the pane keeps a

@@ -700,7 +700,7 @@ function MacDesktopPanel({
   }, [controlHolderId, endControl, lease, stateCapturedAt]);
 
   if (!macDesktop || !macDesktop.supported) {
-    return <ReadOnlyMessage message="This machine can't host a lane desktop." />;
+    return <ReadOnlyMessage message="This lane's computer can't run a lane screen." />;
   }
   // "Agent driving" vs "You have control" is the same sentence the desktop's
   // strip shows, so the two surfaces cannot describe one lease two ways. This

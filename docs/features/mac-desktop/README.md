@@ -477,7 +477,7 @@ nothing remounts.
 ### Floating player and session mark
 
 `MacDesktopMiniPlayer` floats on the shared `FloatingPlayer` shell (drag, resize,
-status dot, hover bar with Open in pane, picture in picture, Close). It shows
+recording dot, hover bar with Open in pane, picture in picture, Close). It shows
 for the chat in front when that chat may see the desktop and the pane is not
 showing it (`macDesktopFloatState`). The hover bar names who drives. Picture in
 picture uses `enterCanvasPictureInPicture` while the player holds the decoder; a

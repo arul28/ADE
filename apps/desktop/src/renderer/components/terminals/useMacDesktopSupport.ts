@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { MacDesktopStatus } from "../../../shared/types/macDesktop";
+import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 import { useAppStore } from "../../state/appStore";
 import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import { effectiveRuntimeBinding } from "../../lib/chatMachineRouting";
@@ -34,7 +35,7 @@ export function macDesktopUnsupportedText(
   if (status.supported) return null;
   if (status.driver?.state === "missing") {
     return isCloudMacBinding(pin, bound)
-      ? "This Mac gets its screen at its next start after an update"
+      ? `The ${CLOUD_MAC_NAME} gets its screen at its next start after an update`
       : `${BRAND.NAME} on this lane's machine is missing its screen driver. Update ${BRAND.NAME} there, then restart it.`;
   }
   return status.unsupportedReason ?? null;
@@ -91,12 +92,12 @@ export function desktopToolContext(support: MacDesktopSupport | null): {
     supportsMacDesktop: support ? (support.platform === "darwin" || support.platform === "linux") && support.supported : null,
     macDesktopUnsupportedReason: support?.platform === "darwin" || support?.platform === "linux"
       ? support.reason
-      : "This lane’s host isn’t a Mac",
+      : "This lane's computer isn't a Mac",
     // The same read answers both seats: a Windows host that can host a screen
     // shows Windows Desktop, a Mac host shows Mac Desktop, and only one is
     // available at a time because one platform answers.
     supportsWindowsDesktop: support ? support.platform === "win32" && support.supported : null,
-    windowsDesktopUnsupportedReason: support?.platform === "win32" ? support.reason : "This lane's host isn't Windows",
+    windowsDesktopUnsupportedReason: support?.platform === "win32" ? support.reason : "This lane's computer isn't a Windows PC",
     // Which tools exist on this host at all; `supports*` says whether the ones
     // that exist can run right now.
     hostPlatform: support?.platform ?? null,

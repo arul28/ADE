@@ -264,10 +264,10 @@ export function MacDesktopClaimPicker({
           {!error && !rows.length ? (
             <p className={cn(USAGE_TEXT.detail, "py-8 text-center text-muted-fg")} data-testid="mac-desktop-claim-empty">
               {loading
-                ? "Looking at this Mac's windows…"
+                ? "Reading the open windows…"
                 : query.trim()
                   ? `No open window matches “${query.trim()}”.`
-                  : "Nothing else is open on this Mac."}
+                  : "No other window is open."}
             </p>
           ) : null}
           {rows.length ? (
