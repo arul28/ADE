@@ -304,11 +304,6 @@ async function assertBundledMusicHost(resourcesPath, description) {
   await assertUniversalBinary(helperPath, "Apple Music player host", description);
 }
 
-/**
- * The capture helper is a universal Mach-O, and the arch check is the point
- * (see assertUniversalBinary): a one-arch helper fails with nothing but an
- * EACCES-shaped silence.
- */
 /** The notch helper (the quick prompt on a Mac with a notch): universal, like the capture helper. */
 async function assertBundledNotchHelper(resourcesPath, description) {
   const helperPath = path.join(resourcesPath, "native", "ade-notch-helper");
@@ -318,6 +313,11 @@ async function assertBundledNotchHelper(resourcesPath, description) {
   await assertPathExists(path.join(resourcesPath, "native", "notch-logos", "claude.svg"), `notch provider logos for ${description}`);
 }
 
+/**
+ * The capture helper is a universal Mach-O, and the arch check is the point
+ * (see assertUniversalBinary): a one-arch helper fails with nothing but an
+ * EACCES-shaped silence.
+ */
 async function assertBundledCaptureHelper(resourcesPath, description) {
   const helperPath = path.join(resourcesPath, "native", "ade-capture-helper");
   await assertPathExists(helperPath, `native capture helper for ${description}`);

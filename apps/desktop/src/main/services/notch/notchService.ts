@@ -241,6 +241,8 @@ export function registerNotch(args: {
     syncHelper();
   };
   const setSettings = (patch: unknown): NotchStatus => {
+    // `daex settings` reaches this on every computer.
+    if (!mac) throw new Error(NOTCH_COPY.notMac);
     const next = mergeNotchSettings(settings, patch);
     writeGlobalState(args.globalStatePath, { ...readGlobalStateForUpdate(args.globalStatePath), notch: next });
     settings = next;
@@ -268,21 +270,10 @@ export function registerNotch(args: {
     peeks.report({ ...report, entered: report.entered.map((entry) => ({ ...entry, open: { ...entry.open, projectKey: key } })) });
   });
 
-  const dispose = (): void => {
-    app.removeListener("browser-window-focus", onFocus);
-    app.removeListener("browser-window-blur", onBlur);
-    app.removeListener("browser-window-created", onWindowCreated);
-    if (available) {
-      screen.removeListener("display-added", onScreensChanged);
-      screen.removeListener("display-removed", onScreensChanged);
-    }
-    if (leaveTimer) clearTimeout(leaveTimer);
+  app.once("will-quit", () => {
     peeks.dispose();
-    lostListeners.clear();
     helper?.dispose();
-    helper = null;
-  };
-  app.once("will-quit", dispose);
+  });
 
   return {
     settings: () => settings,

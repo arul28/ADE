@@ -76,11 +76,13 @@ function simulateArgs(simulate: boolean | number): string[] {
 }
 
 const MAX_RESTARTS = 3;
+/** A helper that ran this long was healthy: its crash starts a new count. */
+const HEALTHY_MS = 10 * 60_000;
 const LINE_CAP = 64 * 1024;
 
 /**
  * The notch helper as a child of main: macOS only, started once and restarted
- * up to three times if it dies. It exits by itself when main goes (stdin
+ * up to three times in a row if it dies. It exits by itself when main goes (stdin
  * closes), so it cannot outlive DAEX. Commands sent while it is down are
  * dropped: the quick prompt then simply opens without the notch, and a chat's
  * banner shows in place of its peek.
@@ -138,6 +140,7 @@ export function createNotchHelper(args: {
     const spawned = spawn(args.executablePath, simulateArgs(args.simulate), { stdio: ["pipe", "pipe", "pipe"] });
     child = spawned;
     buffer = "";
+    const startedAt = performance.now();
     spawned.stdout.setEncoding("utf8");
     spawned.stdout.on("data", (chunk: string) => {
       buffer += chunk;
@@ -160,6 +163,7 @@ export function createNotchHelper(args: {
       notch = null;
       logger.info("notch.helper_exited", { code, signal, disposed });
       if (!disposed) args.onLost?.();
+      if (performance.now() - startedAt >= HEALTHY_MS) restarts = 0;
       if (disposed || restarts >= MAX_RESTARTS) return;
       restarts += 1;
       setTimeout(start, 1_000 * restarts).unref();

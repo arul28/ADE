@@ -464,11 +464,8 @@ export function registerQuickPrompt(args: {
       settings = next;
     }
     args.notch.setQuickPromptOn(settings.enabled && support.supported);
-    if (!settings.enabled) {
-      controller.dispose();
-    } else {
-      for (const win of args.projectWindows()) watchProjectWindow(win);
-    }
+    if (!settings.enabled) controller.dispose();
+    else for (const win of args.projectWindows()) watchProjectWindow(win);
     const result = status();
     broadcastStatus(result);
     return result;

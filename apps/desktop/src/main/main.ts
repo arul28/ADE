@@ -8135,6 +8135,19 @@ app.whenReady().then(async () => {
     }
     return null;
   };
+  const postDesktopNotification = (title: string, body: string | null | undefined, onClick: () => void): void => {
+    const notification = new Notification({ title, ...(body ? { body } : {}) });
+    liveDesktopAlertNotifications.add(notification);
+    const release = () => liveDesktopAlertNotifications.delete(notification);
+    notification.on("click", () => {
+      release();
+      onClick();
+    });
+    notification.on("close", release);
+    notification.show();
+    // A notification the user never touches still has to let go.
+    setTimeout(release, 10 * 60_000).unref?.();
+  };
   const desktopAlertPresenter = createDesktopAlertPresenter({
     isSupported: () => Notification.isSupported(),
     // A project window, never the quick prompt pop-up: it shows no toasts.
@@ -8151,11 +8164,7 @@ app.whenReady().then(async () => {
       const ownerId = readAccountOwnerId();
       const post = () => {
         try {
-          const notification = new Notification({ title: alert.title, ...(alert.body ? { body: alert.body } : {}) });
-          liveDesktopAlertNotifications.add(notification);
-          const release = () => liveDesktopAlertNotifications.delete(notification);
-          notification.on("click", () => {
-            release();
+          postDesktopNotification(alert.title, alert.body, () => {
             // `open` runs synchronously inside onClick and reads this, so the
             // account the notification was shown under travels with the click.
             desktopAlertClickOwner = ownerId;
@@ -8165,10 +8174,6 @@ app.whenReady().then(async () => {
               desktopAlertClickOwner = undefined;
             }
           });
-          notification.on("close", release);
-          notification.show();
-          // A notification the user never touches still has to let go.
-          setTimeout(release, 10 * 60_000).unref?.();
         } catch (error) {
           logMachineEvent("warn", "attention.desktop_alert_failed", {
             kind: alert.kind,
@@ -12011,16 +12016,7 @@ app.whenReady().then(async () => {
     deviceId: () => ipcBridge?.getLocalMachineIdentity().deviceId ?? null,
     showBanner: (title, body, onClick) => {
       if (!Notification.isSupported()) return;
-      const notification = new Notification({ title, body });
-      liveDesktopAlertNotifications.add(notification);
-      const release = () => liveDesktopAlertNotifications.delete(notification);
-      notification.on("click", () => {
-        release();
-        onClick();
-      });
-      notification.on("close", release);
-      notification.show();
-      setTimeout(release, 10 * 60_000).unref?.();
+      postDesktopNotification(title, body, onClick);
     },
   });
   quickPromptPicks = appHeldSettings.quickPrompt = registerQuickPrompt({
