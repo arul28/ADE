@@ -1,6 +1,7 @@
 import { useLayoutEffect, type RefObject } from "react";
 import type { AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
 import { findDraftComposerHandoffElement, shouldPlaySendHandoff } from "../chat/launch/chatLaunchDock";
+import { isInParkedSurface } from "../../lib/parkedSurface";
 import { slideStartModeThumb } from "./startModeThumb";
 import "./startMode.css";
 
@@ -176,7 +177,11 @@ export function switchStartModePage(
   let newBox: HTMLElement | null = null;
   nameParts(run.parts, true);
   const transition = document.startViewTransition(async () => {
-    if (pending !== carry || !root?.isConnected) return;
+    if (pending !== carry) return;
+    if (!root?.isConnected || isInParkedSurface(root)) {
+      clearPendingCarry(carry);
+      return;
+    }
     go();
     const timer = window.setTimeout(release, HOLD_MS);
     await held;

@@ -80,7 +80,7 @@ import { whenBootPriorityOpen } from "../../webclient/adapter/infra/bootPriority
 import { preloadRoute, registerRoutePreload, scheduleQuietRoutePreload } from "../../lib/routePreload";
 import { hydrateFastModeEnabled } from "../../lib/fastModePolicy";
 import { cn } from "../ui/cn";
-import { parkedSurfaceProps, useParkedSurfaceFocus } from "../../lib/parkedSurface";
+import { isInParkedSurface, parkedSurfaceProps, useParkedSurfaceFocus } from "../../lib/parkedSurface";
 import { ProjectPageScope, usePageReadGateOwner } from "./pageReadGate";
 import { useRemoteOpenStillConnecting } from "./useRemoteOpenWait";
 import { AppearanceRoot } from "./AppearanceRoot";
@@ -601,7 +601,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
       else {
         const root = workSurfaceRef.current?.querySelector("[data-work-draft-surface]") ?? null;
         void import("../work/startModeCarry").then((m) => {
-          if (root?.isConnected && !root.closest("[inert]")) m.rehearseStartModeSwitch(root);
+          if (root?.isConnected && !isInParkedSurface(root)) m.rehearseStartModeSwitch(root);
         });
       }
     }, ctoWarm ? 1_000 : 1_500);
