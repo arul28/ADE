@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import type { RepositoryKeys } from "../../../shared/repositoryAliases";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { AutomationRuleHome } from "../../../shared/types";
 import { AUTOMATION_HOME_LEASE_MS } from "../../../shared/automationHome";
 import type { Logger } from "../logging/logger";
@@ -151,7 +153,7 @@ export type AutomationPendingConfirmation = {
 
 type LocalState = {
   /** This computer's read-only copy of the account's rows, for while signed out. */
-  copy?: { scope: string; accountUserId: string | null; fingerprint: string; rows: AutomationAccountRow[] } | null;
+  copy?: { scope: string; ownScope?: string; accountUserId: string | null; fingerprint: string; rows: AutomationAccountRow[] } | null;
   /** Writes waiting for a sync to confirm them. */
   pending?: AutomationPendingConfirmation[];
   /** Run counts the account refused (signed out), by rule, to send after sign-in. */
@@ -183,6 +185,8 @@ export function createAutomationRuleAccountStore(args: {
   statePath: string | null;
   /** Called after a write, so the host can sync and confirm it soon. */
   onWrite?: () => void;
+  /** Test seam: resolves a repository's proved alias keys (defaults to `repositoryKeysOnThisComputer`). */
+  repositoryKeys?: (own: string) => RepositoryKeys;
   logger?: Pick<Logger, "warn" | "info"> | null;
   now?: () => number;
 }) {
@@ -272,31 +276,71 @@ export function createAutomationRuleAccountStore(args: {
     }
   };
 
-  const listRows = (where: string): { fingerprint: string; rows: AutomationAccountRow[] } => {
+  const repoKeys = (): RepositoryKeys | null => {
+    const own = scope();
+    if (!own) return null;
+    if (args.repositoryKeys) return args.repositoryKeys(own);
+    return repositoryKeysOnThisComputer(own, accountUserId());
+  };
+
+  const listRows = (where: string | readonly string[]): { fingerprint: string; rows: AutomationAccountRow[]; ruleVersions: Map<string, string> } => {
+    const scopes = typeof where === "string" ? [where] : where;
     const rules = new Map<string, unknown>();
     const homes = new Map<string, unknown>();
     const runs = new Map<string, number>();
     const versions = new Map<string, string>();
+    const ruleVersions = new Map<string, string>();
+    const shadowedRules = new Map<string, string>();
+    const shadowedHomes = new Map<string, string>();
+    const shadowedRuns = new Map<string, string>();
     const noteVersion = (suffix: string, updatedAt: string) => {
       if ((versions.get(suffix) ?? "") < updatedAt) versions.set(suffix, updatedAt);
     };
-    let fingerprint = where;
-    for (const row of args.backend.list(where)) {
-      if (row.key.startsWith(AUTOMATION_RULE_KEY_PREFIX)) {
-        rules.set(row.key.slice(AUTOMATION_RULE_KEY_PREFIX.length), row.value);
-        noteVersion(row.key.slice(AUTOMATION_RULE_KEY_PREFIX.length), row.updatedAt);
-      } else if (row.key.startsWith(AUTOMATION_HOME_KEY_PREFIX)) {
-        homes.set(row.key.slice(AUTOMATION_HOME_KEY_PREFIX.length), row.value);
-        noteVersion(row.key.slice(AUTOMATION_HOME_KEY_PREFIX.length), row.updatedAt);
-      } else if (row.key.startsWith(AUTOMATION_RUNS_KEY_PREFIX)) {
-        const count = row.value && typeof row.value === "object" ? (row.value as { count?: unknown }).count : null;
-        if (typeof count === "number" && Number.isFinite(count) && count > 0) {
-          runs.set(row.key.slice(AUTOMATION_RUNS_KEY_PREFIX.length), Math.floor(count));
+    const isShadowed = (shadows: Map<string, string>, suffix: string, updatedAt: string): boolean => {
+      const deletedAt = shadows.get(suffix);
+      return deletedAt !== undefined && (!updatedAt || updatedAt <= deletedAt);
+    };
+    let fingerprint = scopes.join(",");
+    for (const currentScope of scopes) {
+      for (const row of args.backend.list(currentScope)) {
+        if (row.key.startsWith(AUTOMATION_RULE_KEY_PREFIX)) {
+          const suffix = row.key.slice(AUTOMATION_RULE_KEY_PREFIX.length);
+          if (!rules.has(suffix) && !isShadowed(shadowedRules, suffix, row.updatedAt)) {
+            rules.set(suffix, row.value);
+            ruleVersions.set(suffix, row.updatedAt);
+            noteVersion(suffix, row.updatedAt);
+          }
+        } else if (row.key.startsWith(AUTOMATION_HOME_KEY_PREFIX)) {
+          const suffix = row.key.slice(AUTOMATION_HOME_KEY_PREFIX.length);
+          if (!homes.has(suffix) && !isShadowed(shadowedHomes, suffix, row.updatedAt)) {
+            homes.set(suffix, row.value);
+            noteVersion(suffix, row.updatedAt);
+          }
+        } else if (row.key.startsWith(AUTOMATION_RUNS_KEY_PREFIX)) {
+          const suffix = row.key.slice(AUTOMATION_RUNS_KEY_PREFIX.length);
+          const count = row.value && typeof row.value === "object" ? (row.value as { count?: unknown }).count : null;
+          if (!runs.has(suffix) && !isShadowed(shadowedRuns, suffix, row.updatedAt) && typeof count === "number" && Number.isFinite(count) && count > 0) {
+            runs.set(suffix, Math.floor(count));
+          }
+        } else {
+          continue;
         }
-      } else {
-        continue;
+        fingerprint += `|${currentScope}:${row.key}@${row.updatedAt}`;
       }
-      fingerprint += `|${row.key}@${row.updatedAt}`;
+      // A tombstone in a higher-priority scope shadows an older or same-time copy in a lower-priority alias scope.
+      for (const deleted of args.backend.deletedKeys?.(currentScope) ?? []) {
+        const recordShadow = (shadows: Map<string, string>, suffix: string) => {
+          const prev = shadows.get(suffix);
+          if (prev === undefined || prev < deleted.updatedAt) shadows.set(suffix, deleted.updatedAt);
+        };
+        if (deleted.key.startsWith(AUTOMATION_RULE_KEY_PREFIX)) {
+          recordShadow(shadowedRules, deleted.key.slice(AUTOMATION_RULE_KEY_PREFIX.length));
+        } else if (deleted.key.startsWith(AUTOMATION_HOME_KEY_PREFIX)) {
+          recordShadow(shadowedHomes, deleted.key.slice(AUTOMATION_HOME_KEY_PREFIX.length));
+        } else if (deleted.key.startsWith(AUTOMATION_RUNS_KEY_PREFIX)) {
+          recordShadow(shadowedRuns, deleted.key.slice(AUTOMATION_RUNS_KEY_PREFIX.length));
+        }
+      }
     }
     const rows = [...rules.entries()].map(([suffix, value]) => ({
       value,
@@ -304,7 +348,7 @@ export function createAutomationRuleAccountStore(args: {
       ...(runs.has(suffix) ? { runCount: runs.get(suffix)! } : {}),
       ...(versions.has(suffix) ? { version: versions.get(suffix)! } : {}),
     }));
-    return { fingerprint, rows };
+    return { fingerprint, rows, ruleVersions };
   };
 
   /**
@@ -315,17 +359,50 @@ export function createAutomationRuleAccountStore(args: {
    * remote. `complete` is false while a copy was refused, so the next read
    * tries again rather than leaving the rest behind.
    */
+  const migratedCopyForExpiredProof = (
+    resolved: RepositoryKeys,
+    state: LocalState,
+    userId: string | null,
+  ): NonNullable<LocalState["copy"]> | null => {
+    const copy = state.copy;
+    if (!copy || !userId) return null;
+    if (copy.accountUserId && copy.accountUserId !== userId) return null;
+    if (resolved.write !== resolved.own) return null;
+    if (copy.ownScope !== resolved.own) return null;
+    if (copy.scope === resolved.own) return null;
+    return copy;
+  };
+
   const followRemoteChange = (
     where: string,
-    current: { rows: AutomationAccountRow[] },
+    sourceScopes: readonly string[],
     state: LocalState,
+    own: string,
   ): { copied: number; complete: boolean } => {
+    const sources: string[] = [];
+    const seen = new Set<string>([where]);
+    for (const candidate of sourceScopes) {
+      if (!candidate || seen.has(candidate)) continue;
+      seen.add(candidate);
+      sources.push(candidate);
+    }
     const previous = state.copy?.scope;
-    if (!previous || previous === where) return { copied: 0, complete: true };
-    if (state.copy?.accountUserId && state.copy.accountUserId !== accountUserId()) return { copied: 0, complete: true };
-    let old: AutomationAccountRow[];
+    const sameOwnRemote = Boolean(state.copy?.ownScope && state.copy.ownScope === own);
+    if (
+      previous
+      && !seen.has(previous)
+      && !sameOwnRemote
+      && (!state.copy?.accountUserId || state.copy.accountUserId === accountUserId())
+    ) {
+      seen.add(previous);
+      sources.push(previous);
+    }
+    if (sources.length === 0) return { copied: 0, complete: true };
+    let existingAtWrite: AutomationAccountRow[];
+    let oldResult: { rows: AutomationAccountRow[]; ruleVersions: Map<string, string> };
     try {
-      old = listRows(previous).rows;
+      existingAtWrite = listRows(where).rows;
+      oldResult = listRows(sources);
     } catch (error) {
       args.logger?.warn("automations.account_rules.remote_change_read_failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -336,13 +413,20 @@ export function createAutomationRuleAccountStore(args: {
       const id = row.value && typeof row.value === "object" ? (row.value as { id?: unknown }).id : null;
       return typeof id === "string" && id.trim() ? id.trim() : null;
     };
-    const present = new Set(current.rows.map(idOf).filter((id): id is string => Boolean(id)));
-    const deleted = new Set((args.backend.deletedKeys?.(where) ?? []).map((entry) => entry.key));
+    const present = new Set(existingAtWrite.map(idOf).filter((id): id is string => Boolean(id)));
+    const deleted = new Map<string, string>();
+    for (const entry of args.backend.deletedKeys?.(where) ?? []) {
+      const prev = deleted.get(entry.key);
+      if (prev === undefined || prev < entry.updatedAt) deleted.set(entry.key, entry.updatedAt);
+    }
     let copied = 0;
     let complete = true;
-    for (const row of old) {
+    for (const row of oldResult.rows) {
       const id = idOf(row);
-      if (!id || present.has(id) || deleted.has(automationRuleAccountKey(id))) continue;
+      if (!id || present.has(id)) continue;
+      const deletedAt = deleted.get(automationRuleAccountKey(id));
+      const ruleUpdatedAt = oldResult.ruleVersions.get(keySuffix(id));
+      if (deletedAt !== undefined && (!ruleUpdatedAt || ruleUpdatedAt <= deletedAt)) continue;
       if (row.home !== undefined && args.backend.set(where, automationRuleHomeKey(id), row.home) === false) {
         complete = false;
         continue;
@@ -355,7 +439,7 @@ export function createAutomationRuleAccountStore(args: {
       copied += 1;
     }
     if (copied > 0) {
-      args.logger?.info("automations.account_rules.followed_remote_change", { from: previous, to: where, copied, complete });
+      args.logger?.info("automations.account_rules.followed_remote_change", { from: sources[0], to: where, copied, complete });
       args.onWrite?.();
     }
     return { copied, complete };
@@ -393,7 +477,10 @@ export function createAutomationRuleAccountStore(args: {
     revision(): string | null {
       const rows = args.backend.revision?.();
       if (typeof rows !== "number") return null;
-      return `${rows}|${accountUserId() ?? ""}|${scope() ?? ""}|${thisDevice().deviceId ?? ""}|${stateWrites}`;
+      const resolved = repoKeys();
+      const userId = accountUserId();
+      const expired = resolved && migratedCopyForExpiredProof(resolved, readState(), userId) ? "|migrated-unproved" : "";
+      return `${rows}|${userId ?? ""}|${resolved ? resolved.read.join(",") : ""}|${thisDevice().deviceId ?? ""}|${stateWrites}${expired}`;
     },
 
     accountUserId,
@@ -421,23 +508,32 @@ export function createAutomationRuleAccountStore(args: {
      * for want of an answer, not because there are none.
      */
     read(): { fingerprint: string; rows: AutomationAccountRow[]; signedOut: boolean; unreadable?: true } | null {
-      const where = scope();
-      if (!where) return null;
+      const resolved = repoKeys();
+      if (!resolved) return null;
+      const where = resolved.write;
       const state = readState();
       const userId = accountUserId();
       if (!userId) {
         // Shown and run as they were; edits wait in `.ade/local.yaml`.
         const copy = state.copy;
-        if (copy && copy.scope === where) return { fingerprint: `signed-out|${copy.fingerprint}`, rows: copy.rows, signedOut: true };
+        if (copy && (copy.scope === where || resolved.read.includes(copy.scope) || copy.ownScope === resolved.own)) {
+          return { fingerprint: `signed-out|${copy.fingerprint}`, rows: copy.rows, signedOut: true };
+        }
         return { fingerprint: "signed-out", rows: [], signedOut: true };
+      }
+      const migratedCopy = migratedCopyForExpiredProof(resolved, state, userId);
+      if (migratedCopy) {
+        return { fingerprint: `migrated-unproved|${migratedCopy.fingerprint}`, rows: migratedCopy.rows, signedOut: false };
       }
       let current: { fingerprint: string; rows: AutomationAccountRow[] };
       let copyComplete = true;
       try {
-        current = listRows(where);
-        const followed = followRemoteChange(where, current, state);
+        // Copy rules filed under proved old aliases (or the last scope this
+        // checkout read) onto the canonical write scope so they survive once
+        // an old address's fresh proof expires.
+        const followed = followRemoteChange(where, resolved.read, state, resolved.own);
         copyComplete = followed.complete;
-        if (followed.copied > 0) current = listRows(where);
+        current = listRows(resolved.read);
       } catch (error) {
         args.logger?.warn("automations.account_rules.read_failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -447,10 +543,10 @@ export function createAutomationRuleAccountStore(args: {
       const copy = state.copy;
       // An unfinished copy after a remote change keeps the old scope, so the
       // next read finishes it.
-      if (copyComplete && (!copy || copy.fingerprint !== current.fingerprint || copy.accountUserId !== userId || copy.scope !== where)) {
-        writeState({ ...readState(), copy: { scope: where, accountUserId: userId, fingerprint: current.fingerprint, rows: current.rows } });
+      if (copyComplete && (!copy || copy.fingerprint !== current.fingerprint || copy.accountUserId !== userId || copy.scope !== where || copy.ownScope !== resolved.own)) {
+        writeState({ ...readState(), copy: { scope: where, ownScope: resolved.own, accountUserId: userId, fingerprint: current.fingerprint, rows: current.rows } });
       }
-      return { ...current, signedOut: false };
+      return { fingerprint: current.fingerprint, rows: current.rows, signedOut: false };
     },
 
     /**
@@ -459,6 +555,8 @@ export function createAutomationRuleAccountStore(args: {
      * computer may have taken the rule over without this one seeing it.
      */
     leaseFresh(): boolean {
+      const resolved = repoKeys();
+      if (resolved && migratedCopyForExpiredProof(resolved, readState(), accountUserId())) return false;
       const { lastSyncedAtMs: at, noRelay } = noteSyncTime();
       return noRelay || now() - at <= AUTOMATION_HOME_LEASE_MS;
     },
@@ -475,14 +573,19 @@ export function createAutomationRuleAccountStore(args: {
 
     /** Rule ids whose row some computer deleted, with when, as account keys. */
     deletedRuleStamps(): Map<string, string> {
-      const where = scope();
-      if (!where || !args.backend.deletedKeys) return new Map();
+      const resolved = repoKeys();
+      if (!resolved || !args.backend.deletedKeys) return new Map();
+      if (migratedCopyForExpiredProof(resolved, readState(), accountUserId())) return new Map();
       try {
-        return new Map(
-          args.backend.deletedKeys(where)
-            .filter((entry) => entry.key.startsWith(AUTOMATION_RULE_KEY_PREFIX))
-            .map((entry) => [entry.key, entry.updatedAt]),
-        );
+        const stamps = new Map<string, string>();
+        for (const currentScope of resolved.read) {
+          for (const entry of args.backend.deletedKeys(currentScope)) {
+            if (!entry.key.startsWith(AUTOMATION_RULE_KEY_PREFIX)) continue;
+            const existing = stamps.get(entry.key);
+            if (!existing || existing < entry.updatedAt) stamps.set(entry.key, entry.updatedAt);
+          }
+        }
+        return stamps;
       } catch (error) {
         args.logger?.warn("automations.account_rules.deleted_read_failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -497,7 +600,8 @@ export function createAutomationRuleAccountStore(args: {
      * `flushRunCounts` after sign-in, so a later home cannot run past the limit.
      */
     writeRunCount(ruleId: string, count: number): boolean {
-      const where = scope();
+      const resolved = repoKeys();
+      const where = resolved?.write ?? null;
       const keep = () => {
         const owner = accountUserId() ?? readState().copy?.accountUserId ?? null;
         updateState((state) => {
@@ -507,7 +611,8 @@ export function createAutomationRuleAccountStore(args: {
         });
         return false;
       };
-      if (!where || !accountUserId()) return keep();
+      const userId = accountUserId();
+      if (!resolved || !where || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return keep();
       try {
         const ok = args.backend.set(where, automationRuleRunsKey(ruleId), { count: Math.floor(count), at: new Date(now()).toISOString() }) !== false;
         return ok || keep();
@@ -537,14 +642,17 @@ export function createAutomationRuleAccountStore(args: {
 
     /** Rule ids whose row some computer deleted, as account keys. */
     deletedRuleKeys(): Set<string> {
-      const where = scope();
-      if (!where || !args.backend.deletedKeys) return new Set();
+      const resolved = repoKeys();
+      if (!resolved || !args.backend.deletedKeys) return new Set();
+      if (migratedCopyForExpiredProof(resolved, readState(), accountUserId())) return new Set();
       try {
-        return new Set(
-          args.backend.deletedKeys(where)
-            .map((entry) => entry.key)
-            .filter((key) => key.startsWith(AUTOMATION_RULE_KEY_PREFIX)),
-        );
+        const keys = new Set<string>();
+        for (const currentScope of resolved.read) {
+          for (const entry of args.backend.deletedKeys(currentScope)) {
+            if (entry.key.startsWith(AUTOMATION_RULE_KEY_PREFIX)) keys.add(entry.key);
+          }
+        }
+        return keys;
       } catch (error) {
         args.logger?.warn("automations.account_rules.deleted_read_failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -555,8 +663,10 @@ export function createAutomationRuleAccountStore(args: {
 
     /** Store one rule's content. False when the account refused it or there is no remote. */
     writeRule(rule: Record<string, unknown> & { id: string }): boolean {
-      const where = scope();
-      if (!where || !accountUserId()) return false;
+      const resolved = repoKeys();
+      const userId = accountUserId();
+      const where = resolved?.write ?? null;
+      if (!resolved || !where || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return false;
       try {
         const ok = args.backend.set(where, automationRuleAccountKey(rule.id), rule) !== false;
         if (ok) args.onWrite?.();
@@ -572,8 +682,10 @@ export function createAutomationRuleAccountStore(args: {
 
     /** Store which computer runs a rule. */
     writeHome(ruleId: string, home: AutomationRuleHome): boolean {
-      const where = scope();
-      if (!where || !accountUserId()) return false;
+      const resolved = repoKeys();
+      const userId = accountUserId();
+      const where = resolved?.write ?? null;
+      if (!resolved || !where || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return false;
       try {
         const ok = args.backend.set(where, automationRuleHomeKey(ruleId), home) !== false;
         if (ok) args.onWrite?.();
@@ -589,15 +701,22 @@ export function createAutomationRuleAccountStore(args: {
 
     /** Delete one rule and its home on every computer. False when the account refused it. */
     remove(ruleId: string): boolean {
-      const where = scope();
-      if (!where || !accountUserId()) return false;
+      const resolved = repoKeys();
+      const userId = accountUserId();
+      if (!resolved || !userId || migratedCopyForExpiredProof(resolved, readState(), userId)) return false;
       try {
-        const ok = args.backend.remove(where, automationRuleAccountKey(ruleId)) !== false;
-        if (ok) {
-          args.backend.remove(where, automationRuleHomeKey(ruleId));
-          args.backend.remove(where, automationRuleRunsKey(ruleId));
-          args.onWrite?.();
+        let ok = true;
+        let anyRemoved = false;
+        for (const currentScope of resolved.read) {
+          if (args.backend.remove(currentScope, automationRuleAccountKey(ruleId)) === false) {
+            ok = false;
+            continue;
+          }
+          anyRemoved = true;
+          args.backend.remove(currentScope, automationRuleHomeKey(ruleId));
+          args.backend.remove(currentScope, automationRuleRunsKey(ruleId));
         }
+        if (anyRemoved) args.onWrite?.();
         return ok;
       } catch (error) {
         args.logger?.warn("automations.account_rules.remove_failed", {

@@ -152,7 +152,10 @@ export function bootChunks(): { groups: Array<{ name: GroupName; priority: numbe
     generateBundle(_options, bundle) {
       const chunks = new Map<string, { imports: string[]; moduleIds: string[]; isEntry: boolean; facadeModuleId: string | null }>();
       for (const output of Object.values(bundle)) if (output.type === "chunk") chunks.set(output.fileName, output);
-      const reachesBoot = (start: string): boolean => {
+      const findReachableChunk = (
+        start: string,
+        match: (fileName: string, chunk: { imports: string[]; moduleIds: string[]; isEntry: boolean; facadeModuleId: string | null }) => boolean,
+      ): string | null => {
         const seen = new Set<string>();
         const stack = [start];
         while (stack.length > 0) {
@@ -161,17 +164,26 @@ export function bootChunks(): { groups: Array<{ name: GroupName; priority: numbe
           seen.add(fileName);
           const chunk = chunks.get(fileName);
           if (!chunk) continue;
-          // The group chunk holds rendererBoot's own code; its facade only imports it.
-          if (bootRoot && chunk.moduleIds.includes(bootRoot)) return true;
+          if (match(fileName, chunk)) return fileName;
           stack.push(...chunk.imports);
         }
-        return false;
+        return null;
       };
+      const reachesBoot = (start: string): boolean =>
+        findReachableChunk(start, (_fileName, chunk) => Boolean(bootRoot && chunk.moduleIds.includes(bootRoot))) !== null;
+      const reachesHeavyLazyVendor = (start: string): string | null =>
+        findReachableChunk(start, (fileName) => /(?:^|\/)vendor-(?:markdown|monaco|terminal)-/.test(fileName));
       for (const [fileName, chunk] of chunks) {
         const facade = chunk.facadeModuleId ? normalize(chunk.facadeModuleId) : "";
         // The entry decides whether the mock loads; the boot chunk would run the app first.
         if (chunk.isEntry && reachesBoot(fileName)) {
           this.error(`ade-boot-chunks: the entry ${fileName} statically imports the boot chunk, so the app would start before main.tsx checks for the preload.`);
+        }
+        if (facade.endsWith(BOOT_ROOT)) {
+          const leaked = reachesHeavyLazyVendor(fileName);
+          if (leaked) {
+            this.error(`ade-boot-chunks: startup ${fileName} statically imports heavy lazy vendor chunk ${leaked}. Keep markdown, monaco, and terminal out of desktop boot.`);
+          }
         }
         if (facade.endsWith(POPUP_ROOT) && reachesBoot(fileName)) {
           this.error(`ade-boot-chunks: the quick prompt pop-up's ${fileName} imports rendererBoot, so the pop-up would start the whole app in its window.`);

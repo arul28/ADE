@@ -8225,8 +8225,11 @@ export function registerIpc({
           message: "Reset credits are not available on this host yet.",
         };
       }
-      // The service checks the kind; anything else it ignores.
-      return service.consumeResetCredit({ accountId, ...(arg?.kind ? { kind: arg.kind } : {}) });
+      // The service checks the kind; anything unknown or malformed is refused.
+      return service.consumeResetCredit({
+        accountId,
+        ...(arg?.kind !== undefined && arg?.kind !== null ? { kind: arg.kind } : {}),
+      });
     }
   );
 

@@ -29,34 +29,71 @@ function readSummaryCandidate(event: AgentChatEvent): string | null {
   }
 }
 
-export function parseAgentChatTranscript(raw: string): AgentChatEventEnvelope[] {
+export function parseTranscriptLineEnvelope(
+  trimmed: string,
+  sessionIdFilter?: string,
+): AgentChatEventEnvelope | null {
+  try {
+    const parsed = JSON.parse(trimmed) as Partial<AgentChatEventEnvelope>;
+    const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId.trim() : "";
+    if (!sessionId || (sessionIdFilter !== undefined && sessionId !== sessionIdFilter)) return null;
+    const event = parsed.event;
+    if (!event || typeof event !== "object") return null;
+    const timestamp = typeof parsed.timestamp === "string" && parsed.timestamp.trim().length > 0
+      ? parsed.timestamp
+      : new Date().toISOString();
+    return {
+      sessionId,
+      timestamp,
+      event: event as AgentChatEvent,
+      ...(typeof parsed.sequence === "number" && Number.isFinite(parsed.sequence)
+        ? { sequence: parsed.sequence }
+        : {}),
+      provenance:
+        parsed.provenance && typeof parsed.provenance === "object" && !Array.isArray(parsed.provenance)
+          ? parsed.provenance as AgentChatEventEnvelope["provenance"]
+          : undefined,
+    };
+  } catch {
+    // Ignore malformed transcript lines.
+    return null;
+  }
+}
+
+export type ParseAgentChatTranscriptOptions = {
+  sessionIdFilter?: string;
+  startOffset?: number;
+  outStartOffsets?: number[];
+  byteLength?: (rawLine: string) => number;
+};
+
+export function parseAgentChatTranscript(
+  raw: string,
+  options?: ParseAgentChatTranscriptOptions,
+): AgentChatEventEnvelope[] {
   const events: AgentChatEventEnvelope[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.length) continue;
-    try {
-      const parsed = JSON.parse(trimmed) as Partial<AgentChatEventEnvelope>;
-      const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId.trim() : "";
-      const timestamp = typeof parsed.timestamp === "string" && parsed.timestamp.trim().length > 0
-        ? parsed.timestamp
-        : new Date().toISOString();
-      const event = parsed.event;
-      if (!sessionId || !event || typeof event !== "object") continue;
-      events.push({
-        sessionId,
-        timestamp,
-        event: event as AgentChatEvent,
-        ...(typeof parsed.sequence === "number" && Number.isFinite(parsed.sequence)
-          ? { sequence: parsed.sequence }
-          : {}),
-        provenance:
-          parsed.provenance && typeof parsed.provenance === "object" && !Array.isArray(parsed.provenance)
-            ? parsed.provenance as AgentChatEventEnvelope["provenance"]
-            : undefined,
-      });
-    } catch {
-      // Ignore malformed transcript lines.
+  const sessionIdFilter = options?.sessionIdFilter;
+  const outStartOffsets = options?.outStartOffsets;
+  const byteLength = options?.byteLength;
+  const trackOffsets = Boolean(outStartOffsets && byteLength);
+  const startOffset = options?.startOffset ?? 0;
+  let lineStart = 0;
+  let rawByteOffset = 0;
+  const len = raw.length;
+  while (lineStart < len) {
+    const nl = raw.indexOf("\n", lineStart);
+    const lineEndWithNl = nl >= 0 ? nl + 1 : len;
+    const rawLine = raw.slice(lineStart, lineEndWithNl);
+    const trimmed = rawLine.trim();
+    if (trimmed.length > 0) {
+      const envelope = parseTranscriptLineEnvelope(trimmed, sessionIdFilter);
+      if (envelope) {
+        events.push(envelope);
+        if (trackOffsets) outStartOffsets!.push(startOffset + rawByteOffset);
+      }
     }
+    if (trackOffsets) rawByteOffset += byteLength!(rawLine);
+    lineStart = lineEndWithNl;
   }
   return events;
 }

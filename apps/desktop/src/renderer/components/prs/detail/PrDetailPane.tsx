@@ -753,6 +753,10 @@ function PrDetailPaneOnMachine({
   const liveDetailLoadedForPrRef = React.useRef<string | null>(null);
   const liveFilesLoadedForPrRef = React.useRef<string | null>(null);
   const liveCommitsLoadedForPrRef = React.useRef<string | null>(null);
+  const liveStatusLoadedForPrRef = React.useRef<string | null>(null);
+  const liveChecksLoadedForPrRef = React.useRef<string | null>(null);
+  const liveReviewsLoadedForPrRef = React.useRef<string | null>(null);
+  const liveCommentsLoadedForPrRef = React.useRef<string | null>(null);
 
   // Another machine's PR belongs to the account. A sign-out or a change of
   // account drops what the pane holds of it, and its reads run again
@@ -807,16 +811,23 @@ function PrDetailPaneOnMachine({
   }, []);
 
   const applySnapshotHydration = React.useCallback((cachedSnapshot: PrSnapshotHydration) => {
-    const cachePatch: PrDetailPaneWarmCachePatch = {
-      status: cachedSnapshot.status,
-      checks: cachedSnapshot.checks,
-      reviews: cachedSnapshot.reviews,
-      comments: cachedSnapshot.comments,
-    };
-    setSnapshotStatus(cachedSnapshot.status);
-    setSnapshotChecks(cachedSnapshot.checks);
-    setSnapshotReviews(cachedSnapshot.reviews);
-    setSnapshotComments(cachedSnapshot.comments);
+    const cachePatch: PrDetailPaneWarmCachePatch = {};
+    if (liveStatusLoadedForPrRef.current !== cachedSnapshot.prId) {
+      setSnapshotStatus(cachedSnapshot.status);
+      cachePatch.status = cachedSnapshot.status;
+    }
+    if (liveChecksLoadedForPrRef.current !== cachedSnapshot.prId) {
+      setSnapshotChecks(cachedSnapshot.checks);
+      cachePatch.checks = cachedSnapshot.checks;
+    }
+    if (liveReviewsLoadedForPrRef.current !== cachedSnapshot.prId) {
+      setSnapshotReviews(cachedSnapshot.reviews);
+      cachePatch.reviews = cachedSnapshot.reviews;
+    }
+    if (liveCommentsLoadedForPrRef.current !== cachedSnapshot.prId) {
+      setSnapshotComments(cachedSnapshot.comments);
+      cachePatch.comments = cachedSnapshot.comments;
+    }
     if (liveDetailLoadedForPrRef.current !== cachedSnapshot.prId) {
       setDetail(cachedSnapshot.detail);
       cachePatch.detail = cachedSnapshot.detail;
@@ -829,7 +840,9 @@ function PrDetailPaneOnMachine({
       setCommits(cachedSnapshot.commits);
       cachePatch.commits = cachedSnapshot.commits;
     }
-    writeDetailPaneWarmCache(runtimePin.key, cachedSnapshot.prId, cachePatch);
+    if (Object.keys(cachePatch).length > 0) {
+      writeDetailPaneWarmCache(runtimePin.key, cachedSnapshot.prId, cachePatch);
+    }
   }, [runtimePin.key]);
 
   React.useEffect(() => {
@@ -845,6 +858,7 @@ function PrDetailPaneOnMachine({
   const isUnmapped = unmapped && Boolean(githubCoords);
   const coordsRef = React.useRef<PrGithubCoords | null>(githubCoords);
   coordsRef.current = githubCoords;
+  const knownHeadShaRef = React.useRef<{ prId: string; headSha: string } | null>(null);
 
   // Each helper picks the row-based call for mapped PRs and the coordinate-based
   // call for unmapped PRs. Identity is stable (deps: pr.id, isUnmapped).
@@ -862,9 +876,12 @@ function PrDetailPaneOnMachine({
     if (isUnmapped && coordsRef.current) return window.ade.prs.getCommitsByGithub(coordsRef.current, ...onPin);
     return typeof window.ade.prs.getCommits === "function" ? window.ade.prs.getCommits(pr.id, ...onPin) : Promise.resolve([]);
   }, [isUnmapped, onPin, pr.id]);
-  const fetchActionRuns = React.useCallback((): Promise<PrActionRun[]> =>
+  const fetchActionRuns = React.useCallback((knownHeadSha?: string | null): Promise<PrActionRun[]> =>
     isUnmapped && coordsRef.current
-      ? window.ade.prs.getActionRunsByGithub(coordsRef.current, ...onPin)
+      ? window.ade.prs.getActionRunsByGithub(
+          knownHeadSha ? { ...coordsRef.current, headSha: knownHeadSha } : coordsRef.current,
+          ...onPin,
+        )
       : window.ade.prs.getActionRuns(pr.id, ...onPin),
   [isUnmapped, onPin, pr.id]);
   const fetchActivity = React.useCallback((): Promise<PrActivityEvent[]> =>
@@ -895,14 +912,11 @@ function PrDetailPaneOnMachine({
     let refusal: GitHubReadNotice | null = null;
     setDetailLoading(options.showLoading ?? !hasVisibleDetailDataRef.current);
     try {
+      let snapshotHydratePromise: Promise<unknown> = Promise.resolve();
       if (options.hydrateSnapshot && !options.forceLive) {
         const contextSnapshot = snapshotHydrationRef.current?.prId === pr.id ? snapshotHydrationRef.current : null;
-        const cachedSnapshot = contextSnapshot ?? (typeof window.ade.prs.listSnapshots === "function"
-          ? (await window.ade.prs.listSnapshots({ prId: pr.id }, ...onPin).catch(() => []))[0]
-          : null);
-        if (requestId !== detailLoadSeqRef.current) return null;
-        if (!isReadStillOwned(copyKey, account)) return null;
-        if (cachedSnapshot) {
+        const applyIfStillCurrent = (cachedSnapshot: typeof contextSnapshot) => {
+          if (!cachedSnapshot || requestId !== detailLoadSeqRef.current || !isReadStillOwned(copyKey, account)) return;
           applySnapshotHydration(cachedSnapshot);
           // The list rows read this PR's split from here instead of GitHub.
           notePrChangeFiles(changeSplitKey, cachedSnapshot.files);
@@ -910,6 +924,15 @@ function PrDetailPaneOnMachine({
             hasVisibleDetailDataRef.current = true;
             setDetailLoading(false);
           }
+        };
+        if (contextSnapshot) {
+          applyIfStillCurrent(contextSnapshot);
+        } else if (typeof window.ade.prs.listSnapshots === "function") {
+          // Run snapshot prefill in parallel with the live reads so live PR
+          // fetches never stall behind a sequential `listSnapshots` IPC hop.
+          snapshotHydratePromise = window.ade.prs.listSnapshots({ prId: pr.id }, ...onPin)
+            .then((snapshots) => applyIfStillCurrent(snapshots[0] ?? null))
+            .catch(() => undefined);
         }
       }
       // What a read returns is kept for the PR whatever happens to this pane:
@@ -951,18 +974,45 @@ function PrDetailPaneOnMachine({
           setCommits(value);
         }))
         .catch(keepOnFailure([]));
-      const actionRunsPromise = fetchActionRuns()
-        .then(keepThenApplyIfCurrent((value) => ({ actionRuns: value }), (value) => {
-          setActionRuns(value);
-        }))
+      const knownHeadSha = !options.forceLive
+        ? (snapshotHydrationRef.current?.prId === pr.id ? snapshotHydrationRef.current.status?.headSha : null)
+          ?? readDetailPaneWarmCache(runtimePin.key, pr.id)?.status?.headSha
+          ?? (knownHeadShaRef.current?.prId === pr.id ? knownHeadShaRef.current.headSha : null)
+          ?? null
+        : null;
+      let liveActionRunsSuperseded = false;
+      const actionRunsPromise = fetchActionRuns(knownHeadSha)
+        .then((value) => {
+          if (liveActionRunsSuperseded) return;
+          keepThenApplyIfCurrent(
+            (runs: PrActionRun[]) => ({ actionRuns: runs }),
+            (runs: PrActionRun[]) => { setActionRuns(runs); },
+          )(value);
+        })
         .catch(keepOnFailure([]));
+      let refreshedActionRunsPromise: Promise<unknown> = Promise.resolve(null);
       // Unmapped GitHub-tab PRs have no DB row and no PrsContext live status, so
       // fetch the live merge box by coords and feed it into snapshotStatus (which
       // `status` falls back to). Mapped PRs get their live status from PrsContext.
       const statusPromise = (isUnmapped && coordsRef.current && typeof window.ade.prs.getStatusByGithub === "function")
         ? window.ade.prs.getStatusByGithub(coordsRef.current, ...onPin)
             .then(keepThenApplyIfCurrent((value) => (value ? { status: value } : null), (value) => {
-              if (value) setSnapshotStatus(value);
+              if (value) {
+                liveStatusLoadedForPrRef.current = pr.id;
+                if (value.headSha) knownHeadShaRef.current = { prId: pr.id, headSha: value.headSha };
+                setSnapshotStatus(value);
+                // If the cached/snapshot headSha was stale (a new commit was pushed),
+                // immediately re-fetch action runs for the live headSha and ignore
+                // any late arrival from the stale request.
+                if (knownHeadSha && value.headSha && value.headSha !== knownHeadSha) {
+                  liveActionRunsSuperseded = true;
+                  refreshedActionRunsPromise = fetchActionRuns(value.headSha)
+                    .then(keepThenApplyIfCurrent((runs) => ({ actionRuns: runs }), (runs) => {
+                      setActionRuns(runs);
+                    }))
+                    .catch(keepOnFailure([]));
+                }
+              }
             }))
             .catch(keepOnFailure(null))
         : foreignRuntimePin && runtimePin
@@ -971,23 +1021,39 @@ function PrDetailPaneOnMachine({
           ? Promise.allSettled([
               window.ade.prs.getStatus(pr.id, runtimePin).then(keepThenApplyIfCurrent(
                 (value) => (value ? { status: value } : null),
-                (value) => { if (value) setSnapshotStatus(value); },
+                (value) => {
+                  if (value) {
+                    liveStatusLoadedForPrRef.current = pr.id;
+                    if (value.headSha) knownHeadShaRef.current = { prId: pr.id, headSha: value.headSha };
+                    setSnapshotStatus(value);
+                  }
+                },
               )),
               window.ade.prs.getChecks(pr.id, runtimePin).then(keepThenApplyIfCurrent(
                 (value) => ({ checks: value }),
-                (value) => setSnapshotChecks(value),
+                (value) => {
+                  liveChecksLoadedForPrRef.current = pr.id;
+                  setSnapshotChecks(value);
+                },
               )),
               window.ade.prs.getReviews(pr.id, runtimePin).then(keepThenApplyIfCurrent(
                 (value) => ({ reviews: value }),
-                (value) => setSnapshotReviews(value),
+                (value) => {
+                  liveReviewsLoadedForPrRef.current = pr.id;
+                  setSnapshotReviews(value);
+                },
               )),
               window.ade.prs.getComments(pr.id, runtimePin).then(keepThenApplyIfCurrent(
                 (value) => ({ comments: value }),
-                (value) => setSnapshotComments(value),
+                (value) => {
+                  liveCommentsLoadedForPrRef.current = pr.id;
+                  setSnapshotComments(value);
+                },
               )),
             ])
           : Promise.resolve(null);
-      await Promise.allSettled([detailPromise, filesPromise, commitsPromise, actionRunsPromise, statusPromise]);
+      await Promise.allSettled([snapshotHydratePromise, detailPromise, filesPromise, commitsPromise, actionRunsPromise, statusPromise]);
+      await refreshedActionRunsPromise;
     } catch {
       // silently fail - basic data still available from context
     } finally {
@@ -1022,6 +1088,11 @@ function PrDetailPaneOnMachine({
     liveDetailLoadedForPrRef.current = null;
     liveFilesLoadedForPrRef.current = null;
     liveCommitsLoadedForPrRef.current = null;
+    liveStatusLoadedForPrRef.current = null;
+    liveChecksLoadedForPrRef.current = null;
+    liveReviewsLoadedForPrRef.current = null;
+    liveCommentsLoadedForPrRef.current = null;
+    knownHeadShaRef.current = null;
     setPolledStatus(null); // transient re-poll value is per-PR
     const contextSnapshot = snapshotHydrationRef.current?.prId === pr.id ? snapshotHydrationRef.current : null;
     const paneWarmCache = readDetailPaneWarmCache(runtimePin.key, pr.id);

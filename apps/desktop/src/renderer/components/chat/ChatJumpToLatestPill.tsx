@@ -29,7 +29,7 @@ export function ChatJumpToLatestPill({ newRows, onJump }: { newRows: number; onJ
         PILL_CLASS,
         docked
           ? "h-[22px] [--status-chip-fill:rgb(139_92_246/0.2)] hover:[--status-chip-fill:rgb(139_92_246/0.3)]"
-          : "py-1 bg-violet-500/20 shadow-lg shadow-violet-500/20 backdrop-blur-md hover:bg-violet-500/30",
+          : "py-1 bg-card/95 border border-violet-500/30 shadow-lg shadow-violet-500/20 hover:bg-card",
       )}
       aria-label={newRows > 0 ? `${newRows} new · Jump to latest` : "Jump to latest message"}
     >

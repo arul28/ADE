@@ -80,6 +80,8 @@ export type CloudSavedChatsListArgs = { machineKey?: string | null; projectKey?:
 export type CloudSavedChatReadArgs = { machineKey: string; chatId: string; before?: number | null; limit?: number };
 export type CloudSavedChatDeleteArgs = { machineKey: string; chatId: string };
 export type CloudSavedLaneDeleteArgs = { machineKey: string; laneId: string };
+export type CloudSavedChatsSettleArgs = { machineKey: string; chatIds: string[]; settled: boolean };
+export type CloudSavedChatsSettleResult = { ok: true; chatIds: string[]; settledAt: string | null };
 /** One proof picture a saved chat cited, by the chat's own saved copy (`machineKey`, `chatId`). */
 export type CloudSavedChatProofArgs = { machineKey: string; chatId: string; artifactId: string };
 /**
@@ -108,4 +110,8 @@ export function cloudSavedChatPartUrl(base: string, machineKey: string, chatId: 
 
 export function cloudSavedChatLaneUrl(base: string, machineKey: string, laneId: string): string {
   return `${cloudSavedChatsUrl(base)}/${encodeURIComponent(machineKey)}/lanes/${encodeURIComponent(laneId)}`;
+}
+
+export function cloudSavedChatsSettleUrl(base: string, machineKey: string): string {
+  return `${cloudSavedChatsUrl(base)}/${encodeURIComponent(machineKey)}/settle`;
 }

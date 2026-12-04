@@ -863,7 +863,7 @@ function PrsReaderProvider({
       setDetailReviewThreads([]);
       setDetailDeployments([]);
     };
-    const applySnapshotPrefill = (snapshot: PrSnapshotHydration) => {
+    const applySnapshotPrefill = (snapshot: PrSnapshotHydration, options?: { preserveSecondary?: boolean }) => {
       snapshotForRequest = snapshot;
       mergeDetailSnapshots([snapshot]);
       detailSnapshotStatePrIdRef.current = prId;
@@ -875,7 +875,7 @@ function PrsReaderProvider({
       setDetailReviews(snapshot.reviews);
       setDetailComments(snapshot.comments);
       setDetailBusy(false);
-      clearSecondaryDetail();
+      if (!options?.preserveSecondary) clearSecondaryDetail();
     };
     const cachedDetailAgeMs = Date.now() - (detailLoadedAtByPrIdRef.current[prId] ?? 0);
     const hasFreshDetailCache =
@@ -1054,29 +1054,22 @@ function PrsReaderProvider({
       return startDetailPolling();
     }
     // A caller without `listSnapshots` (an older adapter or a partial test
-    // stub) is treated as one that answered "no snapshots".
+    // stub) is treated as one that answered "no snapshots". Start the live
+    // primary and secondary fetches in parallel with the cached snapshot read
+    // so live PR data never waits behind a sequential snapshot IPC round trip.
     setDetailBusy(true);
+    startProgressivePrimaryFetch({ background: true });
+    startSecondaryDetailFetch({ reset: true });
     const listSnapshots = window.ade.prs.listSnapshots;
-    const snapshotsPromise = typeof listSnapshots === "function"
-      ? listSnapshots({ prId }, detailPin)
-      : Promise.resolve([]);
-    void snapshotsPromise.then((snapshots) => {
-      if (cancelled || selectedPrIdRef.current !== prId || liveDetailApplied) return;
-      const snapshot = snapshots[0];
-      if (snapshot) {
-        applySnapshotPrefill(snapshot);
-        startProgressivePrimaryFetch({ background: true });
-        startSecondaryDetailFetch();
-      } else {
-        startProgressivePrimaryFetch();
-        startSecondaryDetailFetch({ reset: true });
-      }
-    }).catch(() => {
-      if (!cancelled) {
-        startProgressivePrimaryFetch();
-        startSecondaryDetailFetch({ reset: true });
-      }
-    });
+    if (typeof listSnapshots === "function") {
+      void listSnapshots({ prId }, detailPin).then((snapshots) => {
+        if (cancelled || selectedPrIdRef.current !== prId || liveDetailApplied) return;
+        const snapshot = snapshots[0];
+        if (snapshot) applySnapshotPrefill(snapshot, { preserveSecondary: true });
+      }).catch(() => {
+        // Live fetches are already in flight.
+      });
+    }
     return startDetailPolling();
   }, [active, noteGithubReadFailure, noteGithubReadSuccess, pinKey, refreshDetailSilently, selectedPrId]);
 

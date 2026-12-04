@@ -5,6 +5,7 @@
  * `sessionNaming.ts`, which builds the full candidate chain from these.
  */
 import { isFreeModelId } from "../../../shared/freeModels";
+import { compareTextNumeric } from "../../../shared/formatting";
 import {
   BACKGROUND_UTILITY_CLAUDE_MODEL_ID,
   BACKGROUND_UTILITY_CODEX_MODEL_ID,
@@ -188,7 +189,7 @@ export function lighterSameRouteModelId(
       || rank < best.rank
       || (rank === best.rank && (isCheaperModel(candidate, best.descriptor)
         || (!isCheaperModel(best.descriptor, candidate)
-          && candidate.providerModelId.localeCompare(best.descriptor.providerModelId, undefined, { numeric: true }) > 0)));
+          && compareTextNumeric(candidate.providerModelId, best.descriptor.providerModelId) > 0)));
     if (better) best = { descriptor: candidate, rank };
   }
   return best?.descriptor.id ?? null;

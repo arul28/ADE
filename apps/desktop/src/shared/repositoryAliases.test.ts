@@ -2,7 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sameRepositoryOnThisComputer } from "../../../ade-cli/src/services/projects/accountProjectAliases";
+import {
+  canonicalGithubRepoHere,
+  githubRepoAliasesHere,
+  sameRepositoryOnThisComputer,
+} from "../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { AccountProjectView } from "./accountProject";
 import { sameRepository } from "./repositoryAliases";
 
@@ -57,6 +61,53 @@ describe("sameRepository", () => {
       try {
         expect(sameRepositoryOnThisComputer(OLD, NEW, "user_a")).toBe(same);
         expect(sameRepositoryOnThisComputer(OLD, NEW, null)).toBe(false);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    it("resolves canonical and alias GitHub repos only when lookups prove matching repoId with fresh proof", () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-repo-aliases-proof-"));
+      vi.stubEnv("ADE_HOME", home);
+      const now = Date.now();
+      const writeState = (repoLookups: Record<string, { repoId: number; foundAt: number | null }>) => {
+        fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+          version: 1,
+          userId: "user_a",
+          cursor: 3,
+          projects: { ap_1: project({ id: "ap_1", repoKey: NEW, owner: "Acme", name: "Renamed", aliases: [OLD, NEW] }) },
+          firstFill: null,
+          fills: {},
+          published: null,
+          publishFailures: null,
+          mainCheckouts: [],
+          repoLookups,
+        }));
+      };
+      try {
+        // Without proof lookups, an old name does not join (prevents mixing with a reused old repo name).
+        writeState({});
+        expect(canonicalGithubRepoHere({ owner: "acme", name: "project" })).toEqual({ owner: "acme", name: "project" });
+        expect(githubRepoAliasesHere({ owner: "acme", name: "project" })).toEqual([{ owner: "acme", name: "project" }]);
+
+        // A stale proof or mismatched repoId on the old name also stays isolated.
+        writeState({
+          [NEW]: { repoId: 42, foundAt: now - 1000 },
+          [OLD]: { repoId: 999, foundAt: now - 1000 },
+        });
+        expect(canonicalGithubRepoHere({ owner: "acme", name: "project" })).toEqual({ owner: "acme", name: "project" });
+        expect(githubRepoAliasesHere({ owner: "acme", name: "renamed" })).toEqual([{ owner: "acme", name: "renamed" }]);
+
+        // With matching repoId and fresh proof on the old address, both resolve cleanly.
+        writeState({
+          [NEW]: { repoId: 42, foundAt: now - 1000 },
+          [OLD]: { repoId: 42, foundAt: now - 1000 },
+        });
+        expect(canonicalGithubRepoHere({ owner: "acme", name: "project" })).toEqual({ owner: "Acme", name: "Renamed" });
+        expect(githubRepoAliasesHere({ owner: "acme", name: "project" })).toEqual([
+          { owner: "Acme", name: "Renamed" },
+          { owner: "acme", name: "project" },
+        ]);
       } finally {
         fs.rmSync(home, { recursive: true, force: true });
       }

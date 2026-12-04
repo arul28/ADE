@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CaretRight, CircleNotch, MagnifyingGlass } from "@phosphor-icons/react";
 import { accountProjectOriginUrl, type AccountProjectView } from "../../../../shared/accountProject";
 import { BRAND } from "../../../../shared/brand";
+import { compareTextInsensitive } from "../../../../shared/formatting";
 import {
   buildRepositoryCopies,
   computerCountLabel,
@@ -293,7 +294,7 @@ export function ProjectsSettingsPage() {
       .join("\n")
       .toLowerCase();
     return { project, name, repository, copies, computers: copyComputers(copies), text };
-  }).sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" })), [names, projects, sources]);
+  }).sort((left, right) => compareTextInsensitive(left.name, right.name)), [names, projects, sources]);
 
   const words = searchWords(query);
   const shown = words.length === 0 ? entries : entries.filter((entry) => matchesAllWords(entry.text, words));

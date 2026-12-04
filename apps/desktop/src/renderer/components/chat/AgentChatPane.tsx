@@ -8,6 +8,7 @@ import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponso
 import { ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE, chatReportsToParent, isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { cloudChatFreeDefaultModelId, isFreeModelId } from "../../../shared/freeModels";
 import { msToNextBeat } from "../../lib/workBeat";
+import { useDocumentVisible } from "../../lib/useDocumentVisible";
 import { sentenceCase } from "../../lib/format";
 import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
 import { MUSE_LOGIN_COMMAND, PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
@@ -535,7 +536,7 @@ import { describeAutoCreateStart } from "../lanes/laneStartOptions";
 import { autoLaneMachine, originUrlForBinding } from "../lanes/laneMachines";
 import { draftCloneRowTargetId, useDraftMachineSetup } from "./useDraftMachineSetup";
 import { ADE_CLOUD_MACHINE_ID, useAdeCloudComposer, useAdeCloudDraft, type AdeCloudSend } from "./useAdeCloudDraft";
-import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
+import { isAccountAnsweredPin, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { WebCloudSetupCards } from "./launch/WebCloudSetupCards";
 import { startAccountCloudChat } from "../../state/accountCloudLaunches";
 import { readAccountProjectList } from "../../state/useRepositoryCopies";
@@ -662,6 +663,7 @@ import {
   type AiStatusCacheUpdatedEventDetail,
 } from "../../lib/aiDiscoveryCache";
 import { getProjectConfigCached, onProjectConfigChanged } from "../../lib/projectConfigCache";
+import { readChatHistoryWithRemoteOpenBundle } from "./remoteChatOpenBundle";
 import {
   buildOptimisticChatLaunchSnapshot,
   chatLaunchStore,
@@ -2191,7 +2193,7 @@ function deriveTranscriptTurnActive(events: AgentChatEventEnvelope[]): boolean {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!.event;
     if (event.type === "done") return false;
-    if (event.type === "status") return event.turnStatus === "started";
+    if (event.type === "status") return event.turnStatus === "started" && event.silentTurn !== true;
   }
   return false;
 }
@@ -5393,15 +5395,14 @@ export function AgentChatPane({
     () => draftLaunchJobs.some((job) => !isDraftLaunchJobTerminal(job.status)),
     [draftLaunchJobs],
   );
+  const documentVisible = useDocumentVisible();
   const [draftLaunchJobNowMs, setDraftLaunchJobNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!hasActiveDraftLaunchJobs) return;
+    if (!hasActiveDraftLaunchJobs || !isTileVisible || !documentVisible) return;
     setDraftLaunchJobNowMs(Date.now());
-    const intervalId = window.setInterval(() => {
-      setDraftLaunchJobNowMs(Date.now());
-    }, 15 * 1000);
+    const intervalId = window.setInterval(() => setDraftLaunchJobNowMs(Date.now()), 15 * 1000);
     return () => window.clearInterval(intervalId);
-  }, [hasActiveDraftLaunchJobs]);
+  }, [documentVisible, hasActiveDraftLaunchJobs, isTileVisible]);
   const initialCompanionStateKey = lockSessionId
     ?? initialSessionId
     ?? (isWorkDraftComposer
@@ -8274,11 +8275,11 @@ export function AgentChatPane({
   // another provider event to re-render on.
   const [stallNowMs, setStallNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!turnActive) return;
+    if (!turnActive || !isTileVisible || !documentVisible) return;
     setStallNowMs(Date.now());
     const intervalId = window.setInterval(() => setStallNowMs(Date.now()), 15_000);
     return () => window.clearInterval(intervalId);
-  }, [turnActive]);
+  }, [documentVisible, isTileVisible, turnActive]);
   // A quiet turn is only a STALL when it owns no work. A command, tool or
   // subagent still running is the agent deliberately waiting, and saying "stuck"
   // there would be a false alarm on every long build — the exact failure the
@@ -9907,6 +9908,16 @@ export function AgentChatPane({
       return [];
     }
     const { runtimePin, catalogPin, runtimeProjectRoot, boundRuntimeKey } = scope;
+    // A resting DAEX Cloud computer is answered from the account server; never
+    // send live AI status or 6-provider model probes until the computer wakes.
+    // Clear the previous machine's auth/model state so a signed-out chat on
+    // another machine cannot block Send on a sleeping cloud chat.
+    if (isAccountAnsweredPin(scope.statusPin) || isAccountAnsweredPin(runtimePin)) {
+      setAiStatus(null);
+      setProviderConnections(null);
+      setAvailableModelIds(keepEmptyArray);
+      return [];
+    }
     if (options?.force === true) {
       invalidateAiDiscoveryCache(runtimeProjectRoot);
     }
@@ -9941,8 +9952,8 @@ export function AgentChatPane({
     }
 
     try {
-      // No machine for the composer: nothing to ask.
-      if (!catalogPin) return [];
+      // No machine for the composer, or a sleeping cloud computer: nothing to ask.
+      if (!catalogPin || isAccountAnsweredPin(catalogPin)) return [];
       const [codexModels, claudeModels, cursorModels, droidModels, museModels, openCodeModels] = await Promise.all([
         getAgentChatModelsCached({ projectRoot: runtimeProjectRoot, provider: "codex", pin: catalogPin }).catch(() => []),
         getAgentChatModelsCached({ projectRoot: runtimeProjectRoot, provider: "claude", pin: catalogPin }).catch(() => []),
@@ -10713,12 +10724,19 @@ export function AgentChatPane({
       };
       try {
         if (typeof agentChatApiRef.current.getEventHistory === "function") {
-          const readSnapshot = (resumeFrom: typeof resume) => withChatPin(chatApiPin(historyPin, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.getEventHistory({
-            sessionId,
-            maxEvents: INITIAL_SELECTED_CHAT_HISTORY_EVENTS,
-            maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
-            ...(resumeFrom ? { afterOffset: resumeFrom.offset, historyGeneration: resumeFrom.generation } : {}),
-          }, chatPin));
+          const resolvedPin = chatApiPin(historyPin, isBoundScopePaneRef.current);
+          const readSnapshot = (resumeFrom: typeof resume) => withChatPin(resolvedPin, (chatPin) =>
+            readChatHistoryWithRemoteOpenBundle({
+              api: agentChatApiRef.current,
+              chatPin,
+              sessionId,
+              laneId,
+              projectRoot,
+              maxEvents: INITIAL_SELECTED_CHAT_HISTORY_EVENTS,
+              maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
+              resumeFrom,
+            }),
+          );
           // Diagnostics: the last read's ask and answer, for a probe of a chat
           // open (counts only; each read replaces the previous pair).
           markChatHistoryRead("asked", { resume: resume !== null });
@@ -11595,8 +11613,8 @@ export function AgentChatPane({
       // Fire-and-forget: this snapshot only feeds `sendOnEnter`, so awaiting it
       // put a config round trip in front of the session list AND the model
       // catalog on every single boot.
-      // With no project open there is no project config: the default holds.
-      if (projectRoot) {
+      // With no project open or while a cloud computer rests, the default holds.
+      if (projectRoot && !isAccountAnsweredPin(chatRuntimePinRef.current)) {
         void getProjectConfigCached({ projectRoot, pin: chatRuntimePinRef.current })
           .then((snapshot) => {
             if (cancelled) return;
@@ -12275,15 +12293,18 @@ export function AgentChatPane({
     // than the primary catch-up — fire it immediately and only once.
     const adopted = adoptRetainedSession(readableSessionId);
     const restoredFromCache = applyCachedSessionView(readableSessionId);
-    const refreshOptions = { force: !restoredFromCache };
+    // When `adopted` is true alongside a cached view, run one forced reconcile
+    // immediately instead of two back-to-back history reads on the same tick.
+    const singleForceReconcile = restoredFromCache && adopted;
+    const initialRefreshOptions = { force: !restoredFromCache || singleForceReconcile };
     // `mergeChatHistorySnapshot` dedupes, so this can never blank the view.
-    const reconcileDelayMs = adopted ? 0 : 650;
+    const reconcileDelayMs = 650;
     if (!lockedSingleSessionMode) {
       // Re-read the selected transcript on every tab switch so the selected
       // chat can recover from any background event loss instead of relying
       // solely on the in-memory background buffer.
-      void loadHistory(readableSessionId, refreshOptions);
-      if (!restoredFromCache) return;
+      void loadHistory(readableSessionId, initialRefreshOptions);
+      if (!restoredFromCache || singleForceReconcile) return;
       const refreshHandle = window.setTimeout(() => {
         void loadHistory(readableSessionId, { force: true });
       }, reconcileDelayMs);
@@ -12298,13 +12319,13 @@ export function AgentChatPane({
       ? 0
       : 220 + (stableSessionDelayOffset(readableSessionId) % 260);
     const handle = window.setTimeout(() => {
-      void loadHistory(readableSessionId, refreshOptions);
+      void loadHistory(readableSessionId, initialRefreshOptions);
     }, hydrateDelayMs);
     let refreshHandle: number | null = null;
-    if (restoredFromCache) {
+    if (restoredFromCache && !singleForceReconcile) {
       refreshHandle = window.setTimeout(() => {
         void loadHistory(readableSessionId, { force: true });
-      }, Math.max(reconcileDelayMs, hydrateDelayMs + reconcileDelayMs));
+      }, hydrateDelayMs + reconcileDelayMs);
     }
     return () => {
       window.clearTimeout(handle);
@@ -12538,7 +12559,7 @@ export function AgentChatPane({
   ]);
 
   useEffect(() => {
-    if (!isTileActive) {
+    if (!isTileActive || isAccountAnsweredPin(chatRuntimePinRef.current)) {
       setComputerUseSnapshot(null);
       return;
     }
@@ -12626,6 +12647,10 @@ export function AgentChatPane({
       ? { sessionId: selectedSessionId, projectRoot }
       : { laneId, provider: sessionProvider, projectRoot };
     const pin = selectedSessionId ? chatRuntimePinRef.current : draftExecutionBindingRef.current;
+    if (isAccountAnsweredPin(pin)) {
+      setSdkSlashCommands([]);
+      return;
+    }
     if (!selectedSessionId && draftExecutionBindingRequiredRef.current && !pin) {
       setSdkSlashCommands([]);
       return;
@@ -13281,19 +13306,25 @@ export function AgentChatPane({
       if (touchTimestamp) {
         touchSession(envelope.sessionId, touchTimestamp);
       }
+      const isSilentReactionUserMsg = envelope.event.type === "user_message"
+        && envelope.event.metadata?.hostContinuation?.reason === "cto_reaction_wake";
+      const isSilentStatus = envelope.event.type === "status" && envelope.event.silentTurn === true;
       if (
-        envelope.event.type === "user_message"
-        || (envelope.event.type === "status" && envelope.event.turnStatus === "started")
+        (envelope.event.type === "user_message" && !isSilentReactionUserMsg)
+        || (envelope.event.type === "status" && envelope.event.turnStatus === "started" && !isSilentStatus)
       ) {
         if (isRemoteChat && envelope.event.type === "status") {
           remoteDeltaArmedSessionsRef.current.add(envelope.sessionId);
         }
         patchSessionSummary(
           envelope.sessionId,
-          activeTurnSessionSummaryPatch(
-            envelope.timestamp,
-            envelope.event.type === "status",
-          ),
+          {
+            ...activeTurnSessionSummaryPatch(
+              envelope.timestamp,
+              envelope.event.type === "status",
+            ),
+            silentTurn: false,
+          },
         );
       }
 
@@ -13331,8 +13362,9 @@ export function AgentChatPane({
         setSelectedSessionId(lockSessionId);
       }
 
-      // Clear prompt suggestion when a new turn starts
-      if (envelope.event.type === "status" && envelope.event.turnStatus === "started") {
+      // Clear prompt suggestion when a new turn starts. A silent background
+      // wake draws nothing, so it leaves the suggestion alone.
+      if (envelope.event.type === "status" && envelope.event.turnStatus === "started" && envelope.event.silentTurn !== true) {
         clearPromptSuggestionForSession(envelope.sessionId);
       }
 

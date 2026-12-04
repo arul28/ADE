@@ -165,6 +165,9 @@ export function invalidateLaneGitCaches(projectKey: string | null | undefined, l
 
 /** In-flight reads only (`ttlMs: 0`): a settled answer is never handed to a later reader. */
 const syncStatusReads = createKeyedPromiseCache<GitUpstreamSyncStatus>({ ttlMs: 0, maxEntries: 32 });
+/** Shared commit-list read across LaneDashboard (limit 80) and CommitTimeline (limit 40). */
+const recentCommitsReads = createKeyedPromiseCache<GitCommitSummary[]>({ ttlMs: 1_500, maxEntries: 32 });
+const SHARED_RECENT_COMMITS_MIN_LIMIT = 80;
 
 /**
  * `git.getSyncStatus` for a lane, shared by the readers that ask at the same
@@ -181,6 +184,25 @@ export function readLaneSyncStatusShared(
   return syncStatusReads.read(key, () => window.ade.git.getSyncStatus({ laneId }, pin));
 }
 
+/**
+ * `git.listRecentCommits` for a lane, shared between the lane overview and the
+ * Git pane's CommitTimeline so opening a lane runs one `git log` and one IPC
+ * instead of two. Always requests `includeCoAuthors: true` with at least 80
+ * commits (when limit <= 80) and slices to the caller's requested limit.
+ */
+export async function readLaneRecentCommitsShared(
+  laneId: string,
+  limit: number,
+  pin: OpenProjectBinding,
+): Promise<GitCommitSummary[]> {
+  const fetchLimit = limit <= SHARED_RECENT_COMMITS_MIN_LIMIT ? SHARED_RECENT_COMMITS_MIN_LIMIT : limit;
+  const key = `${invalidationEpoch}\u0000${pin.key}\u0000${laneId}\u0000${fetchLimit}`;
+  const rows = await recentCommitsReads.read(key, () =>
+    window.ade.git.listRecentCommits({ laneId, limit: fetchLimit, includeCoAuthors: true }, pin),
+  );
+  return rows.length > limit ? rows.slice(0, limit) : rows;
+}
+
 // A sign-out or another account: other machines' lanes go, and a read still
 // on its way (it holds the old epoch) is never written back.
 registerAccountOwnedCache("lanes: Git pane lists and state by copy", () => {
@@ -188,10 +210,12 @@ registerAccountOwnedCache("lanes: Git pane lists and state by copy", () => {
   deleteAccountOwnedKeys(entries);
   deleteAccountOwnedKeys(laneGitActionsStateByScope);
   syncStatusReads.clear();
+  recentCommitsReads.clear();
 });
 
 export function __resetLaneGitListCacheForTests(): void {
   entries.clear();
   syncStatusReads.clear();
+  recentCommitsReads.clear();
   laneGitActionsStateByScope.clear();
 }

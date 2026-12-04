@@ -383,12 +383,13 @@ export class TunnelDurableObject implements DurableObject {
     if (secret.length < 32 || secret.length > 128) {
       return jsonResponse({ ok: false, error: "secret must be 32-128 characters" }, { status: 400 });
     }
-    const existing = await this.state.storage.get<string>("secret");
+    const existing = await this.loadSecret();
     if (existing) {
       if (constantTimeEqual(existing, secret)) return jsonResponse({ ok: true, claimed: false });
       return jsonResponse({ ok: false, error: "machine key is already claimed" }, { status: 409 });
     }
     await this.state.storage.put("secret", secret);
+    this.cachedSecret = secret;
     return jsonResponse({ ok: true, claimed: true }, { status: 201 });
   }
 
@@ -399,8 +400,13 @@ export class TunnelDurableObject implements DurableObject {
     return null;
   }
 
+  private cachedSecret: string | null = null;
+
   private async loadSecret(): Promise<string | null> {
-    return (await this.state.storage.get<string>("secret")) ?? null;
+    if (this.cachedSecret !== null) return this.cachedSecret;
+    const secret = (await this.state.storage.get<string>("secret")) ?? null;
+    if (secret !== null) this.cachedSecret = secret;
+    return secret;
   }
 
   private async handleHost(request: Request, url: URL, machineKey: string): Promise<Response> {
@@ -1178,12 +1184,10 @@ export class TunnelDurableObject implements DurableObject {
   }
 
   private async ensureSweepScheduled(): Promise<void> {
-    const hasNonControlSocket = this.state.getWebSockets().some((ws) => {
-      const att = this.normalizedAttachment(ws);
-      return att?.role === "client" || att?.role === "pipe";
-    });
+    const hasNonControlSocket =
+      this.state.getWebSockets("client").length > 0 || this.state.getWebSockets("pipe").length > 0;
     if (hasNonControlSocket && (await this.state.storage.getAlarm()) === null) {
-      await this.state.storage.setAlarm(Date.now() + SWEEP_INTERVAL_MS);
+      await this.state.storage.setAlarm(Date.now() + IDLE_MS);
     }
   }
 
@@ -1191,7 +1195,7 @@ export class TunnelDurableObject implements DurableObject {
     const now = Date.now();
     const byId = new Map<string, { sockets: WebSocket[]; maxTs: number }>();
     let remainingNonControl = 0;
-    for (const ws of this.state.getWebSockets()) {
+    for (const ws of [...this.state.getWebSockets("client"), ...this.state.getWebSockets("pipe")]) {
       const att = this.normalizedAttachment(ws);
       if (att?.role !== "client" && att?.role !== "pipe") continue;
       remainingNonControl += 1;
@@ -1202,8 +1206,12 @@ export class TunnelDurableObject implements DurableObject {
       byId.set(att.id, entry);
     }
 
+    let earliestExpiry = Number.POSITIVE_INFINITY;
     for (const entry of byId.values()) {
-      if (now - entry.maxTs < IDLE_MS) continue;
+      if (now - entry.maxTs < IDLE_MS) {
+        earliestExpiry = Math.min(earliestExpiry, entry.maxTs + IDLE_MS);
+        continue;
+      }
       for (const ws of entry.sockets) {
         try {
           ws.close(CLOSE_IDLE, "idle timeout");
@@ -1215,7 +1223,10 @@ export class TunnelDurableObject implements DurableObject {
     }
 
     if (remainingNonControl > 0) {
-      await this.state.storage.setAlarm(now + SWEEP_INTERVAL_MS);
+      const nextAlarmAt = Number.isFinite(earliestExpiry)
+        ? Math.max(now + SWEEP_INTERVAL_MS, earliestExpiry)
+        : now + IDLE_MS;
+      await this.state.storage.setAlarm(nextAlarmAt);
     }
     await this.retryMcpAccount();
   }

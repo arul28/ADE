@@ -435,12 +435,15 @@ describe("fileService", () => {
       fs.mkdirSync(path.join(rootPath, "src"), { recursive: true });
       fs.writeFileSync(path.join(rootPath, "src", "tracked.ts"), "export const a = 1;\n", "utf8");
       fs.writeFileSync(path.join(rootPath, "src", "deletedOnDisk.ts"), "export const b = 2;\n", "utf8");
+      fs.writeFileSync(path.join(rootPath, "src", "sparseExcluded.ts"), "export const s = 3;\n", "utf8");
       // A tracked link out of the workspace (Windows needs privileges to make one).
       fs.writeFileSync(path.join(outside, "secret.txt"), "outside\n", "utf8");
       const canSymlink = process.platform !== "win32";
       if (canSymlink) fs.symlinkSync(path.join(outside, "secret.txt"), path.join(rootPath, "src", "linkedSecret.txt"));
       execFileSync("git", ["add", "src"], { cwd: rootPath, stdio: "ignore" });
+      execFileSync("git", ["update-index", "--skip-worktree", "src/sparseExcluded.ts"], { cwd: rootPath, stdio: "ignore" });
       fs.rmSync(path.join(rootPath, "src", "deletedOnDisk.ts"));
+      fs.rmSync(path.join(rootPath, "src", "sparseExcluded.ts"));
       // An untracked nested repository: git lists it only as `vendor/inner/`.
       const nested = path.join(rootPath, "vendor", "inner");
       fs.mkdirSync(path.join(nested, "lib"), { recursive: true });
@@ -452,6 +455,7 @@ describe("fileService", () => {
       expect(paths).toContain("src/tracked.ts");
       expect(paths).toContain("vendor/inner/lib/nestedThing.ts");
       expect(paths).not.toContain("src/deletedOnDisk.ts");
+      expect(paths).not.toContain("src/sparseExcluded.ts");
       expect(paths).not.toContain("src/linkedSecret.txt");
     } finally {
       removeTestTree(rootPath);

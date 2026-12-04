@@ -209,7 +209,9 @@ extension ChatThreadEngine {
       let before = hostTurnActiveHint
       switch event.envelope.event {
       case .status(let turnStatus, _, _):
-        hostTurnActiveHint = turnStatus == .started
+        // A silent background wake (a settled reaction) draws nothing until the
+        // host promotes it, so its `started` must not raise the working hint.
+        hostTurnActiveHint = turnStatus == .started && event.envelope.statusSilentTurn != true
       case .done:
         hostTurnActiveHint = false
       default:

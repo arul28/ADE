@@ -181,4 +181,69 @@ describe("migrateAdeDir", () => {
       fs.rmSync(elsewhere, { recursive: true, force: true });
     }
   });
+
+  // Critical path: desktop and brain can start together; if the peer already
+  // moved .ade -> .daex and created the link before our rename, recognize the
+  // completed move and refresh cached paths. On Windows, a transient handle
+  // (e.g. update progress window) briefly fails rename with EBUSY.
+  it("recovers when a concurrent process finishes the move and symlink before rename, and retries transient Windows locks", async () => {
+    // 1. Concurrent mover completes rename + symlink inside isBusy(), so our renameSync hits EISDIR/EPERM.
+    write(".ade/ade.db", "database");
+    expect(resolveProjectAdeDir(root)).toBe(path.join(root, ".ade"));
+    const warn = vi.fn();
+    let simulatedPeer = false;
+
+    const raceOutcome = await migrateAdeDir({
+      ...project(),
+      logger: { warn },
+      isBusy: () => {
+        if (!simulatedPeer) {
+          simulatedPeer = true;
+          fs.renameSync(path.join(root, ".ade"), path.join(root, ".daex"));
+          fs.symlinkSync(
+            process.platform === "win32" ? path.join(root, ".daex") : ".daex",
+            path.join(root, ".ade"),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        }
+        return false;
+      },
+    });
+
+    expect(raceOutcome).toEqual({ action: "current", linked: true });
+    expect(warn).not.toHaveBeenCalledWith("daex_dir.move_failed", expect.anything());
+    expect(resolveProjectAdeDir(root)).toBe(path.join(root, ".daex"));
+    expect(read(".daex/ade.db")).toBe("database");
+
+    // 2. Windows transient EBUSY lock clears on retry and completes the move cleanly.
+    const winRoot = fs.mkdtempSync(path.join(os.tmpdir(), "daex-dir-win-retry-"));
+    const realPlatform = process.platform;
+    const realRename = fs.renameSync;
+    const realSymlink = fs.symlinkSync;
+    try {
+      fs.mkdirSync(path.join(winRoot, ".ade"), { recursive: true });
+      fs.writeFileSync(path.join(winRoot, ".ade", "ade.db"), "win-db");
+      Object.defineProperty(process, "platform", { value: "win32" });
+      let attempts = 0;
+      vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        attempts += 1;
+        if (attempts === 1) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+        realRename(from, to);
+      });
+      if (realPlatform !== "win32") {
+        vi.spyOn(fs, "symlinkSync").mockImplementation((target, linkPath) => {
+          realSymlink(path.basename(String(target)), linkPath, "dir");
+        });
+      }
+
+      const winOutcome = await migrateAdeDir({ parentDir: winRoot, kind: "project", isBusy: () => false });
+      expect(winOutcome).toEqual({ action: "moved", linked: true, worktreesRepointed: 0 });
+      expect(attempts).toBe(2);
+      expect(fs.readFileSync(path.join(winRoot, ".daex", "ade.db"), "utf8")).toBe("win-db");
+      expect(fs.lstatSync(path.join(winRoot, ".ade")).isSymbolicLink()).toBe(true);
+    } finally {
+      Object.defineProperty(process, "platform", { value: realPlatform });
+      fs.rmSync(winRoot, { recursive: true, force: true });
+    }
+  });
 });

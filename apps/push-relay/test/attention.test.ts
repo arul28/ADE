@@ -733,6 +733,62 @@ describe("account Attention contract", () => {
     )).toEqual(["account-muted", "registration-muted"]);
   });
 
+  it("hashes non-ASCII machine names into an ASCII snapshot ETag and returns 304 when unchanged", async () => {
+    const database = new SqliteD1Database();
+    try {
+      const nowIso = new Date().toISOString();
+      database.native.prepare(`
+        insert into attention_revisions (user_id, revision, updated_at) values (?, ?, ?)
+      `).run("account-unicode", 5, nowIso);
+      database.native.prepare(`
+        insert into attention_machine_links (machine_key, user_id, machine_name, last_seen_at, linked_at)
+        values (?, ?, ?, ?, ?)
+      `).run("machine-unicode", "account-unicode", "Arul’s MacBook Pro 🚀", nowIso, nowIso);
+
+      const first = await accountRoute(
+        database,
+        "account-unicode",
+        "GET",
+        "/attention/account/snapshot?since=5",
+      );
+      expect(first.status).toBe(200);
+      const etag = first.headers.get("etag");
+      expect(etag).toMatch(/^"att-5-5-[0-9a-f]{24}"$/);
+      const body = await first.json() as { machines: Array<{ name: string }>; items: unknown[] };
+      expect(body.machines[0]?.name).toBe("Arul’s MacBook Pro 🚀");
+      expect(body.items).toEqual([]);
+
+      const notModified = await accountRoute(
+        database,
+        "account-unicode",
+        "GET",
+        "/attention/account/snapshot?since=5",
+        undefined,
+        { headers: { "if-none-match": etag! } },
+      );
+      expect(notModified.status).toBe(304);
+      expect(notModified.headers.get("etag")).toBe(etag);
+      expect(notModified.headers.get("cache-control")).toBe("no-store");
+
+      // Rename the machine and confirm the ETag changes and returns 200.
+      database.native.prepare(`
+        update attention_machine_links set machine_name = ? where machine_key = ?
+      `).run("Studio’s Desk", "machine-unicode");
+      const changed = await accountRoute(
+        database,
+        "account-unicode",
+        "GET",
+        "/attention/account/snapshot?since=5",
+        undefined,
+        { headers: { "if-none-match": etag! } },
+      );
+      expect(changed.status).toBe(200);
+      expect(changed.headers.get("etag")).not.toBe(etag);
+    } finally {
+      database.close();
+    }
+  });
+
   it("accepts and normalizes a bounded machine-owned agent item", () => {
     const parsed = attentionTestInternals.parseAttentionItem(validAgentItem(), MACHINE_KEY);
 

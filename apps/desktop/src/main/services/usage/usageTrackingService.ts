@@ -185,6 +185,7 @@ import { buildCostBreakdown } from "./usageCostBreakdown";
 import type { ProductAnalyticsCapture } from "../../../shared/types/productAnalytics";
 import {
   resetCreditOutcomeKey,
+  resetKindName,
   resetKindOf,
   resetKindSpoken,
   type ResetCreditOutcomeKey,
@@ -2234,15 +2235,16 @@ function readCachedClaudeResetCredits(configHome: string | undefined): ClaudeRes
 }
 
 /**
- * The client-facing shape. `nextCreditId` is a redemption handle, not a fact a
- * client needs, so it stays in the main process; the rest (the count, the
- * kinds and why one cannot be spent) is what the reset controls read.
+ * The client-facing shape. `creditIdsByKind` and `nextCreditId` are redemption
+ * handles, not facts a client needs, so they stay in the main process; the rest
+ * (the count, the kinds and why one cannot be spent) is what the reset controls
+ * read.
  */
 function claudeResetCreditsContract(
   credits: ClaudeResetCredits | null,
 ): UsageAccount["resetCredits"] | null {
   if (!credits) return null;
-  const { nextCreditId: _handle, ...contract } = credits;
+  const { nextCreditId: _handle, creditIdsByKind: _handles, ...contract } = credits;
   return contract;
 }
 
@@ -2322,62 +2324,117 @@ async function readClaudeCredentialAccessToken(
 }
 
 /** Spends in flight, keyed by config home — one per account at a time. */
-const claudeResetCreditConsumeInFlight = new Map<string, Promise<UsageResetCreditResult>>();
+const claudeResetCreditConsumeInFlight = new Map<string, {
+  promise: Promise<UsageResetCreditResult>;
+  kind: UsageResetCreditKind | undefined;
+}>();
 /**
- * The request id held for an account until an outcome comes back.
+ * The request id held for an account and kind until an outcome comes back.
  *
  * Held rather than minted per attempt: a claim that timed out or that Claude
  * could not confirm may already have been applied, and a retry with a fresh id
- * would ask Claude to treat it as a second claim. It is bound to the grant it
- * was minted for, so a different grant gets a fresh id; a local "no credit"
- * never mints one because nothing was sent.
+ * would ask Claude to treat it as a second claim. Keyed by account + kind so a
+ * retry for that kind repeats its exact grant and request id, while confirming
+ * a different kind never sends another kind's held grant.
  */
-const claudeResetCreditRequestIds = new Map<string, { requestId: string; grantId: string }>();
+const claudeResetCreditRequestIds = new Map<string, {
+  requestId: string;
+  grantId: string;
+  kind?: UsageResetCreditKind;
+  /** True when an older client without `kind` started this unconfirmed claim. */
+  fromOmittedKind?: boolean;
+}>();
+
+function claudeResetRequestKey(
+  configHomeKey: string,
+  kind: UsageResetCreditKind | undefined,
+): string {
+  return `${configHomeKey}::${kind ?? ""}`;
+}
+
+/** Find an unconfirmed claim started without `kind` for this config home. */
+function findHeldOmittedClaudeResetClaim(configHomeKey: string): {
+  requestKey: string;
+  claim: { requestId: string; grantId: string; kind?: UsageResetCreditKind; fromOmittedKind?: boolean };
+} | null {
+  const prefix = `${configHomeKey}::`;
+  for (const [requestKey, claim] of claudeResetCreditRequestIds.entries()) {
+    if (requestKey.startsWith(prefix) && claim.fromOmittedKind) {
+      return { requestKey, claim };
+    }
+  }
+  return null;
+}
+
+/** Resolve the kind of `nextCreditId` from a cached Claude reset snapshot. */
+function cachedNextClaudeResetKind(cached: ClaudeResetCredits | null): UsageResetCreditKind | undefined {
+  const fromGroup = cached?.groups?.find((group) => group.next)?.kind;
+  if (fromGroup) return fromGroup;
+  if (!cached?.nextCreditId || !cached.creditIdsByKind) return undefined;
+  for (const [kind, id] of Object.entries(cached.creditIdsByKind)) {
+    if (id === cached.nextCreditId) return kind as UsageResetCreditKind;
+  }
+  return undefined;
+}
 
 /**
  * Spend one banked Claude reset credit for `configHome`.
  *
  * Single-flight per account, with the pending claim — its grant id and request
- * id together — held across an unconfirmed claim, so a retry repeats the exact
- * request that may already have applied instead of spending a second credit on
- * whatever grant a later probe selected. The windows are re-read afterwards by
- * the caller because the outcome alone is not the user-visible fact.
+ * id together — held per kind across an unconfirmed claim, so a retry repeats
+ * the exact request that may already have applied instead of spending a second
+ * credit on whatever grant a later probe selected. When `expectedKind` is set,
+ * only that kind's grant may be claimed — never another kind. The windows are
+ * re-read afterwards by the caller because the outcome alone is not the
+ * user-visible fact.
  */
 async function spendClaudeResetCredit(args: {
   logger: Logger;
   configHome?: string;
   /**
-   * The kind the person confirmed. Claude spends the grant it named as next,
-   * and a reading newer than the confirm can have moved that to another kind:
-   * then nothing is spent, rather than a reset the person did not choose.
+   * The kind the person confirmed. When set, only a grant of that exact kind
+   * is claimed; if that kind is no longer spendable, nothing is spent.
    */
   expectedKind?: UsageResetCreditKind;
 }): Promise<UsageResetCreditResult> {
   const key = claudeResetCreditCacheKey(args.configHome);
+  const heldOmitted = args.expectedKind === undefined ? findHeldOmittedClaudeResetClaim(key) : null;
+  const cachedForInFlight = args.expectedKind === undefined && !heldOmitted
+    ? readCachedClaudeResetCredits(args.configHome)
+    : null;
+  const resolvedKind = args.expectedKind ?? heldOmitted?.claim.kind ?? cachedNextClaudeResetKind(cachedForInFlight);
   const inFlight = claudeResetCreditConsumeInFlight.get(key);
-  if (inFlight) return inFlight;
+  if (inFlight) {
+    if (inFlight.kind === resolvedKind) return inFlight.promise;
+    return {
+      ok: false,
+      status: "failure",
+      message: "Another reset is already in progress for this account.",
+    };
+  }
   // Started on the next tick: an attempt that answers before its first await
   // must not run its `finally` before it is in the map, or the map would keep
   // the finished attempt and hand its answer to every later spend.
   const attempt = Promise.resolve().then(async (): Promise<UsageResetCreditResult> => {
     try {
-      const held = claudeResetCreditRequestIds.get(key);
-      // A held claim is retried exactly, even when a newer probe has selected a
+      const requestKey = heldOmitted?.requestKey ?? claudeResetRequestKey(key, resolvedKind);
+      const held = heldOmitted?.claim ?? claudeResetCreditRequestIds.get(requestKey);
+      // A held claim is retried exactly, even when a newer probe selected a
       // different grant; only a fresh claim reads the cache.
-      const cached = held ? null : readCachedClaudeResetCredits(args.configHome);
-      const nextKind = cached?.groups?.find((group) => group.next)?.kind;
-      if (args.expectedKind && nextKind && nextKind !== args.expectedKind) {
-        // Expected, not a defect: a newer reading moved the next reset.
-        args.logger.info("usage.claude_reset_credit_kind_changed", { expected: args.expectedKind, next: nextKind });
-        return {
-          ok: false,
-          status: "failure",
-          message: `Nothing was used. The next reset is now ${resetKindSpoken(nextKind)}, not ${resetKindSpoken(args.expectedKind)}. Check it, then try again.`,
-        };
-      }
-      const grantId = held?.grantId ?? cached?.nextCreditId;
+      const cached = held ? null : (cachedForInFlight ?? readCachedClaudeResetCredits(args.configHome));
+      const grantId = held?.grantId ?? (args.expectedKind
+        ? cached?.creditIdsByKind?.[args.expectedKind]
+        : cached?.nextCreditId);
       if (!grantId) {
         // Nothing was sent, so no request id is minted or held.
+        if (args.expectedKind && cached && cached.availableCount > 0) {
+          args.logger.info("usage.claude_reset_credit_kind_unavailable", { expected: args.expectedKind });
+          return {
+            ok: false,
+            status: "failure",
+            message: `Nothing was used. ${resetKindName(args.expectedKind)} is not available right now. Check your resets, then try again.`,
+          };
+        }
         return {
           ok: false,
           status: "noCredit",
@@ -2385,15 +2442,25 @@ async function spendClaudeResetCredit(args: {
         };
       }
       const requestId = held?.requestId ?? randomUUID();
-      claudeResetCreditRequestIds.set(key, { requestId, grantId });
+      const spentKind = held?.kind ?? resolvedKind;
       const accessToken = await readClaudeCredentialAccessToken(args.logger, args.configHome, { allowKeychain: true });
+      // Hold the pending claim right before sending so a local credential read
+      // failure does not pin an unsent grant across later attempts. Stored
+      // under the resolved kind so an older client's omitted-kind claim and a
+      // newer client's explicit-kind retry share the same idempotency entry.
+      claudeResetCreditRequestIds.set(requestKey, {
+        requestId,
+        grantId,
+        ...(spentKind ? { kind: spentKind } : {}),
+        ...(held?.fromOmittedKind || args.expectedKind === undefined ? { fromOmittedKind: true } : {}),
+      });
       const { result, retrySameClaim } = await consumeClaudeResetCredit({
         ...(args.configHome ? { configHome: args.configHome } : {}),
         ...(accessToken ? { accessToken } : {}),
         grantId,
         requestId,
       });
-      if (!retrySameClaim) claudeResetCreditRequestIds.delete(key);
+      if (!retrySameClaim) claudeResetCreditRequestIds.delete(requestKey);
       if (result.status === "failure") {
         args.logger.warn("usage.claude_reset_credit_consume_failed", {
           error: result.message,
@@ -2413,7 +2480,7 @@ async function spendClaudeResetCredit(args: {
       claudeResetCreditConsumeInFlight.delete(key);
     }
   });
-  claudeResetCreditConsumeInFlight.set(key, attempt);
+  claudeResetCreditConsumeInFlight.set(key, { promise: attempt, kind: resolvedKind });
   return attempt;
 }
 
@@ -6307,6 +6374,28 @@ export function createUsageTrackingService({
    * user-visible fact — "reset" is only believable once the meter says so, and
    * the poll is what makes the popup stop showing the old numbers.
    */
+  /**
+   * Validate a wire-supplied reset kind once so `consumeResetCredit` and
+   * `consumeOwnResetCredit` refuse unknown values with the same message and
+   * telemetry without spending another kind.
+   */
+  function parseRequestedResetKind(
+    rawKind: unknown,
+    provider: "claude" | "codex" | undefined,
+  ): { ok: true; kind: UsageResetCreditKind | undefined } | { ok: false; failure: UsageResetCreditResult } {
+    const kind = resetKindOf(rawKind);
+    if (rawKind !== undefined && rawKind !== null && !kind) {
+      const failure: UsageResetCreditResult = {
+        ok: false,
+        status: "failure",
+        message: `Nothing was used. This computer does not support that kind of reset yet. Update ${BRAND.NAME} here, then try again.`,
+      };
+      captureResetCreditOutcome(failure, provider);
+      return { ok: false, failure };
+    }
+    return { ok: true, kind };
+  }
+
   async function consumeResetCredit(
     args: { accountId: string; kind?: UsageResetCreditKind },
   ): Promise<UsageResetCreditResult> {
@@ -6314,7 +6403,9 @@ export function createUsageTrackingService({
     // caller sent — a missing one must answer like every other bad account id
     // rather than throwing a TypeError out of the RPC.
     const accountId = typeof args?.accountId === "string" ? args.accountId.trim() : "";
-    const kind = resetKindOf(args?.kind);
+    const parsedKind = parseRequestedResetKind(args?.kind, resetCreditProviderForAccountId(accountId) ?? undefined);
+    if (!parsedKind.ok) return parsedKind.failure;
+    const { kind } = parsedKind;
     // A login whose banked resets only another machine can read: that machine
     // holds the working login, so the claim has to run there.
     const shown = accountId
@@ -6406,7 +6497,25 @@ export function createUsageTrackingService({
       captureResetCreditOutcome(failure, provider);
       return failure;
     }
+    const parsedKind = parseRequestedResetKind(args?.kind, provider);
+    if (!parsedKind.ok) return parsedKind.failure;
+    const { kind } = parsedKind;
+    if (provider === "codex" && kind && kind !== "full") {
+      const failure: UsageResetCreditResult = {
+        ok: false,
+        status: "failure",
+        message: `Nothing was used. Codex only has full resets, not ${resetKindSpoken(kind)}.`,
+      };
+      captureResetCreditOutcome(failure, provider);
+      return failure;
+    }
     const configHome = scopedConfigHome(provider, instance);
+    const claudeKey = provider === "claude" ? claudeResetCreditCacheKey(configHome) : "";
+    const claudeKindBeforeSpend = provider === "claude"
+      ? (kind
+        ?? findHeldOmittedClaudeResetClaim(claudeKey)?.claim.kind
+        ?? cachedNextClaudeResetKind(readCachedClaudeResetCredits(configHome)))
+      : undefined;
     const result = provider === "codex"
       ? await consumeCodexResetCredit({
         logger,
@@ -6415,12 +6524,13 @@ export function createUsageTrackingService({
       : await spendClaudeResetCredit({
         logger,
         ...(configHome ? { configHome } : {}),
-        // Codex has one kind; Claude checks the kind it would spend.
-        ...(resetKindOf(args?.kind) ? { expectedKind: resetKindOf(args?.kind) } : {}),
+        ...(kind ? { expectedKind: kind } : {}),
       });
-    // A spent reset ends the five-hour window now; start the next one rather
-    // than waiting for a poll to notice.
-    if (result.status === "reset") autoStartScheduler.onWindowReset(accountId);
+    // Only a reset that clears the five-hour window (Codex, session, or full)
+    // ends it; Fable and weekly resets leave the five-hour window untouched.
+    const clearsFiveHour = provider === "codex"
+      || (claudeKindBeforeSpend !== "fable" && claudeKindBeforeSpend !== "weekly");
+    if (result.status === "reset" && clearsFiveHour) autoStartScheduler.onWindowReset(accountId);
     // Re-read regardless of outcome: `nothingToReset` and `alreadyRedeemed`
     // both mean the displayed numbers may be stale too.
     if (provider === "codex") {

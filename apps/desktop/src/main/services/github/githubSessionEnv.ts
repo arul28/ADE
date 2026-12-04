@@ -99,6 +99,8 @@ export function createGithubSessionEnv(deps: {
   peekAccountAppToken: () => string | null;
   /** The account's copy of a `gh` login adopted on this machine, no request. */
   peekAccountGhToken?: () => string | null;
+  /** The stored personal access token (local or synced from account), no request. */
+  peekAccountPatToken?: () => string | null;
   readGrant: AppGrantReader;
   /** The owner of the project's GitHub repository, or null. */
   readRepoOwner: () => Promise<string | null>;
@@ -142,6 +144,15 @@ export function createGithubSessionEnv(deps: {
       return null;
     }
   };
+  const accountPatToken = (): string | null => {
+    try {
+      const value = deps.peekAccountPatToken?.()?.trim() || null;
+      // GitHub's upload endpoint refuses App tokens (`ghu_` / `ghs_`), so never hand one out here.
+      return value && !/^gh[us]_/.test(value) ? value : null;
+    } catch {
+      return null;
+    }
+  };
   /** The account App token when the owner's installation is reachable, else null. */
   const appTokenFor = async (owner: string): Promise<string | null> => {
     const token = await deps.readAccountAppToken();
@@ -175,7 +186,7 @@ export function createGithubSessionEnv(deps: {
    * An upload gets only the `gh` login copy, with no request at all.
    */
   const tokenForOwner = async (requestedOwner: string | null, options?: { use?: typeof GH_TOKEN_USE_UPLOAD }): Promise<string | null> =>
-    options?.use === GH_TOKEN_USE_UPLOAD ? accountGhToken() : await appTokenOrCopy(requestedOwner ?? lastOwner);
+    options?.use === GH_TOKEN_USE_UPLOAD ? (accountGhToken() ?? accountPatToken()) : await appTokenOrCopy(requestedOwner ?? lastOwner);
   if (deps.answersShells !== false) setGithubShellTokenAnswer(tokenForOwner);
 
   const needsToken = (env: NodeJS.ProcessEnv): boolean => !envHasOwnGithubToken(env) && !hasOwnGhLogin(env);

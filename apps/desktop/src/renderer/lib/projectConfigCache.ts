@@ -1,9 +1,9 @@
 import { cacheScopeKey } from "./tabBindingKey";
 import { NO_PROJECT_COMPUTER_ONLINE } from "./requirePin";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
+import type { OpenProjectBinding } from "../../shared/types/core";
 
 type ProjectConfigSnapshot = Awaited<ReturnType<typeof window.ade.projectConfig.get>>;
-type OpenProjectBinding = import("../../shared/types/core").OpenProjectBinding;
 
 type CacheEntry = {
   value?: ProjectConfigSnapshot;
@@ -76,6 +76,32 @@ export async function getProjectConfigCached(args: {
   });
 
   return promise;
+}
+
+export function peekProjectConfigCached(
+  projectRoot?: string | null,
+  pin?: OpenProjectBinding | null,
+): ProjectConfigSnapshot | null {
+  if (!pin) return null;
+  const cached = configCache.get(getCacheKey(projectRoot, pin));
+  if (!cached || cached.value === undefined) return null;
+  return cached.expiresAt > Date.now() ? cached.value : null;
+}
+
+export function seedProjectConfigCache(args: {
+  projectRoot?: string | null;
+  pin: OpenProjectBinding | null;
+  value: ProjectConfigSnapshot;
+  ttlMs?: number;
+}): void {
+  if (!args.pin) return;
+  const key = getCacheKey(args.projectRoot, args.pin);
+  const existing = configCache.get(key);
+  if (existing?.promise) return;
+  configCache.set(key, {
+    value: args.value,
+    expiresAt: Date.now() + (args.ttlMs ?? DEFAULT_TTL_MS),
+  });
 }
 
 export function invalidateProjectConfigCache(projectRoot?: string | null): void {

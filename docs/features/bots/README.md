@@ -110,7 +110,11 @@ the lists close as for a person's delete, and a wake since refuses it with
 nothing deleted. An awake computer is checked again once it rests; each
 resting scout computer is asked about at most every 5 minutes. A scout that
 moved off DAEX Cloud frees its old computer through its new home instead
-(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`).
+(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`); the account
+server keeps that computer's saved chats and lane backups readable by the owner
+while clearing its `@` menus, and purges kept data from earlier deleted launched
+computers of the scout once the scout is deleted (either via `bot_deleted` or on
+the minute cron).
 
 Moving a scout (Move in the Computer tab on the desktop and the web client;
 settings, then Computer, on the iPhone) writes its `home` row, then asks the
@@ -365,10 +369,14 @@ copy and the saved chat. Only doing (a send, an ask, a run) wakes it.
 
 ### When a scout asks before it changes something
 
-`runMachineAction` runs reads at once (`isReadOnlyAdeAction`; a read whose name
-has no read verb goes in `OTHER_READ_ADE_ACTIONS`). Anything else needs a
-`purpose` in plain words. The card shows the scout's face and "<name> wants to
-<purpose>", and a quiet line from the app says which computer and which action.
+`runMachineAction` classifies every action from `ADE_ACTION_ACCESS`
+(`classifyAdeActionForScout`, failing closed on unknown actions): declared reads
+run at once, except sensitive personal-data reads (`SENSITIVE_READ_ADE_ACTIONS`:
+`messages.*`, `mac_apps.*` data reads, `passwords.*`, `built_in_browser.messages*`),
+which ask with `"Access on <machine>"`. Declared writes and unknown actions ask
+with `"A change on <machine>"`. Both require a `purpose` in plain words; the
+card shows the scout's face, "<name> wants to <purpose>.", and a quiet line from
+the app naming the computer and action.
 
 ### Asking a scout
 

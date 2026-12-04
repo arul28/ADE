@@ -214,7 +214,8 @@ int wmain() {
     return 127;
   }
 
-  const bool callerPickedBrain = envIsSet(L"ADE_HOME") || envIsSet(L"ADE_RUNTIME_SOCKET_PATH");
+  const bool callerPickedBrain = envIsSet(L"DAEX_HOME") || envIsSet(L"DAEX_RUNTIME_SOCKET_PATH")
+      || envIsSet(L"ADE_HOME") || envIsSet(L"ADE_RUNTIME_SOCKET_PATH");
   std::wstring exe;
   std::vector<std::wstring> fixedArgs;
   bool ttyNode = false;

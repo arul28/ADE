@@ -12,10 +12,13 @@ import { isPersonAuthoredUserMessage } from "./crossMachineHandoffSource";
 /** How much of a reacted-to message the CTO is shown, so it knows which one. */
 const REACTION_QUOTE_CAP = 280;
 
-/** One reaction of the person's on a CTO message (or one part of it) that the CTO has not been told about yet. */
+/** One reaction change of the person's on a CTO message (or one part of it) that the CTO has not been told about yet. */
 export type CtoReactionFeedback = {
   targetKey: string;
-  emoji: ChatReactionEmoji;
+  /** The new emoji, or `null` when the person removed their reaction. */
+  emoji: ChatReactionEmoji | null;
+  /** What emoji was on this target/part before the change (when changed or removed). */
+  previousEmoji?: ChatReactionEmoji | null;
   /** The start of the message it is on, flattened to one line. */
   quote: string;
   /** Present when the person reacted to one specific part of the message. */
@@ -173,19 +176,65 @@ export function ctoReactionFeedbackSinceLastTurn(events: readonly AgentChatEvent
 }
 
 /**
+ * Records a reaction add, change, or removal in the not-yet-told list, keeping
+ * only the net change from what the scout last knew:
+ * - Adding 👍 then removing 👍 before the scout hears cancels out (removed from list).
+ * - Changing 👍 → 🔥 before the scout hears keeps the original baseline (null or prior seen emoji).
+ * - Changing a reaction back to its baseline cancels out.
+ */
+export function recordCtoReactionChange(
+  list: CtoReactionFeedback[],
+  change: {
+    targetKey: string;
+    emoji: ChatReactionEmoji | null;
+    previousEmoji: ChatReactionEmoji | null;
+    quote: string;
+    partId?: string;
+    partQuote?: string;
+  },
+): void {
+  const id = feedbackIdentity(change.targetKey, change.partId);
+  const index = list.findIndex((entry) => feedbackIdentity(entry.targetKey, entry.partId) === id);
+  const baseline = index >= 0
+    ? (list[index]!.previousEmoji ?? null)
+    : change.previousEmoji;
+  if (index >= 0) list.splice(index, 1);
+  // Net no-op relative to what the scout last knew: nothing to report.
+  if (change.emoji === baseline) return;
+  list.push({
+    targetKey: change.targetKey,
+    emoji: change.emoji,
+    ...(baseline ? { previousEmoji: baseline } : {}),
+    quote: change.quote,
+    ...(change.partId && change.partQuote ? { partId: change.partId, partQuote: change.partQuote } : {}),
+  });
+}
+
+/** Formats one reaction item as a concise bullet for the scout. */
+export function formatCtoReactionFeedbackLine(item: CtoReactionFeedback): string {
+  const target = item.partQuote
+    ? `on the part "${item.partQuote}" of your message "${item.quote}"`
+    : `on: "${item.quote}"`;
+  if (!item.emoji) {
+    const prev = item.previousEmoji ? `${item.previousEmoji} ` : "";
+    return `- Removed ${prev}reaction ${target}`;
+  }
+  const meaning = CHAT_REACTION_MEANINGS[item.emoji];
+  if (item.previousEmoji && item.previousEmoji !== item.emoji) {
+    return `- Changed reaction ${item.previousEmoji} → ${item.emoji} (${meaning}) ${target}`;
+  }
+  return `- ${item.emoji} (${meaning}) ${target}`;
+}
+
+/**
  * The turn-context lines that tell the CTO how the person reacted to its
- * messages since its last turn. A reaction costs no turn of its own; it is
- * feedback the CTO reads at the start of the next one.
+ * messages since its last turn.
  */
 export function ctoReactionFeedbackSection(list: readonly CtoReactionFeedback[]): string {
   if (!list.length) return "";
   return [
     "Reactions since your last turn. The person reacted to your messages; take each as feedback, not as a new message:",
-    ...list.map((item) => (
-      item.partQuote
-        ? `- ${item.emoji} (${CHAT_REACTION_MEANINGS[item.emoji]}) on the part "${item.partQuote}" of your message "${item.quote}"`
-        : `- ${item.emoji} (${CHAT_REACTION_MEANINGS[item.emoji]}) on: "${item.quote}"`
-    )),
+    ...list.map(formatCtoReactionFeedbackLine),
     "Most need nothing back. After a 👎, change what that message got wrong, and ask in a line if you cannot tell what it was.",
   ].join("\n");
 }
@@ -235,12 +284,15 @@ export function parseCtoReactionFeedback(value: readonly unknown[]): CtoReaction
   const list: CtoReactionFeedback[] = [];
   for (const entry of value) {
     if (!entry || typeof entry !== "object") continue;
-    const { targetKey, emoji, quote, partId, partQuote } = entry as Record<string, unknown>;
-    const normalized = normalizeChatReactionEmoji(emoji);
-    if (typeof targetKey === "string" && targetKey && normalized && typeof quote === "string") {
+    const { targetKey, emoji, previousEmoji, quote, partId, partQuote } = entry as Record<string, unknown>;
+    const isRemoval = emoji === null;
+    const normalized = isRemoval ? null : normalizeChatReactionEmoji(emoji);
+    const normalizedPrev = previousEmoji == null ? null : normalizeChatReactionEmoji(previousEmoji);
+    if (typeof targetKey === "string" && targetKey && (isRemoval || normalized) && typeof quote === "string") {
       list.push({
         targetKey,
         emoji: normalized,
+        ...(normalizedPrev ? { previousEmoji: normalizedPrev } : {}),
         quote,
         ...(typeof partId === "string" && partId && typeof partQuote === "string" && partQuote
           ? { partId, partQuote }

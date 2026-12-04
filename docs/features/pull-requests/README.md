@@ -376,9 +376,10 @@ fork, with the lane's branch as head.
 
 **PR text repair.** When a chat writes PR text with `gh pr create` or
 `gh pr edit --body`, the watcher reads it back, restores the "Open in DAEX"
-footer and Linear reference, and uploads proof the text cites (owned by the chat
-or lane only). One repair per PR at a time; it skips if the text changed
-meanwhile. Without `gh` 2.99+ only the footer goes back.
+footer (when `github.prDeeplinkFooter` is enabled and the PR has no per-PR
+opt-out) and Linear reference, and uploads proof the text cites (owned by the
+chat or lane only). One repair per PR at a time; it skips if the text changed
+meanwhile. Without `gh` 2.99+ only the footer/Linear linkage goes back.
 
 ### Active-turn deferral
 
@@ -602,6 +603,10 @@ Authors cite proof as in chat: `![caption](ade-proof://<id>)` and the
 `proof-compare` fence. `daex prs create`, `daex prs body` and
 `daex proof publish --pr <n> --in-body` upload the caller's own cited files with
 `gh pr edit --attach` and rewrite the citations (`shared/prBodyProof.ts`).
+GitHub's upload endpoint refuses the App token, so it uses a `gh` login or
+saved PAT; on a DAEX Cloud computer with only the App token, the file goes to
+DAEX's hosted proof store (`POST /cloud/pr-proof`) and the citation carries its
+unguessable HTTPS URL instead, with no `--attach`.
 `PrMarkdown` reads them back: this machine's copy when it has one, else
 GitHub's. Video loads only from GitHub's attachment hosts
 (`GITHUB_ATTACHMENT_MEDIA_SOURCES`). Parsers accept only https URLs and

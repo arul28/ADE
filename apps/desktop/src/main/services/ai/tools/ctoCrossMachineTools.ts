@@ -16,10 +16,11 @@ import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
 import { getErrorMessage } from "../../shared/utils";
 import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
+import { sameProvedRepositoryHere } from "../../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import {
   clampActionListForModel,
   clampMachineResultForModel,
-  isReadOnlyAdeAction,
+  classifyAdeActionForScout,
   type CtoCrossMachineDeps,
   type CtoMachineTarget,
   type CtoProjectTarget,
@@ -234,11 +235,11 @@ export const SCOUT_NO_PROJECT_MESSAGE =
   "You have no project, so name one: pass project (the repository, e.g. github.com/owner/repo, or the project's name on this machine). "
   + "The machine must have that project open in DAEX; listMachines shows which machines have which projects.";
 
-/** Same repository, in any spelling (SSH, HTTPS, `.git`, case). Plain text compare for a name. */
+/** Same repository, in any spelling (SSH, HTTPS, `.git`, case) or rename alias. Plain text compare for a name. */
 function sameProjectText(left: string, right: string): boolean {
   const a = accountRepoScopeKey(left);
   const b = accountRepoScopeKey(right);
-  if (a && b) return a === b;
+  if (a && b) return a === b || sameProvedRepositoryHere(a, b);
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 
@@ -558,18 +559,22 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         };
       }
       try {
-        const readOnly = isReadOnlyAdeAction(domain, action);
+        const actionKind = classifyAdeActionForScout(domain, action);
+        const needsApproval = actionKind !== "read";
+        const readOnly = actionKind !== "write";
         // A person can't decide on an action's name, so the card needs the reason.
-        if (!readOnly && !purpose) {
+        if (needsApproval && !purpose) {
           return {
             success: false,
-            error: `${domain}.${action} changes something, so the user is asked first. Call again with purpose: what it does and why, in plain words.`,
+            error: actionKind === "sensitive_read"
+              ? `${domain}.${action} reads your personal data, so the user is asked first. Call again with purpose: what it reads and why, in plain words.`
+              : `${domain}.${action} changes something, so the user is asked first. Call again with purpose: what it does and why, in plain words.`,
           };
         }
         const target = await targetFor(deps.crossMachine, machine);
-        if (!readOnly && purpose) {
+        if (needsApproval && purpose) {
           const declined = await deps.confirmDestructive({
-            title: `A change on ${target.name}`,
+            title: actionKind === "sensitive_read" ? `Access on ${target.name}` : `A change on ${target.name}`,
             description: `${deps.scoutName?.() ?? `Your ${BRAND.BOT_NOUN}`} wants to ${plainPurpose(purpose)}.`,
             // The scout's words say why; this line is the app's own, so they can't hide what runs.
             note: `On ${target.name}: ${actionWords(domain)}, “${actionWords(action)}”.`,

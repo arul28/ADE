@@ -12,6 +12,12 @@ export type CtoLiveState = {
   finishedCount: number;
   /** The running step in plain words ("Checking PR #12"), while a turn runs. */
   step: string | null;
+  /**
+   * The running turn is a silent background wake (a settled reaction): the
+   * avatar and the one status phrase stay asleep until it does something
+   * visible or the host promotes it with a non-silent status.
+   */
+  silentTurn: boolean;
 };
 
 const IDLE: CtoLiveState = {
@@ -21,6 +27,7 @@ const IDLE: CtoLiveState = {
   lastTurnFailed: false,
   finishedCount: 0,
   step: null,
+  silentTurn: false,
 };
 
 type Action =
@@ -44,27 +51,46 @@ function reduce(state: CtoLiveState, action: Action): CtoLiveState {
   switch (event.type) {
     case "status":
       if (event.turnStatus === "started") {
-        return patch(state, { turnActive: true, streamingText: false, lastTurnFailed: false, step: null });
+        // A silent wake is a real turn the person should not see: the host
+        // stamps it, then promotes it with a plain `started` once the scout
+        // replies, runs real tool work, or asks the person something.
+        if (event.silentTurn === true) {
+          return patch(state, { turnActive: false, streamingText: false, lastTurnFailed: false, step: null, silentTurn: true });
+        }
+        return patch(state, { turnActive: true, streamingText: false, lastTurnFailed: false, step: null, silentTurn: false });
       }
+      // A non-started status is not the end of the turn for the avatar: Cursor
+      // sends `completed` before `done`, and `done` is what consumes the silent
+      // flag (so a wake that produced nothing still gets no happy blip).
       return patch(state, { turnActive: false, streamingText: false, step: null });
     case "done":
       if (event.status === "completed") {
-        return { ...state, turnActive: false, streamingText: false, step: null, lastTurnFailed: false, finishedCount: state.finishedCount + 1 };
+        return {
+          ...state,
+          turnActive: false,
+          streamingText: false,
+          step: null,
+          lastTurnFailed: false,
+          // A wake that ended with nothing visible gets no happy blip.
+          finishedCount: state.silentTurn ? state.finishedCount : state.finishedCount + 1,
+          silentTurn: false,
+        };
       }
-      return patch(state, { turnActive: false, streamingText: false, step: null, lastTurnFailed: event.status === "failed" });
+      return patch(state, { turnActive: false, streamingText: false, step: null, lastTurnFailed: event.status === "failed", silentTurn: false });
     case "text":
-      return patch(state, { turnActive: true, streamingText: true });
+      return patch(state, { turnActive: true, streamingText: true, silentTurn: false });
     case "tool_call":
       return patch(state, {
         turnActive: true,
         streamingText: false,
         step: ctoStepWords(event.mcp?.tool ?? event.tool, event.args) ?? state.step,
+        silentTurn: false,
       });
     case "activity":
-      return event.activity === "thinking" ? state : patch(state, { turnActive: true, streamingText: false });
+      return event.activity === "thinking" ? state : patch(state, { turnActive: true, streamingText: false, silentTurn: false });
     case "approval_request":
     case "structured_question":
-      return patch(state, { awaitingInput: true });
+      return patch(state, { awaitingInput: true, silentTurn: false });
     case "pending_input_resolved":
       return patch(state, { awaitingInput: false });
     default:
@@ -114,7 +140,8 @@ export function useCtoLiveState(
         if (cancelled || !summary) return;
         dispatch({
           type: "summary",
-          turnActive: summary.status === "active" || Boolean(summary.currentTurnStartedAt),
+          turnActive: summary.silentTurn !== true
+            && (summary.status === "active" || Boolean(summary.currentTurnStartedAt)),
           awaitingInput: summary.awaitingInput === true,
         });
       })

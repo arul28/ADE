@@ -228,14 +228,24 @@ std::wstring joinPath(const std::wstring& a, const std::wstring& b) {
   return a + L"\\" + b;
 }
 
+static bool isRealDir(const std::wstring& path) {
+  DWORD attrs = GetFileAttributesW(path.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+  return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+}
+
 std::wstring adeHomeDir() {
   wchar_t buf[MAX_PATH * 2];
-  DWORD n = GetEnvironmentVariableW(L"ADE_HOME", buf, static_cast<DWORD>(std::size(buf)));
+  DWORD n = GetEnvironmentVariableW(L"DAEX_HOME", buf, static_cast<DWORD>(std::size(buf)));
+  if (n > 0 && n < std::size(buf)) return std::wstring(buf, n);
+  n = GetEnvironmentVariableW(L"ADE_HOME", buf, static_cast<DWORD>(std::size(buf)));
   if (n > 0 && n < std::size(buf)) return std::wstring(buf, n);
   PWSTR profile = nullptr;
   std::wstring out;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile))) {
-    out = joinPath(profile, L".ade");
+    std::wstring daex = joinPath(profile, L".daex");
+    std::wstring legacy = joinPath(profile, L".ade");
+    out = (isRealDir(daex) || !isRealDir(legacy)) ? daex : legacy;
     CoTaskMemFree(profile);
   }
   return out;

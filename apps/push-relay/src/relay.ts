@@ -1263,7 +1263,7 @@ export function browserAccountRouteMethods(pathname: string): readonly string[] 
 function withAccountCors(response: Response, origin: string): Response {
   const headers = new Headers(response.headers);
   headers.set("access-control-allow-origin", origin);
-  headers.set("access-control-expose-headers", "Content-Type");
+  headers.set("access-control-expose-headers", "Content-Type, ETag");
   headers.set("vary", "Origin");
   return new Response(response.body, {
     status: response.status,
@@ -1335,7 +1335,7 @@ async function routeRequest(request: Request, env: PushRelayEnv): Promise<Respon
       .map((header) => header.trim().toLowerCase())
       .filter(Boolean);
     if (requestedHeaders.some((header) =>
-      header !== "authorization" && header !== "content-type"
+      header !== "authorization" && header !== "content-type" && header !== "if-none-match"
     )) {
       return text("headers not allowed", 403);
     }
@@ -1343,8 +1343,8 @@ async function routeRequest(request: Request, env: PushRelayEnv): Promise<Respon
       status: 204,
       headers: {
         "access-control-allow-origin": corsOrigin,
-        "access-control-allow-headers": "authorization, content-type",
-        "access-control-expose-headers": "Content-Type",
+        "access-control-allow-headers": "authorization, content-type, if-none-match",
+        "access-control-expose-headers": "Content-Type, ETag",
         "access-control-allow-methods": `${requestedMethod}, OPTIONS`,
         "access-control-max-age": "600",
         vary: "Origin",

@@ -934,6 +934,11 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { sessionId: string, beforeOffset: number, maxBytes?: number, aroundSequence?: number, afterOffset?: number } or argsList [sessionId, options]",
       example: "daex actions run chat.getChatEventHistoryPage --input-json '{\"sessionId\":\"chat-123\",\"beforeOffset\":4096,\"maxBytes\":65536}' --json",
     },
+    openBundle: {
+      description: "Batched remote chat-open read returning event history plus optional session summary/list, AI status, project config, and slash commands in one round trip.",
+      input: "object { sessionId: string, laneId?: string, maxEvents?: number, maxBytes?: number, afterOffset?: number, historyGeneration?: number, includeSummary?: boolean, includeSessions?: boolean, includeAiStatus?: boolean, includeProjectConfig?: boolean, includeSlashCommands?: boolean, provider?: string }",
+      example: "daex actions run chat.openBundle --input-json '{\"sessionId\":\"chat-123\",\"maxEvents\":1000,\"includeAiStatus\":true}' --json",
+    },
     sendMessage: {
       description: "Send a user message to a chat session; provider dispatch continues asynchronously.",
       input: "object { sessionId: string, text: string, attachments?, clientSendId?: string (one per send; a retry with the same id is not sent twice) }",

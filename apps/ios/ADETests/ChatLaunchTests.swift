@@ -1114,8 +1114,11 @@ final class ChatLaunchTests: XCTestCase {
       let name: String
       /// Nil starts in a new lane.
       let existingLane: LaneSummary?
+      /// `.cli` starts a tracked CLI instead of a chat.
+      var kind: ChatLaunchKind = .chat
       var laneCreates: [Result<LaneSummary, Error>] = []
       var chatCreates: [Result<AgentChatSessionSummary, Error>] = []
+      var cliStarts: [Result<TerminalSessionSummary, Error>] = []
       /// The machine's answers to lanes.deleteIfUnused: true when the lane went.
       var laneDeletes: [Result<Bool, Error>] = []
       /// Every call in order (reads too); `idN` is the Nth distinct command id.
@@ -1126,6 +1129,7 @@ final class ChatLaunchTests: XCTestCase {
       var discards = false
     }
     let lane0 = try lane("lane-0")
+    let stillRunning = SyncRequestTimeout.stillRunningError(machineName: "Mac Studio")
     let rows = [
       // A lost chat.create answer.
       Row(name: "lost chat answer: the Retry repeats the create under the same id and uses its answer", existingLane: lane0,
@@ -1183,15 +1187,22 @@ final class ChatLaunchTests: XCTestCase {
           chatCreates: [.failure(refused)],
           calls: ["chat.create id1 lane-0"],
           states: ["failed retry,discard"], discards: true),
+      // A CLI create the machine is still running: Retry must stay blocked
+      // and the create id must stay, or the repeat starts a second CLI.
+      Row(name: "a CLI create still running keeps its id and blocks Retry", existingLane: lane0, kind: .cli,
+          cliStarts: [.failure(stillRunning)],
+          calls: ["cli.start id1 lane-0"],
+          states: ["failed openLane,discard"]),
     ]
     for row in rows {
       let script = ScriptedPhoneStartMachine()
       script.laneCreates = row.laneCreates
       script.chatCreates = row.chatCreates
+      script.cliStarts = row.cliStarts
       script.laneDeletes = row.laneDeletes
       let store = ChatLaunchStore()
       let plan = WorkPhoneLaunchPlan(
-        kind: .chat, displayText: "Fix the login bug", sentText: "Fix the login bug", files: [], issues: [],
+        kind: row.kind, displayText: "Fix the login bug", sentText: "Fix the login bug", files: [], issues: [],
         provider: "claude", modelId: "claude-sonnet-5", existingLane: row.existingLane, newLaneName: "fix-login-bug",
         remoteRepo: nil, wakeName: nil, machineName: nil, projectId: "p1", projectRootPath: "/repo", originClientId: nil
       )
@@ -1389,6 +1400,7 @@ private final class ServedOutcome<T> {
 private final class ScriptedPhoneStartMachine {
   var laneCreates: [Result<LaneSummary, Error>] = []
   var chatCreates: [Result<AgentChatSessionSummary, Error>] = []
+  var cliStarts: [Result<TerminalSessionSummary, Error>] = []
   var laneDeletes: [Result<Bool, Error>] = []
   private(set) var calls: [String] = []
   private var idNames: [String: String] = [:]
@@ -1439,7 +1451,10 @@ private final class ScriptedPhoneStartMachine {
         return .notDelivered
       },
       openerArrived: { _, _ in },
-      startCli: { _ in throw NSError(domain: "ADETests", code: 1, userInfo: [NSLocalizedDescriptionKey: "unscripted CLI start"]) },
+      startCli: { run in
+        self.calls.append("cli.start \(self.named(run.agentCommandId)) \(try run.requireLaneId())")
+        return try Self.next(&self.cliStarts, "cli.start")
+      },
       holdSession: { _ in nil },
       afterStart: { _ in }
     )

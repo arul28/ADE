@@ -60,7 +60,7 @@ export function TimelineGraph({
       {wipNodes.length > 0 && <WIPRow wipNodes={wipNodes} />}
 
       {/* Column Headers */}
-      <div className="flex items-center border-b border-fg/[0.06] bg-fg/[0.02] backdrop-blur-xl shrink-0">
+      <div className="flex items-center border-b border-fg/[0.06] bg-bg/95 shrink-0">
         {/* Graph-area lane indicators */}
         <div className="shrink-0" style={{ width: layout.graphWidth }}>
           <div

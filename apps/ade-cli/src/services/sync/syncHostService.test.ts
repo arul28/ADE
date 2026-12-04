@@ -564,6 +564,50 @@ describe("buildSyncHostHelloOkPayload", () => {
     expect("cloudRelayWssUrl" in payload).toBe(false);
   });
 
+  it("advertises policy.readOnly on command descriptors for reads vs writes (ADE-313)", () => {
+    const peer = {
+      deviceId: "iphone-1",
+      deviceName: "iPhone",
+      platform: "iOS",
+      deviceType: "phone",
+      siteId: "phone-site-1",
+      dbVersion: 1,
+    } satisfies SyncPeerMetadata;
+    const brain = {
+      deviceId: "mac-1",
+      deviceName: "Mac",
+      platform: "macOS",
+      deviceType: "desktop",
+      siteId: "mac-site-1",
+      dbVersion: 1,
+    } satisfies SyncPeerMetadata;
+    const descriptors: SyncRemoteCommandDescriptor[] = [
+      { action: "lanes.list", scope: "project", policy: { viewerAllowed: true } },
+      { action: "lanes.refreshSnapshots", scope: "project", policy: { viewerAllowed: true } },
+      { action: "lanes.delete", scope: "project", policy: { viewerAllowed: true } },
+      { action: "ai.getCursorAgentUsage", scope: "runtime", policy: { viewerAllowed: true } },
+    ];
+    const payload = buildSyncHostHelloOkPayload({
+      peer,
+      brain,
+      serverDbVersion: 1,
+      heartbeatIntervalMs: 30_000,
+      pollIntervalMs: 400,
+      projectCatalog: { projects: [] },
+      projectCatalogEnabled: true,
+      projectActionsEnabled: true,
+      crossProjectChatEnabled: true,
+      remoteCommandSupportedActions: descriptors.map((d) => d.action),
+      remoteCommandDescriptors: descriptors,
+      localCommandDescriptors: [],
+    });
+    const byAction = new Map(payload.features.commandRouting.actions.map((d) => [d.action, d.policy.readOnly]));
+    expect(byAction.get("lanes.list")).toBe(true);
+    expect(byAction.get("lanes.refreshSnapshots")).toBe(true);
+    expect(byAction.get("lanes.delete")).toBe(false);
+    expect(byAction.get("ai.getCursorAgentUsage")).toBe(false);
+  });
+
   it("advertises the runtime RPC channel + port-forward only when the peer is an authorized desktop host", () => {
     const desktop = {
       deviceId: "mac-studio-1",

@@ -1217,38 +1217,55 @@ function idlessDeliveredNoticeSteerIds(events: readonly AgentChatEventEnvelope[]
 }
 
 function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayFilter {
-  const settledSteerIds = new Set<string>();
-  for (const { event } of events) {
+  let settledSteerIds: Set<string> | null = null;
+  let hasSteerSystemNotice = false;
+  let firstHiddenIndex = -1;
+  for (let index = 0; index < events.length; index += 1) {
+    const envelope = events[index]!;
+    const event = envelope.event;
     if (event.type === "user_message" && event.steerId && event.deliveryState !== "queued") {
+      if (!settledSteerIds) settledSteerIds = new Set<string>();
       settledSteerIds.add(event.steerId);
-    } else if (
-      event.type === "system_notice"
-      && event.steerId
-      && steerNoticeResolvesSteer(event.message)
-    ) {
-      settledSteerIds.add(event.steerId);
+    } else if (event.type === "system_notice" && event.steerId) {
+      hasSteerSystemNotice = true;
+      if (steerNoticeResolvesSteer(event.message)) {
+        if (!settledSteerIds) settledSteerIds = new Set<string>();
+        settledSteerIds.add(event.steerId);
+      }
+    } else if (firstHiddenIndex < 0 && isSubagentTwin(envelope)) {
+      firstHiddenIndex = index;
     }
   }
-  const deliveredSteerIds = idlessDeliveredNoticeSteerIds(events);
+  if (!hasSteerSystemNotice && firstHiddenIndex < 0) {
+    return { display: events, droppedIndexes: [] };
+  }
+  const deliveredSteerIds = hasSteerSystemNotice ? idlessDeliveredNoticeSteerIds(events) : null;
   const droppedIndexes: number[] = [];
-  const display = events.filter((envelope, index) => {
+  let display: AgentChatEventEnvelope[] | null = null;
+  for (let index = 0; index < events.length; index += 1) {
+    const envelope = events[index]!;
     const event = envelope.event;
     const hidden = isSubagentTwin(envelope)
       || (
-        event.type === "system_notice"
+        hasSteerSystemNotice
+        && event.type === "system_notice"
         && Boolean(event.steerId)
         && (
           // Historical immediate sends were first persisted as queued and then
           // resolved under the same steer id. Once resolved, hide the obsolete
           // queue notice so the transcript cannot contradict the delivered bubble.
-          (settledSteerIds.has(event.steerId!) && /^Message queued\b/i.test(event.message))
-          || (deliveredSteerIds.has(event.steerId!) && isSteerDeliveringNotice(event))
+          (settledSteerIds?.has(event.steerId!) && /^Message queued\b/i.test(event.message))
+          || (deliveredSteerIds?.has(event.steerId!) && isSteerDeliveringNotice(event))
         )
       );
-    if (hidden) droppedIndexes.push(index);
-    return !hidden;
-  });
-  return droppedIndexes.length ? { display, droppedIndexes } : { display: events, droppedIndexes };
+    if (hidden) {
+      if (!display) display = events.slice(0, index);
+      droppedIndexes.push(index);
+    } else if (display) {
+      display.push(envelope);
+    }
+  }
+  return display ? { display, droppedIndexes } : { display: events, droppedIndexes };
 }
 
 /**

@@ -369,12 +369,17 @@ const firstSuccessNextStep: LifecycleCampaign = {
 // signal and is not on the server. Runs once a day (16:00 to 18:59 UTC).
 
 /**
- * What shipped, newest first, in words a returning person reads: the owner
- * adds a line when something worth coming back for ships. Only what is live
- * for everyone (never the cloud iPhone simulator or Windows or Mac cloud
- * computers while they are betas or behind switches).
+ * What shipped, in words a returning person reads: the owner adds a line when
+ * something worth coming back for ships. Only what is live for everyone.
+ * `day` is the day it became live for everyone. The email keeps the first 4
+ * lines in list order that are newer than the reader's last visit. So the
+ * highlights come first (the cloud Mac and the DAEX Cloud iPhone, owner,
+ * 2026-12-01), and the other lines follow, newest first. The two highlights
+ * must stay true with `WINBACK_OFFER`.
  */
 export const WHATS_NEW: ReadonlyArray<{ day: string; text: string }> = [
+  { day: "2026-11-29", text: "Cloud Macs with Xcode for Apple builds, by the minute on your monthly credits." },
+  { day: "2026-11-26", text: "A DAEX Cloud iPhone: run an iPhone Simulator in the cloud, by the minute on your monthly credits." },
   { day: "2026-11-30", text: "The cloud computer size you picked last is the default for the next one." },
   { day: "2026-11-29", text: "Rename a project, rename its folder or move it, from the project menu." },
   { day: "2026-11-29", text: "DAEX Free Models: models you can use at no cost on any plan in the United States and Canada, paid for by ads, once you turn them on." },

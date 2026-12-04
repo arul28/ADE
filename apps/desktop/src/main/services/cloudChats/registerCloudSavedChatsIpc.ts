@@ -17,6 +17,8 @@ import type {
   CloudSavedChatProofArgs,
   CloudSavedChatProofResult,
   CloudSavedLaneDeleteArgs,
+  CloudSavedChatsSettleArgs,
+  CloudSavedChatsSettleResult,
 } from "../../../shared/cloudSavedChats";
 import { savedChatProofResultOf } from "../../../shared/cloudSavedChats";
 import { createCloudApiClient } from "../../../shared/cloudApiClient";
@@ -109,6 +111,23 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSaved
       }
       logger.warn("cloud.saved_chats_delete_lane_failed", { error: error instanceof Error ? error.name : "unknown" });
       throw new Error("This lane's saved data can't be deleted right now.");
+    }
+  });
+
+  ipcMain.handle(IPC.cloudSavedChatsSettle, async (event, arg: CloudSavedChatsSettleArgs): Promise<CloudSavedChatsSettleResult> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSavedChatsSettle)) {
+      throw new Error("Untrusted renderer.");
+    }
+    if (!arg?.machineKey || !Array.isArray(arg.chatIds) || typeof arg.settled !== "boolean") {
+      throw new Error("These saved chats can't be updated right now.");
+    }
+    const server = cloudServerFor(credentials);
+    if (!server) throw new Error("These saved chats can't be updated right now.");
+    try {
+      return await server.settleSavedChats(arg);
+    } catch (error) {
+      logger.warn("cloud.saved_chats_settle_failed", { error: error instanceof Error ? error.name : "unknown" });
+      throw new Error(error instanceof CloudProviderError && error.message ? error.message : "These saved chats can't be updated right now.");
     }
   });
 

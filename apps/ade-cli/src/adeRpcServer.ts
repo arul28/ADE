@@ -6771,9 +6771,11 @@ async function buildLaneStatus(runtime: AdeRuntime, laneId: string): Promise<Rec
     throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `Lane not found: ${laneId}`);
   }
 
-  const changes = await runtime.diffService.getChanges(laneId);
-  const conflict = await runtime.conflictService.getLaneStatus({ laneId });
-  const gitConflictState = await runtime.gitService.getConflictState({ laneId });
+  const [changes, conflict, gitConflictState] = await Promise.all([
+    runtime.diffService.getChanges(laneId, { includeNumstat: false }),
+    runtime.conflictService.getLaneStatus({ laneId }),
+    runtime.gitService.getConflictState({ laneId }),
+  ]);
 
   return {
     lane: mapLaneSummary(lane as unknown as Record<string, unknown>),
@@ -10172,6 +10174,7 @@ async function runTool(args: {
     if (body == null) body = "";
     const draft = asBoolean(toolArgs.draft, false);
     const allowDirtyWorktree = asBoolean(toolArgs.allowDirtyWorktree, false);
+    const includeAdeLink = typeof toolArgs.includeAdeLink === "boolean" ? toolArgs.includeAdeLink : undefined;
     // The authenticated chat identity is authoritative: an agent must not be
     // able to forge `sessionId` and link this PR to an unrelated chat. Only
     // fall back to the tool argument when the caller has no chat identity.
@@ -10187,6 +10190,7 @@ async function runTool(args: {
       ...(baseBranch ? { baseBranch } : {}),
       ...(closeLinearIssueOnMerge ? { closeLinearIssueOnMerge } : {}),
       ...(allowDirtyWorktree ? { allowDirtyWorktree } : {}),
+      ...(includeAdeLink !== undefined ? { includeAdeLink } : {}),
     }).catch((error: unknown) => {
       // The service's "explicitly continue anyway" is a button in the
       // desktop; an agent needs the flag that does it.

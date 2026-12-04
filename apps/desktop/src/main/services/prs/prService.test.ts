@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openFreshKvDb } from "../../../test/freshKvDb";
 
 // ---------------------------------------------------------------------------
 // vi.hoisted mock state
@@ -487,6 +491,11 @@ function installPullRequestRowStore(db: ReturnType<typeof makeMockDb>, initialRo
         row.updated_at = params[10];
         row.head_sha = params[11] ?? row.head_sha ?? null;
       }
+      return undefined;
+    }
+    if (text.includes("update pull_requests") && text.includes("deeplink_footer_opted_out = ?")) {
+      const row = rows.find((entry) => entry.id === params[1] && entry.project_id === params[2]);
+      if (row) row.deeplink_footer_opted_out = params[0];
       return undefined;
     }
     if (!text.includes("insert into pull_requests(")) return undefined;
@@ -1847,6 +1856,105 @@ describe("prService.getGithubSnapshot", () => {
     expect(snapshot.repoPullRequests.map((item) => [item.id, item.repoName, item.title])).toEqual([
       ["PR_node404", "renamed-repo", "Live under the new name"],
     ]);
+  });
+
+  it("settles merged PRs once and clears stale old-name rows after a GitHub repo rename (#2719)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "daex-pr-rename-"));
+    const db = await openFreshKvDb(path.join(tmpDir, "ade.db"), makeLogger() as never);
+    try {
+      const now = "2026-05-03T00:00:00Z";
+      db.run(
+        "insert into projects(id, root_path, display_name, default_base_ref, created_at, last_opened_at) values (?, ?, ?, 'main', ?, ?)",
+        ["proj-1", tmpDir, "widgets", now, now],
+      );
+      const seedProjection = (repoName: string, number: number, state: string, updatedAt: string) => {
+        db.run(
+          `insert into github_pr_projections(
+             project_id, repo_owner, repo_name, github_pr_number, github_node_id,
+             github_url, title, state, is_draft, base_branch, head_branch,
+             head_repo_owner, head_repo_name, head_sha, base_sha, author,
+             labels_json, is_bot, comment_count, created_at, updated_at,
+             synced_at, last_event_name, last_delivery_id
+           ) values (?, ?, ?, ?, ?, ?, ?, ?, 0, 'main', ?, ?, ?, 'abc', 'def', 'alice', '[]', 0, 0, ?, ?, ?, 'snapshot', null)`,
+          [
+            "proj-1", REPO.owner, repoName, number, `PR_node_${number}`,
+            `https://github.com/${REPO.owner}/${repoName}/pull/${number}`,
+            `PR #${number}`, state, `feat/${number}`, REPO.owner, repoName,
+            "2026-05-01T00:00:00Z", updatedAt, now,
+          ],
+        );
+      };
+      // #100 already has both an old open row and a settled canonical merged row.
+      seedProjection(REPO.name, 100, "open", "2026-05-01T00:00:00Z");
+      seedProjection("renamed-repo", 100, "merged", "2026-05-02T00:00:00Z");
+      // #101 was open before the rename and merged on GitHub since.
+      seedProjection(REPO.name, 101, "open", "2026-05-01T00:00:00Z");
+      // #102 was open before the rename and is still open under the new name.
+      seedProjection(REPO.name, 102, "open", "2026-05-01T00:00:00Z");
+
+      const apiRequest = vi.fn(async (req: { path: string }) => {
+        if (req.path === `/repos/${REPO.owner}/${REPO.name}/pulls`) {
+          return {
+            data: [makeGitHubPull({
+              number: 102,
+              node_id: "PR_node_102",
+              title: "Still open under new name",
+              state: "open",
+              updated_at: "2026-05-03T01:00:00Z",
+              base: { ref: "main", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+              head: { ref: "feat/102", sha: "abc", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+            })],
+          };
+        }
+        if (req.path === `/repos/${REPO.owner}/renamed-repo/pulls/101` || req.path === `/repos/${REPO.owner}/${REPO.name}/pulls/101`) {
+          return {
+            data: makeGitHubPull({
+              number: 101,
+              node_id: "PR_node_101",
+              title: "Merged after rename",
+              state: "closed",
+              merged_at: "2026-05-02T12:00:00Z",
+              updated_at: "2026-05-02T12:00:00Z",
+              base: { ref: "main", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+              head: { ref: "feat/101", sha: "abc", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+            }),
+          };
+        }
+        throw new Error(`Unexpected GitHub request: ${req.path}`);
+      });
+      const githubService = makeGithubService({
+        getStatus: vi.fn(async () => makeGithubStatus()),
+        apiRequest,
+      });
+      const { service } = buildService({ db: db as never, githubService, laneService: makeLaneService([]) });
+
+      const first = await service.getGithubSnapshot({ force: true });
+      expect(first.repo).toEqual({ owner: REPO.owner, name: "renamed-repo" });
+      expect(first.repoPullRequests.map((item) => [item.githubPrNumber, item.repoName, item.state])).toEqual([
+        [102, "renamed-repo", "open"],
+      ]);
+      expect(service.listOpenRepoPullRequests().map((item) => [item.number, item.repoName])).toEqual([
+        [102, "renamed-repo"],
+      ]);
+      expect(service.getRepoPullRequestState(101)).toBe("merged");
+      expect(service.getRepoPullRequestState(100)).toBe("merged");
+
+      const singlePullCallsAfterFirst = apiRequest.mock.calls
+        .map(([req]: [{ path: string }]) => req.path)
+        .filter((reqPath) => /\/pulls\/\d+$/.test(reqPath));
+      expect(singlePullCallsAfterFirst).toEqual([`/repos/${REPO.owner}/renamed-repo/pulls/101`]);
+
+      // Second complete open sweep must not re-read #100 or #101.
+      const second = await service.getGithubSnapshot({ force: true });
+      expect(second.repoPullRequests.map((item) => item.githubPrNumber)).toEqual([102]);
+      const singlePullCallsAfterSecond = apiRequest.mock.calls
+        .map(([req]: [{ path: string }]) => req.path)
+        .filter((reqPath) => /\/pulls\/\d+$/.test(reqPath));
+      expect(singlePullCallsAfterSecond).toEqual([`/repos/${REPO.owner}/renamed-repo/pulls/101`]);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("caps initial closed-history fetches and reports when more history may exist", async () => {
@@ -7884,6 +7992,147 @@ describe("prService.createFromLane", () => {
         }),
       }),
     );
+  });
+
+  it("omits the Open in DAEX footer when github.prDeeplinkFooter is false and honors per-PR includeAdeLink overrides", async () => {
+    const ghService = makeGithubService({
+      apiRequest: vi.fn().mockRejectedValue(new Error("stop after payload capture")),
+    });
+    const laneService = makeLaneService([
+      {
+        id: LANE_ID,
+        name: "Feature",
+        laneType: "worktree",
+        worktreePath: "/tmp/lane-wt",
+        branchRef: "refs/heads/my-feature",
+        baseRef: "refs/heads/main",
+        linearIssue: {
+          id: "lin-1",
+          identifier: "ADE-123",
+          title: "Test",
+          url: "https://linear.app/test/issue/ADE-123",
+        },
+      },
+    ]);
+    const projectConfigService = {
+      get: vi.fn(() => ({ effective: { github: { prDeeplinkFooter: false } } })),
+    } as any;
+
+    const { service } = buildService({ githubService: ghService, laneService, projectConfigService });
+
+    await expect(
+      service.createFromLane({
+        laneId: LANE_ID,
+        title: "Work PR",
+        body: "description",
+        draft: false,
+        allowDirtyWorktree: true,
+      }),
+    ).rejects.toThrow("stop after payload capture");
+
+    const disabledCall = vi.mocked(ghService.apiRequest).mock.calls.at(-1)?.[0] as { body: { body: string } };
+    expect(disabledCall.body.body).toMatch(/^Fixes ADE-123\n\ndescription/);
+    expect(disabledCall.body.body).not.toContain("<!-- ade:link");
+
+    // Per-PR override can force it on even when the setting is off.
+    await expect(
+      service.createFromLane({
+        laneId: LANE_ID,
+        title: "Work PR with link",
+        body: "description",
+        draft: false,
+        allowDirtyWorktree: true,
+        includeAdeLink: true,
+      }),
+    ).rejects.toThrow("stop after payload capture");
+
+    const forcedOnCall = vi.mocked(ghService.apiRequest).mock.calls.at(-1)?.[0] as { body: { body: string } };
+    expect(forcedOnCall.body.body).toContain("<!-- ade:link v=1");
+  });
+
+  it("keeps a per-PR footer opt-out after creation when a chat later rewrites the body", async () => {
+    const db = makeMockDb();
+    const rows = installPullRequestRowStore(db);
+    const prNumber = 99;
+    const prUrl = `https://github.com/${REPO.owner}/${REPO.name}/pull/${prNumber}`;
+    const pullBody = "Description the agent rewrote.";
+    const patchBodies: string[] = [];
+    const apiRequest = vi.fn(async (args: { method: string; path: string; body?: { body?: string } }) => {
+      if (args.method === "POST" && args.path.endsWith("/pulls")) {
+        return {
+          data: {
+            number: prNumber,
+            html_url: prUrl,
+            node_id: "PR_node99",
+            title: "My PR",
+            state: "open",
+            draft: false,
+            merged_at: null,
+            body: args.body?.body ?? "",
+            head: { ref: "my-feature" },
+            base: { ref: "main" },
+            additions: 1,
+            deletions: 0,
+          },
+          response: { status: 201, headers: new Headers() },
+        };
+      }
+      if (args.method === "PATCH" && args.path.endsWith(`/pulls/${prNumber}`)) {
+        patchBodies.push(String(args.body?.body ?? ""));
+        return { data: {}, response: { status: 200, headers: new Headers() } };
+      }
+      if (args.method === "GET" && args.path.endsWith(`/pulls/${prNumber}`)) {
+        return {
+          data: {
+            number: prNumber,
+            html_url: prUrl,
+            state: "open",
+            body: pullBody,
+            head: { ref: "my-feature", repo: { owner: { login: REPO.owner }, name: REPO.name } },
+            base: { ref: "main", repo: { owner: { login: REPO.owner }, name: REPO.name } },
+          },
+          response: { status: 200, headers: new Headers() },
+        };
+      }
+      return { data: [], response: { status: 200, headers: new Headers() } };
+    });
+    const pullRequestGet = db.get.getMockImplementation();
+    db.get.mockImplementation((sql: string, params: unknown[] = []) => {
+      const text = String(sql);
+      if (text.includes("select id") && text.includes("from terminal_sessions")) return { id: params[0] };
+      if (text.includes("select lane_id, tool_type from terminal_sessions")) {
+        return { lane_id: LANE_ID, tool_type: "claude-chat" };
+      }
+      return pullRequestGet?.(sql, params) ?? null;
+    });
+    const { service } = buildService({ db, githubService: makeGithubService({ apiRequest }) });
+
+    await service.createFromLane({
+      laneId: LANE_ID,
+      title: "My PR",
+      body: "description",
+      draft: false,
+      allowDirtyWorktree: true,
+      includeAdeLink: false,
+    });
+
+    const row = rows.find((entry) => Number(entry.github_pr_number) === prNumber);
+    expect(row?.deeplink_footer_opted_out).toBe(1);
+    expect(patchBodies.some((body) => body.includes("<!-- ade:link"))).toBe(false);
+
+    // The chat's `gh pr edit --body` triggers shell body repair with the body
+    // above; the per-PR opt-out must keep the footer out.
+    const repaired = await service.repairShellPrBody({
+      sessionId: "chat-1",
+      repoOwner: null,
+      repoName: null,
+      prNumber,
+      listOwnedProof: () => [],
+      linkProofToPr: () => {},
+    });
+
+    expect(repaired).toEqual({ status: "unchanged" });
+    expect(patchBodies.some((body) => body.includes("<!-- ade:link"))).toBe(false);
   });
 
   it("blocks PR creation when the remote branch has newer commits", async () => {

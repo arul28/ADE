@@ -390,9 +390,74 @@ func isSyncHostUnavailableError(_ error: Error) -> Bool {
     && (nsError.userInfo["ADEErrorCode"] as? String) == "host_unavailable"
 }
 
+private let syncWriteStillRunningKey = "ADESyncWriteStillRunning"
+
 func isSyncRequestTimeoutError(_ error: Error) -> Bool {
   let nsError = error as NSError
   return nsError.domain == "ADE" && nsError.code == 23
+}
+
+/// True when a non-queueable write command hit the phone's client wait while
+/// the link stayed open and the phone is still waiting for the host's real
+/// result (ADE-313). Callers must not offer a duplicate-creating "Try again".
+///
+/// The marker is the only tell: `code: 24` is already the socket-close and
+/// transport-silence error, which is an answered failure, not a running write.
+func isSyncWriteStillRunningError(_ error: Error) -> Bool {
+  let nsError = error as NSError
+  return nsError.domain == "ADE"
+    && nsError.userInfo[syncWriteStillRunningKey] as? Bool == true
+}
+
+private let syncReadCommandPrefixes = ["get", "list", "read", "search"]
+private let syncReadCommandActions: Set<String> = [
+  "lanes.refreshSnapshots",
+  "prs.refresh",
+  "ai.cursorCloudFleet",
+]
+private let syncNonReadOnlyCommandActions: Set<String> = [
+  "ai.getCursorAgentUsage",
+]
+
+/// Whether a sync remote command only reads (safe to retry after a timeout).
+/// Uses the host's explicit `policy.readOnly` when advertised, falling back to
+/// the host's prefix + allowlist rule (`syncHostService.ts`) for older hosts.
+func syncCommandActionIsReadOnly(action: String, policy: SyncRemoteCommandPolicy?) -> Bool {
+  if let explicit = policy?.readOnly { return explicit }
+  if syncNonReadOnlyCommandActions.contains(action) { return false }
+  if syncReadCommandActions.contains(action) { return true }
+  let method = action.split(separator: ".").last.map(String.init) ?? action
+  return syncReadCommandPrefixes.contains { prefix in
+    if method == prefix { return true }
+    guard method.hasPrefix(prefix) else { return false }
+    let nextIndex = method.index(method.startIndex, offsetBy: prefix.count)
+    guard nextIndex < method.endIndex else { return false }
+    let nextChar = method[nextIndex]
+    return nextChar.isUppercase
+  }
+}
+
+/// Whether a command that hits the phone's client timeout on an open link
+/// should keep a late-result waiter and report "Still running on <machine>…"
+/// instead of "Try again".
+func syncShouldHoldLateWriteResult(
+  action: String,
+  args: [String: Any]? = nil,
+  policy: SyncRemoteCommandPolicy?,
+  queueWhenOffline: Bool,
+  attemptedLiveFailurePolicy: SyncAttemptedLiveFailurePolicy
+) -> Bool {
+  if action == "bots.call", let method = nonEmptyTrimmed(args?["method"] as? String) {
+    if syncCommandActionIsReadOnly(action: method, policy: nil) { return false }
+    if method == "chat.send" { return false }
+    return true
+  }
+  if syncCommandActionIsReadOnly(action: action, policy: policy) { return false }
+  if action == "chat.send" { return false }
+  if policy?.queueable == true, queueWhenOffline, attemptedLiveFailurePolicy == .enqueueSafely {
+    return false
+  }
+  return true
 }
 
 /// Whether a request failed because its connection was torn down before an
@@ -421,6 +486,7 @@ func syncProjectHostRecoveryLostTransport(
     return false
   }
   return isSyncRequestTimeoutError(error)
+    || isSyncWriteStillRunningError(error)
     || currentConnectionGeneration != sentAtConnectionGeneration
 }
 
@@ -952,8 +1018,29 @@ enum SyncRequestTimeout {
   /// A launch cancel waits up to 15 s for an in-flight checkout, then runs a
   /// full lane delete — the desktop gives it 5 minutes for the same reason.
   static let chatLaunchCancelTimeoutNanoseconds: UInt64 = 300_000_000_000
+  /// Its own code, never 24: that is the socket-close and transport-silence
+  /// error, and code alone must never classify a running write.
+  static let stillRunningErrorCode = 39
   static let message = "The machine took too long to respond. Try again."
   static let chatSendMessage = "\(Brand.name) couldn't confirm whether this message started. Your draft was restored; check the transcript before sending again."
+
+  static func stillRunningMessage(machineName: String?) -> String {
+    if let name = nonEmptyTrimmed(machineName) {
+      return "Still running on \(name)…"
+    }
+    return "Still running on the computer…"
+  }
+
+  static func stillRunningError(machineName: String?) -> NSError {
+    NSError(
+      domain: "ADE",
+      code: stillRunningErrorCode,
+      userInfo: [
+        NSLocalizedDescriptionKey: stillRunningMessage(machineName: machineName),
+        syncWriteStillRunningKey: true,
+      ]
+    )
+  }
 
   static func commandTimeoutNanoseconds(for action: String) -> UInt64 {
     switch action {
@@ -3279,7 +3366,7 @@ enum SyncUserFacingError {
     // Request timeouts carry copy written for people already, and they fire
     // in bursts on the main actor (every pending request at once when the app
     // resumes), so they skip the phrase scan below (ADE-IOS-1R).
-    if isSyncRequestTimeoutError(error) {
+    if isSyncRequestTimeoutError(error) || isSyncWriteStillRunningError(error) {
       return rawMessage
     }
 
@@ -5181,6 +5268,24 @@ final class SyncService: ObservableObject {
   private var capturedExactEnvelopesForTesting: [String] = []
   private var completesCapturedRefreshRequestsForTesting = false
   #endif
+  struct LateWriteOutcome: Equatable {
+    let id: UUID
+    let action: String
+    let machineName: String?
+    let succeeded: Bool
+    let errorMessage: String?
+  }
+
+  /// Outcome of the most recent late write command result (a write that hit
+  /// the phone's timeout while the link stayed alive and later answered).
+  @Published private(set) var lastLateWriteOutcome: LateWriteOutcome?
+
+  private struct LateWriteWaiter {
+    let action: String
+    let machineName: String?
+    let connectionGeneration: UInt64
+  }
+
   private struct PendingRequestTimeoutPolicy {
     let disconnectOnTimeout: Bool
     let error: NSError
@@ -5204,6 +5309,10 @@ final class SyncService: ObservableObject {
     /// — RTT calculations must not be skewed by user-initiated wall-clock
     /// adjustments (DST, NTP step, manual time changes).
     let startedAt: TimeInterval
+    /// Non-nil for non-queueable write commands: on timeout while the link is
+    /// alive, keep a late-result waiter on this request id instead of dropping
+    /// the real answer and offering "Try again".
+    let lateWrite: LateWriteWaiter?
   }
 
   private struct PendingChatUnsubscribe {
@@ -5237,6 +5346,8 @@ final class SyncService: ObservableObject {
   }
 
   private var pending: [String: PendingRequest] = [:]
+  private var lateWriteWaiters: [String: LateWriteWaiter] = [:]
+  private var lateWriteWaiterOrder: [String] = []
   private var pendingOutboundChangeset: PendingOutboundChangeset?
   private var outboundChangesetRecoveryLevel = 0
   private var outboundChangesetRowLimit = 64
@@ -14529,6 +14640,9 @@ final class SyncService: ObservableObject {
   /// argument itself is optional host-side and defaults to today's behaviour, so
   /// a host that predates it simply settles the row and leaves the prompt.
   func settleSession(sessionId: String, dismissPendingInput: Bool = false) async throws {
+    if try await settleSavedCloudChatIfApplicable(sessionId: sessionId, settled: true) {
+      return
+    }
     var args: [String: Any] = ["sessionIds": [sessionId]]
     if dismissPendingInput {
       args["dismissPendingInput"] = true
@@ -14557,6 +14671,9 @@ final class SyncService: ObservableObject {
   /// it may not get would just be a local lie in place of the replicated one
   /// this used to be. Mirrors the web overlay's `UNSETTLE_PATCH`.
   func unsettleSession(sessionId: String) async throws {
+    if try await settleSavedCloudChatIfApplicable(sessionId: sessionId, settled: false) {
+      return
+    }
     try await sendSessionSettleCommand(
       sessionId: sessionId,
       action: "session.unsettleSessions",
@@ -24799,6 +24916,14 @@ final class SyncService: ObservableObject {
     firePendingRequestTimeout(requestId: requestId)
   }
 
+  func hasLateWriteWaiterForTesting(requestId: String) -> Bool {
+    lateWriteWaiters[requestId] != nil
+  }
+
+  func resolvePendingRequestForTesting(requestId: String, result: Result<Any, Error>) {
+    resolve(requestId: requestId, result: result)
+  }
+
   func pendingRequestDisconnectsOnTimeoutForTesting(requestId: String) -> Bool? {
     pending[requestId]?.timeoutPolicy.disconnectOnTimeout
   }
@@ -25292,6 +25417,16 @@ final class SyncService: ObservableObject {
         : nil
     }
     let completions = requestIds.compactMap { pending.removeValue(forKey: $0) }
+    let retiredLateWaiters = lateWriteWaiters.compactMap { requestId, waiter in
+      waiter.connectionGeneration == expectedGeneration ? requestId : nil
+    }
+    for requestId in retiredLateWaiters {
+      lateWriteWaiters.removeValue(forKey: requestId)
+    }
+    if !retiredLateWaiters.isEmpty {
+      let retiredSet = Set(retiredLateWaiters)
+      lateWriteWaiterOrder.removeAll { retiredSet.contains($0) }
+    }
     if expectedGeneration == connectionGeneration {
       pendingProjectCatalogChunks.removeAll()
     }
@@ -26300,9 +26435,94 @@ final class SyncService: ObservableObject {
     )
   }
 
+  private func recordLateWriteWaiter(requestId: String, waiter: LateWriteWaiter) {
+    lateWriteWaiters[requestId] = waiter
+    lateWriteWaiterOrder.removeAll { $0 == requestId }
+    lateWriteWaiterOrder.append(requestId)
+    while lateWriteWaiterOrder.count > 32 {
+      let oldest = lateWriteWaiterOrder.removeFirst()
+      lateWriteWaiters.removeValue(forKey: oldest)
+    }
+  }
+
+  /// Applies a `command_result` that arrived after the phone's client timeout
+  /// fired for a non-queueable write while the socket stayed open (ADE-313).
+  func handleLateWriteCommandResult(
+    action: String,
+    machineName: String?,
+    result: Result<Any, Error>
+  ) {
+    let outcomeError: Error?
+    switch result {
+    case .success(let raw):
+      do {
+        _ = try unwrapSyncCommandResponse(raw)
+        outcomeError = nil
+      } catch {
+        outcomeError = error
+      }
+    case .failure(let error):
+      outcomeError = error
+    }
+    if let outcomeError {
+      let message = SyncUserFacingError.message(for: outcomeError)
+      syncChatLog.notice(
+        "late_write_result_failed action=\(action, privacy: .public) error=\(message, privacy: .public)"
+      )
+      lastError = message
+      lastLateWriteOutcome = LateWriteOutcome(
+        id: UUID(),
+        action: action,
+        machineName: machineName,
+        succeeded: false,
+        errorMessage: message
+      )
+      return
+    }
+    syncChatLog.notice("late_write_result_succeeded action=\(action, privacy: .public)")
+    lastLateWriteOutcome = LateWriteOutcome(
+      id: UUID(),
+      action: action,
+      machineName: machineName,
+      succeeded: true,
+      errorMessage: nil
+    )
+    if action.hasPrefix("lanes.") || action.hasPrefix("archive.") {
+      lanesProjectionRevision += 1
+      workProjectionRevision += 1
+      machineFleet?.schedulePublish()
+      Task { @MainActor [weak self] in
+        _ = try? await self?.fetchLanes()
+      }
+    } else if action.hasPrefix("prs.") {
+      prsProjectionRevision += 1
+      lanesProjectionRevision += 1
+    } else if action.hasPrefix("chat.") || action.hasPrefix("sessions.") || action.hasPrefix("terminal.") || action.hasPrefix("work.") {
+      workProjectionRevision += 1
+      Task { @MainActor [weak self] in
+        try? await self?.refreshWorkSessions()
+      }
+    } else if action.hasPrefix("files.") {
+      filesProjectionRevision += 1
+    } else if action.hasPrefix("proof.") {
+      proofArtifactsProjectionRevision += 1
+    } else {
+      objectWillChange.send()
+    }
+  }
+
   private func resolve(requestId: String?, result: Result<Any, Error>) {
     guard let requestId else { return }
     guard let request = pending.removeValue(forKey: requestId) else {
+      if let waiter = lateWriteWaiters.removeValue(forKey: requestId) {
+        lateWriteWaiterOrder.removeAll { $0 == requestId }
+        handleLateWriteCommandResult(
+          action: waiter.action,
+          machineName: waiter.machineName,
+          result: result
+        )
+        return
+      }
       // An answer to a pipelined hello request whose caller has not asked yet.
       if case .success(let payload) = result,
          acceptedPipelinedHello?.commandRequestIds.contains(requestId) == true {
@@ -26331,9 +26551,19 @@ final class SyncService: ObservableObject {
     timeoutMessage: String = SyncRequestTimeout.message,
     timeoutNanoseconds: UInt64 = SyncRequestTimeout.defaultTimeoutNanoseconds,
     acceptResponse: (@MainActor (Any) throws -> Void)? = nil,
+    lateWriteAction: String? = nil,
+    lateWriteMachineName: String? = nil,
     send: () -> Void
   ) async throws -> Any {
-    try await withCheckedThrowingContinuation { continuation in
+    let generation = connectionGeneration
+    let lateWrite = lateWriteAction.map {
+      LateWriteWaiter(
+        action: $0,
+        machineName: lateWriteMachineName,
+        connectionGeneration: generation
+      )
+    }
+    return try await withCheckedThrowingContinuation { continuation in
       let timeoutPolicy = PendingRequestTimeoutPolicy(
         disconnectOnTimeout: disconnectOnTimeout,
         error: SyncRequestTimeout.error(message: timeoutMessage)
@@ -26349,9 +26579,10 @@ final class SyncService: ObservableObject {
         },
         timeoutTask: timeoutTask,
         timeoutPolicy: timeoutPolicy,
-        connectionGeneration: connectionGeneration,
+        connectionGeneration: generation,
         acceptResponse: acceptResponse,
-        startedAt: ProcessInfo.processInfo.systemUptime
+        startedAt: ProcessInfo.processInfo.systemUptime,
+        lateWrite: lateWrite
       )
       send()
     }
@@ -26780,6 +27011,13 @@ final class SyncService: ObservableObject {
       now: ProcessInfo.processInfo.systemUptime,
       lastInboundMessageAt: lastInboundMessageAt
     )
+    let timeoutError: Error
+    if let lateWrite = pending[requestId]?.lateWrite {
+      recordLateWriteWaiter(requestId: requestId, waiter: lateWrite)
+      timeoutError = SyncRequestTimeout.stillRunningError(machineName: lateWrite.machineName)
+    } else {
+      timeoutError = policy.error
+    }
     if recoveryAction == .probeTransport {
       // A timed-out request plus a quiet inbound window does NOT prove the
       // socket is dead — the host may just be slow (catalog/PR refreshes can
@@ -26789,7 +27027,7 @@ final class SyncService: ObservableObject {
       // nothing back tears the socket down.
       markConnectionLoadStrained()
       // `resolve` maps the error for the caller.
-      resolve(requestId: requestId, result: .failure(policy.error))
+      resolve(requestId: requestId, result: .failure(timeoutError))
       syncChatLog.notice(
         "request_timeout_probe_scheduled requestId=\(requestId, privacy: .public) state=\(self.connectionState.rawValue, privacy: .public) generation=\(self.connectionGeneration, privacy: .public) lastInbound=\(self.lastInboundMessageAt ?? -1, privacy: .public)"
       )
@@ -26810,7 +27048,7 @@ final class SyncService: ObservableObject {
         verifyTransportAliveAfterSilence(trigger: "cloud_request_timeout")
         refreshCloudServerIfStale()
       }
-      resolve(requestId: requestId, result: .failure(policy.error))
+      resolve(requestId: requestId, result: .failure(timeoutError))
     }
   }
 
@@ -27432,7 +27670,8 @@ final class SyncService: ObservableObject {
     targetProjectId rawTargetProjectId: String? = nil,
     targetProjectRootPath rawTargetProjectRootPath: String? = nil,
     fallbackToActiveProjectScope: Bool = true,
-    keepsProjectForRuntimeAction: Bool = false
+    keepsProjectForRuntimeAction: Bool = false,
+    holdLateWriteResult: Bool? = nil
   ) async throws -> Any {
     // Field diagnostics: one line per host command (name and round trip), so
     // a screen's request fan-out can be counted. No-op unless enabled.
@@ -27500,11 +27739,21 @@ final class SyncService: ObservableObject {
       ) {}
       return try unwrapSyncCommandResponse(raw)
     }
+    let shouldHoldLateWrite = holdLateWriteResult ?? syncShouldHoldLateWriteResult(
+      action: action,
+      args: args,
+      policy: commandPolicy(for: action),
+      queueWhenOffline: false,
+      attemptedLiveFailurePolicy: .preserveForManualRetry
+    )
+    let lateWriteMachineName = shouldHoldLateWrite ? focusedMachineDisplayName : nil
     let raw = try await awaitResponse(
       requestId: requestId,
       disconnectOnTimeout: disconnectOnTimeout,
       timeoutMessage: timeoutMessage,
-      timeoutNanoseconds: effectiveTimeoutNanoseconds
+      timeoutNanoseconds: effectiveTimeoutNanoseconds,
+      lateWriteAction: shouldHoldLateWrite ? action : nil,
+      lateWriteMachineName: lateWriteMachineName
     ) {
       self.sendEnvelope(
         type: "command",
@@ -27584,6 +27833,13 @@ final class SyncService: ObservableObject {
     }
     let commandId = requestedCommandId ?? makeRequestId()
     if canSendLiveRequests() {
+      let holdLateWrite = syncShouldHoldLateWriteResult(
+        action: action,
+        args: args,
+        policy: commandPolicy(for: action),
+        queueWhenOffline: queueWhenOffline,
+        attemptedLiveFailurePolicy: attemptedLiveFailurePolicy
+      )
       do {
         return try await performCommandRequest(
           action: action,
@@ -27595,7 +27851,8 @@ final class SyncService: ObservableObject {
           targetProjectId: targetProjectId,
           targetProjectRootPath: targetProjectRootPath,
           fallbackToActiveProjectScope: fallbackToActiveProjectScope,
-          keepsProjectForRuntimeAction: keepsProjectForRuntimeAction
+          keepsProjectForRuntimeAction: keepsProjectForRuntimeAction,
+          holdLateWriteResult: holdLateWrite
         )
       } catch {
         let stillLive = canSendLiveRequests()

@@ -127,6 +127,15 @@ export function resolveTurnActive(
   summary: AgentChatSessionSummary | null | undefined,
 ): boolean {
   if (derivedTurnActive) return !summarySaysTurnEnded(events, summary);
+  if (summary?.silentTurn === true) return false;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "done") break;
+    if (event.type === "status") {
+      if (event.silentTurn === true) return false;
+      break;
+    }
+  }
   return events.length > 0
     && summary?.status === "active"
     && summary.awaitingInput !== true

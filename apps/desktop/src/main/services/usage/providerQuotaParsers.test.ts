@@ -72,12 +72,28 @@ describe("parseCodexResetCredits", () => {
     });
   });
 
-  it("reports the soonest expiry across available credits", () => {
+  it("reports the soonest expiry across available credits (ISO strings or unix seconds)", () => {
     expect(parseCodexResetCredits({
       rateLimitResetCredits: {
         credits: [
           { id: "a", status: "available", expiresAt: "2026-05-01T00:00:00.000Z" },
-          { id: "b", status: "available", expiresAt: "2026-04-01T00:00:00.000Z" },
+          // Codex app-server sends `expiresAt` as unix seconds (`number | null`).
+          { id: "b", status: "available", expiresAt: Date.parse("2026-04-01T00:00:00.000Z") / 1000 },
+        ],
+      },
+    })).toEqual({
+      availableCount: 2,
+      nextExpiresAt: "2026-04-01T00:00:00.000Z",
+      groups: [{ kind: "full", count: 2, expiresAt: "2026-04-01T00:00:00.000Z", next: true }],
+    });
+  });
+
+  it("ignores out-of-range numeric expiries instead of failing the credit update", () => {
+    expect(parseCodexResetCredits({
+      rateLimitResetCredits: {
+        credits: [
+          { id: "bad", status: "available", expiresAt: 1e16 },
+          { id: "ok", status: "available", expiresAt: Date.parse("2026-04-01T00:00:00.000Z") / 1000 },
         ],
       },
     })).toEqual({

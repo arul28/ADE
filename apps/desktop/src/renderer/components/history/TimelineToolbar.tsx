@@ -16,7 +16,7 @@ import {
   Clock,
   Export,
 } from "@phosphor-icons/react";
-import type { ExportHistoryResult, GitConflictState, OpenProjectBinding } from "../../../shared/types";
+import type { ExportHistoryResult, GitConflictState, LaneSummary, OpenProjectBinding } from "../../../shared/types";
 import { useTabCopyPin } from "../../state/repositoryScope";
 import { useAppStore } from "../../state/appStore";
 import {
@@ -64,6 +64,8 @@ import { BRAND } from "../../../shared/brand";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 
 /* ── Constants ──────────────────────────────────────────────── */
+
+const EMPTY_TIMELINE_TOOLBAR_LANES: LaneSummary[] = [];
 
 const VIEW_MODES: { mode: ViewMode; Icon: React.ElementType; tip: string }[] = [
   { mode: "graph", Icon: Graph, tip: "Graph" },
@@ -123,7 +125,7 @@ export function TimelineToolbar({
   /** False while a commit's changes fill the page: search, scope, fold and columns do nothing there. */
   commitListControls?: boolean;
 } = {}) {
-  const lanes = useAppStore((s) => s.lanes ?? []);
+  const lanes = useAppStore((s) => s.lanes ?? EMPTY_TIMELINE_TOOLBAR_LANES);
   const laneStatusStale = useAppStore((s) => s.laneStatusStale);
   // Export reads the tab machine's history.
   const tabPin = useTabCopyPin();

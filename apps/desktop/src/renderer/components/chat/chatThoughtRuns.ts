@@ -70,7 +70,12 @@ export function transcriptEventDrawsNothing(
       // The CTO's child report: its `spawn_completed` line already shows it.
       // The CTO's hidden review after a correction: only its Learned row shows.
       const continuationReason = event.metadata?.hostContinuation?.reason;
-      if (continuationReason === "cto_child_report" || continuationReason === "cto_review") return true;
+      if (
+        continuationReason === "cto_child_report"
+        || continuationReason === "cto_review"
+        || continuationReason === "cto_reaction_action"
+        || continuationReason === "cto_reaction_wake"
+      ) return true;
       // A subagent's or peer's report: the spawn_wake_divider row above it
       // already says who came back and what it said. Same test as the
       // divider's (chatTranscriptRows), so a report never loses both.

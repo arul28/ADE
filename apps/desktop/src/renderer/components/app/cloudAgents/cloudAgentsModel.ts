@@ -1,5 +1,4 @@
 import { createElement, type ComponentType } from "react";
-import { Cursor } from "@lobehub/icons";
 import type {
   AiSettingsStatus,
   CloudAgent,
@@ -20,9 +19,46 @@ export type CloudAgentScope = "project" | "everywhere";
 
 type MarkComponent = ComponentType<{ size: number; className?: string }>;
 
-// Cursor's icons type `size` as `string | number`; pin them to the mark shape.
-const CursorMark: MarkComponent = ({ size, className }) => createElement(Cursor, { size, className });
-const CursorAvatarMark: MarkComponent = ({ size }) => createElement(Cursor.Avatar, { size });
+const CURSOR_SVG_PATH =
+  "M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z";
+
+// Inline SVG mark (identical to `@lobehub/icons-static-svg/icons/cursor.svg`) so
+// TopBar does not pull the `@lobehub/icons` runtime into desktop `app-boot`.
+const CursorMark: MarkComponent = ({ size, className }) =>
+  createElement(
+    "svg",
+    {
+      fill: "currentColor",
+      fillRule: "evenodd",
+      height: size,
+      width: size,
+      viewBox: "0 0 24 24",
+      className,
+      style: { flex: "none", lineHeight: 1 },
+      "aria-hidden": true,
+    },
+    createElement("path", { d: CURSOR_SVG_PATH }),
+  );
+const CursorAvatarMark: MarkComponent = ({ size, className }) =>
+  createElement(
+    "span",
+    {
+      className,
+      style: {
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: size,
+        height: size,
+        borderRadius: "50%",
+        backgroundColor: "#000",
+        color: "#fff",
+        flex: "none",
+      },
+      "aria-hidden": true,
+    },
+    createElement(CursorMark, { size: Math.round(size * 0.65) }),
+  );
 
 export type CloudProviderBrand = {
   provider: CloudAgentProvider;

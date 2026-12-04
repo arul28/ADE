@@ -812,17 +812,72 @@ export function createFileService({
    * (walk the tree instead) outside a git repo, when git refuses, and when the
    * repo has submodules: ls-files names a submodule but not the files in it.
    */
-  const listVisibleFilesForRoot = (rootPath: string) => async (): Promise<string[] | null> => {
+  const listVisibleFilesForRoot = (rootPath: string) => async () => {
     if (nonAsarFs.existsSync(path.join(rootPath, ".gitmodules"))) return null;
-    const result = await runGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+    const gitOpts = {
       cwd: rootPath,
       timeoutMs: 15_000,
       maxOutputBytes: 64 * 1024 * 1024,
-    });
-    // A cut-off list would silently drop files; walk instead. The index applies
-    // its own visibility rule to every entry, and skips paths git still tracks
-    // that are gone from disk.
-    return result.exitCode === 0 && !result.stdoutTruncated ? result.stdout.split("\0") : null;
+    };
+    // `-v --stage` reads `.git/index` directly with both status tag (`H` normal
+    // tracked vs `S`/`s` skip-worktree or `h` assume-unchanged) and file mode
+    // (excluding symlinks 120000 and submodules 160000 without Node `lstatSync`);
+    // `-t` with `--deleted --modified --others` uses git's multi-threaded C stat
+    // pass to isolate the small set of paths that changed or are untracked on disk.
+    const [stageResult, statusResult] = await Promise.all([
+      runGit(["ls-files", "-z", "-v", "--stage"], gitOpts),
+      runGit(["ls-files", "-z", "-t", "--deleted", "--modified", "--others", "--exclude-standard"], gitOpts),
+    ]);
+    // A cut-off list would silently drop files; walk instead.
+    if (
+      stageResult.exitCode !== 0 || stageResult.stdoutTruncated
+      || statusResult.exitCode !== 0 || statusResult.stdoutTruncated
+    ) {
+      return null;
+    }
+
+    const deletedPaths = new Set<string>();
+    const modifiedPaths = new Set<string>();
+    const unverifiedPaths: string[] = [];
+    const seenUnverified = new Set<string>();
+    const addUnverified = (relPath: string): void => {
+      if (!relPath || seenUnverified.has(relPath)) return;
+      seenUnverified.add(relPath);
+      unverifiedPaths.push(relPath);
+    };
+
+    for (const record of statusResult.stdout.split("\0")) {
+      if (record.length < 3) continue;
+      const tag = record[0];
+      const relPath = record.slice(2);
+      if (!relPath) continue;
+      if (tag === "R") deletedPaths.add(relPath);
+      else if (tag === "C") modifiedPaths.add(relPath);
+      else if (tag === "?") addUnverified(relPath);
+    }
+
+    const verifiedRegularFiles: string[] = [];
+    for (const record of stageResult.stdout.split("\0")) {
+      if (record.length < 10) continue;
+      const tab = record.indexOf("\t");
+      if (tab < 10) continue;
+      const tag = record[0];
+      const mode = record.slice(2, 8);
+      if (mode !== "100644" && mode !== "100755") continue;
+      const relPath = record.slice(tab + 1);
+      if (!relPath || deletedPaths.has(relPath)) continue;
+      const stage = record[tab - 1];
+      // Route non-`H` entries (`S`/`s` skip-worktree, `h` assume-unchanged, etc.),
+      // unmerged stages, and modified entries through `lstatSync` verification so
+      // sparse-checkout missing files are never indexed without existing on disk.
+      if (tag !== "H" || stage !== "0" || modifiedPaths.has(relPath)) {
+        addUnverified(relPath);
+        continue;
+      }
+      verifiedRegularFiles.push(relPath);
+    }
+
+    return { verifiedRegularFiles, unverifiedPaths };
   };
   /** The ignore inputs every search-index call takes for one workspace root. */
   const indexIgnoreOptions = (rootPath: string) => ({

@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RichMarkdown, slugify } from "./RichMarkdown";
+import { RichMarkdown, resolveMarkdownImageWorkspacePath, slugify } from "./RichMarkdown";
+import type { PinnedFilesApi } from "../pinnedFilesApi";
 
 // Mermaid lazy-imports inside the component; stub it so the spawned import
 // resolves immediately to a no-op renderer.
@@ -89,5 +90,83 @@ describe("RichMarkdown", () => {
     const anchor = container.querySelector("a#section-foo");
     expect(anchor).toBeTruthy();
     expect(anchor?.getAttribute("href")).toBe("#phase-a");
+  });
+
+  it("loads repo-relative images via the pinned files API and revokes blob URLs on unmount", async () => {
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    const createObjectURL = vi.fn(() => "blob:ade-test/home-png");
+    const revokeObjectURL = vi.fn();
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+    try {
+      const readFile = vi.fn(async () => ({
+        content: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64"),
+        encoding: "base64" as const,
+        size: 4,
+        mimeType: "image/png",
+      }));
+      const files = {
+        readFile,
+        // The viewer follows the workspace's change feed to reload a linked
+        // image whose own file changed; this test's file stays put.
+        onChange: () => () => undefined,
+      } as unknown as PinnedFilesApi;
+
+      const { container, unmount } = render(
+        <RichMarkdown
+          source={"![Home mockup](./mockups/home.png)"}
+          workspaceId="lane-1"
+          filePath="docs/design/overview.md"
+          files={files}
+        />,
+      );
+
+      await waitFor(() => {
+        const img = container.querySelector("img");
+        expect(img?.getAttribute("src")).toBe("blob:ade-test/home-png");
+        expect(img?.getAttribute("alt")).toBe("Home mockup");
+      });
+      expect(readFile).toHaveBeenCalledWith({
+        workspaceId: "lane-1",
+        path: "docs/design/mockups/home.png",
+      });
+
+      unmount();
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:ade-test/home-png");
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it("replaces failed external https images with a clickable link fallback", () => {
+    const { container } = render(
+      <RichMarkdown source={"![External chart](https://example.com/chart.png)"} />,
+    );
+    const img = container.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("https://example.com/chart.png");
+
+    fireEvent.error(img!);
+    expect(container.querySelector("img")).toBeNull();
+    const link = container.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("https://example.com/chart.png");
+    expect(link?.textContent).toBe("External chart");
+  });
+});
+
+describe("resolveMarkdownImageWorkspacePath", () => {
+  it("resolves sibling, parent, root-relative, and percent-encoded paths", () => {
+    expect(resolveMarkdownImageWorkspacePath("home.png", "docs/spec.md")).toBe("docs/home.png");
+    expect(resolveMarkdownImageWorkspacePath("./sub/a.png?raw=1#dark", "docs/spec.md")).toBe("docs/sub/a.png");
+    expect(resolveMarkdownImageWorkspacePath("../assets/My%20Mock.png", "docs/design/spec.md")).toBe("docs/assets/My Mock.png");
+    expect(resolveMarkdownImageWorkspacePath("/public/logo.svg", "docs/design/spec.md")).toBe("public/logo.svg");
+  });
+
+  it("returns null for external URLs and paths escaping the workspace root", () => {
+    expect(resolveMarkdownImageWorkspacePath("https://example.com/a.png", "docs/spec.md")).toBeNull();
+    expect(resolveMarkdownImageWorkspacePath("data:image/png;base64,AA==", "docs/spec.md")).toBeNull();
+    expect(resolveMarkdownImageWorkspacePath("../../outside.png", "docs/spec.md")).toBeNull();
+    expect(resolveMarkdownImageWorkspacePath("#section", "docs/spec.md")).toBeNull();
   });
 });

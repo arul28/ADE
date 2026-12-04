@@ -1718,7 +1718,7 @@ struct WorkResetCreditNoticeView: View {
     defer { spending = false }
     do {
       outcome = workResetCreditOutcomeText(
-        try await syncService.consumeUsageResetCredit(accountId: accountId),
+        try await syncService.consumeUsageResetCredit(accountId: accountId, kind: .full),
         kind: .full
       )
     } catch {
@@ -3109,6 +3109,7 @@ func workAdeMessageReasonLabel(_ reason: String) -> String {
   case "cto_handoff_note": return "Asked for a hand-off note"
   case "cto_child_report": return "A chat it started reported back"
   case "cto_review": return "Reviewed a correction"
+  case "cto_reaction_wake": return "Noted your reaction"
   default: return "Sent a message for you"
   }
 }

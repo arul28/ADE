@@ -653,6 +653,12 @@ export type CreatePrFromLaneArgs = {
   allowDirtyWorktree?: boolean;
   strategy?: PrCreationStrategy;
   closeLinearIssueOnMerge?: boolean;
+  /**
+   * Override whether to append the "Open in DAEX" deeplink footer to this PR's
+   * body. When omitted, follows the effective `github.prDeeplinkFooter` setting
+   * (default true).
+   */
+  includeAdeLink?: boolean;
 };
 
 export type LinkPrToLaneArgs = {
@@ -950,6 +956,8 @@ export type PrGithubCoords = {
   repoOwner: string;
   repoName: string;
   githubPrNumber: number;
+  /** Optional known head commit SHA; lets action-run reads skip a redundant `GET /pulls/:n`. */
+  headSha?: string;
 };
 
 /**

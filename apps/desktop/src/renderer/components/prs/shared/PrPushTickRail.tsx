@@ -42,9 +42,8 @@ export function PrPushTickRail({
       style={{
         overflowY: "auto",
         scrollbarWidth: "none",
-        background: "color-mix(in srgb, var(--color-card, #16141c) 94%, transparent)",
+        background: "color-mix(in srgb, var(--color-card, #16141c) 96%, transparent)",
         boxShadow: `0 6px 18px -10px rgba(0,0,0,0.7), inset 0 0 0 1px ${fgTint(8)}`,
-        backdropFilter: "blur(8px)",
       }}
     >
       {ticks.map((tick) => {

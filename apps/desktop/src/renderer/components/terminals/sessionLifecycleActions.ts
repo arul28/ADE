@@ -21,7 +21,12 @@ import {
 } from "../../lib/sessionSnooze";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { machineErrorText } from "../../lib/machineErrorText";
-import { sendWithCloudWakeMark } from "../../state/cloudSavedChatsSync";
+import {
+  PartialSavedChatsSettleError,
+  savedChatsSettleMachineKey,
+  sendWithCloudWakeMark,
+  settleSavedCloudChats,
+} from "../../state/cloudSavedChatsSync";
 import { requireChatPin, withChatPin } from "../chat/chatMachinePin";
 import {
   SupersededLifecycleWriteError,
@@ -76,8 +81,22 @@ const settleWrite = (
   options: { dismissPendingInput?: boolean } | undefined,
   pin?: OpenProjectBinding | null,
 ) =>
-  lifecycleWrite("settle", sessionId, settleLifecyclePatch(options ?? {}), pin, (target) =>
-    window.ade.sessions.settle(sessionId, options, target));
+  lifecycleWrite("settle", sessionId, settleLifecyclePatch(options ?? {}), pin, async (target) => {
+    const savedMachineKey = savedChatsSettleMachineKey(target);
+    if (savedMachineKey) {
+      try {
+        // `false` puts the row back: the server named no change, so it is not settled.
+        const changed = await settleSavedCloudChats(savedMachineKey, [sessionId], true, target);
+        return changed.includes(sessionId) ? undefined : false;
+      } catch (error) {
+        // A group's later batch can fail after this row reached the account:
+        // keep the row settled, and report the rows that did not.
+        if (error instanceof PartialSavedChatsSettleError && error.changed.includes(sessionId)) return undefined;
+        throw error;
+      }
+    }
+    await window.ade.sessions.settle(sessionId, options, target);
+  });
 
 const snoozeWrite = (sessionId: string, untilIso: string, pin?: OpenProjectBinding | null) =>
   lifecycleWrite("snooze", sessionId, snoozeLifecyclePatch(untilIso), pin, (target) =>
@@ -91,8 +110,19 @@ const unsettleWrite = (
   session: Pick<TerminalSessionSummary, "id" | "settleOverride">,
   pin?: OpenProjectBinding | null,
 ) =>
-  lifecycleWrite("unsettle", session.id, unsettleLifecyclePatch(session.settleOverride), pin, (target) =>
-    window.ade.sessions.unsettle(session.id, target));
+  lifecycleWrite("unsettle", session.id, unsettleLifecyclePatch(session.settleOverride), pin, async (target) => {
+    const savedMachineKey = savedChatsSettleMachineKey(target);
+    if (savedMachineKey) {
+      try {
+        const changed = await settleSavedCloudChats(savedMachineKey, [session.id], false, target);
+        return changed.includes(session.id) ? undefined : false;
+      } catch (error) {
+        if (error instanceof PartialSavedChatsSettleError && error.changed.includes(session.id)) return undefined;
+        throw error;
+      }
+    }
+    await window.ade.sessions.unsettle(session.id, target);
+  });
 
 /** What pinning does, said where the user pins and where a pin shows. */
 export const SESSION_PIN_TOOLTIP = "Keep this chat at the top of its lane and of the Work list, on every machine";

@@ -190,7 +190,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
     live: "all",
     read: [
       "getAvailableModels", "getLaunchDefaults", "getClaudeSessionInfo",
-      "getClaudeSessionMessages", "getChatEventHistory", "getChatEventHistoryPage",
+      "getClaudeSessionMessages", "getChatEventHistory", "getChatEventHistoryPage", "openBundle",
       "getContextUsage", "getClaudeUsage", "getImageDataUrl", "getMainTranscript", "getSubagentTranscript",
       "getCodexRealtimeState", "getCodexGoal", "listClaudeOutputStyles",
       "getSessionCapabilities", "getSessionSummary", "getTurnStatus", "listPendingInputs", "getSlashCommands",

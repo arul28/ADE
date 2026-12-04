@@ -119,6 +119,10 @@ function isBlocked(file, args) {
   if (/^wmic(\.exe)?$/i.test(name) && list.some((arg) => /^process$/i.test(arg))) return true;
   // Machine-wide process listings (reapers for orphaned dns-sd and stale brains).
   if (name === "ps" && list.some((arg) => /^-[a-z]*a[a-z]*x|^-ax|^-e$|^-A$/.test(arg))) return true;
+  // Installed-service probe (serviceBrainPidBesideHandRunBrain): a measurement brain runs on its own
+  // fake HOME and isolated sync port, so it must not yield sync to the machine's installed brain.
+  if (name === "launchctl" && list[0] === "print") return true;
+  if (name === "systemctl" && list.includes("--user")) return true;
   return false;
 }
 

@@ -258,11 +258,15 @@ import { abbreviatePathTail } from "../../desktop/src/shared/pathDisplay";
 import { isUuid } from "../../desktop/src/shared/uuid";
 import { proofCitationMarkdown } from "../../desktop/src/shared/proofCitation";
 import {
-  ghUploadEnv,
   publishProofIntoPullRequestBody,
   publishProofToPullRequest,
   readPullRequestBody,
+  resolveProofUploadPlan,
+  uploadArtifactsForHostedPrProof,
+  uploadProofFileToDaexCloud,
+  type HostedPrProofUploader,
   type ProofPublishResult,
+  type ProofUploadPlan,
 } from "./proofPublish";
 import { prBriefHints } from "../../desktop/src/shared/prBrief";
 import { PR_THREAD_CLOSEOUT_RULE } from "../../desktop/src/shared/prWatch";
@@ -3037,6 +3041,7 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
                                                     block) is uploaded into the text. Prints what a reader will miss.
     $ daex prs body <pr> --body-file pr.md          Replace the PR text; same upload and same notes
     $ daex prs create --lane <lane> --close-linear-issue-on-merge
+    $ daex prs create --lane <lane> --no-daex-link  Omit the "Open in ${BRAND.NAME}" footer for this PR (--daex-link forces it on)
     $ daex prs create --lane <lane> --allow-dirty   Create it even with uncommitted or untracked files in the lane;
                                                     the PR holds the lane's commits only
     $ daex prs land <pr> --method squash            Merge; keeps the remote branch
@@ -10971,6 +10976,29 @@ function buildDiffPlan(args: string[]): CliPlan {
  * each item. Without `ids` the citations are read from the text GitHub holds.
  * The result lands in `values.publish`, as `ade proof publish` leaves it.
  */
+async function createHostedPrProofUploader(): Promise<HostedPrProofUploader | null> {
+  try {
+    const [{ resolveMachineAdeLayout }, { getSharedAccountAuthService }, { getSignedInAccountAccessToken }, { DEFAULT_ADE_ACCOUNT_DIRECTORY_URL, resolveTrustedAccountDirectoryBaseUrl }] = await Promise.all([
+      import("./services/projects/machineLayout"),
+      import("./services/account/sharedAccountAuthService"),
+      import("./services/account/accountAuthService"),
+      import("../../desktop/src/shared/accountDirectory"),
+    ]);
+    const auth = getSharedAccountAuthService({ secretsDir: resolveMachineAdeLayout().secretsDir });
+    if (!auth.getStatus().signedIn) return null;
+    const baseUrl = resolveTrustedAccountDirectoryBaseUrl(process.env.DAEX_ACCOUNT_DIRECTORY_URL ?? process.env.ADE_ACCOUNT_DIRECTORY_URL) ?? DEFAULT_ADE_ACCOUNT_DIRECTORY_URL;
+    return (filePath, contentType) => uploadProofFileToDaexCloud(filePath, contentType, {
+      baseUrl,
+      getAccessToken: () => getSignedInAccountAccessToken(auth),
+    });
+  } catch (error) {
+    // The upload still falls back to the usual "needs a gh login" refusal;
+    // report the cause so a broken account sign-in doesn't look like one.
+    captureError(error, { fingerprint: ["proof-publish-hosted-uploader", error instanceof Error ? error.name : "unknown"] });
+    return null;
+  }
+}
+
 function proofIntoPrBodySteps(options: {
   pr: (values: JsonObject) => string;
   ids?: string[];
@@ -10990,7 +11018,8 @@ function proofIntoPrBodySteps(options: {
     throw new CliToolError(`proof publish failed — ${error instanceof Error ? error.message : String(error)}`, {});
   };
   // The login the upload will use reads the text too: the App token may not see the repository.
-  let env: NodeJS.ProcessEnv = process.env;
+  let uploadPlan: ProofUploadPlan = { mode: "gh-attach", env: process.env };
+  let hostedUrls: Map<string, string> | undefined;
   return [
     {
       key: "proofList",
@@ -10998,13 +11027,14 @@ function proofIntoPrBodySteps(options: {
       unwrapToolResult: true,
       optional: options.optional,
       prepare: async () => {
-        env = await ghUploadEnv().catch(fail);
+        const uploadHostedFile = await createHostedPrProofUploader();
+        uploadPlan = await resolveProofUploadPlan(process.env, { uploadHostedFile }).catch(fail);
       },
       params: (values) => {
         let ids = options.ids ?? [];
         if (!options.ids) {
           try {
-            ids = prBodyProofIds(readPullRequestBody(options.pr(values), { cwd: roots().cwd, env }).body);
+            ids = prBodyProofIds(readPullRequestBody(options.pr(values), { cwd: roots().cwd, env: uploadPlan.env }).body);
           } catch (error) {
             fail(error);
           }
@@ -11025,6 +11055,16 @@ function proofIntoPrBodySteps(options: {
       // The text is already rewritten when this runs. A failed link must not
       // hide that; the summary reports it as a warning instead.
       optional: true,
+      prepare: async (values) => {
+        if (uploadPlan.mode !== "hosted") return;
+        if (isRecord(values.proofList) && values.proofList.ok === false) return;
+        const listed = firstArray(unwrapActionEnvelope(values.proofList) as JsonObject, ["artifacts"]);
+        hostedUrls = await uploadArtifactsForHostedPrProof({
+          artifacts: listed.map(publishableArtifact),
+          projectRoot: roots().projectRoot,
+          uploadHostedFile: uploadPlan.uploadHostedFile,
+        }).catch(fail);
+      },
       params: (values) => {
         // The list step failed and said why; an upload with no records would
         // only spend a GitHub call to fail with a worse reason.
@@ -11037,7 +11077,8 @@ function proofIntoPrBodySteps(options: {
           published = publishProofIntoPullRequestBody({
             pr: options.pr(values),
             ...roots(),
-            env,
+            env: uploadPlan.env,
+            ...(hostedUrls ? { hostedUrls } : {}),
             artifacts: listed.map(publishableArtifact),
           });
         } catch (error) {
@@ -11148,6 +11189,8 @@ function buildPrPlan(args: string[], explicitProjectRoot: string | null = null):
     // Uncommitted or untracked files in the lane do not go into the PR, which
     // is made from its commits; without this flag the CLI could only refuse.
     if (readFlag(args, ["--allow-dirty", "--allow-dirty-worktree", "--continue"])) input.allowDirtyWorktree = true;
+    if (readFlag(args, ["--no-daex-link", "--no-ade-link"])) input.includeAdeLink = false;
+    else if (readFlag(args, ["--daex-link", "--ade-link"])) input.includeAdeLink = true;
     const createArgs = collectGenericObjectArgs(args, input);
     const citedProof = prBodyProofIds(body);
     return {
@@ -16930,7 +16973,8 @@ function buildProofPlan(args: string[], explicitProjectRoot: string | null = nul
       };
     }
     if (!ids.length) throw new CliUsageError("proof publish needs one or more artifact ids. Copy them from the cite: lines or the `id` fields of `daex proof list --json`.");
-    let uploadEnv: NodeJS.ProcessEnv = process.env;
+    let uploadPlan: ProofUploadPlan = { mode: "gh-attach", env: process.env };
+    let hostedUrls: Map<string, string> | undefined;
     return {
       kind: "execute",
       label: "proof publish",
@@ -16949,9 +16993,24 @@ function buildProofPlan(args: string[], explicitProjectRoot: string | null = nul
           // The comment is already on the PR when this runs. A failed link must
           // not hide that; the summary reports it as a warning instead.
           optional: true,
-          prepare: async () => {
+          prepare: async (values) => {
             try {
-              uploadEnv = await ghUploadEnv();
+              const uploadHostedFile = await createHostedPrProofUploader();
+              uploadPlan = await resolveProofUploadPlan(process.env, { uploadHostedFile });
+              if (uploadPlan.mode === "hosted") {
+                const listed = firstArray(unwrapActionEnvelope(values.list) as JsonObject, ["artifacts"]);
+                const byId = new Map(listed.map((artifact) => [asString(artifact.id) ?? "", artifact]));
+                const present = ids.filter((id) => byId.has(id)).map((id) => publishableArtifact(byId.get(id)!));
+                if (present.length > 0) {
+                  const roots = findProjectRoots(process.cwd());
+                  const projectRoot = explicitProjectRoot ?? (process.env.ADE_PROJECT_ROOT?.trim() || roots.projectRoot);
+                  hostedUrls = await uploadArtifactsForHostedPrProof({
+                    artifacts: present,
+                    projectRoot,
+                    uploadHostedFile: uploadPlan.uploadHostedFile,
+                  });
+                }
+              }
             } catch (error) {
               throw new CliToolError(`proof publish failed — ${error instanceof Error ? error.message : String(error)}`, {});
             }
@@ -16979,7 +17038,8 @@ function buildProofPlan(args: string[], explicitProjectRoot: string | null = nul
                 note,
                 replace,
                 cwd: explicitProjectRoot ?? roots.workspaceRoot,
-                env: uploadEnv,
+                env: uploadPlan.env,
+                ...(hostedUrls ? { hostedUrls } : {}),
                 artifacts: ids.map((id) => publishableArtifact(byId.get(id)!)),
               });
             } catch (error) {

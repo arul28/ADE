@@ -254,10 +254,14 @@ export function createProjectConfigAccountLayer(args: {
       const home = homeRow(key);
       const ownValue = home === null ? undefined : key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, home));
       const own = home === null || ownValue === undefined ? null : { scope: ACCOUNT_SCOPE_ALL, key: home, value: ownValue };
+      const accountDefaultValue = key.home === "computer" && !key.takenOffRow
+        ? key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, key.row))
+        : undefined;
+      const accountDefault = accountDefaultValue === undefined ? null : { scope: ACCOUNT_SCOPE_ALL, key: key.row, value: accountDefaultValue };
       const old = rowAnswer(target, key.row);
       const oldValue = key.parseRow(old.value);
       const older = old.scope === null || oldValue === undefined ? null : { scope: old.scope, key: key.row, value: oldValue };
-      const row = own ?? older;
+      const row = own ?? accountDefault ?? older;
       if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !stillMirrored(saved, key, key.coerce(here))) return null;
       if (!key.takenOffRow) return row;
       const listedHere = ownList(saved, key, here);

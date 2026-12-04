@@ -1313,6 +1313,9 @@ func parseWorkChatTranscript(_ raw: String) -> [WorkChatEnvelope] {
           parsed.userMessageIsRestartResume = true
         }
       }
+      if type == "status" {
+        parsed.statusSilentTurn = eventDict["silentTurn"] as? Bool
+      }
       if type == "system_notice" {
         parsed.continuityNotice = workContinuityNotice(from: remoteJSONValue(from: eventDict["detail"]))
       }

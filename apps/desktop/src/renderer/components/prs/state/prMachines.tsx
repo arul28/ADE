@@ -17,6 +17,7 @@
 
 import { createContext, useContext, useMemo } from "react";
 import type { GitHubPrListItem, LaneSummary, OpenProjectBinding, PrSummary } from "../../../../shared/types";
+import { sameRepositoryNow } from "../../../state/accountProjectListStore";
 import {
   machineBlockedReason,
   rowMachineChip,
@@ -129,7 +130,18 @@ export function foreignLinkForItem(
   const boundLanes = index.boundMachine ? index.lanesByMachineId.get(index.boundMachine.machineId) ?? NO_LANES : NO_LANES;
   if (item.linkedLaneId && boundLanes.some((lane) => lane.id === item.linkedLaneId)) return null;
   if (index.foreignByCoord.size === 0) return null;
-  return index.foreignByCoord.get(prCoordKey(item)) ?? null;
+  const exact = index.foreignByCoord.get(prCoordKey(item));
+  if (exact) return exact;
+  // A foreign machine whose linked PR row predates a repository rename files
+  // it under the old owner/name; match only when both addresses belong to the
+  // same account repository (never a same-numbered PR on a fork or other repo).
+  const targetRepo = `github.com/${item.repoOwner.trim().toLowerCase()}/${item.repoName.trim().toLowerCase()}`;
+  for (const link of index.foreignByCoord.values()) {
+    if (Number(link.pr.githubPrNumber) !== Number(item.githubPrNumber)) continue;
+    const linkRepo = `github.com/${link.pr.repoOwner.trim().toLowerCase()}/${link.pr.repoName.trim().toLowerCase()}`;
+    if (sameRepositoryNow(linkRepo, targetRepo)) return link;
+  }
+  return null;
 }
 
 const PrMachineIndexContext = createContext<PrMachineIndex>(EMPTY_INDEX);

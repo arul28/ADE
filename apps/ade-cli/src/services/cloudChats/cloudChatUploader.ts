@@ -18,6 +18,8 @@ import {
   cloudSavedChatLaneUrl,
   cloudSavedChatPartUrl,
   cloudSavedChatUrl,
+  cloudSavedChatsUrl,
+  type CloudSavedChatList,
   type CloudSavedChatRowInput,
 } from "../../../../desktop/src/shared/cloudSavedChats";
 import { PROOF_COMPARE_FENCE_LANGUAGE } from "../../../../desktop/src/shared/proofCitation";
@@ -40,7 +42,7 @@ const SENSITIVE_KEY = /^(?:api[_-]?key|secret|token|password|authorization)$/i;
  * `laneColor`: the lane color the saved row last carried, so a lane recolored (or a copy saved before rows carried it) gets its row again before a rest.
  * `generation`: counts the server copies this chat started over (`deleteAndRestart`): what went with an earlier copy (its proof) went with its delete.
  */
-type Entry = { offset: number; seq: number; dirty: boolean; laneId: string | null; rowStale?: boolean; settings?: string; laneColor?: string | null; generation?: number };
+type Entry = { offset: number; seq: number; dirty: boolean; laneId: string | null; rowStale?: boolean; settings?: string; laneColor?: string | null; generation?: number; /** The settle the copy last carried; undefined on a copy saved before it did. */ settledAt?: string | null };
 
 /** The settings of a row as one comparable string; "" when it has none. */
 function settingsKey(row: CloudSavedChatRowInput): string {
@@ -78,6 +80,11 @@ export type CloudChatUploaderDeps = {
   getMachineKey: () => string | null;
   /** The chat's row in the list, or null when the chat is gone. */
   readChatRow: (sessionId: string) => Promise<CloudSavedChatRowInput | null>;
+  /**
+   * Applies the account copy's settle to this computer's session at boot (ADE-325),
+   * so a settle made while it rested is not lost on wake. True when it changed.
+   */
+  applySavedSettle?: (sessionId: string, settledAt: string | null) => Promise<boolean>;
   /** Waits until everything queued for this chat's transcript is on disk. */
   flushTranscript: (sessionId: string) => Promise<void>;
   redactSecrets: (text: string) => string;
@@ -106,6 +113,12 @@ export type CloudChatUploader = {
   noteChatDeleted(sessionId: string): void;
   /** A lane was deleted: every copy of its chats goes too. */
   noteLaneDeleted(laneId: string): void;
+  /**
+   * At boot: settles or unsettles this computer's sessions to match the
+   * account copies a client changed while it rested (ADE-325). Resolves with
+   * how many sessions it changed.
+   */
+  applySavedSettles(): Promise<number>;
   /** Uploads everything pending now; resolves when done or after `timeoutMs`. */
   uploadPending(timeoutMs?: number): Promise<CloudChatUploadPendingResult>;
   /**
@@ -623,6 +636,7 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       entry.rowStale = false;
       entry.settings = settingsKey(row);
       entry.laneColor = row.laneColor ?? null;
+      entry.settledAt = row.settledAt ?? null;
       persist();
       sent = true;
       if (partCitesProof(delta.text)) noteCitedProof(sessionId);
@@ -671,8 +685,74 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
     entry.laneId = row.laneId;
     entry.settings = settingsKey(row);
     entry.laneColor = row.laneColor ?? null;
+    entry.settledAt = row.settledAt ?? null;
     persist();
     return true;
+  }
+
+  /**
+   * At boot: the account's saved rows are what a client saw while this
+   * computer rested. A settle or unsettle made there is applied to this
+   * computer's sessions, so the live chat agrees instead of the next upload
+   * wiping the account's choice (ADE-325).
+   */
+  async function applySavedSettles(): Promise<number> {
+    const apply = deps.applySavedSettle;
+    const base = deps.directoryBaseUrl();
+    const machineKey = deps.getMachineKey();
+    if (!apply || !base || !machineKey) return 0;
+    const token = (await deps.getAccessToken())?.trim() || "";
+    if (!token) return 0;
+    const headers = { authorization: `Bearer ${token}` };
+    let cursor: string | null = null;
+    let applied = 0;
+    let recordedUnknownSettle = false;
+    // A read keeps up to 5,000 rows; 20 pages of 200 is past that bound.
+    for (let page = 0; page < 20; page += 1) {
+      const url = new URL(cloudSavedChatsUrl(base));
+      url.searchParams.set("machine", machineKey);
+      url.searchParams.set("limit", "200");
+      if (cursor) url.searchParams.set("cursor", cursor);
+      let body: CloudSavedChatList;
+      try {
+        const response = await fetcher(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        if (!response.ok) throw new Error(`status_${response.status}`);
+        body = await response.json() as CloudSavedChatList;
+      } catch (error) {
+        // A computer that can't read the account still runs; the next boot tries again.
+        log?.warn("cloud.chat_settles_read_failed", { page, error: error instanceof Error ? error.name : "unknown" });
+        break;
+      }
+      for (const row of body.chats ?? []) {
+        if (typeof row.chatId !== "string") continue;
+        const accountSettledAt = row.settledAt ?? null;
+        const entry = state.chats[row.chatId];
+        // A copy saved before rows carried a settle has no last uploaded value,
+        // so the account's null can be an untouched row rather than a client's
+        // unsettle (migration 0104 leaves them null). Never clear a local
+        // settle for such a copy; record that it carries none, so the next
+        // rest uploads the local choice and later changes compare correctly.
+        if ((!entry || entry.settledAt === undefined) && accountSettledAt === null) {
+          if (entry) {
+            entry.settledAt = null;
+            recordedUnknownSettle = true;
+          }
+          continue;
+        }
+        // The account still carries what this computer last uploaded: no
+        // client changed it while the computer rested.
+        if (entry?.settledAt === accountSettledAt) continue;
+        const changed = await apply(row.chatId, accountSettledAt).catch((error: unknown) => {
+          log?.warn("cloud.chat_settle_apply_failed", { sessionId: row.chatId, error: error instanceof Error ? error.name : "unknown" });
+          return false;
+        });
+        if (changed) applied += 1;
+      }
+      cursor = typeof body.nextCursor === "string" && body.nextCursor ? body.nextCursor : null;
+      if (!cursor) break;
+    }
+    if (recordedUnknownSettle) persist();
+    return applied;
   }
 
   /**
@@ -694,11 +774,14 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       // A lane color the copy doesn't have yet (recolored, or saved before rows carried it).
       // A color that went away is a lane list that could not be read, not a change.
       const colorChanged = Boolean(row.laneColor) && row.laneColor !== entry.laneColor;
+      // A settle or unsettle the last uploaded row did not carry. Undefined on
+      // a copy saved before rows carried it: sent once with the next row.
+      const settleChanged = entry.settledAt !== undefined && (row.settledAt ?? null) !== entry.settledAt;
       // No key recorded yet (a copy older than settings): sent once. Settings
       // that went away are a summary that could not be read, not a change:
       // sending that row would clear the saved model too.
       if (!key && entry.settings) continue;
-      if (!colorChanged && entry.settings !== undefined && key === entry.settings) continue;
+      if (!colorChanged && !settleChanged && entry.settings !== undefined && key === entry.settings) continue;
       entry.rowStale = true;
       entry.dirty = true;
     }
@@ -827,6 +910,9 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       void runDeletes();
       // Every upload: a chat's first one doesn't know its lane yet.
       deleteAgainAfterUploads({ laneId }, [...running.values()]);
+    },
+    async applySavedSettles() {
+      return disposed ? 0 : await applySavedSettles();
     },
     async uploadPending(timeoutMs = 45_000) {
       const started = Date.now();

@@ -359,6 +359,25 @@ describe("Windows background service helpers", () => {
     expect(windowsRunCommandNamesLauncher(command, "C:\\ADE\\brain.ps1")).toBe(matches);
   });
 
+  it("recognizes a 1.2.137 .ade launcher entry and supervisor query after ~/.ade moves to ~/.daex, only under USERPROFILE", () => {
+    const profileEnv = { USERPROFILE: "C:\\Users\\alice" };
+    const movedLauncher = "C:\\Users\\alice\\.daex\\runtime\\brain-service-1234567890ab.ps1";
+    const legacyLauncher = "C:\\Users\\alice\\.ade\\runtime\\brain-service-1234567890ab.ps1";
+    expect(windowsRunCommandNamesLauncher(`powershell.exe -File "${legacyLauncher}"`, movedLauncher, profileEnv)).toBe(true);
+    expect(windowsRunCommandNamesLauncher('powershell.exe -File "C:\\Users\\alice\\.ade-beta\\runtime\\brain-service-1234567890ab.ps1"', movedLauncher, profileEnv)).toBe(false);
+    expect(windowsRunCommandNamesLauncher('powershell.exe -File "C:\\Users\\alice\\.ade\\runtime\\brain-service-ffffffffffff.ps1"', movedLauncher, profileEnv)).toBe(false);
+    // Sibling .ade/.daex outside USERPROFILE are separate custom homes and must not alias.
+    const customMoved = "C:\\scratch\\.daex\\runtime\\brain-service-1234567890ab.ps1";
+    const customLegacy = "C:\\scratch\\.ade\\runtime\\brain-service-1234567890ab.ps1";
+    expect(windowsRunCommandNamesLauncher(`powershell.exe -File "${customLegacy}"`, customMoved, profileEnv)).toBe(false);
+    const supervisorQuery = buildWindowsSupervisorQueryArgs(4242, movedLauncher, profileEnv).join(" ");
+    expect(supervisorQuery).toContain(movedLauncher);
+    expect(supervisorQuery).toContain(legacyLauncher);
+    const customQuery = buildWindowsSupervisorQueryArgs(4242, customMoved, profileEnv).join(" ");
+    expect(customQuery).toContain(customMoved);
+    expect(customQuery).not.toContain(customLegacy);
+  });
+
   it("reads named Run values without consuming registry headers", () => {
     expect(parseWindowsRunKeyValues("HKEY_CURRENT_USER\\Run\r\n    ADE Runtime (beta-old)    REG_SZ    powershell -File \"C:\\ADE\\brain.ps1\"\r\n    unrelated    REG_DWORD    1\r\n"))
       .toEqual([

@@ -110,12 +110,109 @@ export function sameRepositoryHere(left: string | null | undefined, right: strin
   return sameRepository(left, right, factsOnThisComputer()?.projects ?? null);
 }
 
+/**
+ * Like `sameRepositoryHere`, but requires locally proved `repositoryKeys`
+ * (matching `repoId` and fresh proof on old addresses) so a reused old name
+ * cannot alias another repository when routing work.
+ */
+export function sameProvedRepositoryHere(left: string | null | undefined, right: string | null | undefined): boolean {
+  const a = left?.trim().toLowerCase();
+  const b = right?.trim().toLowerCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const leftKey = a.startsWith("repo:") ? a : `repo:${a}`;
+  const rightKey = b.startsWith("repo:") ? b : `repo:${b}`;
+  return repositoryKeysHere(leftKey).keys.read.includes(rightKey);
+}
+
+function liveAccountProjectForKey(key: string): AccountProjectView | undefined {
+  const normalized = key.toLowerCase();
+  return factsOnThisComputer()?.projects?.find((row) =>
+    row.repoId != null
+    && row.mergedInto === null
+    && row.removedAt === null
+    && (row.repoKey.toLowerCase() === normalized || row.aliases.some((alias) => alias.toLowerCase() === normalized)));
+}
+
 /** The repository's current address (`github.com/owner/name`) when the account's list knows it was renamed, else `identity` itself. */
 export function currentRepositoryAddressHere(identity: string | null): string | null {
   const key = identity ? `repo:${identity.toLowerCase()}` : null;
-  const project = key ? factsOnThisComputer()?.projects?.find((row) =>
-    row.repoId != null && row.mergedInto === null && row.removedAt === null && row.aliases.includes(key)) : undefined;
+  const project = key ? liveAccountProjectForKey(key) : undefined;
   return project?.repoKey.startsWith("repo:") ? project.repoKey.slice("repo:".length) : identity;
+}
+
+function parseGithubRepoKey(key: string): { owner: string; name: string } | null {
+  if (!key.toLowerCase().startsWith("repo:github.com/")) return null;
+  const parts = key.slice("repo:github.com/".length).split("/").filter(Boolean);
+  if (parts.length !== 2) return null;
+  return { owner: parts[0]!, name: parts[1]! };
+}
+
+function repositoryKeysHere(own: string): { keys: RepositoryKeys; projects: AccountProjectView[] | null } {
+  const facts = factsOnThisComputer();
+  const keys = repositoryKeys(
+    own,
+    facts?.projects ?? null,
+    facts ? { lookups: facts.lookups, now: Date.now(), freshProofMs: ACCOUNT_PROJECT_FRESH_PROOF_MS } : null,
+  );
+  return { keys, projects: facts?.projects ?? null };
+}
+
+function canonicalCasingForKey(
+  key: string,
+  projects: readonly AccountProjectView[] | null,
+): { owner: string; name: string } | null {
+  const normalized = key.toLowerCase();
+  const project = projects?.find((row) =>
+    row.repoId != null
+    && row.mergedInto === null
+    && row.removedAt === null
+    && row.repoKey.toLowerCase() === normalized);
+  if (project && project.host.toLowerCase() === "github.com" && project.owner && project.name) {
+    return { owner: project.owner, name: project.name };
+  }
+  return parseGithubRepoKey(key);
+}
+
+/**
+ * The current GitHub `owner/name` of `repo` when this computer's account project
+ * list and fresh GitHub lookups prove the repository was renamed; else `repo`
+ * itself. Preserves the current casing the account project carries.
+ */
+export function canonicalGithubRepoHere(repo: { owner: string; name: string }): { owner: string; name: string } {
+  const ownKey = `repo:github.com/${repo.owner.trim().toLowerCase()}/${repo.name.trim().toLowerCase()}`;
+  const { keys, projects } = repositoryKeysHere(ownKey);
+  if (keys.write.toLowerCase() === ownKey) return repo;
+  return canonicalCasingForKey(keys.write, projects) ?? repo;
+}
+
+/**
+ * Every proved GitHub `owner/name` of `repo` on this computer's account project
+ * list (current name first, then `repo`, then other proved aliases), deduplicated
+ * case-insensitively. Unproven or stale aliases are excluded so a reused old name
+ * cannot mix with this repository. Returns `[repo]` when no proved alias exists.
+ */
+export function githubRepoAliasesHere(repo: { owner: string; name: string }): Array<{ owner: string; name: string }> {
+  const ownKey = `repo:github.com/${repo.owner.trim().toLowerCase()}/${repo.name.trim().toLowerCase()}`;
+  const { keys, projects } = repositoryKeysHere(ownKey);
+  if (keys.read.length <= 1) return [repo];
+  const seen = new Set<string>();
+  const out: Array<{ owner: string; name: string }> = [];
+  const push = (ref: { owner: string; name: string } | null): void => {
+    if (!ref?.owner || !ref?.name) return;
+    const id = `${ref.owner.trim().toLowerCase()}/${ref.name.trim().toLowerCase()}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push({ owner: ref.owner.trim(), name: ref.name.trim() });
+  };
+  for (const key of keys.read) {
+    if (key.toLowerCase() === ownKey) {
+      push(repo);
+    } else {
+      push(canonicalCasingForKey(key, projects));
+    }
+  }
+  return out.length > 0 ? out : [repo];
 }
 
 /** `repositoryKeys` with this computer's list and lookups for the signed-in account. */

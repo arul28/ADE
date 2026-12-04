@@ -3851,6 +3851,7 @@ function parseCreatePrArgs(value: Record<string, unknown>): CreatePrFromLaneArgs
     ...(asStringArray(value.reviewers).length ? { reviewers: asStringArray(value.reviewers) } : {}),
     ...(typeof value.allowDirtyWorktree === "boolean" ? { allowDirtyWorktree: value.allowDirtyWorktree } : {}),
     ...(typeof value.closeLinearIssueOnMerge === "boolean" ? { closeLinearIssueOnMerge: value.closeLinearIssueOnMerge } : {}),
+    ...(typeof value.includeAdeLink === "boolean" ? { includeAdeLink: value.includeAdeLink } : {}),
     ...(strategy ? { strategy } : {}),
     ...(value.source === "agent" || value.source === "human" ? { source: value.source } : {}),
   };
@@ -9374,8 +9375,8 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     }
     return await service.consumeResetCredit({
       accountId: requireString(payload.accountId, "usage.consumeResetCredit requires accountId."),
-      // The kind the person confirmed; the service checks it and drops junk.
-      ...(typeof payload.kind === "string" ? { kind: payload.kind as UsageResetCreditKind } : {}),
+      // The kind the person confirmed; the service checks it and refuses unknown values.
+      ...(payload.kind !== undefined && payload.kind !== null ? { kind: payload.kind as UsageResetCreditKind } : {}),
     });
   }, "runtime");
 

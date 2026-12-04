@@ -34,6 +34,7 @@ import { demoTrackRegistry } from "../demoVideo/demoTrackRegistry";
 import { withImportedTurnBoundaries } from "../../../shared/importedTurnBoundaries";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { compareTextInsensitive } from "../../../shared/formatting";
 import {
   createCodexAppServerPool,
   isCodexAppServerProcessAlive,
@@ -534,6 +535,7 @@ import {
   cleanupAbandonedTempFiles,
   createStampedFileFactCache,
   createStampedJsonCache,
+  readJsonWithRecovery,
   writeFileAtomic,
   writeJsonWithPrevious,
 } from "../state/durableFile";
@@ -1247,11 +1249,10 @@ import {
 } from "./ctoQuietTurn";
 import { createCtoReviewTurns, ctoLearnedEvent } from "./ctoLearningLoop";
 import {
-  addCtoReactionFeedback,
   ctoReactableMessage,
   ctoReactionFeedbackSinceLastTurn,
   parseCtoReactionFeedback,
-  removeCtoReactionFeedback,
+  recordCtoReactionChange,
   restoreCtoReactionFeedback,
   settleCtoReactionFeedback,
   stageCtoReactionFeedback,
@@ -1259,9 +1260,9 @@ import {
   type CtoReactionFeedbackQueue,
 } from "./ctoReactionFeedback";
 import {
-  CTO_REACTION_ACTION_DEBOUNCE_MS,
-  buildCtoReactionActionPrompt,
-  decideCtoReactionAction,
+  CTO_REACTION_WAKE_DEBOUNCE_MS,
+  CTO_REACTION_WAKE_REASON,
+  buildCtoReactionWakePrompt,
 } from "./ctoReactionActions";
 import {
   CrossMachineHandoffReturnRefusedError,
@@ -1663,6 +1664,7 @@ import { chatProfileFor, offersAutoInOpenCodeWords } from "../../../shared/provi
 import {
   CHAT_EVENT_HISTORY_PAGE_DEFAULT_BYTES,
   CHAT_EVENT_HISTORY_PAGE_MAX_BYTES,
+  computeTranscriptLineStartOffsets,
   omittedHistoryRowMayHoldMessage,
   readTranscriptHistoryPage,
   readEnvelopesBackToSequence,
@@ -1897,7 +1899,15 @@ import { copilotPersonAnswer } from "./copilotSdkProtocol";
 import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
 import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, copilotTurnOwnPaths, isCopilotFusionPassEvent, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
 import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel, copilotShellRequestReadsOnly } from "./copilotSdkPermissions";
-import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, readCopilotModelCatalogCacheForLogin, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
+import {
+  copilotLoginKey,
+  copilotModelCatalogGeneration,
+  copilotSdkModelDescriptors,
+  isCopilotModelCatalogCacheFresh,
+  readCopilotModelCatalogCache,
+  readCopilotModelCatalogCacheForLogin,
+  refreshCopilotModelCatalog,
+} from "./copilotModelsDiscovery";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
 import { pinnedToolDownload, pinnedToolInstallGeneration } from "../../../../../ade-cli/src/services/tools/onDemand";
 import { holdToolInstallsWhileRunning } from "../../../../../ade-cli/src/services/tools/inUse";
@@ -6946,16 +6956,11 @@ type ManagedChatSession = {
    * (`ctoReactionFeedbackSinceLastTurn`).
    */
   ctoReactionFeedback?: CtoReactionFeedbackQueue;
-  /** CTO only: debounced actionable reaction (👍 approve / 👎 stop) timer, cancelled on undo/swap/new message. */
+  /** CTO only: debounced silent reaction wake timer, reset on each reaction and cancelled on net no-op or new person message. */
   ctoReactionActionPending?: {
     timer: ReturnType<typeof setTimeout>;
     token: number;
-    action: "approve" | "stop_and_ask";
-    targetKey: string;
-    partId?: string;
   } | null;
-  /** CTO only: dedupe keys for approval reactions that already triggered a turn. */
-  ctoReactionActedKeys?: Set<string>;
   preferredExecutionLaneId: string | null;
   selectedExecutionLaneId: string | null;
   lastLaneDirectiveKey: string | null;
@@ -15440,7 +15445,7 @@ export function createAgentChatService(args: {
       delete next.copilotRewindEventIds;
       if (options?.dropAcpConfigSnapshot) delete next.acpConfigSnapshot;
       fs.mkdirSync(path.dirname(managed.metadataPath), { recursive: true });
-      writeJsonWithPrevious(managed.metadataPath, next, {
+      writePersistedStateFile(managed.metadataPath, next, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -15941,6 +15946,27 @@ export function createAgentChatService(args: {
   // limit missed on every chat, read and parsed every file, and pushed out the
   // files the chat list reads again. This costs one stat per chat instead.
   const chatLogStateFacts = createStampedFileFactCache<AgentChatLogState>({ maxEntries: 10_000 });
+  // Normalized read-only view of a settled persisted chat state file so list
+  // and visibility walks skip JSON.parse and the ~40 field normalizers on every
+  // hit. Dynamic SQLite fields (`claudeResumePointer`) are resolved fresh on
+  // read when the file itself has no explicit `sdkSessionId`.
+  const persistedReadOnlyStateFacts = createStampedFileFactCache<{
+    state: PersistedChatState;
+    hasExplicitSdkSessionId: boolean;
+  } | null>({ maxEntries: 2_000 });
+  const forgetPersistedStateCaches = (filePath: string): void => {
+    persistedStateFiles.forget(filePath);
+    chatLogStateFacts.forget(filePath);
+    persistedReadOnlyStateFacts.forget(filePath);
+  };
+  const writePersistedStateFile = (
+    filePath: string,
+    value: unknown,
+    options?: Parameters<typeof writeJsonWithPrevious>[2],
+  ): boolean => {
+    persistedReadOnlyStateFacts.forget(filePath);
+    return writeJsonWithPrevious(filePath, value, options);
+  };
   fs.mkdirSync(transcriptsDir, { recursive: true });
   fs.mkdirSync(chatTranscriptsDir, { recursive: true });
 
@@ -18908,40 +18934,25 @@ export function createAgentChatService(args: {
       tail: { raw, truncated, startOffset, endOffset },
     } = args;
     const hasCapNotice = raw.includes(CHAT_TRANSCRIPT_LIMIT_NOTICE.trim());
-    const envelopes = parseAgentChatTranscript(raw)
-      .filter((entry) =>
-        entry.sessionId === sessionId
-        && entry.event
-        && typeof entry.event === "object");
-    const physicalEnvelopeStartOffsets: number[] = [];
-    let rawByteOffset = 0;
-    for (const line of raw.split(/(?<=\n)/)) {
-      const lineBytes = Buffer.byteLength(line, "utf8");
-      const trimmedLine = line.trim();
-      if (trimmedLine) {
-        try {
-          const parsed = JSON.parse(trimmedLine) as AgentChatEventEnvelope;
-          if (
-            typeof parsed?.sessionId === "string"
-            && parsed.sessionId.trim() === sessionId
-            && parsed.event
-            && typeof parsed.event === "object"
-          ) {
-            physicalEnvelopeStartOffsets.push(startOffset + rawByteOffset);
-          }
-        } catch {
-          // Legacy/splice-repaired lines remain readable through the canonical
-          // parser. Their cursor safely falls back to the tail window start.
-        }
-      }
-      rawByteOffset += lineBytes;
-    }
+    const envelopeStartOffsets: number[] = [];
+    const envelopes = parseAgentChatTranscript(raw, {
+      sessionIdFilter: sessionId,
+      startOffset,
+      outStartOffsets: envelopeStartOffsets,
+      byteLength: (line) => Buffer.byteLength(line, "utf8"),
+    }).filter((entry) =>
+      entry.sessionId === sessionId
+      && entry.event
+      && typeof entry.event === "object");
+    const resolvedStartOffsets = envelopeStartOffsets.length === envelopes.length
+      ? envelopeStartOffsets
+      : computeTranscriptLineStartOffsets(raw, startOffset, sessionId);
     const envelopeStartOffsetByIdentity = new WeakMap<AgentChatEventEnvelope, number | null>();
-    const offsetsAlignWithParsedEnvelopes = physicalEnvelopeStartOffsets.length === envelopes.length;
+    const offsetsAlignWithParsedEnvelopes = resolvedStartOffsets.length === envelopes.length;
     for (let index = 0; index < envelopes.length; index += 1) {
       envelopeStartOffsetByIdentity.set(
         envelopes[index]!,
-        offsetsAlignWithParsedEnvelopes ? physicalEnvelopeStartOffsets[index]! : null,
+        offsetsAlignWithParsedEnvelopes ? resolvedStartOffsets[index]! : null,
       );
     }
     const entry: TranscriptHistoryCacheEntry = {
@@ -21134,7 +21145,7 @@ export function createAgentChatService(args: {
     if (!current) return;
     try {
       fs.mkdirSync(path.dirname(metadataPathFor(sessionId)), { recursive: true });
-      writeJsonWithPrevious(metadataPathFor(sessionId), { ...current, ...pointer, updatedAt: nowIso() }, {
+      writePersistedStateFile(metadataPathFor(sessionId), { ...current, ...pointer, updatedAt: nowIso() }, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -25101,7 +25112,7 @@ export function createAgentChatService(args: {
     let persisted = false;
     try {
       fs.mkdirSync(path.dirname(managed.metadataPath), { recursive: true });
-      lkgUpdated = writeJsonWithPrevious(managed.metadataPath, payload, {
+      lkgUpdated = writePersistedStateFile(managed.metadataPath, payload, {
         validate: isPersistedChatStateShape,
         fsync: pointerChanged || options.fsync === true,
       });
@@ -25163,19 +25174,13 @@ export function createAgentChatService(args: {
   const copilotRewindEventIdsOf = (managed: ManagedChatSession): Record<string, string> | undefined =>
     managed.copilotRewindEventIds ?? readPersistedState(managed.session.id)?.copilotRewindEventIds;
 
-  const readPersistedState = (
+  const hydratePersistedChatStateRecord = (
     sessionId: string,
+    rawRecord: unknown,
     scope?: SummaryCallScope,
-    options?: { cacheText?: boolean },
   ): PersistedChatState | null => {
-    const filePath = metadataPathFor(sessionId);
-    const recovered = persistedStateFiles.read(filePath, { remember: options?.cacheText !== false });
-    if (recovered.value === null) return null;
-    if (recovered.source === "previous") {
-      logger.warn("agent_chat.persisted_state_recovered_lkg", { sessionId });
-    }
     try {
-      const record = recovered.value as Partial<PersistedChatState>;
+      const record = rawRecord as Partial<PersistedChatState>;
       let provider = record.provider;
       if (provider === "unified") provider = "opencode";
       if (
@@ -25738,6 +25743,77 @@ export function createAgentChatService(args: {
     }
   };
 
+  const readPersistedState = (
+    sessionId: string,
+    scope?: SummaryCallScope,
+    options?: { cacheText?: boolean },
+  ): PersistedChatState | null => {
+    const filePath = metadataPathFor(sessionId);
+    const recovered = persistedStateFiles.read(filePath, { remember: options?.cacheText !== false });
+    if (recovered.value === null) return null;
+    if (recovered.source === "previous") {
+      logger.warn("agent_chat.persisted_state_recovered_lkg", { sessionId });
+    }
+    return hydratePersistedChatStateRecord(sessionId, recovered.value, scope);
+  };
+
+  const readPersistedStateReadOnly = (
+    sessionId: string,
+    scope?: SummaryCallScope,
+  ): PersistedChatState | null => {
+    const filePath = metadataPathFor(sessionId);
+    const fact = persistedReadOnlyStateFacts.read(filePath, () => {
+      // Read the primary file directly so a cache miss costs ONE stat (inside
+      // `persistedReadOnlyStateFacts.read`) + ONE readFileSync, not two stats.
+      let rawValue: unknown = null;
+      let source: "primary" | "previous" | "missing" | "unrecoverable" = "missing";
+      try {
+        const text = fs.readFileSync(filePath, "utf8");
+        const parsed: unknown = JSON.parse(text);
+        if (isPersistedChatStateShape(parsed)) {
+          rawValue = parsed;
+          source = "primary";
+        }
+      } catch {
+        // Missing, unreadable, or corrupt primary: fall through to recovery.
+      }
+      if (source !== "primary") {
+        const recovered = readJsonWithRecovery(filePath, isPersistedChatStateShape);
+        rawValue = recovered.value;
+        source = recovered.source;
+        if (source === "previous") {
+          logger.warn("agent_chat.persisted_state_recovered_lkg", { sessionId });
+        }
+      }
+      if (rawValue === null) return { fact: null, cacheable: false };
+      const record = rawValue as Partial<PersistedChatState>;
+      const hasExplicitUpdatedAt = typeof record.updatedAt === "string" && record.updatedAt.trim().length > 0;
+      const hasExplicitSdkSessionId = typeof record.sdkSessionId === "string" && record.sdkSessionId.trim().length > 0;
+      const hydrated = hydratePersistedChatStateRecord(sessionId, rawValue, scope);
+      if (!hydrated) return { fact: null, cacheable: false };
+      return {
+        fact: { state: hydrated, hasExplicitSdkSessionId },
+        cacheable: source === "primary" && hasExplicitUpdatedAt,
+      };
+    });
+    if (!fact) return null;
+    if (fact.state.provider === "claude" && !fact.hasExplicitSdkSessionId) {
+      const pointerSessionId = claudeResumePointer(
+        sessionId,
+        fact.state.laneId,
+        fact.state.claudeFreshThreadPending === true,
+        scope,
+      )?.sessionId;
+      if (pointerSessionId !== fact.state.sdkSessionId) {
+        if (pointerSessionId) return { ...fact.state, sdkSessionId: pointerSessionId };
+        const copy = { ...fact.state };
+        delete copy.sdkSessionId;
+        return copy;
+      }
+    }
+    return fact.state;
+  };
+
   /**
    * This brain instance's runtime-ownership identity.
    *
@@ -26078,12 +26154,11 @@ export function createAgentChatService(args: {
         // Clears only this brain's own stamp, like persistedRuntimeOwner does
         // for a managed chat; a live sibling's newer stamp stays.
         const runtimeOwner = siblingBrainOwnerOnDisk(sessionId, persisted);
-        writeJsonWithPrevious(metadataPathFor(sessionId), { ...persisted, runtimeOwner, updatedAt: nowIso() }, {
+        writePersistedStateFile(metadataPathFor(sessionId), { ...persisted, runtimeOwner, updatedAt: nowIso() }, {
           validate: isPersistedChatStateShape,
           fsync: true,
         });
-        persistedStateFiles.forget(metadataPathFor(sessionId));
-        chatLogStateFacts.forget(metadataPathFor(sessionId));
+        forgetPersistedStateCaches(metadataPathFor(sessionId));
       }
     }
     logger.info("agent_chat.runtime_released_to_machine_brain", { sessionId });
@@ -26127,8 +26202,7 @@ export function createAgentChatService(args: {
           ...(result.released ? {} : { reason: result.reason }),
         });
         if (!result.released) throw new ChatRuntimeBusyElsewhereError({ owner });
-        persistedStateFiles.forget(metadataPathFor(sessionId));
-        chatLogStateFacts.forget(metadataPathFor(sessionId));
+        forgetPersistedStateCaches(metadataPathFor(sessionId));
       }
       assertChatRuntimeOwnedHere(sessionId, action);
     })();
@@ -26276,7 +26350,7 @@ export function createAgentChatService(args: {
       updatedAt,
     };
     try {
-      writeJsonWithPrevious(metadataPathFor(sessionId), recovered, {
+      writePersistedStateFile(metadataPathFor(sessionId), recovered, {
         validate: isPersistedChatStateShape,
         fsync: Boolean(winner),
       });
@@ -26330,7 +26404,7 @@ export function createAgentChatService(args: {
     const next: PersistedChatState = { ...current, ...patch, updatedAt: nowIso() };
     try {
       fs.mkdirSync(path.dirname(metadataPathFor(sessionId)), { recursive: true });
-      writeJsonWithPrevious(metadataPathFor(sessionId), next, {
+      writePersistedStateFile(metadataPathFor(sessionId), next, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -26679,6 +26753,8 @@ export function createAgentChatService(args: {
     if (managed.ctoTurn) {
       managed.ctoTurn.reactTarget = null;
       managed.ctoTurn.reviewPending = false;
+      managed.ctoTurn.silentWake = false;
+      managed.ctoTurn.silentWakePending = false;
     }
     if (managed.session.identityKey === "cto") {
       const learned = emitCtoLearnedRow(managed);
@@ -29045,7 +29121,29 @@ export function createAgentChatService(args: {
     }
     if (managed.session.identityKey === "cto") {
       managed.ctoTurn ??= newCtoQuietTurnState();
+      const wasSilentWake = Boolean(managed.ctoTurn.silentWake);
+      // A wake's own turn can report `started` before `startCtoQuietTurn` runs
+      // (the steer is accepted first), so the staged flag counts too.
+      if (
+        decoratedEvent.type === "status"
+        && (wasSilentWake || managed.ctoTurn.silentWakePending)
+        && decoratedEvent.silentTurn === undefined
+      ) {
+        decoratedEvent = { ...decoratedEvent, silentTurn: true };
+      }
       if (stepCtoQuietTurn(managed.ctoTurn, decoratedEvent, managed.session.provider)) return;
+      if (wasSilentWake && !managed.ctoTurn.silentWake && decoratedEvent.type !== "done") {
+        // Silent reaction wake just promoted to visible (replied, ran a real
+        // tool, or asked the person): notify clients so the working indicator
+        // and Scouts rail appear immediately.
+        commitChatEvent(managed, {
+          type: "status",
+          turnStatus: "started",
+          silentTurn: false,
+          ...("turnId" in decoratedEvent && decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
+        }, options);
+        scheduleBotStatus(managed);
+      }
       // Attach `replyTo` on scout replies when an explicit target was set or
       // when the turn knows which person message it is answering (the renderer
       // hides the indicator whenever the target sits directly above the reply).
@@ -29060,6 +29158,17 @@ export function createAgentChatService(args: {
           }
         }
       }
+    }
+    // A card that outlived its turn still ends the hold on a reaction wake:
+    // answering it is the last thing that changes, and there is no turn left
+    // to settle. Re-arm the wake here.
+    if (
+      managed.session.identityKey === "cto"
+      && decoratedEvent.type === "pending_input_resolved"
+      && managed.ctoReactionFeedback?.pending.length
+      && !managed.ctoReactionActionPending
+    ) {
+      scheduleCtoReactionWake(managed);
     }
     if (decoratedEvent.type === "user_message" && isPersonAuthoredUserMessage(decoratedEvent.metadata)) {
       if (managed.ctoReactionActionPending) {
@@ -29226,6 +29335,13 @@ export function createAgentChatService(args: {
         if (storedEvent.status === "completed") {
           managed.ctoFreshThreadUnused = false;
           noteCtoTurnForStory(managed);
+        }
+        if (
+          managed.ctoReactionFeedback?.pending.length
+          && !managed.ctoReactionActionPending
+          && !hasLivePendingInput(managed)
+        ) {
+          scheduleCtoReactionWake(managed);
         }
       }
     }
@@ -56322,7 +56438,7 @@ export function createAgentChatService(args: {
     runtime.slashCommands = internSlashCommandList(filterClaudeGuiSlashCommands(
       [...existing.values()],
       runtime.terminalSlashCommandNames,
-    ).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })));
+    ).sort((a, b) => compareTextInsensitive(a.name, b.name)));
   };
 
   /**
@@ -61261,7 +61377,7 @@ export function createAgentChatService(args: {
     onSideChatOutcome,
     readPersistedState: (sessionId) => readPersistedState(sessionId),
     writePersistedState: (sessionId, next) => {
-      writeJsonWithPrevious(metadataPathFor(sessionId), next, {
+      writePersistedStateFile(metadataPathFor(sessionId), next, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -76205,6 +76321,77 @@ export function createAgentChatService(args: {
 
   let ctoReactionActionSeq = 0;
 
+  /**
+   * Schedules a single debounced silent wake for a scout after the person's
+   * last reaction change settles (4 s). Coalesces bursts of reactions into one
+   * wake, folds them into a running turn only where the provider takes a
+   * non-interrupting steer, and holds off while a pending input/approval card
+   * is open.
+   */
+  const scheduleCtoReactionWake = (managed: ManagedChatSession): void => {
+    cancelPendingCtoReactionAction(managed);
+    if (managed.deleted || managed.session.archivedAt) return;
+    if (!managed.ctoReactionFeedback?.pending.length) return;
+    const sessionId = managed.session.id;
+    const token = ++ctoReactionActionSeq;
+    const timer = setTimeout(() => {
+      if (managed.ctoReactionActionPending?.token !== token) return;
+      managed.ctoReactionActionPending = null;
+      if (managed.deleted || managed.session.archivedAt) return;
+      const liveFeedback = managed.ctoReactionFeedback;
+      if (!liveFeedback?.pending.length) return;
+      if (hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true) {
+        // Never wake while a tool/input card waits on the person. The batch
+        // stays pending; the card's `pending_input_resolved` or a later turn's
+        // end reschedules it.
+        return;
+      }
+      const liveTurnActive = managed.session.status === "active" || runtimeMidTurn(managed);
+      // A reaction never interrupts work. Fold it into the running turn only
+      // where the provider takes a non-interrupting steer; otherwise leave the
+      // batch pending and let the turn's end reschedule it.
+      const canFoldIntoRunningTurn = liveTurnActive
+        && supportsActiveTurnDispatchMode(managed.session.provider, "inline")
+        && !cursorSessionRunsInCloud(managed.session);
+      if (liveTurnActive && !canFoldIntoRunningTurn) return;
+      const batch = liveFeedback.pending.slice();
+      liveFeedback.pending = [];
+      persistChatState(managed);
+      if (!liveTurnActive) {
+        managed.ctoTurn ??= newCtoQuietTurnState();
+        // Only `pending`: `startCtoQuietTurn` promotes it when the wake's own
+        // turn starts, so an event from the turn before it (a late `done`, a
+        // child report) cannot be read as part of the wake.
+        managed.ctoTurn.silentWakePending = true;
+      }
+      const prompt = buildCtoReactionWakePrompt(batch);
+      void steer({
+        sessionId,
+        text: prompt,
+        ...(liveTurnActive ? { dispatchMode: "inline" as const } : {}),
+        metadata: {
+          hostContinuation: {
+            reason: CTO_REACTION_WAKE_REASON,
+          },
+        },
+      }).catch((error) => {
+        if (!liveTurnActive && managed.ctoTurn) {
+          managed.ctoTurn.silentWakePending = false;
+          managed.ctoTurn.silentWake = false;
+        }
+        restoreCtoReactionFeedback(liveFeedback, batch);
+        persistChatState(managed);
+        logger.warn("agent_chat.cto_reaction_wake_failed", {
+          sessionId,
+          count: batch.length,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, CTO_REACTION_WAKE_DEBOUNCE_MS);
+    timer.unref?.();
+    managed.ctoReactionActionPending = { timer, token };
+  };
+
   const reactToMessage = async (args: AgentChatReactToMessageArgs): Promise<AgentChatReactToMessageResult> => {
     const isRemoval = args.emoji === null || (args.emoji as unknown) === "";
     const emoji = isRemoval ? null : normalizeChatReactionEmoji(args.emoji);
@@ -76244,117 +76431,22 @@ export function createAgentChatService(args: {
       ...(emoji ? {} : { removed: true as const }),
       ...(part ? { part } : {}),
     });
-    if (emoji) {
-      addCtoReactionFeedback(feedback.pending, {
-        targetKey,
-        emoji,
-        quote: message.quote,
-        ...(part ? { partId: part.id, partQuote: part.quote } : {}),
-      });
-    } else {
-      removeCtoReactionFeedback(feedback.pending, targetKey, part?.id);
-    }
+    recordCtoReactionChange(feedback.pending, {
+      targetKey,
+      emoji,
+      previousEmoji: currentForTarget,
+      quote: message.quote,
+      ...(part ? { partId: part.id, partQuote: part.quote } : {}),
+    });
     persistChatState(managed);
     onCtoMessageReaction?.();
 
-    // Debounced autonomous action for 👍 (approve question) / 👎 (stop & ask).
-    // Any quick change or undo cancels the pending timer so at most one turn runs.
-    const turnActive = managed.session.status === "active";
-    const hasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
-    const decision = decideCtoReactionAction({
-      emoji,
-      isNewestAssistantMessage: message.isNewestAssistantMessage,
-      hasNewerPersonMessage: message.hasNewerPersonMessage,
-      turnActive,
-      hasPendingInput,
-      messageText: message.text,
-      partQuote: part?.quote ?? null,
-    });
-    cancelPendingCtoReactionAction(managed);
-    if (decision === "approve" || decision === "stop_and_ask") {
-      const actionKey = `${decision}:${targetKey}:${part?.id ?? ""}`;
-      if (!(decision === "approve" && managed.ctoReactionActedKeys?.has(actionKey))) {
-        const token = ++ctoReactionActionSeq;
-        const timer = setTimeout(() => {
-          if (managed.ctoReactionActionPending?.token !== token) return;
-          managed.ctoReactionActionPending = null;
-          if (managed.deleted || managed.session.archivedAt) return;
-          const latestEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
-          const latest = ctoReactableMessage(latestEvents, targetKey);
-          if (!latest) return;
-          const liveEmoji = part ? (latest.partReactions.get(part.id)?.emoji ?? null) : latest.current;
-          if (liveEmoji !== emoji) return;
-          const liveTurnActive = managed.session.status === "active";
-          const liveHasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
-          if (
-            decision === "approve"
-            && (liveTurnActive || liveHasPendingInput || !latest.isNewestAssistantMessage || latest.hasNewerPersonMessage)
-          ) {
-            return;
-          }
-          managed.ctoReactionActedKeys ??= new Set();
-          managed.ctoReactionActedKeys.add(actionKey);
-          // Remove from passive feedback so the new turn doesn't double-report it.
-          const liveFeedback = ctoReactionFeedbackFor(managed, latestEvents);
-          removeCtoReactionFeedback(liveFeedback.pending, targetKey, part?.id);
-          persistChatState(managed);
-          const prompt = buildCtoReactionActionPrompt(decision, {
-            quote: latest.quote,
-            partQuote: part?.quote ?? null,
-          });
-          const actionEmoji = decision === "approve" ? ("👍" as const) : ("👎" as const);
-          const actionMeta = {
-            ctoReactionAction: {
-              kind: decision,
-              targetKey,
-              emoji: actionEmoji,
-              ...(part ? { partId: part.id } : {}),
-            },
-            hostContinuation: {
-              reason: "cto_reaction_action" as const,
-              label: decision === "approve" ? "Approved with 👍" : "Stopped with 👎",
-            },
-          };
-          void steer({
-            sessionId,
-            text: prompt,
-            metadata: actionMeta,
-            ...(decision === "stop_and_ask" && liveTurnActive ? { dispatchMode: "interrupt" as const } : {}),
-          }).catch((error) => {
-            managed.ctoReactionActedKeys?.delete(actionKey);
-            // Restore passive feedback only if the current reaction still matches the failed action.
-            const failedEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
-            const currentMsg = ctoReactableMessage(failedEvents, targetKey);
-            const currentLiveEmoji = currentMsg
-              ? (part ? (currentMsg.partReactions.get(part.id)?.emoji ?? null) : currentMsg.current)
-              : null;
-            if (currentLiveEmoji === actionEmoji) {
-              const failedFeedback = ctoReactionFeedbackFor(managed, failedEvents);
-              addCtoReactionFeedback(failedFeedback.pending, {
-                targetKey,
-                emoji: actionEmoji,
-                quote: latest.quote,
-                ...(part ? { partId: part.id, partQuote: part.quote } : {}),
-              });
-              persistChatState(managed);
-            }
-            logger.warn("agent_chat.cto_reaction_action_failed", {
-              sessionId,
-              targetKey,
-              decision,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
-        }, CTO_REACTION_ACTION_DEBOUNCE_MS);
-        timer.unref?.();
-        managed.ctoReactionActionPending = {
-          timer,
-          token,
-          action: decision,
-          targetKey,
-          ...(part ? { partId: part.id } : {}),
-        };
-      }
+    // Debounced silent wake after the last reaction settles (4 s). A net no-op
+    // (e.g. adding then removing before the timer fires) cancels any wake.
+    if (feedback.pending.length > 0) {
+      scheduleCtoReactionWake(managed);
+    } else {
+      cancelPendingCtoReactionAction(managed);
     }
 
     return { targetKey, emoji, ...(part ? { part } : {}), changed: true };
@@ -81564,7 +81656,7 @@ export function createAgentChatService(args: {
     row: ReturnType<ReturnType<typeof createSessionService>["list"]>[number],
     scope: SummaryCallScope = createSummaryCallScope(),
   ): Promise<AgentChatSessionSummary> => {
-    const persisted = readPersistedState(row.id, scope);
+    const persisted = readPersistedStateReadOnly(row.id, scope);
     const liveManagedInitial = managedSessions.get(row.id) ?? null;
     if (liveManagedInitial) {
       reconcileOrphanedSubagent(liveManagedInitial);
@@ -82002,6 +82094,7 @@ export function createAgentChatService(args: {
       ...(liveSession?.status === "active"
         ? { turnOpenWorkCount: liveManaged?.turnOpenWork?.size ?? 0 }
         : {}),
+      ...(liveManaged?.ctoTurn?.silentWake ? { silentTurn: true as const } : {}),
       // Omitted when nothing is live, like every other optional field here: a
       // zero record carries no information and would ride along on every
       // summary read for every session.
@@ -82082,7 +82175,7 @@ export function createAgentChatService(args: {
     }
     const memo = persistedSpawnLineageMemo.get(sessionId);
     if (stamp && memo?.stamp === stamp) return memo;
-    const persisted = readPersistedState(sessionId);
+    const persisted = readPersistedStateReadOnly(sessionId);
     const lineage = {
       stamp,
       parentId: persisted?.orchestrationParentSessionId?.trim() || "",
@@ -82098,13 +82191,17 @@ export function createAgentChatService(args: {
    * every list. Only a subagent whose parent chat is gone is handed to
    * `reconcileOrphanedSubagent`, which re-checks the parent itself.
    */
-  const repairOrphanedChildren = (rows: readonly { id: string }[]): void => {
+  const repairOrphanedChildren = (
+    rows: readonly { id: string }[],
+    skipIds?: ReadonlySet<string> | null,
+  ): void => {
     // The memo only ever holds the window's rows: an id that left it is dropped.
     const windowIds = new Set(rows.map((row) => row.id));
     for (const id of persistedSpawnLineageMemo.keys()) {
       if (!windowIds.has(id)) persistedSpawnLineageMemo.delete(id);
     }
     for (const row of rows) {
+      if (skipIds?.has(row.id)) continue;
       const live = managedSessions.get(row.id);
       if (live) {
         reconcileOrphanedSubagent(live);
@@ -82266,9 +82363,9 @@ export function createAgentChatService(args: {
     // that shows a few chats names them and only those are summarized. The
     // 500-row window is unchanged: a named chat outside it is still not listed.
     const namedIds = options?.sessionIds ? new Set(options.sessionIds) : null;
-    // Summarizing a row also repairs its orphan, so the rows left unsummarized
-    // are repaired here. An unnamed list summarizes every row and needs nothing.
-    if (namedIds) repairOrphanedChildren(chatRows);
+    // Summarizing a row also repairs its orphan, so only the rows left
+    // unsummarized are repaired here. An unnamed list summarizes every row.
+    if (namedIds) repairOrphanedChildren(chatRows, namedIds);
     const summarizedRows = namedIds ? chatRows.filter((row) => namedIds.has(row.id)) : chatRows;
     const includeIdentity = options?.includeIdentity === true;
     const includeAutomation = options?.includeAutomation === true;
@@ -82768,7 +82865,7 @@ export function createAgentChatService(args: {
     const row = sessionService.get(trimmed);
     if (!row || !isChatToolType(row.toolType)) return null;
     const liveSession = managedSessions.get(trimmed)?.session ?? null;
-    return liveSession?.identityKey || readPersistedState(trimmed)?.identityKey || null;
+    return liveSession?.identityKey || readPersistedStateReadOnly(trimmed)?.identityKey || null;
   };
 
   /**
@@ -82783,7 +82880,23 @@ export function createAgentChatService(args: {
     const row = sessionService.get(trimmed);
     if (!row || !isChatToolType(row.toolType)) return null;
     const liveSession = managedSessions.get(trimmed)?.session ?? null;
-    return liveSession?.sideChatParentSessionId || readPersistedState(trimmed)?.sideChatParentSessionId || null;
+    return liveSession?.sideChatParentSessionId || readPersistedStateReadOnly(trimmed)?.sideChatParentSessionId || null;
+  };
+
+  /**
+   * Single-read visibility check for session projection (`chatSessionProjection.ts`):
+   * true when the chat is either an identity chat (e.g. CTO) or a side chat.
+   */
+  const isSessionHiddenFromList = async (sessionId: string): Promise<boolean> => {
+    await scheduledWorkReady;
+    const trimmed = sessionId.trim();
+    if (!trimmed.length) return false;
+    const row = sessionService.get(trimmed);
+    if (!row || !isChatToolType(row.toolType)) return false;
+    const liveSession = managedSessions.get(trimmed)?.session ?? null;
+    if (liveSession?.identityKey || liveSession?.sideChatParentSessionId) return true;
+    const persisted = readPersistedStateReadOnly(trimmed);
+    return Boolean(persisted?.identityKey || persisted?.sideChatParentSessionId);
   };
 
   /**
@@ -82794,7 +82907,7 @@ export function createAgentChatService(args: {
   const getSessionOrchestrationParentId = (sessionId: string): string | null => {
     const trimmed = sessionId.trim();
     if (!trimmed.length) return null;
-    const lineage = managedSessions.get(trimmed)?.session ?? readPersistedState(trimmed);
+    const lineage = managedSessions.get(trimmed)?.session ?? readPersistedStateReadOnly(trimmed);
     return lineage?.orchestrationParentSessionId?.trim() || null;
   };
 
@@ -85328,7 +85441,8 @@ export function createAgentChatService(args: {
     const botId = scoutIdOfSession(managed.session);
     if (!botId) return;
     const sessionId = managed.session.id;
-    const working = managed.session.status === "active" || runtimeMidTurn(managed) || Boolean(managed.botAskInFlight);
+    const silentWake = Boolean(managed.ctoTurn?.silentWake);
+    const working = !silentWake && (managed.session.status === "active" || runtimeMidTurn(managed) || Boolean(managed.botAskInFlight));
     const handRaisedAt = sessionService.get(sessionId)?.attentionRequestedAt ?? null;
     const needsYou = hasLivePendingInput(managed) || Boolean(handRaisedAt);
     const reply = managed.botLastReply ?? null;
@@ -87478,7 +87592,7 @@ export function createAgentChatService(args: {
     requests: collectPendingInputRequests(ensureManagedSession(sessionId)),
   });
 
-  const availableModelsRequests = new Map<string, Promise<AgentChatModelInfo[]>>();
+  const availableModelsRequests = new Map<string, Promise<{ models: AgentChatModelInfo[]; copilotLive: boolean }>>();
   const modelCatalogRequests = new Map<string, Promise<AgentChatModelCatalog>>();
   const modelCatalogProviderRefreshedAt = new Map<AgentChatModelCatalogRefreshProvider, number>();
   const MODEL_CATALOG_REFRESH_TTL_MS = 30 * 60_000;
@@ -87530,6 +87644,9 @@ export function createAgentChatService(args: {
     [...(effectiveConfig.ai?.disabledProviders ?? [])].sort().join(","),
   ].join("|");
   let modelCatalogBuiltInputsKey: string | null = null;
+  let modelCatalogBuiltCopilotGen: number | null = null;
+  const copilotCatalogChanged = (): boolean =>
+    modelCatalogBuiltCopilotGen !== null && modelCatalogBuiltCopilotGen !== copilotModelCatalogGeneration();
   // One answer per microtask: a picker opening reads the catalog for several rows at once.
   let modelCatalogInputsChangedMemo: boolean | null = null;
   const modelCatalogInputsChanged = (): boolean => {
@@ -87560,7 +87677,7 @@ export function createAgentChatService(args: {
     cursorSource === "sdk" ? ["sdk"] : cursorSource === "cli" ? ["cli"] : ["sdk", "cli"];
 
   const markModelCatalogProviderFresh = (
-    refreshProvider: AgentChatModelCatalogRefreshProvider | undefined,
+    refreshProvider: AgentChatModelCatalogRefreshProvider,
     refreshedAt: number,
     cursorSource?: AgentChatCursorModelSource,
   ): void => {
@@ -87570,18 +87687,7 @@ export function createAgentChatService(args: {
       }
       return;
     }
-    if (refreshProvider) {
-      modelCatalogProviderRefreshedAt.set(refreshProvider, refreshedAt);
-      return;
-    }
-    for (const provider of MODEL_CATALOG_REFRESH_PROVIDERS) {
-      if (provider === "cursor") {
-        cursorCatalogSourceRefreshedAt.set("sdk", refreshedAt);
-        cursorCatalogSourceRefreshedAt.set("cli", refreshedAt);
-      } else {
-        modelCatalogProviderRefreshedAt.set(provider, refreshedAt);
-      }
-    }
+    modelCatalogProviderRefreshedAt.set(refreshProvider, refreshedAt);
   };
 
   const modelCatalogContainsRefreshProvider = (
@@ -87619,9 +87725,11 @@ export function createAgentChatService(args: {
       });
     }
     if (refreshProvider) {
+      if (refreshProvider === "copilot" && (copilotCatalogChanged() || !modelCatalogContainsRefreshProvider(modelCatalogCache, "copilot"))) return true;
       const refreshedAt = modelCatalogProviderRefreshedAt.get(refreshProvider);
       return !refreshedAt || Date.now() - refreshedAt > modelCatalogRefreshTtlMs(refreshProvider);
     }
+    if (copilotCatalogChanged()) return true;
     const fetchedAt = Date.parse(modelCatalogCache.fetchedAt);
     return !Number.isFinite(fetchedAt) || Date.now() - fetchedAt > MODEL_CATALOG_REFRESH_TTL_MS;
   };
@@ -87636,10 +87744,13 @@ export function createAgentChatService(args: {
 
   const shouldMarkModelCatalogProviderFresh = (
     catalog: AgentChatModelCatalog,
-    refreshProvider: AgentChatModelCatalogRefreshProvider | undefined,
+    refreshProvider: AgentChatModelCatalogRefreshProvider,
+    copilotProbedLive: boolean,
     cursorSource?: AgentChatCursorModelSource,
   ): boolean => {
-    if (!refreshProvider) return true;
+    if (refreshProvider === "copilot") {
+      return copilotProbedLive && modelCatalogContainsRefreshProvider(catalog, "copilot");
+    }
     if (refreshProvider !== "cursor") return true;
     return modelCatalogContainsRefreshProvider(catalog, refreshProvider, cursorSource);
   };
@@ -87725,6 +87836,86 @@ export function createAgentChatService(args: {
 
   const listAcpModelInfos = async (provider: AcpChatProvider): Promise<AgentChatModelInfo[]> =>
     acpModelInfosNow(provider, provider === "qwen" ? await mergeQwenSettingsModels() : []);
+
+  const loadCopilotAvailableModels = async (args: {
+    activateRuntime?: boolean;
+    recheckAuth?: boolean;
+  }): Promise<{ models: AgentChatModelInfo[]; copilotLive: boolean }> => {
+    try {
+      const baseEnv = userProcessEnv();
+      const saved = await readCopilotModelCatalogCacheForLogin(baseEnv);
+      let descriptors: ModelDescriptor[];
+      let copilotLive = false;
+      if (!args.activateRuntime) {
+        // Without a probe, serve the account's last real list: a paid plan's
+        // models (and their context tiers) must not collapse to Auto.
+        descriptors = saved?.descriptors ?? copilotSdkModelDescriptors([]);
+      } else if (!args.recheckAuth && isCopilotModelCatalogCacheFresh(saved, MODEL_CATALOG_REFRESH_TTL_MS)) {
+        // Reuse a recent live-discovered list for the current login on
+        // automatic stale refreshes (e.g. after aiIntegrationService finished
+        // discovery), while an explicit user Refresh always queries Copilot live.
+        descriptors = saved.descriptors;
+        copilotLive = true;
+      } else {
+        const runtime = resolveCopilotSdkRuntime({ env: baseEnv });
+        // A list read never starts the runtime's download.
+        if (runtime.source === "fallback-command") {
+          descriptors = saved?.descriptors ?? copilotSdkModelDescriptors([]);
+        } else {
+          try {
+            const refreshed = await refreshCopilotModelCatalog({
+              cliPath: runtime.path,
+              baseDirectory: copilotConfigHome({ env: baseEnv }),
+              baseEnv,
+              logger,
+            });
+            const currentLogin = await copilotLoginKey(baseEnv);
+            if (
+              refreshed.login === currentLogin
+              && isCopilotModelCatalogCacheFresh(refreshed, MODEL_CATALOG_REFRESH_TTL_MS)
+            ) {
+              descriptors = refreshed.descriptors;
+              copilotLive = true;
+            } else {
+              // A login change or invalidation landed mid-flight: never install
+              // the previous account's models or mark Copilot fresh.
+              const currentSaved = readCopilotModelCatalogCache();
+              descriptors = currentSaved && currentSaved.login === currentLogin
+                ? currentSaved.descriptors
+                : copilotSdkModelDescriptors([]);
+            }
+          } catch (error) {
+            // A failed read keeps the current login's last list without marking
+            // Copilot fresh. Re-read after the await so a login change that
+            // landed mid-flight never restores the previous account's models.
+            const currentSaved = await readCopilotModelCatalogCacheForLogin(baseEnv);
+            if (!currentSaved) throw error;
+            logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
+            descriptors = currentSaved.descriptors;
+          }
+        }
+      }
+      // The catalog builds rows from the registry, so the live list must be in it.
+      replaceDynamicCopilotModelDescriptors(descriptors);
+      return {
+        copilotLive,
+        models: descriptors.map((d, index) => ({
+          id: d.id, displayName: d.displayName, description: `${d.displayName} (GitHub Copilot SDK)`,
+          isDefault: index === 0, reasoningEfforts: d.reasoningTiers?.map((effort) => ({ effort, description: `${effort} reasoning` })) ?? [],
+          modelId: d.id, family: d.family, supportsReasoning: d.capabilities.reasoning,
+          supportsTools: d.capabilities.tools, color: d.color,
+          supportedContextTiers: d.supportedContextTiers ?? [],
+          contextWindow: d.contextWindow,
+          ...(d.longContextWindow ? { longContextWindow: d.longContextWindow } : {}),
+          ...(d.copilotAutoTiers ? { copilotAutoTiers: d.copilotAutoTiers } : {}),
+          ...copilotPickerFacts(d),
+        })),
+      };
+    } catch (error) {
+      logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
+      return { models: [], copilotLive: false };
+    }
+  };
 
   const loadAvailableModels = async (args: {
     provider: AgentChatProvider;
@@ -87849,46 +88040,7 @@ export function createAgentChatService(args: {
     }
 
     if (provider === "copilot") {
-      try {
-        const descriptors = args.activateRuntime
-          ? await (async () => {
-              const baseEnv = userProcessEnv();
-              const runtime = resolveCopilotSdkRuntime({ env: baseEnv });
-              // A list read never starts the runtime's download.
-              if (runtime.source === "fallback-command") return (await readCopilotModelCatalogCacheForLogin(baseEnv))?.descriptors ?? copilotSdkModelDescriptors([]);
-              try {
-                return (await refreshCopilotModelCatalog({
-                  cliPath: runtime.path,
-                  baseDirectory: copilotConfigHome({ env: baseEnv }), baseEnv, logger,
-                })).descriptors;
-              } catch (error) {
-                // A failed read keeps this login's last list.
-                const saved = await readCopilotModelCatalogCacheForLogin(baseEnv);
-                if (!saved) throw error;
-                logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
-                return saved.descriptors;
-              }
-            })()
-          // Without a probe, serve the account's last real list: a paid plan's
-          // models (and their context tiers) must not collapse to Auto.
-          : (await readCopilotModelCatalogCacheForLogin(userProcessEnv()))?.descriptors ?? copilotSdkModelDescriptors([]);
-        // The catalog builds rows from the registry, so the live list must be in it.
-        replaceDynamicCopilotModelDescriptors(descriptors);
-        return descriptors.map((d, index) => ({
-          id: d.id, displayName: d.displayName, description: `${d.displayName} (GitHub Copilot SDK)`,
-          isDefault: index === 0, reasoningEfforts: d.reasoningTiers?.map((effort) => ({ effort, description: `${effort} reasoning` })) ?? [],
-          modelId: d.id, family: d.family, supportsReasoning: d.capabilities.reasoning,
-          supportsTools: d.capabilities.tools, color: d.color,
-          supportedContextTiers: d.supportedContextTiers ?? [],
-          contextWindow: d.contextWindow,
-          ...(d.longContextWindow ? { longContextWindow: d.longContextWindow } : {}),
-          ...(d.copilotAutoTiers ? { copilotAutoTiers: d.copilotAutoTiers } : {}),
-          ...copilotPickerFacts(d),
-        }));
-      } catch (error) {
-        logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
-        return [];
-      }
+      return (await loadCopilotAvailableModels({ activateRuntime: args.activateRuntime, recheckAuth: args.recheckAuth })).models;
     }
 
     if (provider === "pi") {
@@ -88151,7 +88303,7 @@ export function createAgentChatService(args: {
   const providerIsDisabled = (candidate: string): boolean =>
     isProviderDisabled(projectConfigService.get().effective.ai, candidate) || isProviderOffHere(candidate);
 
-  const getAvailableModels = async ({
+  const getAvailableModelsWithMeta = async ({
     provider,
     activateRuntime,
     recheckAuth,
@@ -88161,30 +88313,36 @@ export function createAgentChatService(args: {
     activateRuntime?: boolean;
     recheckAuth?: boolean;
     cursorSource?: AgentChatCursorModelSource;
-  } = {}): Promise<AgentChatModelInfo[]> => {
+  } = {}): Promise<{ models: AgentChatModelInfo[]; copilotLive: boolean }> => {
     const requestedProvider = provider?.trim() ? provider : undefined;
     // The one gate for every model read. The aggregate branch below recurses
     // through this same function, so filtering here covers the picker, the
     // catalog, the `chat.getAvailableModels` action, and the `providerUsable`
     // preflight in one place instead of four.
-    if (requestedProvider && providerIsDisabled(requestedProvider)) return [];
+    if (requestedProvider && providerIsDisabled(requestedProvider)) return { models: [], copilotLive: false };
     const requestKey = `${requestedProvider ?? "all"}:${activateRuntime === true ? (recheckAuth === true ? "recheck" : "active") : "passive"}:${cursorSource ?? "all"}`;
     const existingRequest = availableModelsRequests.get(requestKey);
     if (existingRequest) {
       return existingRequest;
     }
 
-    const request = requestedProvider
-      ? loadAvailableModels({ provider: requestedProvider, activateRuntime, recheckAuth, cursorSource })
-      : Promise.all(
-          aggregateModelProviders.map((catalogProvider) =>
-            getAvailableModels({
-              provider: catalogProvider,
-              activateRuntime,
-              ...(catalogProvider === "cursor" && cursorSource ? { cursorSource } : {}),
-            }).catch(() => []),
-          ),
-        ).then((providerModels) => providerModels.flat());
+    const request: Promise<{ models: AgentChatModelInfo[]; copilotLive: boolean }> = requestedProvider === "copilot"
+      ? loadCopilotAvailableModels({ activateRuntime, recheckAuth })
+      : requestedProvider
+        ? loadAvailableModels({ provider: requestedProvider, activateRuntime, recheckAuth, cursorSource })
+            .then((models) => ({ models, copilotLive: false }))
+        : Promise.all(
+            aggregateModelProviders.map((catalogProvider) =>
+              getAvailableModelsWithMeta({
+                provider: catalogProvider,
+                activateRuntime,
+                ...(catalogProvider === "cursor" && cursorSource ? { cursorSource } : {}),
+              }).catch(() => ({ models: [] as AgentChatModelInfo[], copilotLive: false })),
+            ),
+          ).then((results) => ({
+            models: results.flatMap((entry) => entry.models),
+            copilotLive: results.some((entry) => entry.copilotLive),
+          }));
     availableModelsRequests.set(requestKey, request);
     try {
       return await request;
@@ -88194,6 +88352,13 @@ export function createAgentChatService(args: {
       }
     }
   };
+
+  const getAvailableModels = async (args: {
+    provider?: AgentChatProvider;
+    activateRuntime?: boolean;
+    recheckAuth?: boolean;
+    cursorSource?: AgentChatCursorModelSource;
+  } = {}): Promise<AgentChatModelInfo[]> => (await getAvailableModelsWithMeta(args)).models;
 
   const modelCatalogRequestKey = (catalogArgs?: AgentChatModelCatalogArgs): string => {
     const mode = catalogArgs?.mode ?? "refresh-stale";
@@ -88244,7 +88409,7 @@ export function createAgentChatService(args: {
       catalogProviders.map(async (provider) => {
         const read = await (async () => {
           try {
-            return await getAvailableModels({
+            return await getAvailableModelsWithMeta({
               provider,
               activateRuntime:
                 (provider === "cursor" && shouldRefreshProvider("cursor"))
@@ -88256,7 +88421,7 @@ export function createAgentChatService(args: {
               // Only a person's Refresh for this provider checks a cached
               // sign-in verdict again and skips the backoff; a `force` read
               // the host or the picker schedules for a stale catalog does not.
-              ...(isAcpChatProvider(provider) && mode === "force" && refreshProvider === provider
+              ...((isAcpChatProvider(provider) || provider === "copilot") && mode === "force" && refreshProvider === provider
                 && catalogArgs?.userRefresh === true
                 ? { recheckAuth: true }
                 : {}),
@@ -88265,14 +88430,15 @@ export function createAgentChatService(args: {
                 : {}),
             });
           } catch {
-            return [];
+            return { models: [] as AgentChatModelInfo[], copilotLive: false };
           }
         })();
         // Recorded as it lands, so the map holds the last read to complete.
-        latestProviderModelReads.set(providerModelReadKey(provider, catalogArgs?.cursorSource), read);
-        return { provider, models: read };
+        latestProviderModelReads.set(providerModelReadKey(provider, catalogArgs?.cursorSource), read.models);
+        return { provider, models: read.models, copilotLive: read.copilotLive };
       }),
     );
+    const copilotProbedLive = readModelsByProvider.some((entry) => entry.provider === "copilot" && entry.copilotLive);
 
     const effectiveConfig = projectConfigService.get().effective;
     const opencodeInventory = await (async () => {
@@ -88289,9 +88455,10 @@ export function createAgentChatService(args: {
       };
     })();
 
-    // Read after the inventory step, so this build's own probe of OpenCode
-    // does not mark the catalog it is building stale.
+    // Read after the inventory step, so this build's own probe of OpenCode or
+    // Copilot does not mark the catalog it is building stale.
     const inputsKeyAtBuild = modelCatalogInputsKey(modelsGenerationAtStart, effectiveConfig);
+    const copilotGenAtBuild = copilotModelCatalogGeneration();
 
     const descriptorInfo = new Map<string, { provider: ModelProviderGroup; info: AgentChatModelInfo }>();
     const descriptors: ModelDescriptor[] = [];
@@ -88588,10 +88755,29 @@ export function createAgentChatService(args: {
     };
     modelCatalogCache = catalog;
     modelCatalogBuiltInputsKey = inputsKeyAtBuild;
+    modelCatalogBuiltCopilotGen = copilotGenAtBuild;
     modelCatalogInputsChangedMemo = null;
     if (modelManifestGeneration === manifestGenerationAtStart) modelCatalogManifestStale = false;
-    if (mode !== "cached" && shouldMarkModelCatalogProviderFresh(catalog, refreshProvider, catalogArgs?.cursorSource)) {
-      markModelCatalogProviderFresh(refreshProvider, Date.now(), catalogArgs?.cursorSource);
+    // Only mark providers fresh when this build actually probed them: a passive
+    // `mode: "refresh-stale"` build with no `refreshProvider` never activates
+    // dynamic providers (`activateAllDynamic` is false), so marking them fresh
+    // would silence later provider-rail refreshes for the full TTL.
+    const providersToMark: readonly AgentChatModelCatalogRefreshProvider[] = refreshProvider
+      ? (mode !== "cached" ? [refreshProvider] : [])
+      : (activateAllDynamic ? MODEL_CATALOG_REFRESH_PROVIDERS : []);
+    if (providersToMark.length > 0) {
+      const refreshedAt = Date.now();
+      for (const provider of providersToMark) {
+        if (shouldMarkModelCatalogProviderFresh(catalog, provider, copilotProbedLive, catalogArgs?.cursorSource)) {
+          markModelCatalogProviderFresh(provider, refreshedAt, catalogArgs?.cursorSource);
+        }
+      }
+    }
+    // If an explicit Copilot refresh could not probe live (runtime missing or
+    // probe failed and fell back to cached rows), signal stale so the renderer
+    // does not lock Copilot fresh for the full TTL.
+    if (mode !== "cached" && refreshProvider === "copilot" && !copilotProbedLive) {
+      return withModelCatalogStaleFlag(catalog, true);
     }
     return catalog;
   };
@@ -89092,8 +89278,7 @@ export function createAgentChatService(args: {
       dedicatedTranscriptPath,
       current.transcriptPath,
     ]);
-    persistedStateFiles.forget(persistedMetadataPath);
-    chatLogStateFacts.forget(persistedMetadataPath);
+    forgetPersistedStateCaches(persistedMetadataPath);
     if (!keepFailed) {
       for (const filePath of transcriptPaths) {
         deletePersistedChatFile(filePath);
@@ -89519,6 +89704,7 @@ export function createAgentChatService(args: {
   const releaseIdleStateCaches = (): void => {
     persistedStateFiles.clear();
     chatLogStateFacts.clear();
+    persistedReadOnlyStateFacts.clear();
   };
 
   /**
@@ -97414,7 +97600,7 @@ ${schedule.prompt}`
       const record = { ...(recovered.value as Record<string, unknown>) };
       if (list.length) record.remoteWork = list;
       else delete record.remoteWork;
-      writeJsonWithPrevious(filePath, record, { validate: isPersistedChatStateShape });
+      writePersistedStateFile(filePath, record, { validate: isPersistedChatStateShape });
       pendingRemoteWork.delete(sessionId);
     } catch (error) {
       logger.warn("agent_chat.remote_work_write_failed", { sessionId, error: error instanceof Error ? error.message : String(error) });
@@ -98041,6 +98227,7 @@ ${schedule.prompt}`
     },
     getSessionIdentityKey,
     getSessionSideChatParentId,
+    isSessionHiddenFromList,
     getSessionOrchestrationParentId,
     /** The current turn's start, or the latest one's. Null when none ran in this process. */
     getTurnStartedAt: (sessionId: string): string | null => {

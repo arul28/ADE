@@ -291,10 +291,12 @@ private func prGitHubIdentityKey(repoOwner: String, repoName: String, githubPrNu
 /// webhook-backed projection refresh is still in flight.
 func prReconcileGitHubPullRequests(
   snapshotItems: [GitHubPrListItem],
-  mappedPrs: [PullRequestListItem]
+  mappedPrs: [PullRequestListItem],
+  sameRepoIdentities: Set<String> = []
 ) -> [GitHubPrListItem] {
   var result = snapshotItems
   var indexByIdentity: [String: Int] = [:]
+  var indexBySameRepoNumber: [Int: Int] = [:]
   indexByIdentity.reserveCapacity(snapshotItems.count + mappedPrs.count)
   for (index, item) in result.enumerated() {
     indexByIdentity[
@@ -304,6 +306,12 @@ func prReconcileGitHubPullRequests(
         githubPrNumber: item.githubPrNumber
       )
     ] = index
+    if !sameRepoIdentities.isEmpty,
+       let itemIdentity = workRepoIdentity(owner: item.repoOwner, name: item.repoName),
+       sameRepoIdentities.contains(itemIdentity),
+       indexBySameRepoNumber[item.githubPrNumber] == nil {
+      indexBySameRepoNumber[item.githubPrNumber] = index
+    }
   }
 
   for mapped in mappedPrs {
@@ -312,7 +320,13 @@ func prReconcileGitHubPullRequests(
       repoName: mapped.repoName,
       githubPrNumber: mapped.githubPrNumber
     )
-    if let index = indexByIdentity[key] {
+    let matchedIndex: Int? = indexByIdentity[key] ?? {
+      guard !sameRepoIdentities.isEmpty,
+            let mappedIdentity = workRepoIdentity(owner: mapped.repoOwner, name: mapped.repoName),
+            sameRepoIdentities.contains(mappedIdentity) else { return nil }
+      return indexBySameRepoNumber[mapped.githubPrNumber]
+    }()
+    if let index = matchedIndex {
       var item = result[index]
       item.linkedPrId = mapped.id
       item.linkedGroupId = mapped.linkedGroupId

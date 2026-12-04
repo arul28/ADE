@@ -152,7 +152,10 @@ func workRemoteMachineRepos(
     let matches = machine.projects.filter { project in
       if copies.ids.contains(project.projectId) { return true }
       let otherIdentity = workRepoIdentity(originUrl: project.repoOriginUrl)
-      if let account, otherIdentity != nil, workRepoHost(originUrl: project.repoOriginUrl) != account.host { return false }
+      if let account, let otherIdentity {
+        if workRepoHost(originUrl: project.repoOriginUrl) != account.host { return false }
+        if account.identities.contains(otherIdentity) { return true }
+      }
       return fleetProjectsMatch(
         identity: identity,
         folder: folderKey,
@@ -179,9 +182,21 @@ func workRemoteMachineRepos(
 struct WorkAccountCopies {
   /// The project's GitHub host (`github.com`, or a GitHub Enterprise host).
   let host: String
+  /// Every `owner/name` (lowercased) this repository answers to across renames.
+  let identities: Set<String>
   /// Fleet key -> the registry ids of the account's copies on that computer,
   /// and the main one.
   let onMachine: (String) -> (ids: Set<String>, main: String?)
+
+  init(
+    host: String,
+    identities: Set<String> = [],
+    onMachine: @escaping (String) -> (ids: Set<String>, main: String?)
+  ) {
+    self.host = host
+    self.identities = identities
+    self.onMachine = onMachine
+  }
 }
 
 /// Desktop `pickLiveCheckout` over what the roster carries: the most recently

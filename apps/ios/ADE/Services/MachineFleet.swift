@@ -109,7 +109,9 @@ final class MachineFleet: ObservableObject {
   /// opening one wakes and pairs the computer (`connect`).
   @Published private(set) var restingCloudMachines: [Machine] = []
 
-  /// The account server's ADE Cloud answer changed: list it.
+  /// The account server's ADE Cloud answer changed: list it, and update the
+  /// open project's machines so newly awake cloud lanes pair and resting ones
+  /// release their live fleet slots.
   func cloudServerChanged() {
     // A live link to a computer the account says is asleep or stopped may be
     // a dead one (`MachineConnection.probeLink`).
@@ -120,6 +122,11 @@ final class MachineFleet: ObservableObject {
       }
     }
     schedulePublish()
+    scheduleProjectMachinesUpdate()
+  }
+
+  func isDisconnectedByUser(_ machineKey: String) -> Bool {
+    userDisconnectedKeys.contains(machineKey)
   }
 
   /// ADE Cloud computers (fleet keys). Their work always lists, also while
@@ -839,7 +846,7 @@ final class MachineFleet: ObservableObject {
     schedulePublish()
   }
 
-  private func schedulePublish() {
+  func schedulePublish() {
     guard !publishScheduled else { return }
     publishScheduled = true
     // Coalesce bursts of roster deltas from several machines into one publish

@@ -96,10 +96,18 @@ describe("diffService branch scope", () => {
       git(rootPath, ["add", "."]);
       git(rootPath, ["commit", "-m", "not pushed"]);
 
-      const changes = await branchLane(rootPath, "main", "main").getBranchChanges("primary");
+      const lane = branchLane(rootPath, "main", "main");
+      const changes = await lane.getBranchChanges("primary");
 
       expect(changes.baseRef).toBe("origin/main");
       expect(changes.files.map((file) => file.path)).toEqual(["unpushed.txt"]);
+
+      // Pushing advances origin/main without changing local HEAD or main; a
+      // repeat read on the same diffService must not serve a stale cached base.
+      git(rootPath, ["push", "origin", "main"]);
+      const afterPush = await lane.getBranchChanges("primary");
+      expect(afterPush.baseRef).toBe("origin/main");
+      expect(afterPush.files).toEqual([]);
     } finally {
       fs.rmSync(rootPath, { recursive: true, force: true });
       fs.rmSync(remote, { recursive: true, force: true });

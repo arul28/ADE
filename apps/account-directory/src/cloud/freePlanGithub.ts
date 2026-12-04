@@ -146,10 +146,10 @@ async function hasClaim(env: CloudEnv, userId: string): Promise<boolean> {
  * claimed or is exempt keeps its hours; any other keeps its hold, or is held
  * as `github_checking` (its first free hours wait until the check works).
  */
-async function holdUnsettled(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<void> {
-  if (account.free_github_exempt === 1 || account.free_github_hold != null) return;
-  if (await hasClaim(env, account.user_id)) return;
-  await applyHold(env, account, "github_checking", ctx);
+async function holdUnsettled(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<boolean> {
+  if (account.free_github_exempt === 1 || account.free_github_hold != null) return false;
+  if (await hasClaim(env, account.user_id)) return false;
+  return applyHold(env, account, "github_checking", ctx);
 }
 
 /** Whether the account's GitHub grant still gives a token: `unknown` when GitHub couldn't be asked. */
@@ -211,9 +211,9 @@ const STEP_OF: Record<FreeGithubHold, CloudFreePlanStep> = {
   github_checking: "github_check_failed",
 };
 
-/** Moves the hold to `next` (and the free hours with it), once; logs and counts the change. */
-async function applyHold(env: CloudEnv, account: AccountRow, next: FreeGithubHold | null, { now, waitUntil }: Ctx): Promise<void> {
-  if ((account.free_github_hold ?? null) === next) return;
+/** Moves the hold to `next` (and the free hours with it), once; logs and counts the change. Returns true when `cloud_accounts` changed. */
+async function applyHold(env: CloudEnv, account: AccountRow, next: FreeGithubHold | null, { now, waitUntil }: Ctx): Promise<boolean> {
+  if ((account.free_github_hold ?? null) === next) return false;
   const result = next
     ? await env.DB.prepare(`
       update cloud_accounts set free_github_hold = ?, included_milli = case when ${FREE_RULES_SQL} then 0 else included_milli end, updated_at = ?
@@ -225,10 +225,11 @@ async function applyHold(env: CloudEnv, account: AccountRow, next: FreeGithubHol
         warned_zero_at = null, hours_restored_at = case when warned_zero_at is not null then ? else hours_restored_at end, updated_at = ?
       where user_id = ? and free_github_hold is not null
     `).bind(FREE_INCLUDED_MILLI, now, now, account.user_id).run();
-  if ((result.meta.changes ?? 0) !== 1) return;
+  if ((result.meta.changes ?? 0) !== 1) return false;
   account.free_github_hold = next;
   logCloud(next ? "cloud.free_plan.github_held" : "cloud.free_plan.github_released", { userId: account.user_id, hold: next });
   captureCloudFreePlan(env, waitUntil, account.user_id, next ? STEP_OF[next] : "github_released", null, now);
+  return true;
 }
 
 /** Claims the account's GitHub account for its free plan. True when this account holds it after. */
@@ -252,29 +253,30 @@ async function claimGithub(env: CloudEnv, account: AccountRow, githubUserId: num
  * Never throws: a failure is reported and the request goes on, in production
  * with a new free account's hours held (`holdUnsettled`).
  */
-export async function settleFreePlanGithub(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<void> {
+export async function settleFreePlanGithub(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<boolean> {
   try {
-    await settle(env, account, ctx);
+    return await settle(env, account, ctx);
   } catch (error) {
     reportCloudFailure("cloud.free_plan.github_settle_failed", { userId: account.user_id, message: error instanceof Error ? error.message : "unknown" }, "cloud-free-plan");
     // In production a failed settle grants nothing: a free account with no claim and no exemption waits on hold.
-    if (!isProduction(env) || accountRules(account) !== "free") return;
+    if (!isProduction(env) || accountRules(account) !== "free") return false;
     try {
-      await holdUnsettled(env, account, ctx);
+      return await holdUnsettled(env, account, ctx);
     } catch (holdError) {
       reportCloudFailure("cloud.free_plan.github_hold_failed", { userId: account.user_id, message: holdError instanceof Error ? holdError.message : "unknown" }, "cloud-free-plan");
+      return false;
     }
   }
 }
 
-async function settle(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<void> {
+async function settle(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<boolean> {
   // Paid accounts use no free hours: nothing to claim or hold. A hold left from the free plan stays until it is settled there.
-  if (accountRules(account) !== "free") return;
+  if (accountRules(account) !== "free") return false;
   const rules = await rulesOn(env);
   if (rules === "off") {
     // Turned off (no GitHub App outside production): a hold from before gives its hours back.
-    if (account.free_github_hold != null) await applyHold(env, account, null, ctx);
-    return;
+    if (account.free_github_hold != null) return applyHold(env, account, null, ctx);
+    return false;
   }
   // In production without a working GitHub App, nothing is granted or released.
   if (rules === "broken") return holdUnsettled(env, account, ctx);
@@ -282,7 +284,7 @@ async function settle(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<voi
   // A GitHub account the owner blocked gets no free plan on any ADE account. The hold reads like a used
   // GitHub account (the person isn't told about the block); the owner is alerted once per account.
   if (facts.blocked_github_id != null) {
-    await applyHold(env, account, "github_used", ctx);
+    const changed = await applyHold(env, account, "github_used", ctx);
     await sendOwnerAlert(env, {
       key: `blocked_github:${account.user_id}:${facts.blocked_github_id}`,
       kind: "blocked_github_returned",
@@ -293,7 +295,7 @@ async function settle(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<voi
       step: "blocked_returned",
       abuse: true,
     }, ctx.now, ctx.waitUntil);
-    return;
+    return changed;
   }
   if (facts.own != null) return applyHold(env, account, null, ctx);
   if (account.free_github_exempt === 1) {

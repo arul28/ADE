@@ -6627,8 +6627,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     { rootPath: "/Users/ada/Projects/notes-api", displayName: "notes-api", lastOpenedAt: browserMockAgo(14 * 86_400_000), exists: true, kind: "local", gitOriginUrl: null },
   ];
   if (browserMockFreshComputer()) BROWSER_MOCK_RECENT_PROJECTS.length = 0;
-  // `?mockLimitResets`: Ada is out for the week with three Fable resets
-  // banked, and Jo holds a weekly reset that waits for a limit.
+  // `?mockLimitResets`: Ada is out for the week with both Full and Fable resets
+  // usable, and Jo holds a weekly reset that waits for a limit.
   const BROWSER_MOCK_LIMIT_RESETS = browserMockFlag("mockLimitResets");
   const BROWSER_MOCK_USAGE_SNAPSHOT: any = {
     accounts: [
@@ -6642,9 +6642,12 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         ...(BROWSER_MOCK_LIMIT_RESETS
           ? {
             resetCredits: {
-              availableCount: 3,
-              nextExpiresAt: "2027-03-09T07:59:00.000Z",
-              groups: [{ kind: "fable", count: 3, expiresAt: "2027-03-09T07:59:00.000Z", givesBackPercent: 31, next: true }],
+              availableCount: 5,
+              nextExpiresAt: "2027-02-15T07:59:00.000Z",
+              groups: [
+                { kind: "full", count: 2, expiresAt: "2027-02-15T07:59:00.000Z", next: true },
+                { kind: "fable", count: 3, expiresAt: "2027-03-09T07:59:00.000Z" },
+              ],
             },
           }
           : {}),
@@ -6665,7 +6668,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           ? {
             resetCredits: {
               availableCount: 0,
-              groups: [{ kind: "weekly", count: 1, expiresAt: "2026-12-16T04:59:00.000Z", givesBackPercent: 22, blocked: "needs_limit" }],
+              groups: [{ kind: "weekly", count: 1, expiresAt: "2026-12-16T04:59:00.000Z", blocked: "needs_limit" }],
             },
           }
           : {}),

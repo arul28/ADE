@@ -3075,18 +3075,31 @@ export function createLaneService({
    * every time, on the kept listing.
    */
   let worktreeListing: { key: string; worktrees: GitWorktreeInfo[] } | null = null;
+  let worktreeListingInFlight: { key: string | null; promise: Promise<GitWorktreeInfo[]> } | null = null;
   const listGitWorktrees = async (): Promise<GitWorktreeInfo[]> => {
     // Taken before git runs: a worktree added or removed during the read moves
     // the key, so the next call reads again.
     const key = await gitWorktreeListIdentity(projectRoot);
     if (key && worktreeListing?.key === key) return worktreeListing.worktrees.map((worktree) => ({ ...worktree }));
-    const result = await runGitOrThrow(
-      ["worktree", "list", "--porcelain"],
-      { cwd: projectRoot, timeoutMs: 15_000 }
-    );
-    const worktrees = parseGitWorktreePorcelain(worktreeStdout(result));
-    worktreeListing = key ? { key, worktrees: worktrees.map((worktree) => ({ ...worktree })) } : null;
-    return worktrees;
+    if (key && worktreeListingInFlight?.key === key) {
+      return (await worktreeListingInFlight.promise).map((worktree) => ({ ...worktree }));
+    }
+    const promise = (async () => {
+      const result = await runGitOrThrow(
+        ["worktree", "list", "--porcelain"],
+        { cwd: projectRoot, timeoutMs: 15_000 }
+      );
+      const worktrees = parseGitWorktreePorcelain(worktreeStdout(result));
+      worktreeListing = key ? { key, worktrees: worktrees.map((worktree) => ({ ...worktree })) } : null;
+      return worktrees;
+    })();
+    const entry = { key, promise };
+    if (key) worktreeListingInFlight = entry;
+    try {
+      return (await promise).map((worktree) => ({ ...worktree }));
+    } finally {
+      if (worktreeListingInFlight === entry) worktreeListingInFlight = null;
+    }
   };
 
   /** `git worktree prune`: null when it succeeded, else what git said. */

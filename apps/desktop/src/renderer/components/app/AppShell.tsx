@@ -349,13 +349,146 @@ function writeStoredProjectRoute(projectRoot: string, route: string): void {
  */
 const ShellTopBar = memoWithLatestHandlers<NonNullable<Parameters<typeof TopBar>[0]>>(TopBar);
 
-export function AppShell({ children }: { children: React.ReactNode }) {
-  const location = useLocation();
-  const navigate = useNavigate();
+/**
+ * Headless sibling leaf for shell-wide attention, activity, and toast hooks.
+ * Keeping these subscriptions out of AppShell prevents periodic activity polls
+ * and attention updates from re-rendering AppShell and all of its host siblings.
+ */
+const AppShellBackgroundHooks = React.memo(function AppShellBackgroundHooks({
+  navigate,
+  activityPaneOpen,
+}: {
+  navigate: ReturnType<typeof useNavigate>;
+  activityPaneOpen: boolean;
+}) {
   useLaneEventToasts(navigate);
   useLaneWorkSavedToast();
   usePrEventToasts(navigate);
   useAutoDiagnosticsToast();
+  useChatLaunchSync();
+  useAppWideSessionAttention();
+  useCtoAttention();
+  useBotAttention();
+  useActivitySync(activityPaneOpen);
+  useAgentMessageToasts();
+  return null;
+});
+
+/**
+ * Headless sibling leaf for project/lane-scoped banners and toasts so `s.lanes`
+ * changes never re-render AppShell itself.
+ */
+const AppShellProjectBannerHooks = React.memo(function AppShellProjectBannerHooks({
+  projectRoot,
+  activeProjectRoot,
+  projectBinding,
+  showWelcome,
+  isRemoteProject,
+  isWorkAdjacentRoute,
+  navigate,
+}: {
+  projectRoot: string | null;
+  activeProjectRoot: string | null;
+  projectBinding: OpenProjectBinding | null;
+  showWelcome: boolean;
+  isRemoteProject: boolean;
+  isWorkAdjacentRoute: boolean;
+  navigate: ReturnType<typeof useNavigate>;
+}) {
+  const lanes = useAppStore((s) => s.lanes);
+  useStaleCliToast({
+    projectRoot,
+    activeProjectRoot,
+    showWelcome,
+    isRemoteProject,
+    isWorkAdjacentRoute,
+    lanes,
+    navigate,
+  });
+  const openArchiveSettings = useCallback(() => navigate(ARCHIVE_SETTINGS_ROUTE), [navigate]);
+  useArchiveReminderBanner({
+    projectRoot,
+    enabled: !showWelcome,
+    onReview: openArchiveSettings,
+  });
+  const openStorageSettings = useCallback(() => navigate(settingsRouteFor("storage.deleted-lane-chats")), [navigate]);
+  useDeletedChatsReminderBanner({
+    projectRoot,
+    enabled: !showWelcome,
+    onReview: openStorageSettings,
+  });
+  useLaneDependencyBanners({
+    projectRoot,
+    projectBinding,
+    lanes,
+    enabled: !showWelcome,
+    navigate,
+  });
+  useOnboardingChatImport({
+    projectRoot,
+    projectBinding,
+    lanes,
+    enabled: !showWelcome,
+  });
+  return null;
+});
+
+const AppShellSituationalSuggestions = React.memo(function AppShellSituationalSuggestions({
+  projectRoot,
+  projectBinding,
+  githubStatus,
+  navigate,
+}: {
+  projectRoot: string;
+  projectBinding: OpenProjectBinding | null;
+  githubStatus: GitHubStatus | null;
+  navigate: ReturnType<typeof useNavigate>;
+}) {
+  const lanes = useAppStore((s) => s.lanes);
+  return (
+    <React.Suspense fallback={null}>
+      <SituationalSuggestions
+        enabled
+        projectRoot={projectRoot}
+        projectBinding={projectBinding}
+        lanes={lanes}
+        githubStatus={githubStatus}
+        navigate={navigate}
+      />
+    </React.Suspense>
+  );
+});
+
+const AppShellToastViewport = React.memo(function AppShellToastViewport() {
+  const chatLaunchesVisible = useChatLaunchSlideOutVisible();
+  const cloudLaneJobsVisible = useCloudLaneJobsSlideOutVisible();
+  const slots = useMemo(
+    () => [
+      {
+        key: "cloud-lane-jobs",
+        node: cloudLaneJobsVisible ? (
+          <React.Suspense fallback={null}>
+            <CloudLaneJobsSlideOut />
+          </React.Suspense>
+        ) : null,
+      },
+      {
+        key: "chat-launches",
+        node: chatLaunchesVisible ? (
+          <React.Suspense fallback={null}>
+            <ChatLaunchesSlideOut />
+          </React.Suspense>
+        ) : null,
+      },
+    ],
+    [chatLaunchesVisible, cloudLaneJobsVisible],
+  );
+  return <ToastViewport slots={slots} />;
+});
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const setProject = useAppStore((s) => s.setProject);
   const setProjectHydrated = useAppStore((s) => s.setProjectHydrated);
   const setProjectBinding = useAppStore((s) => s.setProjectBinding);
@@ -363,7 +496,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const refreshProviderMode = useAppStore((s) => s.refreshProviderMode);
   const refreshKeybindings = useAppStore((s) => s.refreshKeybindings);
   const keybindings = useAppStore((s) => s.keybindings);
-  const lanes = useAppStore((s) => s.lanes);
   const project = useAppStore((s) => s.project);
   const projectHydrated = useAppStore((s) => s.projectHydrated);
   const projectBinding = useAppStore((s) => s.projectBinding);
@@ -377,11 +509,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const githubReaderPinRef = useRef(githubReaderPin);
   githubReaderPinRef.current = githubReaderPin;
   const projectRevision = useAppStore((s) => s.projectRevision);
-  // One launch feed for the whole window; the slide-out renders only when it
-  // has a background chat or CLI launch of ours to show.
-  useChatLaunchSync();
-  const chatLaunchesVisible = useChatLaunchSlideOutVisible();
-  const cloudLaneJobsVisible = useCloudLaneJobsSlideOutVisible();
   const setShowWelcome = useAppStore((s) => s.setShowWelcome);
   const cancelNewTab = useAppStore((s) => s.cancelNewTab);
   const showWelcome = useAppStore((s) => s.showWelcome);
@@ -489,40 +616,6 @@ ${githubReaderPin.key}`;
     screen: productAnalyticsScreen,
   });
   const isWorkAdjacentRoute = isWorkRoute || isLanesRoute;
-  useStaleCliToast({
-    projectRoot: project?.rootPath ?? null,
-    activeProjectRoot: currentProjectRoot,
-    showWelcome,
-    isRemoteProject,
-    isWorkAdjacentRoute,
-    lanes,
-    navigate,
-  });
-  const openArchiveSettings = useCallback(() => navigate(ARCHIVE_SETTINGS_ROUTE), [navigate]);
-  useArchiveReminderBanner({
-    projectRoot: project?.rootPath ?? null,
-    enabled: !showWelcome,
-    onReview: openArchiveSettings,
-  });
-  const openStorageSettings = useCallback(() => navigate(settingsRouteFor("storage.deleted-lane-chats")), [navigate]);
-  useDeletedChatsReminderBanner({
-    projectRoot: project?.rootPath ?? null,
-    enabled: !showWelcome,
-    onReview: openStorageSettings,
-  });
-  useLaneDependencyBanners({
-    projectRoot: project?.rootPath ?? null,
-    projectBinding,
-    lanes,
-    enabled: !showWelcome,
-    navigate,
-  });
-  useOnboardingChatImport({
-    projectRoot: project?.rootPath ?? null,
-    projectBinding,
-    lanes,
-    enabled: !showWelcome,
-  });
   const isLanesRouteRef = useRef(isLanesRoute);
 
   // Activity is a modal over whatever tab is in front, not a tab of its own, so
@@ -540,12 +633,6 @@ ${githubReaderPin.key}`;
     setActivityPaneOpen(true);
     navigate(lastNonActivityRouteRef.current, { replace: true });
   }, [activityDeepLink, navigate]);
-
-  useAppWideSessionAttention();
-  useCtoAttention();
-  useBotAttention();
-  useActivitySync(activityPaneOpen);
-  useAgentMessageToasts();
 
   useEffect(() => {
     isLanesRouteRef.current = isLanesRoute;
@@ -1429,17 +1516,23 @@ ${githubReaderPin.key}`;
         />
       ) : null}
       {!showWelcome && project?.rootPath ? (
-        <React.Suspense fallback={null}>
-          <SituationalSuggestions
-            enabled
-            projectRoot={project.rootPath}
-            projectBinding={projectBinding}
-            lanes={lanes}
-            githubStatus={shownGithubStatus}
-            navigate={navigate}
-          />
-        </React.Suspense>
+        <AppShellSituationalSuggestions
+          projectRoot={project.rootPath}
+          projectBinding={projectBinding}
+          githubStatus={shownGithubStatus}
+          navigate={navigate}
+        />
       ) : null}
+      <AppShellBackgroundHooks navigate={navigate} activityPaneOpen={activityPaneOpen} />
+      <AppShellProjectBannerHooks
+        projectRoot={project?.rootPath ?? null}
+        activeProjectRoot={currentProjectRoot}
+        projectBinding={projectBinding}
+        showWelcome={showWelcome}
+        isRemoteProject={isRemoteProject}
+        isWorkAdjacentRoute={isWorkAdjacentRoute}
+        navigate={navigate}
+      />
       {/* One ask after ten minutes of use; desktop-only (web has no surveys bridge). */}
       {!isWebClientMode() ? (
         <React.Suspense fallback={null}>
@@ -1458,26 +1551,7 @@ ${githubReaderPin.key}`;
           >
             {children}
           </div>
-          <ToastViewport
-            slots={[
-              {
-                key: "cloud-lane-jobs",
-                node: cloudLaneJobsVisible ? (
-                  <React.Suspense fallback={null}>
-                    <CloudLaneJobsSlideOut />
-                  </React.Suspense>
-                ) : null,
-              },
-              {
-                key: "chat-launches",
-                node: chatLaunchesVisible ? (
-                  <React.Suspense fallback={null}>
-                    <ChatLaunchesSlideOut />
-                  </React.Suspense>
-                ) : null,
-              },
-            ]}
-          />
+          <AppShellToastViewport />
         </main>
       </div>
 

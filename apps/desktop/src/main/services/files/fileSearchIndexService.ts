@@ -47,8 +47,8 @@ const ALWAYS_SKIPPED_DIRECTORY_NAMES = new Set([
 type IndexedFile = {
   path: string;
   lowerPath: string;
-  size: number;
-  mtimeMs: number;
+  size: number | null;
+  mtimeMs: number | null;
 };
 
 type IndexedDirectory = {
@@ -72,6 +72,15 @@ type WorkspaceIndex = {
   builtAt: string | null;
 };
 
+export type VisibleFilesList =
+  | string[]
+  | {
+      /** Clean tracked regular files verified by `git ls-files --stage` minus `--deleted`/`--modified`. */
+      verifiedRegularFiles: string[];
+      /** Untracked, modified, unmerged, or nested-repo (`dir/`) paths that still need `lstatSync`. */
+      unverifiedPaths: string[];
+    };
+
 type IgnoreOptions = {
   shouldIgnore: (relPath: string, includeIgnored: boolean) => Promise<boolean>;
   primeIgnoreCache?: (relPaths: string[], includeIgnored: boolean) => Promise<void>;
@@ -79,7 +88,7 @@ type IgnoreOptions = {
    * Every non-ignored file in the workspace in one read (`git ls-files`), or
    * null when it cannot answer and the directory walk must run instead.
    */
-  listVisibleFiles?: () => Promise<string[] | null>;
+  listVisibleFiles?: () => Promise<VisibleFilesList | null>;
 };
 
 
@@ -426,12 +435,12 @@ export function createFileSearchIndexService() {
     }
   };
 
-  const setFileEntry = (index: WorkspaceIndex, normalized: string, stat: fs.Stats): void => {
+  const setFileEntry = (index: WorkspaceIndex, normalized: string, stat: fs.Stats | null): void => {
     index.files.set(normalized, {
       path: normalized,
       lowerPath: normalized.toLowerCase(),
-      size: stat.size,
-      mtimeMs: stat.mtimeMs
+      size: stat ? stat.size : null,
+      mtimeMs: stat ? stat.mtimeMs : null,
     });
   };
 
@@ -469,10 +478,23 @@ export function createFileSearchIndexService() {
     queryLower: string;
     remaining: number;
   }): Promise<FilesSearchTextMatch[]> => {
-    if (args.entry.size > MAX_TEXT_FILE_BYTES) return [];
+    const absPath = toAbsolute(args.index.rootPath, args.entry.path);
+    let fileSize = args.entry.size;
+    if (fileSize === null) {
+      try {
+        const stat = await nonAsarFs.promises.lstat(absPath);
+        if (stat.isSymbolicLink() || !stat.isFile()) return [];
+        fileSize = stat.size;
+        args.entry.size = stat.size;
+        args.entry.mtimeMs = stat.mtimeMs;
+      } catch {
+        return [];
+      }
+    }
+    if (fileSize > MAX_TEXT_FILE_BYTES) return [];
     let buf: Buffer;
     try {
-      buf = await nonAsarFs.promises.readFile(toAbsolute(args.index.rootPath, args.entry.path));
+      buf = await nonAsarFs.promises.readFile(absPath);
     } catch {
       return [];
     }
@@ -577,6 +599,32 @@ export function createFileSearchIndexService() {
     }
   };
 
+  const addAncestorDirectories = (index: WorkspaceIndex, relPath: string, includeSelf: boolean): void => {
+    let end = includeSelf ? relPath.length : relPath.lastIndexOf("/");
+    while (end > 0) {
+      const dir = end === relPath.length ? relPath : relPath.slice(0, end);
+      if (index.directories.has(dir)) break;
+      index.directories.set(dir, { path: dir, lowerPath: dir.toLowerCase() });
+      end = relPath.lastIndexOf("/", end - 1);
+    }
+  };
+
+  const normalizeGitRelPath = (raw: string): string => {
+    if (
+      raw.length > 0
+      && !raw.includes("\\")
+      && !raw.startsWith("/")
+      && !raw.startsWith("./")
+      && !raw.includes("/./")
+      && !raw.includes("//")
+      && !raw.includes("..")
+      && !raw.endsWith("/")
+    ) {
+      return raw;
+    }
+    return normalizeRelative(raw).replace(/\/+$/, "");
+  };
+
   /**
    * The index from git's own list of non-ignored files: one `git ls-files`
    * instead of a directory walk that asked `git check-ignore` once per folder
@@ -587,30 +635,31 @@ export function createFileSearchIndexService() {
   const indexFileList = async (
     index: WorkspaceIndex,
     opts: IgnoreOptions,
-    relPaths: string[],
+    listed: VisibleFilesList,
   ): Promise<void> => {
     let visitedFiles = 0;
     const nestedRepositories: string[] = [];
-    for (const raw of relPaths) {
+    const verifiedRegularFiles = Array.isArray(listed) ? [] : listed.verifiedRegularFiles;
+    const unverifiedPaths = Array.isArray(listed) ? listed : listed.unverifiedPaths;
+
+    // Index unverified (untracked/modified/unmerged) files first so repos with
+    // >MAX_INDEXED_FILES clean tracked files never starve newly created files
+    // out of quick-open.
+    for (const raw of unverifiedPaths) {
       const isDirectory = raw.endsWith("/");
       const relPath = normalizeRelative(raw).replace(/\/+$/, "");
       if (!relPath || !isSearchableRelPath(relPath, index.includeIgnored)) continue;
-      const segments = relPath.split("/");
-      const addDirectories = (count: number) => {
-        for (let depth = 1; depth <= count; depth += 1) {
-          const dir = segments.slice(0, depth).join("/");
-          if (!index.directories.has(dir)) index.directories.set(dir, { path: dir, lowerPath: dir.toLowerCase() });
-        }
-      };
       if (isDirectory) {
-        if (shouldSkipDirectoryName(segments[segments.length - 1] ?? "")) continue;
-        addDirectories(segments.length);
+        const lastSlash = relPath.lastIndexOf("/");
+        const leaf = lastSlash >= 0 ? relPath.slice(lastSlash + 1) : relPath;
+        if (shouldSkipDirectoryName(leaf)) continue;
+        addAncestorDirectories(index, relPath, true);
         nestedRepositories.push(relPath);
         continue;
       }
-      // `--cached` also lists files deleted from the working tree, and tracked
-      // symlinks; like the walk (`Dirent.isFile()`), index only regular files
-      // on disk and never follow a link out of the workspace.
+      // `--cached` / `--others` / `--modified` can include files deleted from
+      // the working tree or symlinks; like the walk (`Dirent.isFile()`), index
+      // only regular files on disk and never follow a link out of the workspace.
       let stat: fs.Stats;
       try {
         stat = nonAsarFs.lstatSync(toAbsolute(index.rootPath, relPath));
@@ -619,10 +668,22 @@ export function createFileSearchIndexService() {
       }
       if (!stat.isFile()) continue;
       setFileEntry(index, relPath, stat);
-      addDirectories(segments.length - 1);
+      addAncestorDirectories(index, relPath, false);
       visitedFiles += 1;
       if (visitedFiles >= MAX_INDEXED_FILES) return;
       if (visitedFiles % YIELD_EVERY_FILES === 0) {
+        await cooperativeYield();
+      }
+    }
+
+    for (const raw of verifiedRegularFiles) {
+      const relPath = normalizeGitRelPath(raw);
+      if (!relPath || !isSearchableRelPath(relPath, index.includeIgnored)) continue;
+      setFileEntry(index, relPath, null);
+      addAncestorDirectories(index, relPath, false);
+      visitedFiles += 1;
+      if (visitedFiles >= MAX_INDEXED_FILES) return;
+      if (visitedFiles % 1_000 === 0) {
         await cooperativeYield();
       }
     }
@@ -672,7 +733,7 @@ export function createFileSearchIndexService() {
       includeIgnored: boolean;
       shouldIgnore: (relPath: string, includeIgnored: boolean) => Promise<boolean>;
       primeIgnoreCache?: (relPaths: string[], includeIgnored: boolean) => Promise<void>;
-      listVisibleFiles?: () => Promise<string[] | null>;
+      listVisibleFiles?: () => Promise<VisibleFilesList | null>;
     }): Promise<void> {
       await ensureBuilt(args.workspaceId, args.rootPath, {
         includeIgnored: args.includeIgnored,
@@ -692,7 +753,7 @@ export function createFileSearchIndexService() {
       includeDirectories?: boolean;
       shouldIgnore: (relPath: string, includeIgnored: boolean) => Promise<boolean>;
       primeIgnoreCache?: (relPaths: string[], includeIgnored: boolean) => Promise<void>;
-      listVisibleFiles?: () => Promise<string[] | null>;
+      listVisibleFiles?: () => Promise<VisibleFilesList | null>;
     }): Promise<FilesQuickOpenItem[]> {
       const index = await ensureBuilt(args.workspaceId, args.rootPath, {
         includeIgnored: args.includeIgnored,
@@ -739,7 +800,7 @@ export function createFileSearchIndexService() {
       includeIgnored: boolean;
       shouldIgnore: (relPath: string, includeIgnored: boolean) => Promise<boolean>;
       primeIgnoreCache?: (relPaths: string[], includeIgnored: boolean) => Promise<void>;
-      listVisibleFiles?: () => Promise<string[] | null>;
+      listVisibleFiles?: () => Promise<VisibleFilesList | null>;
     }): Promise<FilesSearchTextMatch[]> {
       // Tier 1: git greps the workspace itself. It is roughly 5x faster than
       // the walk below on a mid-size repo, and it needs no name index at all —

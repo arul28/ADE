@@ -307,6 +307,7 @@ import {
   sendSyncProtocolVersionMismatchAndClose,
   SYNC_BINARY_ENVELOPES_CAPABILITY,
   SYNC_CHUNKED_ENVELOPES_CAPABILITY,
+  SYNC_PROTOCOL_VERSION,
   SyncProtocolVersionMismatchError,
   SYNC_RUNTIME_ONLY_CAPABILITY,
   wsDataToText,
@@ -794,13 +795,18 @@ export function buildSyncProjectCatalogMessages(args: {
   maxProjectCatalogEnvelopeBytes?: number;
 }): SyncProjectCatalogMessage[] {
   const requestId = args.requestId ?? null;
-  const envelopeBytes = Buffer.byteLength(encodeSyncEnvelope({
-    type: "project_catalog",
-    payload: args.projectCatalog,
-    requestId,
-    compressionThresholdBytes: args.compressionThresholdBytes,
-  }), "utf8");
-  if (envelopeBytes <= (args.maxProjectCatalogEnvelopeBytes ?? MAX_PROJECT_CATALOG_ENVELOPE_BYTES)) {
+  const maxBytes = args.maxProjectCatalogEnvelopeBytes ?? MAX_PROJECT_CATALOG_ENVELOPE_BYTES;
+  // Fast path: when raw JSON plus fixed envelope overhead already fits under
+  // the limit, skip a redundant encode + gzip pass (the sender encodes once).
+  const rawPayloadBytes = Buffer.byteLength(JSON.stringify(args.projectCatalog), "utf8");
+  const fitsSingleEnvelope = rawPayloadBytes + 256 <= maxBytes
+    || Buffer.byteLength(encodeSyncEnvelope({
+      type: "project_catalog",
+      payload: args.projectCatalog,
+      requestId,
+      compressionThresholdBytes: args.compressionThresholdBytes,
+    }), "utf8") <= maxBytes;
+  if (fitsSingleEnvelope) {
     return [{ type: "project_catalog", payload: args.projectCatalog, requestId }];
   }
 
@@ -895,6 +901,24 @@ const CONCURRENT_READ_COMMAND_ACTIONS: ReadonlySet<string> = new Set([
   "prs.refresh",
   "ai.cursorCloudFleet",
 ]);
+
+/**
+ * Commands whose method name starts with a read prefix (`get*`, `list*`, etc.)
+ * but that mutate state or record billed usage and therefore must be treated as
+ * writes by clients (e.g. never auto-retried after a timeout).
+ */
+const NON_READ_ONLY_COMMAND_ACTIONS: ReadonlySet<string> = new Set([
+  "ai.getCursorAgentUsage",
+]);
+
+/**
+ * Whether a remote sync command is read-only for client timeout/retry policy.
+ * Advertised on each command descriptor's `policy.readOnly` in `hello_ok`.
+ */
+export function isSyncCommandReadOnly(action: string): boolean {
+  if (NON_READ_ONLY_COMMAND_ACTIONS.has(action)) return false;
+  return isConcurrentReadCommandAction(action) || CONCURRENT_READ_COMMAND_ACTIONS.has(action);
+}
 
 /**
  * Commands that run longer than the message timeout and answer after their
@@ -1003,6 +1027,7 @@ type PeerState = {
   framesReceived: number;
   /** When this peer was last sent a brain_status. */
   lastBrainStatusAtMs: number;
+  lastBrainStatusFingerprint: string | null;
   transportOrigin: SyncTransportOrigin;
   relayAuthorization: RelayAuthorizationLifecycle | null;
   reportedIncompatibleAdoptCipher: boolean;
@@ -1104,7 +1129,6 @@ type CachedMobileCommandWaiter = {
 type CachedMobileCommand = {
   commandId: string;
   action: string;
-  argsKey: string;
   argsFingerprint: string;
   ack: SyncCommandAckPayload;
   result: SyncCommandResultPayload | null;
@@ -1616,6 +1640,8 @@ export function buildSyncInvalidationBatchPayload(args: {
     tables: [...tables].sort(),
     fullRefresh: false,
   };
+  const rawBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+  if (rawBytes + 256 <= SYNC_INVALIDATION_BATCH_MAX_ENVELOPE_BYTES) return payload;
   const envelopeBytes = Buffer.byteLength(encodeSyncEnvelope({
     type: "invalidation_batch",
     payload,
@@ -1871,7 +1897,11 @@ export function buildSyncHostHelloOkPayload(args: {
   const actions = [
     ...args.remoteCommandDescriptors,
     ...args.localCommandDescriptors,
-  ];
+  ].map((entry) =>
+    typeof entry.policy.readOnly === "boolean"
+      ? entry
+      : { ...entry, policy: { ...entry.policy, readOnly: isSyncCommandReadOnly(entry.action) } }
+  );
   const supportedActions = [
     ...args.remoteCommandSupportedActions,
     ...args.localCommandDescriptors.map((entry) => entry.action),
@@ -2070,12 +2100,15 @@ export function buildSyncHostHelloOkPayload(args: {
       connectionProbe: true as const,
     },
   };
+  const maxBytes = args.maxProjectCatalogEnvelopeBytes ?? MAX_PROJECT_CATALOG_ENVELOPE_BYTES;
+  const rawBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+  if (rawBytes + 256 <= maxBytes) return payload;
   const envelopeBytes = Buffer.byteLength(encodeSyncEnvelope({
     type: "hello_ok",
     payload,
     compressionThresholdBytes: args.compressionThresholdBytes,
   }), "utf8");
-  if (envelopeBytes <= (args.maxProjectCatalogEnvelopeBytes ?? MAX_PROJECT_CATALOG_ENVELOPE_BYTES)) return payload;
+  if (envelopeBytes <= maxBytes) return payload;
   // Too big for one envelope: the client requests the catalog on its own, and
   // the digest is left out so it cannot be mistaken for "unchanged".
   const { projectCatalogDigest: _omitted, projectCatalogUnchanged: _unchanged, ...oversized } = payload;
@@ -3107,7 +3140,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       mobileCommandResultCache.set(key, {
         commandId: command.commandId,
         action: command.action,
-        argsKey: argsFingerprint,
         argsFingerprint,
         ack: command.ack,
         result: replayResult,
@@ -3993,6 +4025,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       remoteAddress,
       remotePort,
       lastBrainStatusAtMs: 0,
+      lastBrainStatusFingerprint: null,
       transportOrigin,
       relayAuthorization: null,
       reportedIncompatibleAdoptCipher: false,
@@ -5992,23 +6025,14 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         cloudRelayWssUrl,
       };
     }
-    const dbVersion = args.db.sync.getDbVersion();
+    const dbVersion = brainMetadata.dbVersion;
     const connectedPeers = [...peers]
       .map((peer) => toSyncPeerConnectionState(peer, dbVersion))
       .filter((peer): peer is SyncPeerConnectionState => peer != null);
     return {
-      brain: {
-        ...brainMetadata,
-        dbVersion,
-      },
-      host: {
-        ...brainMetadata,
-        dbVersion,
-      },
-      runtime: {
-        ...brainMetadata,
-        dbVersion,
-      },
+      brain: brainMetadata,
+      host: brainMetadata,
+      runtime: brainMetadata,
       connectedPeers,
       metrics: {
         connectedPeerCount: connectedPeers.length,
@@ -6073,8 +6097,17 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     // row write hit a disk I/O error) skips this status, never the process.
     try {
       const payload = buildBrainStatus();
+      const fingerprint = `${payload.metrics.dbVersion}:${payload.metrics.runningSessionCount}:${payload.metrics.connectedPeerCount}:${payload.metrics.pendingChangesetPeerCount}:${payload.metrics.commandLedgerSize}:${payload.cloudRelayWssUrl ?? ""}:${payload.connectedPeers.map((p) => `${p.deviceId}:${p.dbVersion}:${p.syncLag}`).join(",")}`;
       for (const peer of recipients) {
+        if (
+          options.periodic
+          && peer.lastBrainStatusFingerprint === fingerprint
+          && sentAtMs - peer.lastBrainStatusAtMs < RELAY_PEER_BRAIN_STATUS_INTERVAL_MS
+        ) {
+          continue;
+        }
         peer.lastBrainStatusAtMs = sentAtMs;
+        peer.lastBrainStatusFingerprint = fingerprint;
         send(peer.ws, "brain_status", payload);
       }
       timerTickFailures.clear("brain_status");
@@ -7314,7 +7347,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       ? hostProjectId ?? args.projectRoot
       : requestedProjectId ?? hostProjectId ?? args.projectRoot;
     const commandCacheKey = mobileCommandCacheKey(commandScopeKey, peer, commandId);
-    const commandArgsKey = stableJsonKey(payload.args ?? {});
     const commandArgsFingerprint = remoteCommandArgsFingerprint(payload.args ?? {});
     pruneMobileCommandResultCache();
 
@@ -7331,12 +7363,14 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         sendRequired(waiter.peer, "command_result", result, waiter.requestId, { action: payload.action });
       }
       pruneMobileCommandResultCache();
-      try {
-        writePersistedCommandLedger();
-      } catch (error) {
-        args.logger.warn("sync_host.command_ledger_write_failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if (persistedMobileCommandResult(record.action, result)) {
+        try {
+          writePersistedCommandLedger();
+        } catch (error) {
+          args.logger.warn("sync_host.command_ledger_write_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     };
     const startCommandRecord = (ack: SyncCommandAckPayload): CachedMobileCommand | null => {
@@ -7345,7 +7379,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       const record: CachedMobileCommand = {
         commandId,
         action: payload.action,
-        argsKey: commandArgsKey,
         argsFingerprint: commandArgsFingerprint,
         ack,
         result: null,
@@ -8813,13 +8846,30 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       // exactly as if they had arrived on the wire right after it.
       if (!sealedAdoption) {
         for (const pipelined of hello.pipelined ?? []) {
-          scheduleEnvelope(peer, parseSyncEnvelope(encodeSyncEnvelope({
+          const pipelinedRequestId = typeof pipelined.requestId === "string" && pipelined.requestId.trim().length > 0
+            ? pipelined.requestId.trim()
+            : null;
+          const pipelinedProjectId = typeof pipelined.projectId === "string" && pipelined.projectId.trim().length > 0
+            ? pipelined.projectId.trim()
+            : null;
+          const raw = {
+            version: SYNC_PROTOCOL_VERSION,
             type: pipelined.type,
-            requestId: pipelined.requestId ?? null,
-            projectId: pipelined.projectId ?? null,
+            ...(pipelinedProjectId ? { projectId: pipelinedProjectId } : {}),
+            requestId: pipelinedRequestId,
+            compression: "none",
+            payloadEncoding: "json",
             payload: pipelined.payload,
-            compressionCodec: "none",
-          })));
+          } as SyncEnvelope;
+          scheduleEnvelope(peer, {
+            version: SYNC_PROTOCOL_VERSION,
+            type: pipelined.type,
+            projectId: pipelinedProjectId,
+            requestId: pipelinedRequestId,
+            compression: "none",
+            payload: pipelined.payload,
+            raw,
+          });
         }
       }
       args.onStateChanged?.();
@@ -9460,7 +9510,9 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
             signal,
             "Sync operation aborted.",
           );
-          return liveSummary ? { turnActive: liveSummary.status === "active" } : {};
+          return liveSummary
+            ? { turnActive: liveSummary.status === "active" && liveSummary.silentTurn !== true }
+            : {};
         };
         // Replay buffers hold the ACTIVE project's live events — a foreign
         // quick-look whose session id collides with a local session must never

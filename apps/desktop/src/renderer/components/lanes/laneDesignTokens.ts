@@ -249,9 +249,7 @@ export function dangerButton(overrides?: CSSProperties): CSSProperties {
 
 export function cardStyle(overrides?: CSSProperties): CSSProperties {
   return {
-    background: "color-mix(in srgb, var(--color-card) 90%, var(--color-bg) 10%)",
-    backdropFilter: "blur(20px)",
-    WebkitBackdropFilter: "blur(20px)",
+    background: "color-mix(in srgb, var(--color-card) 96%, var(--color-bg) 4%)",
     border: "1px solid color-mix(in srgb, var(--color-border) 88%, transparent)",
     borderRadius: 16,
     padding: 20,

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { readRefShaViaFs, resolveGitDirViaFs } from "../git/gitHeadFs";
 import type {
   ApplyConflictProposalArgs,
   BatchOverlapEntry,
@@ -168,7 +169,24 @@ function extractOverlapFiles(row: ConflictPredictionRow | undefined): string[] {
  * refresh. The cache key carries the cwd, so a repo-wide ref collapses to one
  * subprocess while `HEAD` stays correctly distinct per worktree.
  */
-async function readHeadSha(cwd: string, ref = "HEAD"): Promise<string> {
+async function readHeadSha(
+  cwd: string,
+  ref = "HEAD",
+  memo?: Map<string, Promise<string>>,
+): Promise<string> {
+  if (memo) {
+    const key = `${cwd}\0${ref}`;
+    const existing = memo.get(key);
+    if (existing) return existing;
+    const promise = readHeadSha(cwd, ref);
+    memo.set(key, promise);
+    promise.catch(() => {
+      if (memo.get(key) === promise) memo.delete(key);
+    });
+    return promise;
+  }
+  const viaFs = await readRefShaViaFs(cwd, ref);
+  if (viaFs) return viaFs;
   const res = await runGitRepoCached(
     ["rev-parse", ref],
     { cwd, timeoutMs: 10_000 },
@@ -206,6 +224,7 @@ async function readCommitMessagesSince(cwd: string, mergeBaseRef: string | null,
 }
 
 async function readTouchedFiles(cwd: string, mergeBase: string, headSha: string): Promise<Set<string>> {
+  if (mergeBase === headSha) return new Set<string>();
   const res = await runGit(["diff", "--name-only", "-z", `${mergeBase}..${headSha}`], { cwd, timeoutMs: 15_000 });
   if (res.exitCode !== 0) return new Set<string>();
   return new Set(parseDiffNameOnly(res.stdout));
@@ -581,8 +600,11 @@ export function createConflictService({
 
   const readGitConflictState = async (laneId: string): Promise<GitConflictState & { mergeHeadSha: string | null }> => {
     const lane = laneService.getLaneBaseAndBranch(laneId);
-    const gitDirRes = await runGit(["rev-parse", "--absolute-git-dir"], { cwd: lane.worktreePath, timeoutMs: 10_000 });
-    const gitDir = gitDirRes.exitCode === 0 ? gitDirRes.stdout.trim() : "";
+    let gitDir = (await resolveGitDirViaFs(lane.worktreePath)) ?? "";
+    if (!gitDir) {
+      const gitDirRes = await runGit(["rev-parse", "--absolute-git-dir"], { cwd: lane.worktreePath, timeoutMs: 10_000 });
+      gitDir = gitDirRes.exitCode === 0 ? gitDirRes.stdout.trim() : "";
+    }
     const hasRebase =
       gitDir.length > 0 &&
       (fs.existsSync(path.join(gitDir, "rebase-apply")) || fs.existsSync(path.join(gitDir, "rebase-merge")));
@@ -856,23 +878,89 @@ export function createConflictService({
     return true;
   };
 
-  const predictLaneVsBase = async (lane: LaneSummary): Promise<void> => {
-    const laneHead = await readHeadSha(lane.worktreePath, "HEAD");
-    const baseHead = await readHeadSha(projectRoot, compareBaseForLane(lane));
-    if (reuseCurrentPrediction(lane.id, null, laneHead, baseHead)) return;
-    const mergeBase = await readMergeBase(projectRoot, baseHead, laneHead);
-    const merge = await runGitMergeTree({
-      cwd: projectRoot,
-      mergeBase,
-      branchA: baseHead,
-      branchB: laneHead,
-      timeoutMs: 60_000
-    });
+  type SweepGitMemo = {
+    mergeBase: Map<string, Promise<string>>;
+    touchedFiles: Map<string, Promise<Set<string>>>;
+  };
+  const createSweepGitMemo = (): SweepGitMemo => ({
+    mergeBase: new Map(),
+    touchedFiles: new Map(),
+  });
+  const readMergeBaseMemoized = (refA: string, refB: string, memo?: SweepGitMemo): Promise<string> => {
+    if (refA === refB) return Promise.resolve(refA);
+    if (!memo) return readMergeBase(projectRoot, refA, refB);
+    const key = refA < refB ? `${refA}\0${refB}` : `${refB}\0${refA}`;
+    let pending = memo.mergeBase.get(key);
+    if (!pending) {
+      pending = readMergeBase(projectRoot, refA, refB);
+      pending.catch(() => {
+        if (memo.mergeBase.get(key) === pending) memo.mergeBase.delete(key);
+      });
+      memo.mergeBase.set(key, pending);
+    }
+    return pending;
+  };
+  const readTouchedFilesMemoized = (mergeBase: string, headSha: string, memo?: SweepGitMemo): Promise<Set<string>> => {
+    if (mergeBase === headSha) return Promise.resolve(new Set<string>());
+    if (!memo) return readTouchedFiles(projectRoot, mergeBase, headSha);
+    const key = `${mergeBase}\0${headSha}`;
+    let pending = memo.touchedFiles.get(key);
+    if (!pending) {
+      pending = readTouchedFiles(projectRoot, mergeBase, headSha);
+      pending.catch(() => {
+        if (memo.touchedFiles.get(key) === pending) memo.touchedFiles.delete(key);
+      });
+      memo.touchedFiles.set(key, pending);
+    }
+    return pending;
+  };
 
-    const [baseTouched, laneTouched] = await Promise.all([
-      readTouchedFiles(projectRoot, mergeBase, baseHead),
-      readTouchedFiles(projectRoot, mergeBase, laneHead)
+  const compareCommits = async (
+    shaA: string,
+    shaB: string,
+    gitMemo?: SweepGitMemo,
+  ): Promise<{
+    merge: Pick<Awaited<ReturnType<typeof runGitMergeTree>>, "exitCode" | "conflicts">;
+    aTouched: Set<string>;
+    bTouched: Set<string>;
+  }> => {
+    const mergeBase = await readMergeBaseMemoized(shaA, shaB, gitMemo);
+    // When one commit is an ancestor of the other (fast-forward or identical
+    // tips), a 3-way merge cannot conflict and has zero overlap files.
+    if (mergeBase === shaA || mergeBase === shaB) {
+      return {
+        merge: { exitCode: 0, conflicts: [] },
+        aTouched: new Set<string>(),
+        bTouched: new Set<string>(),
+      };
+    }
+    const [merge, aTouched, bTouched] = await Promise.all([
+      runGitMergeTree({
+        cwd: projectRoot,
+        mergeBase,
+        branchA: shaA,
+        branchB: shaB,
+        timeoutMs: 60_000,
+      }),
+      readTouchedFilesMemoized(mergeBase, shaA, gitMemo),
+      readTouchedFilesMemoized(mergeBase, shaB, gitMemo),
     ]);
+    return { merge, aTouched, bTouched };
+  };
+
+  const predictLaneVsBase = async (
+    lane: LaneSummary,
+    shaMemo?: Map<string, Promise<string>>,
+    gitMemo?: SweepGitMemo,
+  ): Promise<void> => {
+    const laneHead = await readHeadSha(lane.worktreePath, "HEAD", shaMemo);
+    const baseHead = await readHeadSha(projectRoot, compareBaseForLane(lane), shaMemo);
+    if (reuseCurrentPrediction(lane.id, null, laneHead, baseHead)) return;
+    const { merge, aTouched: baseTouched, bTouched: laneTouched } = await compareCommits(
+      baseHead,
+      laneHead,
+      gitMemo,
+    );
     const overlap = uniqueSorted(Array.from(laneTouched).filter((file) => baseTouched.has(file)));
     const conflicts = merge.conflicts.map((conflict) => ({
       path: conflict.path,
@@ -893,27 +981,20 @@ export function createConflictService({
     });
   };
 
-  const predictPairwise = async (laneA: LaneSummary, laneB: LaneSummary): Promise<void> => {
-    const laneAHead = await readHeadSha(laneA.worktreePath, "HEAD");
-    const laneBHead = await readHeadSha(laneB.worktreePath, "HEAD");
+  const predictPairwise = async (
+    laneA: LaneSummary,
+    laneB: LaneSummary,
+    shaMemo?: Map<string, Promise<string>>,
+    gitMemo?: SweepGitMemo,
+  ): Promise<void> => {
+    const laneAHead = await readHeadSha(laneA.worktreePath, "HEAD", shaMemo);
+    const laneBHead = await readHeadSha(laneB.worktreePath, "HEAD", shaMemo);
     const [leftLane, rightLane, leftSha, rightSha] =
       laneA.id < laneB.id
         ? [laneA, laneB, laneAHead, laneBHead]
         : [laneB, laneA, laneBHead, laneAHead];
     if (reuseCurrentPrediction(leftLane.id, rightLane.id, leftSha, rightSha)) return;
-    const mergeBase = await readMergeBase(projectRoot, laneAHead, laneBHead);
-    const merge = await runGitMergeTree({
-      cwd: projectRoot,
-      mergeBase,
-      branchA: laneAHead,
-      branchB: laneBHead,
-      timeoutMs: 60_000
-    });
-
-    const [aTouched, bTouched] = await Promise.all([
-      readTouchedFiles(projectRoot, mergeBase, laneAHead),
-      readTouchedFiles(projectRoot, mergeBase, laneBHead)
-    ]);
+    const { merge, aTouched, bTouched } = await compareCommits(laneAHead, laneBHead, gitMemo);
     const overlap = uniqueSorted(Array.from(aTouched).filter((file) => bTouched.has(file)));
     const conflicts = merge.conflicts.map((conflict) => ({
       path: conflict.path,
@@ -990,17 +1071,21 @@ export function createConflictService({
     };
   };
 
-  const getRiskMatrixAndOverlaps = async (lanes: LaneSummary[]): Promise<{
+  const getRiskMatrixAndOverlaps = async (
+    lanes: LaneSummary[],
+    shaMemo?: Map<string, Promise<string>>,
+  ): Promise<{
     matrix: RiskMatrixEntry[];
     overlaps: BatchOverlapEntry[];
   }> => {
     const latest = getLatestRows();
+    const memo = shaMemo ?? new Map<string, Promise<string>>();
     const currentHeadShaByLaneId = new Map<string, string | null>();
     const currentBaseShaByLaneId = new Map<string, string | null>();
     await Promise.all(lanes.map(async (lane) => {
       const [headSha, baseSha] = await Promise.all([
-        readHeadSha(lane.worktreePath, "HEAD").catch(() => null),
-        readHeadSha(projectRoot, compareBaseForLane(lane)).catch(() => null),
+        readHeadSha(lane.worktreePath, "HEAD", memo).catch(() => null),
+        readHeadSha(projectRoot, compareBaseForLane(lane), memo).catch(() => null),
       ]);
       currentHeadShaByLaneId.set(lane.id, headSha);
       currentBaseShaByLaneId.set(lane.id, baseSha);
@@ -1073,6 +1158,7 @@ export function createConflictService({
 
   const buildBatchAssessment = async (options: {
     lanes?: LaneSummary[];
+    shaMemo?: Map<string, Promise<string>>;
     progress?: { completedPairs: number; totalPairs: number };
     truncated?: boolean;
     comparedLaneIds?: string[];
@@ -1084,7 +1170,7 @@ export function createConflictService({
   } = {}): Promise<BatchAssessmentResult> => {
     const lanes = options.lanes ?? await listActiveLanes();
     const statuses = await Promise.all(lanes.map((lane) => getLaneStatusInternal(lane)));
-    const { matrix, overlaps } = await getRiskMatrixAndOverlaps(lanes);
+    const { matrix, overlaps } = await getRiskMatrixAndOverlaps(lanes, options.shaMemo);
     return {
       lanes: statuses,
       matrix,
@@ -1448,7 +1534,8 @@ export function createConflictService({
         };
       }
 
-      const before = await buildBatchAssessment();
+      const shaMemo = new Map<string, Promise<string>>();
+      const before = await buildBatchAssessment({ lanes, shaMemo });
       const targetLane = args.laneId ? lanes.find((lane) => lane.id === args.laneId) : null;
       if (args.laneId && !targetLane) {
         throw new Error(`Lane not found: ${args.laneId}`);
@@ -1523,10 +1610,35 @@ export function createConflictService({
         });
       };
 
-      for (const lane of basePredictionLanes) {
+      // Commit SHAs are immutable, so merge-base and diff-touched-files results
+      // can be shared safely across all base and pairwise comparisons in one
+      // sweep while each task still reads fresh SHAs inside its pair lock.
+      const sweepGitMemo = createSweepGitMemo();
+      const PREDICTION_CONCURRENCY = 4;
+      const runWithBoundedConcurrency = async <T,>(
+        items: readonly T[],
+        worker: (item: T) => Promise<void>,
+      ): Promise<void> => {
+        if (items.length === 0) return;
+        let cursor = 0;
+        const workerCount = Math.min(PREDICTION_CONCURRENCY, items.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < items.length) {
+              const current = items[cursor++]!;
+              await worker(current);
+            }
+          }),
+        );
+      };
+
+      await runWithBoundedConcurrency(basePredictionLanes, async (lane) => {
         try {
+          // Read fresh SHAs after acquiring the pair lock (pure-fs via
+          // readHeadShaViaFs) so a prediction cannot overwrite a newer result
+          // with SHAs sampled at the start of the run.
           await runSerializedPairTask(`base:${lane.id}`, async () => {
-            await predictLaneVsBase(lane);
+            await predictLaneVsBase(lane, undefined, sweepGitMemo);
           });
         } catch (error) {
           logger.warn("conflicts.predict_lane_base_failed", {
@@ -1534,13 +1646,13 @@ export function createConflictService({
             error: error instanceof Error ? error.message : String(error)
           });
         }
-      }
+      });
 
-      for (const pair of pairwiseComparisons) {
+      await runWithBoundedConcurrency(pairwiseComparisons, async (pair) => {
         try {
           const pairId = `pair:${pairKey(pair.laneA.id, pair.laneB.id)}`;
           await runSerializedPairTask(pairId, async () => {
-            await predictPairwise(pair.laneA, pair.laneB);
+            await predictPairwise(pair.laneA, pair.laneB, undefined, sweepGitMemo);
           });
         } catch (error) {
           logger.warn("conflicts.predict_pair_failed", {
@@ -1551,7 +1663,7 @@ export function createConflictService({
         }
         completedPairs += 1;
         emitProgress({ laneAId: pair.laneA.id, laneBId: pair.laneB.id });
-      }
+      });
 
       const after = await buildBatchAssessment({
         progress: { completedPairs, totalPairs },

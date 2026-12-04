@@ -17,6 +17,7 @@ import { AndroidEmulatorFailure } from "./androidEmulatorErrors";
 import { androidJdkMissingMessage, locateAndroidJdk } from "./androidJdk";
 import { containAndroidOutPath } from "./androidScreenshot";
 import { BRAND } from "../../../shared/brand";
+import { compareTextNumeric } from "../../../shared/formatting";
 
 /*
  * Apps on the lane's emulator: list, install (an APK, or a Gradle build in
@@ -172,7 +173,7 @@ function findAapt(sdkRoot: string, platform: NodeJS.Platform): string | null {
   } catch {
     return null;
   }
-  const sorted = versions.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const sorted = versions.sort((a, b) => compareTextNumeric(b, a));
   for (const version of sorted) {
     for (const name of [`aapt2${exe}`, `aapt${exe}`]) {
       const candidate = path.join(buildTools, version, name);

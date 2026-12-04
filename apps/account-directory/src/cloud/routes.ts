@@ -1,6 +1,7 @@
 import { adsOnHere, countStoredFirstProof, firstMessageRoom, freeSmallWayOut, messageTurnIds, nextProofDayAt, noRoomOf, noteActivityReport, noteOutsideAgentWork, proofDayFull, readWakePrice, syncComputerPrice, wakeRateMilli, type ProofAnswer } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
+import { buildAccountMachineListPayload } from "../directory";
 import { accountTokenStaleResponse, refuseSignedOutMachine } from "../machineGrants";
 import { liveUsedWithPhones } from "./credits";
 import { handleCloudWakeRequest, isCloudWakeRequest, type MacTimedWake } from "../cloudWake";
@@ -10,6 +11,7 @@ import { CloudBillingError, accountReturnUrl, createCheckoutUrl, createFreeUnloc
 import { parseSustainedCpuReport, recordSustainedCpu } from "./abuseSignals";
 import { buildAccountState } from "./accountState";
 import { deleteSavedChatsForLaneEverywhere, routeSavedChats } from "./chats";
+import { handleUploadPrProof } from "./prProof";
 import { readComputerSignal, settleFreePlanComputer } from "./freePlan";
 import { freePlanGithubOf, settleFreePlanGithub } from "./freePlanGithub";
 import { routeReferrals } from "./referrals";
@@ -100,7 +102,7 @@ import {
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
-import { afterComputerDeleted, deleteSavedDataWithComputer } from "./computerDeleteAfter";
+import { afterComputerDeleted, afterDeleteOptionsFor, deleteSavedDataWithComputer } from "./computerDeleteAfter";
 import { prepareStopBackupReportId } from "./cron";
 import { freeCapRefuses } from "./costReport";
 import { ACCOUNT_BLOCKED_MESSAGE, accountBlocked, isCloudBlocked, isCloudBlockedForRequest, newWorkRefusal } from "./blocks";
@@ -108,7 +110,7 @@ import { enforcePhoneAllowance, handleNomacWebhook, handlePhoneViewer, isNomacWe
 import { enforceBlockAfterCreate, handleCloudOwnerRequest, isCloudOwnerRequest } from "./safety";
 import { INSTANCE_LIST_TTL_S, keepInstanceList } from "./instanceListCache";
 import { boundedDisplayText } from "../displayText";
-import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, tooManyRequests } from "./http";
+import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, jsonWithEtag, knowsPricingV3, readJson, tooManyRequests } from "./http";
 import {
   AWAKE_COMPUTER_CAP,
   CLOUD_PLANS,
@@ -1932,8 +1934,9 @@ export async function deleteComputerAsAsked(
   }
   const reason = shortText(body.reason, 200) ?? (keepLane ? "freed" : "user");
   // Deleting a computer deletes its saved chats, CLI/shell copies and Git summaries
-  // too, unless the caller explicitly asked to keep chats or is finishing a move.
-  const keepChats = body.keepChats === true || reason === "moved";
+  // too, unless the caller explicitly asked to keep chats or is finishing a move
+  // (including a scout moved off DAEX Cloud, which also keeps its lane backups).
+  const afterOptions = afterDeleteOptionsFor(reason, { keepChats: body.keepChats === true });
   // Whether the provider's delete ran: until it did, every way out gives the mark and the claim back.
   let providerDeleted = false;
   /** A Mac marked for the sweep's delete: what runs after the delete runs there. */
@@ -1969,7 +1972,7 @@ export async function deleteComputerAsAsked(
             personDeletedLane: reason === "user",
             laneId: computer.lane_id ?? null,
             machineKey: computer.machine_key ?? null,
-            ...(keepChats ? { keepChats: true } : {}),
+            ...afterOptions,
           },
         }),
       }, now);
@@ -1977,7 +1980,7 @@ export async function deleteComputerAsAsked(
       // CLI/shell copies, capsules and Git summaries now so no ghost "Computer deleted" lane lingers
       // while NoMac finishes saving its drive. Backups and @ menus wait for the sweep's
       // `afterComputerDeleted` once NoMac lets go.
-      if (!keepLane && !keepChats) {
+      if (!keepLane && !afterOptions.keepChats) {
         await deleteSavedDataWithComputer(env, computer, reason === "user");
       }
       providerDeleted = true;
@@ -1998,14 +2001,14 @@ export async function deleteComputerAsAsked(
     }
   }
   if (!keepLane && !waitsForMac) {
-    const afterOk = await afterComputerDeleted(env, computer, reason === "user", { keepChats });
+    const afterOk = await afterComputerDeleted(env, computer, reason === "user", afterOptions);
     if (!afterOk) {
       await scheduleAfterDeleteRetry(env, computer, {
         personDeletedLane: reason === "user",
         laneId: computer.lane_id ?? null,
         machineKey: computer.machine_key ?? null,
-        ...(keepChats ? { keepChats: true } : {}),
-      }, now).catch((error: unknown) =>
+        ...afterOptions,
+      }, now, reason).catch((error: unknown) =>
         reportCloudFailure("cloud.after_delete_retry_schedule_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" }));
     }
   }
@@ -2051,7 +2054,7 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
   return json({ exists: await provider.hasTemplate(templateVersion) });
 }
 
-async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
+async function buildInstancesPayload(env: CloudEnv, userId: string, provider: CloudProvider): Promise<{ data: unknown[] }> {
   // The rows and each computer's settled spend this period, from one snapshot.
   const [{ rows, settled: spent }, targets] = await Promise.all([
     listShownComputersWithSpend(env, userId),
@@ -2108,7 +2111,7 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
     }
   }
   const personStopped = await macsStoppedByPerson(env, [...rowById.values()]);
-  return json({
+  return {
     data: all
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
@@ -2118,7 +2121,11 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
         if (macHidden && row && isMacRow(row)) return { ...hiddenMacInstance(row), ...spend };
         return { ...withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id)), ...spend };
       }),
-  });
+  };
+}
+
+async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
+  return json(await buildInstancesPayload(env, userId, provider));
 }
 
 /**
@@ -2513,7 +2520,7 @@ async function routeBilling(request: Request, url: URL, path: string, env: Cloud
  * referral reads, null for the rest (they need no answer about it).
  */
 function freePlanMomentOf(method: string, path: string): "read" | "use" | null {
-  if (method === "GET" && (path === CLOUD_PATHS.account || path === CLOUD_PATHS.referrals)) return "read";
+  if (method === "GET" && (path === CLOUD_PATHS.account || path === CLOUD_PATHS.bootstrap || path === CLOUD_PATHS.referrals)) return "read";
   if (method !== "POST") return null;
   // A phone start settles them in `phones.ts`, once its access is known.
   if (path === CLOUD_PATHS.instances) return "use";
@@ -2540,11 +2547,12 @@ function instanceRouteOf(path: string): { instanceId: string; action: string | u
 
 const CORS_METHODS = "GET, POST, PUT, DELETE";
 // `x-ade-pricing`: the web client says it knows Pricing v3 (`CLOUD_PRICING_HEADER`).
-const CORS_HEADERS = new Set(["authorization", "content-type", "x-ade-correlation-id", "x-ade-pricing"]);
+const CORS_HEADERS = new Set(["authorization", "content-type", "x-ade-correlation-id", "x-ade-pricing", "if-none-match"]);
 
 function withCors(response: Response, origin: string): Response {
   const headers = new Headers(response.headers);
   headers.set("access-control-allow-origin", origin);
+  headers.set("access-control-expose-headers", "ETag");
   headers.set("vary", "Origin");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
@@ -2568,7 +2576,7 @@ const CHAT_PROOF_ROUTE = /^\/cloud\/chats\/[^/]+\/[^/]+\/proof\/[^/]+$/;
 function writeBucketOf(path: string, method: string): CloudRequestBucket | null {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null;
   if ([CLOUD_PATHS.sessions, CLOUD_PATHS.git, CLOUD_PATHS.mentions, CLOUD_PATHS.capsules, CLOUD_PATHS.backups].some((route) => path.startsWith(`${route}/`))) return "uploads";
-  if (LAUNCH_FILE_ROUTE.test(path) || CHAT_PROOF_ROUTE.test(path)) return "uploads";
+  if (path === CLOUD_PATHS.prProof || LAUNCH_FILE_ROUTE.test(path) || CHAT_PROOF_ROUTE.test(path)) return "uploads";
   if (path === CLOUD_EDGE_PATHS.limits || EVENT_WAKES_ROUTE.test(path) || PR_WAKES_ROUTE.test(path)) return "settings";
   return null;
 }
@@ -2916,7 +2924,19 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   // A blocked account reads what ADE Cloud keeps for it (GET only, `CLOUD_BLOCKED_READ_ROUTES`) and does nothing.
   if (blocked && !blockedMayRead(request.method, path)) return accountBlocked();
   if (blocked && path === CLOUD_PATHS.account) {
-    return json({ ...(await buildAccountState(env, caller.userId, Date.now(), request)), blocked: true });
+    return await jsonWithEtag(request, { ...(await buildAccountState(env, caller.userId, Date.now(), request)), blocked: true });
+  }
+  if (blocked && path === CLOUD_PATHS.bootstrap) {
+    const nowBlocked = Date.now();
+    const [machines, accountState] = await Promise.all([
+      buildAccountMachineListPayload(env, caller.userId, nowBlocked),
+      buildAccountState(env, caller.userId, nowBlocked, request),
+    ]);
+    return await jsonWithEtag(request, {
+      machines,
+      account: { ...accountState, blocked: true },
+      instances: null,
+    });
   }
   if (isCloudWakeRequest(url)) {
     // Scheduled work is refused at 0 hours; a timed wake would break the stop.
@@ -2944,13 +2964,52 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   const ctx: CloudRequestContext = { now, waitUntil };
   // One free plan per computer (`freePlan.ts`) and per GitHub account (`freePlanGithub.ts`): settled before the request's own hours check.
   const freePlanMoment = freePlanMomentOf(request.method, path);
+  let preloadedAccount: Awaited<ReturnType<typeof loadAccount>> | undefined;
   if (freePlanMoment || startsComputerElsewhere(request.method, path)) {
-    const account = await loadAccount(env, caller.userId, now);
-    if (freePlanMoment) await settleFreePlanComputer(env, account, readComputerSignal(request), freePlanMoment, ctx);
-    await settleFreePlanGithub(env, account, ctx);
+    preloadedAccount = await loadAccount(env, caller.userId, now);
+    const computerChanged = freePlanMoment
+      ? await settleFreePlanComputer(env, preloadedAccount, readComputerSignal(request), freePlanMoment, ctx)
+      : false;
+    const githubChanged = await settleFreePlanGithub(env, preloadedAccount, ctx);
+    // If either settle updated `cloud_accounts` (e.g. `included_milli`,
+    // `free_refused_at`, or `free_github_hold`), reload fresh in `buildAccountState`.
+    if (computerChanged || githubChanged) preloadedAccount = undefined;
   }
   if (path === CLOUD_PATHS.account) {
-    return request.method === "GET" ? json(await buildAccountState(env, caller.userId, now, request)) : notFound();
+    return request.method === "GET"
+      ? await jsonWithEtag(request, await buildAccountState(env, caller.userId, now, request, { account: preloadedAccount }))
+      : notFound();
+  }
+  if (path === CLOUD_PATHS.bootstrap) {
+    if (request.method !== "GET") return notFound();
+    const includeInstances = url.searchParams.get("instances") !== "0";
+    const [machines, accountState, instancesResult] = await Promise.all([
+      buildAccountMachineListPayload(env, caller.userId, now),
+      buildAccountState(env, caller.userId, now, request, { account: preloadedAccount }),
+      includeInstances && provider
+        ? buildInstancesPayload(env, caller.userId, provider)
+            .then((value) => ({ ok: true as const, value }))
+            .catch((error: unknown) => {
+              if (error instanceof CloudProviderError) {
+                if (error.status === 401 || error.status === 403 || error.status >= 500 || error.status === 0) {
+                  reportCloudFailure("cloud.provider_call_failed", { code: error.code, status: error.status, route: "bootstrap" });
+                }
+              } else {
+                reportCloudFailure("cloud.bootstrap_instances_failed", {
+                  userId: caller.userId,
+                  message: error instanceof Error ? error.message : "unknown",
+                });
+              }
+              return { ok: false as const, value: null };
+            })
+        : Promise.resolve({ ok: true as const, value: null }),
+    ]);
+    return await jsonWithEtag(request, {
+      machines,
+      account: accountState,
+      instances: instancesResult.value,
+      ...(!instancesResult.ok ? { instancesError: true } : {}),
+    });
   }
   // The ADE Cloud iPhone: no computer, so no provider (`phones.ts`). A chat link is a write of its own bucket.
   if (path === CLOUD_PATHS.phoneChat && request.method === "POST" && !await takeRequest(env, caller.userId, "phone_chat", now)) return tooManyRequests();
@@ -2983,7 +3042,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   const writeBucket = writeBucketOf(path, request.method);
   if (writeBucket && !await takeRequest(env, caller.userId, writeBucket, now)) return tooManyRequests();
   if (path === CLOUD_PATHS.projectsOverview) {
-    return request.method === "GET" ? handleProjectOverview(url, env, caller.userId, now) : notFound();
+    return request.method === "GET" ? handleProjectOverview(url, env, caller.userId, now, request) : notFound();
   }
   if (path === CLOUD_PATHS.sessions || path.startsWith(`${CLOUD_PATHS.sessions}/`)) return routeSessionCopies(request, url, path, env, caller.userId, now);
   if (path === CLOUD_PATHS.git || path.startsWith(`${CLOUD_PATHS.git}/`)) return routeGitSummaries(request, url, path, env, caller.userId, now);
@@ -3007,6 +3066,10 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
     if (computerRoute.action === "messages") return routeComputerMessages(request, env, computer, computerRoute.rest, now);
     if (computerRoute.rest.length || request.method !== "POST") return notFound();
     return handleComputerUse(env, computer, now, waitUntil);
+  }
+  // Hosted PR proof upload fallback (ADE-343): R2 + D1 daily cap, no provider.
+  if (path === CLOUD_PATHS.prProof) {
+    return handleUploadPrProof(request, url, env, caller.userId, now);
   }
   // Saved chats need no provider: they stay readable when the computer can't be.
   if (path === CLOUD_PATHS.chats || path.startsWith(`${CLOUD_PATHS.chats}/`)) {

@@ -58,13 +58,13 @@ The other machine keeps a hidden **work copy** for the chat: a git checkout at t
 
 - **Git moves the code.** The chat's commit must be pushed. Work done in the copy reaches the chat only by commit and push. A sync refuses while the copy holds work that is not pushed and names the files; `--discard` throws that work away.
 - **The chat shows where it works.** While a chat works on another machine, its header and card show that machine's logo, with its commands and Stop. The terminal tool lists those commands.
-- **Copies clean up after themselves:** after a week unused, when the chat is deleted or archived, when the disk is low, with `daex shell clean --machine`, or from **Settings › Machines**, where each machine lists its **Work from other machines** with size and Delete.
+- **Copies clean up after themselves:** after a week unused, when the chat is deleted or archived, when the disk is low, with `daex shell clean --machine`, or from **Settings › Your computers**, where each machine lists its **Work from other machines** with size and Delete.
 
 Agents are told to ask you before they use another machine. The `@machine` mention in the composer offers three choices: run a command there, start a chat there, or move this chat there.
 
 ### Pick where new work goes
 
-**Settings › Machines** shows each machine's live load and what it can run: CPU, free memory, disk, running builds, signed-in CLIs, Xcode and simulators, battery, and work copies. Each machine also has a **New work** preference: Prefer, Normal, Less often, or Manual only. The preference is saved to your account, so every machine and the phone read it. **Least loaded** in the new-lane and new-chat pickers uses both the load and the preference, and never picks a Manual only machine.
+**Settings › Your computers** shows each machine's live load and what it can run: CPU, free memory, disk, running builds, signed-in CLIs, Xcode and simulators, battery, and work copies. Each machine also has a **New work** preference: Prefer, Normal, Less often, or Manual only. The preference is saved to your account, so every machine and the phone read it. **Least loaded** in the new-lane and new-chat pickers uses both the load and the preference, and never picks a Manual only machine.
 
 ## DAEX Relay: the internet fallback
 

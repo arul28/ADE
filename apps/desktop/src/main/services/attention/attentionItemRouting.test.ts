@@ -157,4 +157,32 @@ describe("Activity item routing", () => {
       source: "attention",
     });
   });
+
+  it("attaches machine and project ownership to session navigation requests", () => {
+    const sessionItem = item({
+      machine: {
+        ...item().machine,
+        accountMachineKey: "machine-a",
+      },
+      project: {
+        ...item().project,
+        canonicalId: "project_9f2c1b7a4e",
+      },
+    });
+    expect(attentionItemNavigationRequest(sessionItem)).toEqual({
+      target: {
+        kind: "work",
+        sessionId: "session-1",
+        laneId: sessionItem.laneId,
+        envelope: null,
+        event: null,
+        offset: null,
+        ownership: {
+          accountMachineKey: "machine-a",
+          projectId: "project_9f2c1b7a4e",
+        },
+      },
+      source: "attention",
+    });
+  });
 });

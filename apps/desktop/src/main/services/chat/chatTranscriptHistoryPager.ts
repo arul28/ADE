@@ -1,4 +1,7 @@
-import { parseAgentChatTranscript } from "../../../shared/chatTranscript";
+import {
+  parseAgentChatTranscript,
+  parseTranscriptLineEnvelope,
+} from "../../../shared/chatTranscript";
 import type { AgentChatEventEnvelope } from "../../../shared/types/chat";
 import {
   readHistoryFileRange,
@@ -149,8 +152,38 @@ async function readHistoryPage(
 }
 
 /**
- * The envelopes of `sessionId` in `slice` (whole JSONL rows that start at
- * byte `sliceStart`), with each row's byte offset.
+ * Fallback byte-offset scanner used only when a custom/mocked
+ * `parseAgentChatTranscript` implementation ignores `options.outStartOffsets`.
+ * Production calls populate `outStartOffsets` in the single parse pass and
+ * never invoke this path.
+ */
+export function computeTranscriptLineStartOffsets(
+  raw: string,
+  startOffset: number,
+  sessionId: string,
+): number[] {
+  const offsets: number[] = [];
+  let lineStart = 0;
+  let byteOffset = 0;
+  const len = raw.length;
+  while (lineStart < len) {
+    const nl = raw.indexOf("\n", lineStart);
+    const lineEnd = nl >= 0 ? nl + 1 : len;
+    const rawLine = raw.slice(lineStart, lineEnd);
+    const trimmed = rawLine.trim();
+    if (trimmed.length > 0 && parseTranscriptLineEnvelope(trimmed, sessionId) !== null) {
+      offsets.push(startOffset + byteOffset);
+    }
+    byteOffset += Buffer.byteLength(rawLine, "utf8");
+    lineStart = lineEnd;
+  }
+  return offsets;
+}
+
+/**
+ * Single-pass JSONL parser over a UTF-8 `Buffer` slice: decodes once and runs
+ * `JSON.parse` once via `parseAgentChatTranscript` while recording exact byte
+ * start offsets.
  */
 function parsePageSlice(
   slice: Buffer,
@@ -158,39 +191,23 @@ function parsePageSlice(
   sessionId: string,
 ): Pick<TranscriptHistoryPageRead, "envelopes" | "envelopeStartOffsets"> {
   const raw = slice.toString("utf8");
-  const envelopes = parseAgentChatTranscript(raw)
-    .filter((entry) => entry.sessionId === sessionId);
-  const parsedLineOffsets: number[] = [];
-  let lineStart = 0;
-  while (lineStart < slice.length) {
-    const newline = slice.indexOf(0x0a, lineStart);
-    const lineEnd = newline >= 0 ? newline : slice.length;
-    const rawLine = slice.subarray(lineStart, lineEnd).toString("utf8").trim();
-    if (rawLine.length > 0) {
-      try {
-        const parsed = JSON.parse(rawLine) as Partial<AgentChatEventEnvelope>;
-        if (
-          typeof parsed.sessionId === "string"
-          && parsed.sessionId.trim() === sessionId
-          && parsed.event
-          && typeof parsed.event === "object"
-        ) {
-          parsedLineOffsets.push(sliceStart + lineStart);
-        }
-      } catch {
-        // Keep offset discovery aligned with the transcript parser: malformed
-        // JSONL rows are ignored.
-      }
-    }
-    if (newline < 0) break;
-    lineStart = newline + 1;
+  const envelopeStartOffsets: number[] = [];
+  const envelopes = parseAgentChatTranscript(raw, {
+    sessionIdFilter: sessionId,
+    startOffset: sliceStart,
+    outStartOffsets: envelopeStartOffsets,
+    byteLength: (line) => Buffer.byteLength(line, "utf8"),
+  }).filter((entry) => entry.sessionId === sessionId);
+  if (envelopeStartOffsets.length === envelopes.length) {
+    return { envelopes, envelopeStartOffsets };
   }
-  // Production parsing yields one envelope per valid JSONL row. Keep a safe
-  // fallback for tests/custom parser shims whose output is not line-derived.
-  const envelopeStartOffsets = parsedLineOffsets.length === envelopes.length
-    ? parsedLineOffsets
-    : envelopes.map(() => sliceStart);
-  return { envelopes, envelopeStartOffsets };
+  const fallbackOffsets = computeTranscriptLineStartOffsets(raw, sliceStart, sessionId);
+  return {
+    envelopes,
+    envelopeStartOffsets: fallbackOffsets.length === envelopes.length
+      ? fallbackOffsets
+      : envelopes.map(() => sliceStart),
+  };
 }
 
 /**

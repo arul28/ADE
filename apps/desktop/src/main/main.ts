@@ -139,6 +139,7 @@ import {
   flushMachineMainLog,
   getMachineMainLogger,
   logMachineEvent,
+  withMachineMainLoggerSuspended,
 } from "./services/logging/machineLogger";
 import {
   createProductAnalyticsService,
@@ -631,6 +632,7 @@ import {
   replaceMovedRoots,
 } from "./services/projects/projectMoveController";
 import type { ProjectMoveRecord } from "../shared/types/projectMove";
+import { migrateMachineHomeAtStart } from "../../../ade-cli/src/services/projects/adeDirMigrationGuards";
 import { followRenamedProject } from "../../../ade-cli/src/services/projects/renamedFolder";
 import { createQuitPrompt } from "./services/runtime/quitPrompt";
 import { createUpdateImpactProbe, settledWithin } from "./services/runtime/updateImpactProbe";
@@ -718,17 +720,22 @@ function normalizeAdeReleaseRepository(value: unknown): string | null {
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(normalized) ? normalized : null;
 }
 
-function readBundledAdeReleaseRepository(): string {
+let cachedBundledPackageJson: Record<string, unknown> | null | undefined;
+function readBundledPackageJson(): Record<string, unknown> | null {
+  if (cachedBundledPackageJson !== undefined) return cachedBundledPackageJson;
   try {
     const packageJsonPath = path.join(app.getAppPath(), "package.json");
-    const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
-      adeReleaseRepository?: unknown;
-    };
-    const bundledRepository = normalizeAdeReleaseRepository(packageJson.adeReleaseRepository);
-    if (bundledRepository) return bundledRepository;
+    cachedBundledPackageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as Record<string, unknown>;
   } catch {
-    // Older packages use the upstream repository default.
+    cachedBundledPackageJson = null;
   }
+  return cachedBundledPackageJson;
+}
+
+function readBundledAdeReleaseRepository(): string {
+  const packageJson = readBundledPackageJson();
+  const bundledRepository = normalizeAdeReleaseRepository(packageJson ? packageJson.adeReleaseRepository : undefined);
+  if (bundledRepository) return bundledRepository;
   if (!app.isPackaged) {
     return normalizeAdeReleaseRepository(process.env.ADE_RELEASE_REPOSITORY)
       ?? DEFAULT_RELEASE_REPOSITORY;
@@ -745,18 +752,12 @@ function readBundledAdePackageChannel(): AdePackageChannel | null {
   const envChannel = normalizeAdePackageChannel(process.env.ADE_PACKAGE_CHANNEL);
   if (envChannel) return envChannel;
 
-  try {
-    const packageJsonPath = path.join(app.getAppPath(), "package.json");
-    const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
-      adePackageChannel?: unknown;
-      productName?: unknown;
-    };
+  const packageJson = readBundledPackageJson();
+  if (packageJson) {
     const packageChannel = normalizeAdePackageChannel(packageJson.adePackageChannel);
     if (packageChannel) return packageChannel;
     const productName = typeof packageJson.productName === "string" ? packageJson.productName : "";
     if (/\balpha\b/i.test(productName)) return "alpha";
-  } catch {
-    // Dev builds and older packaged apps do not need channel metadata.
   }
 
   const appName = app.getName();
@@ -770,7 +771,9 @@ function applyPackagedChannelDefaults(): void {
 
   process.env.ADE_PACKAGE_CHANNEL = process.env.ADE_PACKAGE_CHANNEL || channel;
   process.env.ADE_DESKTOP_APP_NAME = process.env.ADE_DESKTOP_APP_NAME || "ADE Alpha";
-  process.env.ADE_HOME = process.env.ADE_HOME || path.join(os.homedir(), `.ade-${channel}`);
+  if (!process.env.DAEX_HOME?.trim() && !process.env.ADE_HOME?.trim()) {
+    process.env.ADE_HOME = resolveDefaultAdeHome(channel);
+  }
 }
 
 applyPackagedChannelDefaults();
@@ -2096,6 +2099,22 @@ app.whenReady().then(async () => {
     return;
   }
   markMainBoot("launchGateMs");
+  // DAEX-WINDOW: move the machine home from `~/.ade` to `~/.daex` before this
+  // process opens anything inside it (`desktop-app.json`, wipe watcher,
+  // `desktop-bridge.sock` / named pipe, or the background brain). During an app
+  // update the old brain was stopped before the new app launched, so this is
+  // the quiet moment before the desktop's own bridge socket makes the home look
+  // busy to the restarted brain.
+  await withMachineMainLoggerSuspended(async () => {
+    const logger = getMachineMainLogger();
+    try {
+      await migrateMachineHomeAtStart({ logger });
+    } catch (error) {
+      logger.warn("daex_dir.desktop_home_migration_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
   /**
    * Launch work the first window does not need: sweeps and cleanups that
    * spawn processes or scan folders. They run a short while after the first
@@ -2330,6 +2349,12 @@ app.whenReady().then(async () => {
       .filter((entry) => !entry.remote);
 
   const machineAdeLayout = resolveMachineAdeLayout();
+  // Windows: start the read-only PowerShell DPAPI decrypt (230-350 ms) now so
+  // it overlaps with the rest of `whenReady()` setup instead of stalling
+  // serially right before `registerIpc()` and `createWindow()`.
+  const accountKeyPrewarm = process.platform === "win32"
+    ? readExistingOsBoundKeyMaterialAsync(machineAdeLayout.secretsDir).catch(() => null)
+    : null;
   // First launch after a hard reset: say what it saved and what it could not
   // remove. A clean reset with nothing rescued needs no dialog; the fresh
   // first-run screens say enough.
@@ -5828,8 +5853,16 @@ app.whenReady().then(async () => {
         // Clicking it opens the chat, through the same protocol dispatcher
         // an `ade://` click from outside the app goes through.
         notification.on("click", () => {
+          const machineKey = ipcBridge?.getLocalMachineIdentity().machineKey?.trim() ?? "";
+          const ownershipProjectId = chatNoticeFolderId ?? projectId;
+          const ownership = machineKey && ownershipProjectId
+            ? { accountMachineKey: machineKey, projectId: ownershipProjectId }
+            : undefined;
           handleDeeplinkUrl(
-            buildDeeplink({ kind: "session", sessionId: args.sessionId }, { form: "ade" }),
+            buildDeeplink(
+              { kind: "session", sessionId: args.sessionId, ...(ownership ? { ownership } : {}) },
+              { form: "ade" },
+            ),
             args.source,
             (request) => {
               if (dispatchAppNavigationForProjectRoot) {
@@ -8100,8 +8133,16 @@ app.whenReady().then(async () => {
     // computer's projects: open it there, not in whatever project the front
     // window shows (whose copy does not have it).
     const projectRoot = localDesktopAlertProjectRoot(alert);
+    const machineKey = ipcBridge?.getLocalMachineIdentity().machineKey?.trim() ?? "";
+    const ownershipProjectId = alert.canonicalProjectId?.trim() || alert.projectId?.trim() || "";
+    const ownership = machineKey && ownershipProjectId
+      ? { accountMachineKey: machineKey, projectId: ownershipProjectId }
+      : undefined;
     handleDeeplinkUrl(
-      buildDeeplink({ kind: "session", sessionId: alert.sessionId }, { form: "ade" }),
+      buildDeeplink(
+        { kind: "session", sessionId: alert.sessionId, ...(ownership ? { ownership } : {}) },
+        { form: "ade" },
+      ),
       "notification:attention",
       (request) => {
         if (!projectRoot) {
@@ -11262,17 +11303,11 @@ app.whenReady().then(async () => {
     });
   };
 
-  // Windows: the account read below decrypts the machine credential key in a
-  // blocking PowerShell child (230-350 ms on this thread). Decrypt it here, off
-  // the thread, and wait for it so that read finds the key cached. Started after
-  // the dormant context above, so a key that context already read is not read
-  // again. The read is read-only: a missing key is still created by the
-  // synchronous path, as before. Open-file requests that arrive while this waits
-  // queue in `pendingProjectOpenFiles`, because `handleProjectOpenFile` is set
-  // after it.
-  const accountKeyPrewarm = process.platform === "win32"
-    ? readExistingOsBoundKeyMaterialAsync(machineAdeLayout.secretsDir).catch(() => null)
-    : null;
+  // Windows: wait for the DPAPI decrypt started at the top of `whenReady()`
+  // (already overlapped with service setup) so the account read below finds the
+  // key cached instead of falling back to a blocking synchronous PowerShell
+  // child. Open-file requests that arrive while this waits queue in
+  // `pendingProjectOpenFiles`, because `handleProjectOpenFile` is set after it.
   if (accountKeyPrewarm) await accountKeyPrewarm;
   handleProjectOpenFile = (filePath) => {
     void openProjectFileRequest(filePath).catch((error) => {
@@ -11874,8 +11909,20 @@ app.whenReady().then(async () => {
       return;
     }
 
-    const projectRoot = item.project.rootPath?.trim() ?? "";
-    if (projectRoot && fs.existsSync(projectRoot)) {
+    const rawProjectRoot = item.project.rootPath?.trim() ?? "";
+    // A folder that is gone is not an answer: an open context whose project
+    // moved keeps its old path, and returning that dead path here would stop
+    // the search before the moved project's own id is tried.
+    const existingFolder = (root: string | null | undefined): string | null =>
+      root && fs.existsSync(root) ? root : null;
+    const projectRoot = existingFolder(rawProjectRoot)
+      ?? existingFolder(item.project.canonicalId?.trim()
+        ? resolveLinkProjectRoot(item.project.canonicalId.trim(), rawProjectRoot || null)
+        : null)
+      ?? existingFolder(item.project.projectId?.trim()
+        ? resolveLinkProjectRoot(item.project.projectId.trim(), rawProjectRoot || null)
+        : null);
+    if (projectRoot) {
       const delivered = await deliverAppNavigationToProject(projectRoot, request);
       if (!delivered.ok) {
         throw new Error(delivered.message);
@@ -12119,11 +12166,18 @@ app.whenReady().then(async () => {
   // `gh` and `git` in this window's agent shells and chats ask for the current
   // account token on every run (githubShellShim.ts); off, they get a frozen one.
   // A dev app's `process.resourcesPath` is Electron's own; the launcher it
-  // copies as `gh.exe` is in the app's `resources/native`.
-  configureGithubShellShim({
-    env: process.env,
-    logger: getMachineMainLogger(),
-    resourcesPath: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources"),
+  // copies as `gh.exe` is in the app's `resources/native`. Deferred via
+  // setImmediate so shim disk writes / launcher copies and socket binding do
+  // not block first window creation.
+  const githubShellShimResourcesPath = app.isPackaged
+    ? process.resourcesPath
+    : path.join(app.getAppPath(), "resources");
+  setImmediate(() => {
+    configureGithubShellShim({
+      env: process.env,
+      logger: getMachineMainLogger(),
+      resourcesPath: githubShellShimResourcesPath,
+    });
   });
   // Direct GitHub reads with that sign-in (no machine). Account-scoped: no pin.
   registerGithubDirectIpc({
@@ -12491,7 +12545,7 @@ app.whenReady().then(async () => {
   markMainBoot("firstWindowCreateMs");
   const initialWindowLoad = createWindow({
     logger: getActiveContext().logger,
-    restoreState: readSavedMainWindowState(),
+    restoreState: parseMainWindowState(saved.mainWindow),
     onWindowStateChange: saveMainWindowState,
     onRendererRecovery: reportRendererRecovery,
     onRendererGaveUp: (kind, detail) => startupRecovery?.noteWindowFailed(kind, detail),

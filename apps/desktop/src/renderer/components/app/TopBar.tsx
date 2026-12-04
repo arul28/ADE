@@ -89,7 +89,10 @@ import {
   PROJECT_SIDEBAR_TOGGLE_KEYBINDING,
   projectSidebarShortcutLabel,
 } from "./projectSidebar/projectSidebarTabs";
-import { closeMusicTab, MusicTabContent } from "../music/MusicTabContent";
+const MusicTabContent = React.lazy(() => import("../music/MusicTabContent").then((m) => ({ default: m.MusicTabContent })));
+function closeMusicTab(): void {
+  void import("../music/musicStore").then((m) => m.musicActions.unload()).catch(() => {});
+}
 import { LaneShareTabs } from "../laneShare/guest/LaneShareTabs";
 import { useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
 import {
@@ -3266,7 +3269,9 @@ export function TopBar({
                   }}
                   closeTitle="Close Music"
                 >
-                  <MusicTabContent active={musicRouteActive} />
+                  <React.Suspense fallback={<span className="min-w-0 flex-1 truncate text-center text-[12px]">Music</span>}>
+                    <MusicTabContent active={musicRouteActive} />
+                  </React.Suspense>
                 </ShellNavTab>
               ) : null}
               <LaneShareTabs

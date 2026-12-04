@@ -27,9 +27,14 @@ export function fromBase64(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function masterKey(env: Pick<CloudEnv, "CLOUD_CHAT_MASTER_KEY">): Promise<CryptoKey | null> {
+let cachedMaster: { raw: string; key: CryptoKey } | null = null;
+const USER_KEY_CACHE_MAX = 128;
+const derivedUserKeysCache = new Map<string, UserKeys>();
+
+async function masterKey(env: Pick<CloudEnv, "CLOUD_CHAT_MASTER_KEY">): Promise<{ raw: string; key: CryptoKey } | null> {
   const raw = env.CLOUD_CHAT_MASTER_KEY?.trim();
   if (!raw) return null;
+  if (cachedMaster && cachedMaster.raw === raw) return cachedMaster;
   // Exactly 32 bytes, base64: a weak or misshapen secret must be loud, as in the vault.
   let bytes: Uint8Array<ArrayBuffer>;
   try {
@@ -38,7 +43,9 @@ async function masterKey(env: Pick<CloudEnv, "CLOUD_CHAT_MASTER_KEY">): Promise<
     return null;
   }
   if (bytes.length !== 32) return null;
-  return crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  cachedMaster = { raw, key };
+  return cachedMaster;
 }
 
 /** `v1.<iv>.<ciphertext+tag>`, both base64: for a D1 column. */
@@ -111,12 +118,22 @@ export async function userKeys(env: Pick<CloudEnv, "DB" | "CLOUD_CHAT_MASTER_KEY
   if (!row) {
     // Insert first, then read back: two first writes race and both must use the winner.
     const fresh = crypto.getRandomValues(new Uint8Array(32));
-    const sealed = await sealText(master, userKeyAad(userId), fresh);
+    const sealed = await sealText(master.key, userKeyAad(userId), fresh);
     await env.DB.prepare("insert or ignore into cloud_user_keys (user_id, sealed_key, created_at) values (?, ?, ?)").bind(userId, sealed, now).run();
     row = await read();
     if (!row) return null;
   }
-  const raw = await openText(master, userKeyAad(userId), row.sealed_key);
+  // Cache derived WebCrypto keys keyed on (masterRaw, userId, sealed_key) so
+  // deleted/rotated keys never hit stale entries while warm isolates skip
+  // AES-GCM unwrap + SHA-256 + 2x importKey on every request.
+  const cacheKey = `${master.raw}\0${userId}\0${row.sealed_key}`;
+  const cached = derivedUserKeysCache.get(cacheKey);
+  if (cached) {
+    derivedUserKeysCache.delete(cacheKey);
+    derivedUserKeysCache.set(cacheKey, cached);
+    return cached;
+  }
+  const raw = await openText(master.key, userKeyAad(userId), row.sealed_key);
   if (!raw || raw.length !== 32) {
     // A rotated or wrong master key: report it rather than treat the data as gone.
     logCloud("cloud.chat_key_unreadable", { userId });
@@ -128,7 +145,13 @@ export async function userKeys(env: Pick<CloudEnv, "DB" | "CLOUD_CHAT_MASTER_KEY
     crypto.subtle.importKey("raw", raw as Uint8Array<ArrayBuffer>, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]),
     crypto.subtle.importKey("raw", macMaterial, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]),
   ]);
-  return { aes, mac };
+  const keys: UserKeys = { aes, mac };
+  derivedUserKeysCache.set(cacheKey, keys);
+  if (derivedUserKeysCache.size > USER_KEY_CACHE_MAX) {
+    const oldest = derivedUserKeysCache.keys().next().value;
+    if (oldest !== undefined) derivedUserKeysCache.delete(oldest);
+  }
+  return keys;
 }
 
 /** An HMAC of `value` under the user's digest key, base64: equal values give equal digests. */

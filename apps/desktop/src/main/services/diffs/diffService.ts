@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { createLaneService } from "../lanes/laneService";
 import { parseNameStatusRecords, runGit } from "../git/git";
+import { readHeadShaViaFs, readRefIdentityViaFs } from "../git/gitHeadFs";
 import { parseNumstatRecordsZ, PATH_ESCAPES_ROOT_MESSAGE, resolvePathWithinRoot } from "../shared/utils";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import type { BranchDiffChanges, DiffChanges, DiffLineStats, DiffMode, FileDiff, FileChange, FilePatch } from "../../../shared/types";
@@ -282,22 +283,6 @@ function readCommitCompareRef(compareRef: string | undefined): string {
   return ref;
 }
 
-function resolveGitFilePath(worktreePath: string, filePath: string): { absPath: string; gitPath: string } {
-  if (!filePath.trim()) {
-    throw new Error("File path is required");
-  }
-  if (filePath.includes("\0")) {
-    throw new Error("File path contains an invalid null byte");
-  }
-  const root = fs.realpathSync(worktreePath);
-  const absPath = resolvePathWithinRoot(root, filePath, { allowMissing: true });
-  const gitPath = path.relative(root, absPath).replace(/\\/g, "/");
-  if (!gitPath || gitPath.startsWith("../") || gitPath === "..") {
-    throw new Error(PATH_ESCAPES_ROOT_MESSAGE);
-  }
-  return { absPath, gitPath };
-}
-
 /**
  * A lane-sharing guest's read (`refuseIgnored`): refuses a file under `.ade/`
  * (ADE's own state), a file git ignores (`.env`, keys), and a link that
@@ -329,13 +314,14 @@ async function resolveBranchCompareBase(
   worktreePath: string,
   baseRef: string,
   branchRef: string,
+  headRef = "HEAD",
 ): Promise<{ label: string; mergeBase: string }> {
   const base = baseRef.trim();
   if (!base || base.startsWith("-")) throw new Error("This lane has no base branch to compare with.");
   const resolves = async (ref: string) =>
     (await runGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: worktreePath, timeoutMs: 8_000 })).exitCode === 0;
   const findMergeBase = async (ref: string) => {
-    const res = await runGit(["merge-base", ref, "HEAD"], { cwd: worktreePath, timeoutMs: 12_000 });
+    const res = await runGit(["merge-base", ref, headRef], { cwd: worktreePath, timeoutMs: 12_000 });
     return res.exitCode === 0 ? res.stdout.trim() : "";
   };
   let compare: string | null = null;
@@ -375,9 +361,141 @@ function nameStatusFileChanges(stdout: string): FileChange[] {
 }
 
 export function createDiffService({ laneService }: { laneService: ReturnType<typeof createLaneService> }) {
+  const resolveGitFilePathCached = (worktreePath: string, filePath: string): { absPath: string; gitPath: string } => {
+    if (!filePath.trim()) throw new Error("File path is required");
+    if (filePath.includes("\0")) throw new Error("File path contains an invalid null byte");
+    const root = fs.realpathSync(worktreePath);
+    const absPath = resolvePathWithinRoot(root, filePath, { allowMissing: true });
+    const gitPath = path.relative(root, absPath).replace(/\\/g, "/");
+    if (!gitPath || gitPath.startsWith("../") || gitPath === "..") {
+      throw new Error(PATH_ESCAPES_ROOT_MESSAGE);
+    }
+    return { absPath, gitPath };
+  };
+
+  /**
+   * Cache of branch compare base + rename map keyed by worktree/base/branch
+   * and validated against pure-fs HEAD & base ref identities (0 git spawns).
+   * Eliminates repeating `git merge-base` and full-branch `--find-renames`
+   * on every file click in the branch diff pane.
+   */
+  type BranchCompareCacheEntry = {
+    headSha: string;
+    baseIdentity: string;
+    label: string;
+    mergeBase: string;
+    renameByPath: Map<string, string> | null;
+  };
+  const branchCompareCache = new Map<string, BranchCompareCacheEntry>();
+  const putBranchCompareCache = (cacheKey: string, entry: BranchCompareCacheEntry): void => {
+    if (branchCompareCache.size >= 32 && !branchCompareCache.has(cacheKey)) {
+      const oldest = branchCompareCache.keys().next().value;
+      if (oldest !== undefined) branchCompareCache.delete(oldest);
+    }
+    branchCompareCache.set(cacheKey, entry);
+  };
+  const readBranchRefPair = async (
+    worktreePath: string,
+    baseRef: string,
+  ): Promise<{ headSha: string; baseIdentity: string } | null> => {
+    const head = await readHeadShaViaFs(worktreePath);
+    if (head.status !== "ok") return null;
+    const baseIdentity = await readRefIdentityViaFs(worktreePath, baseRef, head.sha);
+    if (!baseIdentity) return null;
+    return { headSha: head.sha, baseIdentity };
+  };
+  const resolveBranchCompareCached = async (
+    worktreePath: string,
+    baseRef: string,
+    branchRef: string,
+  ): Promise<{
+    label: string;
+    mergeBase: string;
+    headRef: string;
+    renameByPath: Map<string, string> | null;
+    cacheKey: string;
+    refPair: { headSha: string; baseIdentity: string } | null;
+  }> => {
+    const trimmedBase = baseRef.trim();
+    const trimmedBranch = branchRef.trim();
+    const cacheKey = `${worktreePath}\0${trimmedBase}\0${trimmedBranch}`;
+    // Primary lanes (branch === base) compare against dynamic `@{upstream}`
+    // (e.g. `origin/main`), whose ref can advance on push/fetch or upstream
+    // rebinding while local `HEAD` and `refs/heads/<base>` stay unchanged.
+    const refPair = trimmedBranch === trimmedBase
+      ? null
+      : await readBranchRefPair(worktreePath, trimmedBase);
+    const headRef = refPair?.headSha ?? "HEAD";
+    if (refPair) {
+      const cached = branchCompareCache.get(cacheKey);
+      if (cached && cached.headSha === refPair.headSha && cached.baseIdentity === refPair.baseIdentity) {
+        return {
+          label: cached.label,
+          mergeBase: cached.mergeBase,
+          headRef,
+          renameByPath: cached.renameByPath,
+          cacheKey,
+          refPair,
+        };
+      }
+    }
+    const resolved = await resolveBranchCompareBase(
+      worktreePath,
+      baseRef,
+      branchRef,
+      headRef,
+    );
+    let stableRefPair: { headSha: string; baseIdentity: string } | null = null;
+    if (refPair) {
+      // Re-sample HEAD and base after git finishes so a concurrent commit or
+      // ref update cannot bind a new merge-base to the pre-call ref identities.
+      const afterPair = await readBranchRefPair(worktreePath, trimmedBase);
+      if (
+        afterPair
+        && afterPair.headSha === refPair.headSha
+        && afterPair.baseIdentity === refPair.baseIdentity
+      ) {
+        stableRefPair = refPair;
+        putBranchCompareCache(cacheKey, {
+          headSha: refPair.headSha,
+          baseIdentity: refPair.baseIdentity,
+          label: resolved.label,
+          mergeBase: resolved.mergeBase,
+          renameByPath: null,
+        });
+      }
+    }
+    return { ...resolved, headRef, renameByPath: null, cacheKey, refPair: stableRefPair };
+  };
+  const storeBranchRenames = (
+    cacheKey: string,
+    refPair: { headSha: string; baseIdentity: string } | null,
+    label: string,
+    mergeBase: string,
+    renameByPath: Map<string, string>,
+  ): void => {
+    if (!refPair) return;
+    putBranchCompareCache(cacheKey, {
+      headSha: refPair.headSha,
+      baseIdentity: refPair.baseIdentity,
+      label,
+      mergeBase,
+      renameByPath,
+    });
+  };
+
   /** The newest read per lane, and whether it has started reading git. */
   type BranchRead = { readingGit: boolean; read: Promise<BranchDiffChanges> };
-  const readChanges = async (worktreePath: string, onStart: () => void): Promise<DiffChanges> => {
+  const readChanges = async (
+    worktreePath: string,
+    includeNumstat: boolean,
+    onStart: () => void,
+  ): Promise<DiffChanges> => {
+    if (!includeNumstat) {
+      const res = await runGit(["status", "--porcelain=v1", "-z"], { cwd: worktreePath, timeoutMs: 12_000, onStart });
+      if (res.exitCode !== 0) return { unstaged: [], staged: [] };
+      return parsePorcelainStatusZ(res.stdout);
+    }
     // The line counts do not depend on the status, so all three run at once:
     // one process start of wall time instead of two (25-45 ms each on Windows).
     const [res, unstagedStats, stagedStats] = await Promise.all([
@@ -408,12 +526,17 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
    */
   type ChangeReadSlot = { current: Promise<DiffChanges>; currentStartedGit: boolean; next: Promise<DiffChanges> | null };
   const changeReads = new Map<string, ChangeReadSlot>();
-  const startChangesRead = (worktreePath: string, slot: ChangeReadSlot): Promise<DiffChanges> => {
+  const startChangesRead = (
+    slotKey: string,
+    worktreePath: string,
+    includeNumstat: boolean,
+    slot: ChangeReadSlot,
+  ): Promise<DiffChanges> => {
     slot.currentStartedGit = false;
-    const current = readChanges(worktreePath, () => {
+    const current = readChanges(worktreePath, includeNumstat, () => {
       if (slot.current === current) slot.currentStartedGit = true;
     }).finally(() => {
-      if (slot.next === null && changeReads.get(worktreePath) === slot) changeReads.delete(worktreePath);
+      if (slot.next === null && changeReads.get(slotKey) === slot) changeReads.delete(slotKey);
     });
     slot.current = current;
     return current;
@@ -423,16 +546,23 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
 
   const readBranchChanges = async (laneId: string, entry: BranchRead): Promise<BranchDiffChanges> => {
     const { baseRef, branchRef, worktreePath } = laneService.getLaneBaseAndBranch(laneId);
-    const { label, mergeBase } = await resolveBranchCompareBase(worktreePath, baseRef, branchRef);
+    // Mark started before sampling HEAD so a refresh triggered by a commit that
+    // lands mid-lookup starts a fresh read instead of joining this older SHA.
+    entry.readingGit = true;
+    const { label, mergeBase, headRef, cacheKey, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
     // Committed work only: the lane's starting point against HEAD. Uncommitted
     // edits are `getChanges`' to list, so the two never overlap.
-    entry.readingGit = true;
     const [names, numstat] = await Promise.all([
-      runGit(["diff", "--name-status", "--find-renames", "-z", mergeBase, "HEAD"], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
-      runGit(["diff", "--numstat", "--find-renames", "-z", mergeBase, "HEAD"], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
+      runGit(["diff", "--name-status", "--find-renames", "-z", mergeBase, headRef], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
+      runGit(["diff", "--numstat", "--find-renames", "-z", mergeBase, headRef], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
     ]);
     if (names.exitCode !== 0) throw new Error(names.stderr.trim() || "git diff failed");
     const files = nameStatusFileChanges(names.stdout);
+    const renameByPath = new Map<string, string>();
+    for (const file of files) {
+      if (file.oldPath) renameByPath.set(file.path, file.oldPath);
+    }
+    storeBranchRenames(cacheKey, refPair, label, mergeBase, renameByPath);
     if (numstat.exitCode === 0) applyNumstat(files, numstat.stdout);
     return {
       baseRef: label,
@@ -499,23 +629,25 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
       return startBranchRead(laneId);
     },
 
-    async getChanges(laneId: string): Promise<DiffChanges> {
+    async getChanges(laneId: string, options?: { includeNumstat?: boolean }): Promise<DiffChanges> {
       const { worktreePath } = laneService.getLaneBaseAndBranch(laneId);
-      const slot = changeReads.get(worktreePath);
+      const includeNumstat = options?.includeNumstat !== false;
+      const slotKey = includeNumstat ? worktreePath : `${worktreePath}\0status-only`;
+      const slot = changeReads.get(slotKey);
       if (!slot) {
         const fresh: ChangeReadSlot = {
           current: Promise.resolve({ unstaged: [], staged: [] }),
           currentStartedGit: false,
           next: null,
         };
-        changeReads.set(worktreePath, fresh);
-        return await startChangesRead(worktreePath, fresh);
+        changeReads.set(slotKey, fresh);
+        return await startChangesRead(slotKey, worktreePath, includeNumstat, fresh);
       }
       if (!slot.currentStartedGit) return await slot.current;
       if (!slot.next) {
         slot.next = slot.current.then(() => undefined, () => undefined).then(() => {
           slot.next = null;
-          return startChangesRead(worktreePath, slot);
+          return startChangesRead(slotKey, worktreePath, includeNumstat, slot);
         });
       }
       return await slot.next;
@@ -537,14 +669,16 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
       refuseIgnored?: boolean;
     }): Promise<FileDiff> {
       const { worktreePath, baseRef, branchRef } = laneService.getLaneBaseAndBranch(laneId);
-      const { absPath, gitPath } = resolveGitFilePath(worktreePath, filePath);
+      const { absPath, gitPath } = resolveGitFilePathCached(worktreePath, filePath);
       if (refuseIgnored) await assertSharedDiffPath(worktreePath, filePath, gitPath);
 
       if (mode === "branch") {
         // The file at the lane's starting point against its last commit.
-        const { mergeBase } = await resolveBranchCompareBase(worktreePath, baseRef, branchRef);
-        const original = await gitShowText(worktreePath, `${mergeBase}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES);
-        const head = await gitShowText(worktreePath, `HEAD:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES);
+        const { mergeBase, headRef } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
+        const [original, head] = await Promise.all([
+          gitShowText(worktreePath, `${mergeBase}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
+          gitShowText(worktreePath, `${headRef}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
+        ]);
         const isBinary = Boolean(original.isBinary || head.isBinary);
         return {
           path: gitPath,
@@ -556,8 +690,10 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
       }
 
       if (mode === "staged") {
-        const head = await gitShowText(worktreePath, `HEAD:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES);
-        const idx = await gitShowText(worktreePath, `:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES);
+        const [head, idx] = await Promise.all([
+          gitShowText(worktreePath, `HEAD:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
+          gitShowText(worktreePath, `:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
+        ]);
         const isBinary = Boolean(head.isBinary || idx.isBinary);
         return {
           path: gitPath,
@@ -574,8 +710,12 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
 
         if (target === "parent") {
           const parentRef = await getCommitParentRef(worktreePath, ref);
-          const parentSide = parentRef ? await gitShowText(worktreePath, `${parentRef}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES) : { exists: false, text: "" };
-          const commitSide = await gitShowText(worktreePath, `${ref}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES);
+          const [parentSide, commitSide] = await Promise.all([
+            parentRef
+              ? gitShowText(worktreePath, `${parentRef}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES)
+              : Promise.resolve({ exists: false, text: "", size: undefined, isTruncated: undefined, isBinary: false }),
+            gitShowText(worktreePath, `${ref}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
+          ]);
           const isBinary = Boolean(parentSide.isBinary || commitSide.isBinary);
           return {
             path: gitPath,
@@ -629,24 +769,34 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
       refuseIgnored?: boolean;
     }): Promise<FilePatch> {
       const { worktreePath, baseRef, branchRef } = laneService.getLaneBaseAndBranch(laneId);
-      const { gitPath } = resolveGitFilePath(worktreePath, filePath);
+      const { gitPath } = resolveGitFilePathCached(worktreePath, filePath);
       if (refuseIgnored) await assertSharedDiffPath(worktreePath, filePath, gitPath);
       let args: string[];
 
       if (mode === "branch") {
         // One file of the committed branch diff, built the same way as the
         // list. A renamed file needs its source in the diff too, or it reads
-        // as a new file, so the rename is looked up before the patch.
-        const { mergeBase } = await resolveBranchCompareBase(worktreePath, baseRef, branchRef);
-        const names = await runGit(
-          ["diff", "--name-status", "-z", "--find-renames", mergeBase, "HEAD"],
-          { cwd: worktreePath, timeoutMs: 20_000 },
-        );
-        const oldPath = names.exitCode === 0
-          ? parseNameStatusRecords(names.stdout).find((record) => record.path === gitPath)?.oldPath ?? null
-          : null;
+        // as a new file, so the rename map is cached per (HEAD, base) and
+        // reused across file clicks instead of re-running full-branch rename
+        // detection on every click.
+        const { label, mergeBase, headRef, renameByPath, cacheKey, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
+        let resolvedRenames = renameByPath;
+        if (!resolvedRenames) {
+          const names = await runGit(
+            ["diff", "--name-status", "-z", "--find-renames", mergeBase, headRef],
+            { cwd: worktreePath, timeoutMs: 20_000 },
+          );
+          if (names.exitCode === 0) {
+            resolvedRenames = new Map<string, string>();
+            for (const record of parseNameStatusRecords(names.stdout)) {
+              if (record.oldPath) resolvedRenames.set(record.path, record.oldPath);
+            }
+            storeBranchRenames(cacheKey, refPair, label, mergeBase, resolvedRenames);
+          }
+        }
+        const oldPath = resolvedRenames?.get(gitPath) ?? null;
         const res = await runGit(
-          ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--patch", mergeBase, "HEAD", "--", ...(oldPath ? [oldPath] : []), gitPath],
+          ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--patch", mergeBase, headRef, "--", ...(oldPath ? [oldPath] : []), gitPath],
           { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: MAX_DIFF_PATCH_BYTES },
         );
         if (res.exitCode !== 0) throw new Error(res.stderr.trim() || "git diff failed");

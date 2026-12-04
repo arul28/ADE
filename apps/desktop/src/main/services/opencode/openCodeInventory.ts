@@ -18,6 +18,7 @@ import {
   type OpenCodeFastRoutes,
 } from "../../../shared/modelRegistry";
 import { openCodeProviderDisplayName } from "../../../shared/opencodeProviders";
+import { compareTextInsensitive } from "../../../shared/formatting";
 import { isFreeModelId } from "../../../shared/freeModels";
 import { stableStringify } from "../shared/utils";
 import {
@@ -826,7 +827,7 @@ function buildInventory(args: {
   const modelIds = descriptors
     .filter((d) => (d.openCodeProviderId ? connected.has(d.openCodeProviderId) : true))
     .map((d) => d.id)
-    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    .sort((a, b) => compareTextInsensitive(a, b));
   const modelCounts = new Map<string, number>();
   for (const descriptor of descriptors) {
     const providerId = descriptor.openCodeProviderId ?? "opencode";

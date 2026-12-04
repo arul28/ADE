@@ -783,22 +783,19 @@ export const LIVE_QUOTA_PROVIDERS = [
  * `/usage` and `/credits` headless (Google's terms, section 6, permit the CLI
  * in headless mode and from another harness). When that read fails, or agy is
  * not downloaded or has no account quota (a key sign-in), the limits popover
- * shows `where` and `links` instead of an error. With a reading it shows
- * `more` under the bars. The heading's link is the provider's
- * `USAGE_PROVIDER_ACCOUNT_URLS` entry.
+ * shows `where` and `links` instead of an error. The heading's link is the
+ * provider's `USAGE_PROVIDER_ACCOUNT_URLS` entry.
  */
 export const USAGE_READ_ELSEWHERE: Partial<Record<UsageProvider, {
   where: string;
   links: ReadonlyArray<{ label: string; url: string }>;
-  more: { label: string; url: string };
 }>> = {
   antigravity: {
     where: "See your limits in Antigravity under Settings › Models, or run /usage in agy.",
     links: [
-      { label: "Plans and limits", url: "https://antigravity.google/docs/plans" },
+      { label: "AI credits", url: "https://one.google.com/ai/credits" },
       { label: "The /usage command", url: "https://antigravity.google/docs/cli/commands/usage" },
     ],
-    more: { label: "More on Google's page", url: "https://antigravity.google/docs/plans" },
   },
 };
 
@@ -1126,9 +1123,9 @@ export type UsageResetCreditGroup = {
   /** When the soonest of them lapses. */
   expiresAt?: string;
   /**
-   * How much one reset gives back right now: the used percent of the limit it
-   * refills (for `fable`, Fable's share of the weekly limit). Absent when the
-   * provider does not say.
+   * Deprecated: older hosts sent the cleared scope's `percent_used` here, which
+   * for `fable` is Fable's own cap rather than a share of the weekly limit.
+   * Newer hosts omit it and clients ignore it.
    */
   givesBackPercent?: number;
   /** Absent when a reset of this kind can be spent now. */
@@ -1139,8 +1136,9 @@ export type UsageResetCreditGroup = {
    */
   waiting?: number;
   /**
-   * The provider spends resets in its own order; this is the kind a spend
-   * uses next. At most one group has it.
+   * The provider's preferred next kind (at most one spendable group has it).
+   * Kept so older clients that only spend `next` still work; newer clients let
+   * the person spend any unblocked kind.
    */
   next?: boolean;
 };
@@ -1339,7 +1337,7 @@ export const USAGE_PROVIDER_ACCOUNT_URLS: Partial<Record<UsageProvider, string>>
   copilot: "https://github.com/settings/copilot",
   grok: "https://grok.com",
   opencode: "https://opencode.ai",
-  antigravity: "https://antigravity.google/docs/plans",
+  antigravity: "https://one.google.com/ai/credits",
 };
 
 export function usageProviderAccountUrl(provider: UsageProvider): string | undefined {

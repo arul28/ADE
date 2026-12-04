@@ -21,7 +21,7 @@ import {
   type SessionFilingBucket,
 } from "../../lib/terminalAttention";
 import { nextSnoozeDeadlineMs } from "../../lib/sessionSnooze";
-import { useAppStore, useRootAppStore } from "../../state/appStore";
+import { selectActiveProjectRoot, useAppStore, useRootAppStore } from "../../state/appStore";
 import { isSavedTerminalSession } from "../../state/cloudSavedTerminals";
 import { foreignLaneKey, machineBlockedReason } from "../../state/laneMachineRouting";
 import { firstRowPerMachine, reconnectingRowNote, sliceUpdatedAtMs, useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
@@ -43,12 +43,13 @@ import {
 } from "../../state/crossMachineLanes";
 import { SupersededLifecycleWriteError, withOptimisticLifecycle } from "../../state/sessionLifecycleOptimism";
 import { settleLifecyclePatch, unsettleLifecyclePatch } from "../../lib/sessionLifecycleOverlay";
+import { savedChatsSettleMachineKey, PartialSavedChatsSettleError, settleSavedCloudChats } from "../../state/cloudSavedChatsSync";
 import { resolveLaneAccentColor } from "../../../shared/laneColorPalette";
 import { resolveOpenInTarget } from "../../../shared/editorTargets";
 import { LaneCloudMarker } from "./LaneMachineMarker";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import { laneCloudProvider } from "../../../shared/cloudLanes";
-import { SessionCard } from "./SessionCard";
+import { SessionCard, SessionListProjectContext } from "./SessionCard";
 import type { PressUndo } from "../../lib/pressActivation";
 import { ToolLogo } from "./ToolLogos";
 import { LaneNamingLabel } from "./LaneNamingLabel";
@@ -1037,27 +1038,38 @@ function settleMachineName(pin: OpenProjectBinding): string {
   return pin.kind === "remote" ? machineLabelForBinding(pin) || pin.runtimeName || "another computer" : "this computer";
 }
 
+type PartialSettleFailure = { group: SettleMachineGroup; error: PartialSavedChatsSettleError };
+
 /** One error toast naming every machine a bulk settle (or its undo) did not reach. */
 function reportSettleFailures(
   action: string,
   groups: SettleMachineGroup[],
   results: PromiseSettledResult<unknown>[],
+  partial: readonly PartialSettleFailure[] = [],
 ): void {
   // A machine whose rows the user acted on again mid-write did not fail; the
   // rows show that later action (`SupersededLifecycleWriteError`).
   const isFailure = (result: PromiseSettledResult<unknown> | undefined): result is PromiseRejectedResult =>
     result?.status === "rejected" && !(result.reason instanceof SupersededLifecycleWriteError);
   const failed = groups.filter((_, index) => isFailure(results[index]));
-  if (!failed.length) return;
-  const firstError = (results.find(isFailure) as PromiseRejectedResult).reason;
+  // Batches that reached the account before a later one failed: the rows the
+  // server changed stay changed, and the machine still needs a failure notice.
+  // Count every partial group; two cloud computers are both named "DAEX Cloud".
+  const partialGroups = [...new Map(partial.map((entry) => [entry.group.machineName, entry])).values()];
+  if (!failed.length && !partialGroups.length) return;
+  const firstError = (results.find(isFailure) as PromiseRejectedResult | undefined)?.reason ?? partialGroups[0]?.error;
+  const failedGroups = [...failed, ...partialGroups.map((entry) => entry.group)];
+  const partialCount = partial.reduce((total, entry) => total + entry.error.failed.length, 0);
   console.error(`[SessionListPane] ${action} failed`, {
-    machines: failed.map((group) => group.machineName),
+    machines: failedGroups.map((group) => group.machineName),
     error: firstError,
   });
   showToast({
     // Several DAEX Cloud computers are one "DAEX Cloud": each name once.
-    title: `${action} failed on ${[...new Set(failed.map((group) => group.machineName))].join(", ")}`,
-    message: plainErrorText(firstError, `${BRAND.NAME} couldn't finish that.`),
+    title: `${action} failed on ${[...new Set(failedGroups.map((group) => group.machineName))].join(", ")}`,
+    message: partialGroups.length > 0 && !failed.length
+      ? `${partialCount} chat${partialCount === 1 ? "" : "s"} couldn't be ${action === "Undo settle" ? "unsettled" : "settled"}; the rest were.`
+      : plainErrorText(firstError, `${BRAND.NAME} couldn't finish that.`),
     tone: "error",
   });
 }
@@ -1294,7 +1306,12 @@ export const SessionListPane = React.memo(function SessionListPane({
       : lanesProp),
     [lanesProp],
   );
+  const activeProjectRoot = useAppStore(selectActiveProjectRoot);
   const projectBinding = useAppStore((state) => state.projectBinding);
+  const sessionListProjectContext = useMemo(
+    () => ({ activeProjectRoot, projectBinding }),
+    [activeProjectRoot, projectBinding],
+  );
   const prsByLaneId = useLanePrsByLaneId();
   const deleteProgressByLaneId = useAppStore((state) => state.laneDeleteProgressByLaneId);
   const keybindings = useAppStore((state) => state.keybindings);
@@ -1918,10 +1935,25 @@ export const SessionListPane = React.memo(function SessionListPane({
     }));
     // Each row shows settled at once; a machine that refuses a row (or fails)
     // puts it back. `settleMany` answers with the ids it changed.
+    const partialFailures: PartialSettleFailure[] = [];
     const results = await Promise.allSettled(groups.map((group) => withOptimisticLifecycle(
       group.ids,
       settleLifecyclePatch(),
-      () => window.ade.sessions.settleMany(group.ids, group.pin),
+      async () => {
+        const savedMachineKey = savedChatsSettleMachineKey(group.pin);
+        if (!savedMachineKey) return window.ade.sessions.settleMany(group.ids, group.pin);
+        try {
+          return await settleSavedCloudChats(savedMachineKey, group.ids, true, group.pin);
+        } catch (error) {
+          // Earlier batches reached the account; keep those rows settled and
+          // let Undo cover them, while the later rows roll back.
+          if (error instanceof PartialSavedChatsSettleError) {
+            partialFailures.push({ group, error });
+            return [...error.changed];
+          }
+          throw error;
+        }
+      },
       { action: "settle", applied: (changed) => changed },
     )));
     const settledGroups: SettleMachineGroup[] = [];
@@ -1933,20 +1965,36 @@ export const SessionListPane = React.memo(function SessionListPane({
     const count = settledGroups.reduce((total, group) => total + group.ids.length, 0);
     if (count > 0) setSettleUndo({ groups: settledGroups, count });
     rereadForeignMachines(settledGroups);
-    reportSettleFailures("Settle", groups, results);
+    reportSettleFailures("Settle", groups, results, partialFailures);
   }, [rereadForeignMachines, resolveSessionRuntimePin]);
   const undoSettle = useCallback(async () => {
     const groups = settleUndo?.groups ?? [];
     if (!groups.length) return;
     setSettleUndo(null);
+    const partialFailures: PartialSettleFailure[] = [];
     const results = await Promise.allSettled(groups.map((group) => withOptimisticLifecycle(
       group.ids,
       unsettleLifecyclePatch(),
-      () => window.ade.sessions.unsettleMany(group.ids, group.pin),
-      { action: "unsettle" },
+      async (): Promise<string[]> => {
+        const savedMachineKey = savedChatsSettleMachineKey(group.pin);
+        if (savedMachineKey) {
+          try {
+            return await settleSavedCloudChats(savedMachineKey, group.ids, false, group.pin);
+          } catch (error) {
+            if (error instanceof PartialSavedChatsSettleError) {
+              partialFailures.push({ group, error });
+              return [...error.changed];
+            }
+            throw error;
+          }
+        }
+        await window.ade.sessions.unsettleMany(group.ids, group.pin);
+        return [...group.ids];
+      },
+      { action: "unsettle", applied: (changed) => changed },
     )));
     rereadForeignMachines(groups);
-    reportSettleFailures("Undo settle", groups, results);
+    reportSettleFailures("Undo settle", groups, results, partialFailures);
   }, [rereadForeignMachines, settleUndo]);
   useEffect(() => {
     if (!settleUndo) return;
@@ -3052,25 +3100,25 @@ export const SessionListPane = React.memo(function SessionListPane({
   };
 
   // The card is memoized on its props; a mark rebuilt every render with the
-  // same counts must keep its identity or every parent row re-renders. Each
-  // render keeps only the parents it drew, so the cache cannot grow without
-  // bound; it is handed over after commit.
+  // same counts must keep its identity or every parent row re-renders. Keep
+  // one bounded Map across renders instead of allocating a new Map and running
+  // a dep-less useEffect on every render.
   const subagentMarkCacheRef = useRef(new Map<string, NestedSubagentMark>());
-  const renderedSubagentMarks = new Map<string, NestedSubagentMark>();
-  useEffect(() => {
-    subagentMarkCacheRef.current = renderedSubagentMarks;
-  });
   const stableSubagentMark = (parentId: string, mark: NestedSubagentMark | null): NestedSubagentMark | null => {
     if (!mark) return null;
-    const previous = renderedSubagentMarks.get(parentId) ?? subagentMarkCacheRef.current.get(parentId);
-    const stable = previous
+    const cache = subagentMarkCacheRef.current;
+    const previous = cache.get(parentId);
+    if (
+      previous
       && previous.count === mark.count
       && previous.status === mark.status
       && previous.statusCount === mark.statusCount
-      ? previous
-      : mark;
-    renderedSubagentMarks.set(parentId, stable);
-    return stable;
+    ) {
+      return previous;
+    }
+    if (cache.size > 512) cache.clear();
+    cache.set(parentId, mark);
+    return mark;
   };
 
   const renderCards = (list: TerminalSessionSummary[], options?: RenderCardOptions) => {
@@ -4353,6 +4401,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   ) : null;
 
   return (
+    <SessionListProjectContext.Provider value={sessionListProjectContext}>
     <div
       className="relative flex h-full flex-col overflow-hidden"
       style={{ background: "var(--work-session-sidebar-bg, var(--work-sidebar-bg))" }}
@@ -4758,6 +4807,7 @@ export const SessionListPane = React.memo(function SessionListPane({
       {laneContextMenuPortal}
       {!boardReplacesList && boardElement && boardHost ? createPortal(boardElement, boardHost) : null}
     </div>
+    </SessionListProjectContext.Provider>
   );
 });
 

@@ -384,4 +384,22 @@ describe("live quota visibility", () => {
       statuses: {},
     })).toEqual(["claude", "codex"]);
   });
+
+  it("hides a stale unauthed extra provider with zero readings", () => {
+    const input = {
+      connections: connections(),
+      windows: [],
+      statuses: {
+        cursor: {
+          state: "unauthed" as const,
+          source: "http" as const,
+          lastSuccessAt: null,
+          updatedAt: "2026-08-01T00:00:00.000Z",
+          message: "Cursor sign-in required — reconnect to refresh",
+        },
+      },
+    };
+    expect(quotaPopoverProviders(input)).toEqual(["claude", "codex"]);
+    expect(headerUsageProviders(input)).toEqual(["claude", "codex"]);
+  });
 });

@@ -74,9 +74,16 @@ async function recentlyDeletedInstanceIds(env: CloudEnv, userId: string, now: nu
   return (rows.results ?? []).map((row) => row.instance_id);
 }
 
-export async function buildAccountState(env: CloudEnv, userId: string, now: number, request?: Request): Promise<CloudAccountState> {
-  const account = await loadAccount(env, userId, now);
-  const [computers, deletedInstanceIds, recentMilli, growth] = await Promise.all([
+export async function buildAccountState(
+  env: CloudEnv,
+  userId: string,
+  now: number,
+  request?: Request,
+  preloaded?: { account?: Awaited<ReturnType<typeof loadAccount>> },
+): Promise<CloudAccountState> {
+  const account = preloaded?.account ?? await loadAccount(env, userId, now);
+  // Run all independent account-read queries concurrently instead of chaining them.
+  const [computers, deletedInstanceIds, recentMilli, growth, freeGithub, live, settings] = await Promise.all([
     listShownComputers(env, userId),
     recentlyDeletedInstanceIds(env, userId, now),
     recentUsedMilli(env, userId, now),
@@ -85,17 +92,15 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
       reportCloudFailure("cloud.referral.summary_read_failed", { userId, message: error instanceof Error ? error.message : "unknown" }, "cloud-referrals");
       return null;
     }),
+    freePlanGithubOf(env, account).catch((error: unknown) => {
+      reportCloudFailure("cloud.free_plan.github_view_failed", { userId, message: error instanceof Error ? error.message : "unknown" }, "cloud-free-plan");
+      return undefined;
+    }),
+    // A running credits phone's minutes its provider hasn't billed yet count now, as the limits count them.
+    liveUsedWithPhones(env, account, now),
+    // One read of the settings for the sponsored state and the card rules below (no new read on main's path).
+    readCloudSettings(env).catch(() => undefined),
   ]);
-  const referral = growth ? await referralSummary(env, account, now, growth).catch((error: unknown) => {
-    reportCloudFailure("cloud.referral.summary_failed", { userId, message: error instanceof Error ? error.message : "unknown" }, "cloud-referrals");
-    return null;
-  }) : null;
-  const freeGithub = await freePlanGithubOf(env, account).catch((error: unknown) => {
-    reportCloudFailure("cloud.free_plan.github_view_failed", { userId, message: error instanceof Error ? error.message : "unknown" }, "cloud-free-plan");
-    return undefined;
-  });
-  // A running credits phone's minutes its provider hasn't billed yet count now, as the limits count them.
-  const live = await liveUsedWithPhones(env, account, now);
   // What the person sees follows the account test tool's plan (`ownerAccounts.ts`); billing below stays the real plan.
   const rules = shownRulesOf(account);
   const shownPlan = shownPlanIdOf(account);
@@ -109,17 +114,23 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
   const who = sponsoredRequester(request ?? null);
   // Read before Pricing v3's state below: an older app (no `X-ADE-Pricing: 3`) gets today's Free rule.
   const knowsV3 = request ? knowsPricingV3(request) : false;
-  // One read of the settings for the sponsored state and the card rules below (no new read on main's path).
-  const settings = await readCloudSettings(env).catch(() => undefined);
-  const sponsoredRead = await sponsoredAccountState(env, account, who, now, { legacy: !knowsV3, settings }).catch((error: unknown) => {
-    reportCloudFailure("cloud.sponsored.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
-    return undefined;
-  });
-  // Pricing v3 (`adPrice.ts`): left out while `pricing_v3` doesn't reach the account; then nothing below changes.
-  const priced = await pricingAccountState(env, account, computers, who, adsCountryHas(env, who.country), knowsV3, now).catch((error: unknown) => {
-    reportCloudFailure("cloud.ad_price.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
-    return undefined;
-  });
+  const [referral, sponsoredRead, priced] = await Promise.all([
+    growth
+      ? referralSummary(env, account, now, growth).catch((error: unknown) => {
+        reportCloudFailure("cloud.referral.summary_failed", { userId, message: error instanceof Error ? error.message : "unknown" }, "cloud-referrals");
+        return null;
+      })
+      : Promise.resolve(null),
+    sponsoredAccountState(env, account, who, now, { legacy: !knowsV3, settings }).catch((error: unknown) => {
+      reportCloudFailure("cloud.sponsored.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+      return undefined;
+    }),
+    // Pricing v3 (`adPrice.ts`): left out while `pricing_v3` doesn't reach the account; then nothing below changes.
+    pricingAccountState(env, account, computers, who, adsCountryHas(env, who.country), knowsV3, now).catch((error: unknown) => {
+      reportCloudFailure("cloud.ad_price.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+      return undefined;
+    }),
+  ]);
   const pricing = priced?.state;
   // Credits in the dashboard's sentences, as this app shows them: Pricing v3's scale only where it reads `pricing` below.
   const creditScale = pricing && knowsV3 ? CREDIT_SCALE : 1;

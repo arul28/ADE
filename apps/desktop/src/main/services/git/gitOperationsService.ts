@@ -3,6 +3,7 @@ import { lookupOpenPrForBranch } from "./ghOpenPrLookup";
 import { resolveGithubSshAliasUrl } from "../github/githubSshAlias";
 import { runGitPushOrThrow } from "./gitPushFailure";
 import { branchNameFromHeadRef, getHeadSha, gitBranchRefsIdentity, gitStdoutOrThrow, resolveGitCommit, runGit, runGitOrThrow, runGitRepoCached } from "./git";
+import { resolveGitDirViaFs } from "./gitHeadFs";
 import { isGitWorktreeRoot } from "./gitWorktreeRoot";
 import { detectConflictKind } from "./gitConflictState";
 import { runGitWithGithubAuthFallbackOrThrow } from "./gitTransportAuth";
@@ -200,6 +201,8 @@ async function isUntrackedFile(worktreePath: string, relPath: string): Promise<b
 }
 
 async function getAbsoluteGitDir(worktreePath: string): Promise<string | null> {
+  const viaFs = await resolveGitDirViaFs(worktreePath);
+  if (viaFs) return viaFs;
   const res = await runGit(["rev-parse", "--absolute-git-dir"], { cwd: worktreePath, timeoutMs: 8_000 });
   if (res.exitCode !== 0) return null;
   const dir = res.stdout.trim();
@@ -893,6 +896,18 @@ export function createGitOperationsService({
           ],
           { cwd: lane.worktreePath, timeoutMs: 15_000 }
         );
+        // Overlap the upstream ref check with `git log` so single-lane reads
+        // save a sequential git spawn RTT on every lane open.
+        const upstreamPromise = refs
+          ? null
+          : Promise.resolve()
+              .then(() =>
+                runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
+                  cwd: lane.worktreePath,
+                  timeoutMs: 10_000,
+                }),
+              )
+              .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
         // The refs actually read: without HEAD when its branch has no commits.
         let walkedRefs = refs;
         let out: string;
@@ -927,10 +942,7 @@ export function createGitOperationsService({
         if (walkedRefs) {
           unpushedShas = await notOnAnyRemote(walkedRefs);
         } else {
-          const upstreamRes = await runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
-            cwd: lane.worktreePath,
-            timeoutMs: 10_000
-          });
+          const upstreamRes = await upstreamPromise!;
           if (upstreamRes.exitCode === 0) {
             const upstream = upstreamRes.stdout.trim();
             if (upstream.length) {

@@ -2097,6 +2097,7 @@ function coerceGithubConfig(value: unknown): ProjectConfigFile["github"] {
     ? asBool(rawTranscriptGists.enabled)
     : null;
   const autoMapByBranch = asBool(value.autoMapByBranch);
+  const prDeeplinkFooter = asBool(value.prDeeplinkFooter);
   const github: NonNullable<ProjectConfigFile["github"]> = {};
   if (prPollingIntervalSeconds != null) {
     github.prPollingIntervalSeconds = prPollingIntervalSeconds;
@@ -2106,6 +2107,9 @@ function coerceGithubConfig(value: unknown): ProjectConfigFile["github"] {
   }
   if (autoMapByBranch != null) {
     github.autoMapByBranch = autoMapByBranch;
+  }
+  if (prDeeplinkFooter != null) {
+    github.prDeeplinkFooter = prDeeplinkFooter;
   }
   return Object.keys(github).length ? github : undefined;
 }
@@ -2152,6 +2156,10 @@ function mergeGithubConfig(
   const autoMapByBranch = local?.autoMapByBranch ?? shared?.autoMapByBranch;
   if (autoMapByBranch != null) {
     github.autoMapByBranch = autoMapByBranch;
+  }
+  const prDeeplinkFooter = local?.prDeeplinkFooter ?? shared?.prDeeplinkFooter;
+  if (prDeeplinkFooter != null) {
+    github.prDeeplinkFooter = prDeeplinkFooter;
   }
   return Object.keys(github).length ? github : undefined;
 }

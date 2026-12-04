@@ -517,8 +517,6 @@ export function SettingsPage({
             width: 232,
             flexShrink: 0,
             background: "var(--shell-sidebar-bg)",
-            backdropFilter: "blur(20px)",
-            WebkitBackdropFilter: "blur(20px)",
             borderRight: "1px solid var(--shell-sidebar-border)",
           }}
         >

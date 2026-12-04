@@ -869,7 +869,8 @@ func workPhoneLaunchFailureMessage(_ error: Error) -> String {
 
 /// The call may have happened on the machine: its answer never came.
 private func workPhoneLaunchAnswerLost(_ error: Error) -> Bool {
-  error is AmbiguousChatCreationError || isSyncRequestTimeoutError(error) || isSyncConnectionRetiredError(error)
+  error is AmbiguousChatCreationError || isSyncRequestTimeoutError(error)
+    || isSyncWriteStillRunningError(error) || isSyncConnectionRetiredError(error)
 }
 
 private func workPhoneLaunchError(_ message: String) -> NSError {

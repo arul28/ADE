@@ -32,6 +32,7 @@ type ChatProjectionServices = {
     getSessionSummary(sessionId: string): Promise<AgentChatSessionSummary | null>;
     getSessionIdentityKey(sessionId: string): Promise<AgentChatIdentityKey | null>;
     getSessionSideChatParentId(sessionId: string): Promise<string | null>;
+    isSessionHiddenFromList?(sessionId: string): Promise<boolean>;
     listArchivedWorkingChats?(laneId: string): TerminalSessionSummary[];
     /** Each tracked agent CLI row's latest move to another machine (a chat's rides its summary). */
     getCliCrossMachineMoves?(sessionIds: readonly string[]): Map<string, AgentChatCrossMachineHandoffRecord>;
@@ -359,25 +360,29 @@ export async function listSessionsWithChatProjection(
       const shownChatIds = sessions
         .filter((session) => isChatToolType(session.toolType))
         .map((session) => session.id);
-      allChats = await services.agentChatService.listSessions(laneId || undefined, {
-        includeIdentity: true,
-        includeAutomation: true,
-        includeSideChats: true,
-        sessionIds: shownChatIds,
-        ...(args.openOnly ? { openOnly: true } : {}),
-      });
-      const summarized = new Set(allChats.map((chat) => chat.sessionId));
-      const readIds = new Set<string>(shownChatIds.filter((id) => !summarized.has(id)));
-      for (const chat of allChats) {
-        const parentId = chat.orchestrationParentSessionId;
-        if (parentId && !summarized.has(parentId)) readIds.add(parentId);
-      }
-      for (const id of readIds) {
-        const hidden = Boolean(await services.agentChatService.getSessionIdentityKey(id))
-          || Boolean(await services.agentChatService.getSessionSideChatParentId(id));
-        if (!hidden) continue;
-        const chat = await services.agentChatService.getSessionSummary(id);
-        if (chat) allChats.push(chat);
+      if (shownChatIds.length > 0) {
+        allChats = await services.agentChatService.listSessions(laneId || undefined, {
+          includeIdentity: true,
+          includeAutomation: true,
+          includeSideChats: true,
+          sessionIds: shownChatIds,
+          ...(args.openOnly ? { openOnly: true } : {}),
+        });
+        const summarized = new Set(allChats.map((chat) => chat.sessionId));
+        const readIds = new Set<string>(shownChatIds.filter((id) => !summarized.has(id)));
+        for (const chat of allChats) {
+          const parentId = chat.orchestrationParentSessionId;
+          if (parentId && !summarized.has(parentId)) readIds.add(parentId);
+        }
+        for (const id of readIds) {
+          const hidden = services.agentChatService.isSessionHiddenFromList
+            ? await services.agentChatService.isSessionHiddenFromList(id)
+            : Boolean(await services.agentChatService.getSessionIdentityKey(id))
+              || Boolean(await services.agentChatService.getSessionSideChatParentId(id));
+          if (!hidden) continue;
+          const chat = await services.agentChatService.getSessionSummary(id);
+          if (chat) allChats.push(chat);
+        }
       }
     } catch (error) {
       services.logger.warn("sessions.chat_projection_failed", {

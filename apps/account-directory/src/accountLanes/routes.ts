@@ -9,6 +9,7 @@ import {
   type AccountLaneIndexRow,
 } from "../cloud/contract";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json, tooManyRequests } from "../cloud/http";
+import { inList, projectKeysOf } from "../cloud/repositoryAddresses";
 import { logCloud, takeRequest } from "../cloud/store";
 import { readBoundedBody } from "../sinkUtils";
 import { trustedHttpsOrigin } from "../trustedOrigin";
@@ -211,8 +212,9 @@ async function handleList(url: URL, env: AccountLaneEnv, userId: string, now: nu
   const where = ["l.user_id = ?"];
   const binds: Array<string | number> = [userId];
   if (project) {
-    where.push("(l.project_id = ? or l.project_key = ?)");
-    binds.push(project, project.toLowerCase());
+    const keys = inList("l.project_key", await projectKeysOf(env.DB, userId, project.toLowerCase()));
+    where.push(`(l.project_id = ? or ${keys.sql})`);
+    binds.push(project, keys.bind);
   }
   if (pr != null) {
     where.push("l.pr_number = ?");

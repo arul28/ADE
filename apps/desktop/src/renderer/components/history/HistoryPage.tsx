@@ -23,7 +23,7 @@ import { shouldHydrateCommitShaFromUrl } from "./historyUrlHydration";
 import { useCommitViewPrefs } from "./commitViewPrefs";
 import { useHistoryLaneSync } from "./useHistoryLaneSync";
 import type { TimelineEvent } from "./timelineTypes";
-import type { GitCommitSummary, OpenProjectBinding, OperationRecord } from "../../../shared/types";
+import type { GitCommitSummary, LaneSummary, OpenProjectBinding, OperationRecord } from "../../../shared/types";
 import {
   createLaneMachineRouter,
   foreignLaneKey,
@@ -35,6 +35,8 @@ import { pinKey } from "../../state/pinKey";
 import { machineScopedId, type MachineReadLoad } from "../../state/foreignMachineReads";
 import type { HistoryMachineSource } from "./useTimelineStore";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
+
+const EMPTY_HISTORY_LANES: LaneSummary[] = [];
 
 const TimelineGraph = React.lazy(async () => {
   const mod = await import("./TimelineGraph");
@@ -162,7 +164,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
     setMachines(machineSourcesRef.current);
   }, [machineSignature, setMachines]);
 
-  const lanes = useAppStore((s) => s.lanes ?? []);
+  const lanes = useAppStore((s) => s.lanes ?? EMPTY_HISTORY_LANES);
   const selectedLaneId = useAppStore((s) => s.selectedLaneId);
   const requestLaneStatusRead = useAppStore((s) => s.requestLaneStatusRead);
 

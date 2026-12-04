@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Client, ConnectConfig, SFTPWrapper } from "ssh2";
 import type { ProjectIcon } from "../../../shared/types/core";
 import { DESKTOP_CLIENT_NAMES } from "../../../shared/runtimeClientNames";
+import { compareTextInsensitive } from "../../../shared/formatting";
 import type {
   RemoteRuntimeCapabilities,
   RemoteRuntimeConnectResult,
@@ -701,7 +702,7 @@ function listLocalAgentSkillFiles(root: string): LocalAgentSkillFile[] {
   const files: LocalAgentSkillFile[] = [];
   const visit = (dir: string): void => {
     const entries = fs.readdirSync(dir, { withFileTypes: true })
-      .sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" }));
+      .sort((left, right) => compareTextInsensitive(left.name, right.name));
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -716,7 +717,7 @@ function listLocalAgentSkillFiles(root: string): LocalAgentSkillFile[] {
     }
   };
   visit(root);
-  return files.sort((left, right) => left.relativePath.localeCompare(right.relativePath, undefined, { sensitivity: "base" }));
+  return files.sort((left, right) => compareTextInsensitive(left.relativePath, right.relativePath));
 }
 
 function hashAgentSkillsDirectory(files: readonly LocalAgentSkillFile[]): string {

@@ -25,6 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { CTO_ACCOUNT_COPY_VAULT_KIND } from "../../../shared/ctoAccountCopy";
 import { ACCOUNT_VAULT_NO_REVISION } from "../../../shared/types/accountVault";
 import { CTO_SKILL_MAX_BYTES, CTO_SKILLS_MAX, ctoSkillSlug } from "../../../shared/types/cto";
@@ -52,7 +53,7 @@ export function skillVisibleTo(skill: SharedSkill, filter: SkillShelfFilter): bo
   const tag = tagScope(skill);
   if (!tag) return true;
   const wanted = tagScope(filter);
-  return Boolean(wanted && wanted === tag);
+  return Boolean(wanted && (wanted === tag || sameRepositoryHere(wanted, tag)));
 }
 
 export function encodeSharedSkill(skill: SharedSkill, at: string): string {

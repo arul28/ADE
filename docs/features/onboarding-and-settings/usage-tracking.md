@@ -304,10 +304,15 @@ Codex and Claude report banked reset credits (`parseCodexResetCredits`,
 gates the spend (`ade.usage.consumeResetCredit`); `groups` says what each kind
 does.
 
-- **Kinds**: `fable` (gives back Fable's share of the week, not the whole
+- **Kinds**: `fable` (gives back what Fable used this week, not the whole
   week), `session` (5-hour), `weekly`, `full`. Claude's rule decides the kind:
   `gives_back_weekly` first, then `type`, then `clears`. A Codex credit is
-  `full`. `givesBackPercent` is the used percent of the limit it refills.
+  `full` (and its expiry accepts Unix seconds or ISO timestamps). Every kind
+  with a live `usable_now` grant is spendable and carries its own grant id in
+  the main process; `next` stays on one spendable group for older clients that
+  still gate on `next`. Fable's `percent_used` is Fable's own scoped cap rather
+  than a share of the weekly limit, so no weekly percentage or before/after
+  weekly bar is shown for Fable.
 - **Blocked**: a reset that cannot be spent now stays listed with `blocked`
   (`needs_limit`, `cooldown`, `blocked_five_hour` and so on). The client shows
   it greyed with the reason. Spent (`resets_left: 0`) and expired grants drop.
@@ -332,9 +337,10 @@ does.
   notice asks first too.
 - **The spend names the kind** the person confirmed (`kind` on
   `consumeResetCredit`, through IPC, the runtime action, the peer call and the
-  phone). Claude spends the grant it named as next; when a newer reading moved
-  that to another kind, the host spends nothing and says so. An older host
-  ignores `kind`.
+  phone). Claude claims that kind's own grant id and refuses if that kind is no
+  longer available or unrecognized — it never spends another kind. An older host
+  that only spent `next` refuses a mismatched `kind`, and an older client that
+  only enables `next` still spends that exact kind safely.
 
 - The spend goes to the machine that produced the row. When this machine cannot
   read a login's credits, the freshest peer's count is shown
@@ -487,12 +493,19 @@ directory (`POST /usage-research/daily`; contract
 
 ## Surfaces
 
-- **Header popover** (`HeaderUsageControl.tsx` → `UsageLimitsBand` →
-  `UsageAccountRow`): one row per login named by email, windows as headroom
-  meters (`usageHeadroomColor`). Accounts get no colour of their own. Mount
-  reads the cached snapshot and records demand, never forcing a provider
-  request. Each provider can be hidden from the compact header (eye control;
-  **Show usage in header** on the providers page).
+- **Header popover** (`HeaderUsageControl.tsx` → `HeaderUsagePopoverContent.tsx`
+  → `HeaderCloudPanel` + `UsageLimitsBand` (`UsageProviderTile`,
+  `UsageProviderTray`, `UsageAccountRow`) + `UsageMonthCard`, styled in
+  `usagePopover.css`): bare floating cockpit with a sticky `Usage` top rail,
+  dusk-tinted DAEX Cloud strip, 2-column color-coded provider bento deck with
+  radial headroom rings, and inline full-width per-provider trays (showing
+  every account named by email, provider-colored headroom meters that shift to
+  amber at 20% left and red at 5%, and banked resets). Mount reads the cached
+  snapshot and records demand, never forcing a provider request. Each provider
+  tile offers header visibility (eye), provider settings (cog), and the
+  provider's limits page. Remote readings show `On <machine>` rather than a
+  warning "Not signed in" tag, and stale unauthed extra providers with no
+  readings are hidden.
 - **One login is one row**: two config homes on one email collapse to the owner
   (`sameLoginOwner`); copies add no quota (`countProviderLogins`). Accounts are
   named by `providerAccountName` and selected by email (`--instance <email>`).

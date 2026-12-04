@@ -4007,3 +4007,78 @@ surface is on screen, and removes listeners. Their cost:
   terminal holds; this adds no read or timer.
 - `daex chat status` reads each spawned child's session row once per call (a
   map lookup in the brain), only for a parent with spawned chats.
+
+## Desktop performance pass (macOS + Windows parity, 2026-12-04)
+
+Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.3.0 / Electron 44.10.1), comparing branch base `main` (`a65fc5d6f7`) against `perf/desktop-app-performance-boost` under the same conditions. Ceilings are unchanged.
+
+### Boot, bundles, and packaging
+
+| Metric | How | Before (`a65fc5d6f7`) | After |
+| --- | --- | ---: | ---: |
+| Desktop main start, warm (`bundle` median / min) | `desktop-main-start.mjs --mode warm --runs 7` | 267 / 251 ms | 232 / 224 ms (-13.1%) |
+| Desktop main start, warm (`ready` median / min) | same | 304 / 296 ms | 263 / 257 ms (-13.5%) |
+| Desktop main start, warm (`window` median / min) | same | 444 / 434 ms | 388 / 377 ms (-12.6%) |
+| Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | 467.7 / 259.0 ms | 434.7 / 248.3 ms |
+| `apps/ade-cli/dist/cli.cjs` size | build output | 18,889,949 B | 18,778,444 B (-111.5 KB) |
+| Desktop boot JS (`app-boot`) | `npm --prefix apps/desktop run build` | 2,138 KB | 1,933 KB (-205 KB) |
+| Desktop boot CSS (`app-boot.css`) | same | 802 KB | 766 KB (-36 KB) |
+| Desktop boot eager `vendor-markdown` | `dist/renderer/index.html` + `vite.bootChunks.ts` guard | 157 KB (React landed in markdown chunk) | 0 KB (isolated into `vendor-react` 137 KB) |
+| Packaged `app.asar` / `asarUnpack` dead deps | `apps/desktop/package.json` | `@linear/sdk`, `@gravity-ai/ui`, `@lobehub/emojilib` in `dependencies` | moved to `devDependencies` (~9.0 MB removed) |
+| Hosted web client signed-out (`bench:webclient -- --skip-chat`) | `npm --prefix apps/desktop run bench:webclient -- --skip-chat` | 256.5 KB entry graph | 262.9 KB entry graph (7 JS), 48 ms FCP, 86.2 ms gate visible, 0 ms long tasks, 2.9 MB heap |
+
+### Services, Git, and transcript pipeline
+
+| Metric | How | Before (`a65fc5d6f7`) | After |
+| --- | --- | ---: | ---: |
+| Branch diff file click (1,951 files, 15 clicks) | `branch-file-diff.bench.mts . HEAD~50 15 patch` | 3 git/click, median 136 ms (total 2,092 ms) | 1 git/click, median 10 ms (total 151 ms, 13.6× faster) |
+| Conflict sweep, unchanged (8 lanes) | `conflict-sweep.bench.mts 8` | 9 git procs, 12–14 ms | 0 git procs, 3–4 ms (3.5× faster) |
+| Conflict sweep, after one lane commits (8 lanes) | same | 42 git procs, 473 ms | 33 git procs, 237 ms (2.0× faster) |
+| Conflict sweep, cold first pass (8 lanes) | same | 171 git procs | 153 git procs (-18 spawns) |
+| `sessions.list` (unscoped / lane / chat-scoped) | `session-list.bench.mts` | 22.17 / 9.78 / 5.28 ms | 20.90 / 8.57 / 0.02 ms (264× faster chat-scoped) |
+| Transcript pipeline, 5 largest real chats (mean `openMs`) | `chat-transcript.bench.mts` | 57.66 ms (`mismatches: 0`) | 51.32 ms (`mismatches: 0`, -11.0%) |
+| Transcript resident-cap `below-cap` (`openMs` / `fullRebuildMs`) | same | 104.7 / 89.2 ms | 89.6 / 77.6 ms (-14.4% / -13.0%) |
+| Transcript resident-cap `at-count-cap` (`openMs` / `fullRebuildMs`) | same | 101.9 / 95.0 ms | 80.0 / 76.4 ms (-21.5% / -19.6%) |
+| Files quick-open index build | `file-index.bench.mts` | 146 ms | 121 ms |
+| RPC 10 MB read (framed / JSONL) | `rpc-read.bench.mts` | 5.2 / 5.1 ms | 5.0 / 5.1 ms |
+
+### Live desktop UI (isolated 1,000-chat synthetic project, 20 lanes, ~15,000 DOM nodes)
+
+Measured on a detached dev desktop (`sync: off`, `no-github.cjs` + `no-agents.cjs`, no `ADE_PERF_RUN_ID`) opened to the seeded 1,000-chat synthetic project (`make-synthetic-project.mts`):
+
+| Metric | How | Measured |
+| --- | --- | ---: |
+| Warm tab switches across all 8 tabs (median first frame / median settled / worst long frame) | `interaction.mjs tabs 4` | 25.5 ms / 51.3 ms / **0 ms** |
+| Warm `/files` / `/automations` / `/cto` / `/history` / `/settings` settled | same | 17 / 25 / 29 / 51 / 42 ms (0 ms long frames) |
+| Route sweep idle `taskMsPerS` across 7 tabs (8 s idle, 0 long tasks, 0 running animations) | `route-sweep.mjs ... 8` | 0.9 ms/s (PRs), 1.2 (Lanes), 2.8 (History/Settings), 3.0 (Files/Automations), 5.6 (Work) |
+| Idle process CPU / RSS (10 s) | `process-cpu.mjs 10` | main 0.1% (252 MB), GPU 0.3% (111 MB), renderer 0.3% (581 MB), brain 0.2% (287 MB) |
+
+Key changes: React Compiler (`babel-plugin-react-compiler`, target React 18) enabled across desktop and webclient builds; `vendor-react`/`runtime-helpers` chunk isolation + build-time guard keeping `vendor-markdown`/`vendor-monaco`/`vendor-terminal` out of desktop boot; lazy `UpdateRequiredScreen`, `MusicTabContent`, and web-only recovery screens; inline Cursor SVG removing `@lobehub/icons` from boot; lazy `bonjour-service`, cached `package.json` / window-state reuse, deferred `configureGithubShellShim` and `notchService` helper startup, and overlapped Windows DPAPI decrypt; `AppShell` background-hook leaf isolation, `SessionListProjectContext` removing 3 store subscriptions per `SessionCard`, and stable empty-array selector defaults; removal of persistent `backdrop-filter` across PRs, History, lane cards, Settings sidebar, and stepped cloud animations; hidden-surface layout guard in `MeasuredEventRow`, cached `getInfo()` in `AutomationsPage`, key-scoped `CtoPage` session effect, and visibility-gated idle intervals; pure-fs `readRefShaViaFs`/`resolveGitDirViaFs` + per-sweep `shaMemo` in `conflictService` and `gitOperationsService`, fs-validated `branchCompareCache` + parallel `gitShowText` in `diffService`, parallel `buildLaneStatus`, single-pass JSONL offset parsing + `WeakMap` timestamp cache + O(1)/zero-alloc hot paths in chat transcript builders, `sessions.list` zero-chat short-circuit, async/off-thread `rg` in `ctoOperatorTools`, off-thread spawns in `machinePowerReader`/`githubSshAlias`/`prService`, composite SQLite indexes on `conflict_predictions` and `pull_requests`, hoisted ICU collators, and `yaml` deduplication in `apps/ade-cli`.
+
+## Multi-machine sync, DAEX Cloud, Cloudflare Workers, and NTFS pass (2026-12-04)
+
+Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.3.0), comparing branch base `main` (`8a4cd18f99`, right after PR #2988) against `perf/perf-sync-cloud` under identical uncontended conditions with `no-github.cjs` and `no-agents.cjs` loaded. Ceilings are unchanged.
+
+### `sync: on` multi-RTT paired runtime (`sync-remote-rtt.bench.mts`, 1,000-chat / 20-lane synthetic project)
+
+| Metric | Profile / How | Before (`8a4cd18f99`) | After (`perf/perf-sync-cloud`) |
+| --- | --- | ---: | ---: |
+| Remote chat open — RPCs / wire bytes down | `sync-remote-rtt.bench.mts` (all profiles) | 5 RPCs / 10.9 KB | **1 RPC (`chat.openBundle`) / 4.2 KB (-80% RPCs, -61% bytes)** |
+| Remote chat open — wall time (`local0` / `lan40` / `relay120` / `cloud220`) | `sync-remote-rtt.bench.mts --runs 2` | 41.5 / 49.5 / 137.5 / 270.0 ms | **38.0 / 46.0 / 131.0 / 227.5 ms** (-15.7% at 220 ms RTT) |
+| Idle sync chatter (`relay120`, 15 s) | same (`--idle-sec 15`) | 3 `brain_status` frames (12/min), 2.73 KB/min | **1 `brain_status` frame (unchanged periodic deduped to 30 s), 2.43 KB/min (-67% frames)** |
+| Warm reconnect conditional 304s | same (4 hot reads) | 3/4 notModified (8 KB threshold) | 3/4 notModified (1 KB threshold, 96-entry cache) |
+
+### Services, Git, and filesystem
+
+| Metric | How | Before (`8a4cd18f99`) | After (`perf/perf-sync-cloud`) |
+| --- | --- | ---: | ---: |
+| Conflict sweep, cold first pass (8 lanes) | `conflict-sweep.bench.mts 8` | 153 git procs, 1,435 ms | **81 git procs, 248 ms (5.8× faster, -72 git spawns)** |
+| Conflict sweep, unchanged (8 lanes) | same | 0 git procs, 30–38 ms | **0 git procs, 15–16 ms (2.2× faster)** |
+| Conflict sweep, after one lane commits (8 lanes) | same | 33 git procs, 264 ms | **24 git procs, 70 ms (3.8× faster)** |
+| Files quick-open index build (11,431 files) | `file-index.bench.mts` | 212 ms | **85 ms warm / 150 ms cold (2.5× faster)** |
+| `sessions.list` (`unscoped` / `lane` / `chat` / `allRows`) | `session-list.bench.mts` | 23.23 / 9.90 / 0.03 / 42.49 ms (`734` reads) | **21.28 / 8.28 / 0.03 / 32.22 ms (`619` reads, -24% `allRows`, -115 reads)** |
+| Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | 495.5 / 276.9 ms | **438.2 / 244.8 ms (-11.6%)** |
+| Roster rebuild (64 projects, cold / warm) | `roster.bench.mts` | 28.2 / 4.7–5.1 ms | **28.8 / 4.9–5.2 ms** (live-DB schema `WeakMap` cache) |
+| PR GitHub requests (`a` cold / `c1` 15 PRs / `e0` warm) | `pr-github-requests.bench.mts` | 16 (768 ms) / 212 (5,451 ms) / 6 (303 ms) | 16 (776 ms) / 212 (5,454 ms) / 6 (304 ms) |
+
+Key changes: single-RTT backwards-compatible `chat.openBundle` runtime action + renderer cache seeders and resting-pin guards in `AgentChatPane`/`cloudSavedChats`; 1 KB `CONDITIONAL_ACTION_RESULT_MIN_CHARS` + 96-entry `ConditionalActionCache` + non-blocking initial latency probe in `RemoteConnectionPool`; shared `readLaneRecentCommitsShared` SWR cache (eliminating duplicate `listRecentCommits` + up to 20 serial `git.getCommitMessage` IPCs per lane open) and overlapped `rev-parse @{upstream}` in `gitOperationsService`; optional `headSha` fast-path in `pr.getActionRunsByGithub` and parallel `listSnapshots` in `PrDetailPane`/`PrsContext`; `conflictService` fast-forward `merge-tree` skip, identical-ref `diff` short-circuit, per-sweep SHA memo, and 4-way concurrency; `fileService`/`fileSearchIndexService` `git ls-files --stage` + `-t --deleted --modified --others` avoiding 11k `lstatSync`s + early-exit ancestor directory builder; `agentChatService` `persistedReadOnlyStateFacts` + `repairOrphanedChildren` skip for summarized rows + single-read `isSessionHiddenFromList`; `apps/ade-cli` sync double-encode/double-compress elimination, shared periodic account-lease memo, persisted-only command ledger writes, unchanged periodic `brain_status` dedup, and live-DB schema cache in `rosterBuilder`; cost-reducing Cloudflare Worker optimizations across `account-directory` (`GET /cloud/bootstrap`, parallelized `/account/machines` and `buildAccountState`, `seal.ts` key derivation cache, 6-way R2 part decrypt in `handleGetChat`, shared `projectKeys` in `handleProjectOverview`, `ETag`/`304` + client `If-None-Match` in `cloudApiClient.ts`), `push-relay` (parallelized `handleSnapshot` skipping item/tombstone queries at head + `ETag`/`304`, pre-filtered `deliverAttentionNotifications`, device-first `deliverAccountLiveActivity`), `tunnel-relay` (cached DO secret, idle-expiry alarm scheduling, parallel `mcpAccountObject` reads), and `webhook-relay` (parallel duplicate + mapping read).

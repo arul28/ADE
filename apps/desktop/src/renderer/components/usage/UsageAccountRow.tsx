@@ -9,10 +9,11 @@
  * rather than label, bar and number across one line, which squeezed the bar
  * and forced `5h`/`wk` shorthand.
  *
- * Colour: the meter stays neutral and turns amber at 20% left and red at 5%
- * (`usageLeftLevel`), the same rule as every kit meter, for every provider.
- * Accounts get no colour of their own — hashing an account id into a palette
- * is what drew a Claude window in Gemini's blue.
+ * Colour: the meter wears the provider's brand colour while there is room and
+ * turns amber at 20% left and red at 5% (`usageLeftLevel`), the same rule as
+ * the top-bar rings and bento deck gauges. Accounts get no colour of their own
+ * — hashing an account id into a palette is what drew a Claude window in
+ * Gemini's blue.
  *
  * The tinted fill is the HEADROOM and the number says the same thing in words.
  * What has been spent is left plain: it was drawn as a diagonal hatch, which at
@@ -26,12 +27,14 @@ import { ArrowSquareOut } from "@phosphor-icons/react";
 import type { UsageProvider } from "../../../shared/types";
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import { openExternalUrl } from "../../lib/openExternal";
+import { useAppStore } from "../../state/appStore";
 import { cn } from "../ui/cn";
 import { usageProviderLogo } from "../terminals/ToolLogos";
+import { providerColor } from "./providerColors";
 import { PacePill } from "./UsagePaceBar";
 import { ResetCreditsPanel, ResetCreditsRow, ResetOutcomeLine, resetGroupsOf, useResetSpend } from "./UsageResetCredits";
 import type { AccountLimitRow, AccountWindowCell } from "./usageLimitModel";
-import { accountNoticeLine } from "./usageLimitModel";
+import { accountNoticeLine, accountTightestCell } from "./usageLimitModel";
 import { useUsageMachineName } from "./usageMachineNames";
 import {
   USAGE_OVERLAY_CLASS,
@@ -168,6 +171,8 @@ export function UsageAccountRow({
   /** The surrounding card already names the account (Settings → Accounts). */
   hideIdentity?: boolean;
 }) {
+  const theme = useAppStore((state) => state.theme);
+  const brandColor = providerColor(row.provider, theme);
   const account = row.account;
   const [openCell, setOpenCell] = useState<string | null>(null);
   const [resetsOpen, setResetsOpen] = useState(false);
@@ -189,17 +194,14 @@ export function UsageAccountRow({
    * `cells[0]` put the 5-hour window's pacing next to a weekly bar that was
    * nowhere near it.
    */
-  const tightest = row.cells.reduce<AccountWindowCell | null>(
-    (worst, cell) => (!worst || cell.segment.percentLeft < worst.segment.percentLeft ? cell : worst),
-    null,
-  );
+  const tightest = accountTightestCell(row.cells);
   // At 0% left the account is already out; "Runs out early" would be a
   // forecast of something that has happened.
   const atLimit = tightest != null && tightest.segment.percentLeft <= 0;
   const pace: PaceVisual | null = atLimit
     ? { label: "Limit hit", tone: "hot", detail: `${tightest.card.label} limit used up` }
     : paceVisual(tightest?.segment.window.pacing);
-  const resetReady = atLimit && resetGroups.some((group) => group.next && !group.blocked);
+  const resetReady = atLimit && resetGroups.some((group) => !group.blocked);
   const signIn = accountSignInState(row);
   const readingFromName = account?.readingFrom
     ? machineName(account.readingFrom.machineKey, account.readingFrom.label)
@@ -227,11 +229,20 @@ export function UsageAccountRow({
         )}
         <span className="usage-account-marks">
         {/* Only a login that needs attention gets a tag. "Signed in" is the
-            normal state of nearly every row, and a tag on each one was noise. */}
+            normal state of nearly every row, and a tag on each one was noise.
+            When the bars came from another machine (`notSignedInHere` with
+            live cells), say which machine rather than a warning "Not signed in"
+            tag that contradicts the live bars right underneath it. */}
         {signIn === "not-signed-in" ? (
-          <span className="kit-tag" data-tone="warn" title={notSignedInTitle}>
-            Not signed in
-          </span>
+          (account?.notSignedInHere || account?.readingFrom) && row.cells.length > 0 ? (
+            <span className="kit-tag" title={notSignedInTitle}>
+              {readingFromName ? `On ${readingFromName}` : "Other machine"}
+            </span>
+          ) : (
+            <span className="kit-tag" data-tone="warn" title={notSignedInTitle}>
+              Not signed in
+            </span>
+          )
         ) : signIn === "unknown" ? (
           <span className="kit-tag" title="This computer has not read this account's login yet.">
             Unknown
@@ -262,6 +273,7 @@ export function UsageAccountRow({
             <WindowMeter
               key={cell.card.key}
               cell={cell}
+              brandColor={brandColor}
               accountLabel={email ?? "this machine"}
               accountUrl={account?.url ?? fallbackAccountUrl}
               nowMs={nowMs}
@@ -286,27 +298,31 @@ export function UsageAccountRow({
       ) : null}
 
       {/* The account's last row: how many resets it holds, and the way into
-          what each one does. */}
+          what each one does. Wrapped in one group so the open panel attaches
+          to its header instead of drawing a second box below it. */}
       {resetGroups.length > 0 ? (
-        <ResetCreditsRow
-          groups={resetGroups}
-          open={resetsOpen}
-          onToggle={() => setResetsOpen((open) => !open)}
-          controls={resetsPanelId}
-          ready={resetReady}
-        />
-      ) : null}
-      {resetsOpen && account && resetGroups.length > 0 ? (
-        <ResetCreditsPanel
-          id={resetsPanelId}
-          groups={resetGroups}
-          cells={row.cells}
-          resetSpend={resetSpend}
-          nowMs={nowMs}
-          creditsOnName={account.resetCreditsOn
-            ? machineName(account.resetCreditsOn.machineKey, account.resetCreditsOn.label)
-            : null}
-        />
+        <div className="usage-resets-group" data-open={resetsOpen ? "true" : undefined}>
+          <ResetCreditsRow
+            groups={resetGroups}
+            open={resetsOpen}
+            onToggle={() => setResetsOpen((open) => !open)}
+            controls={resetsPanelId}
+            ready={resetReady}
+          />
+          {resetsOpen && account ? (
+            <ResetCreditsPanel
+              id={resetsPanelId}
+              groups={resetGroups}
+              cells={row.cells}
+              resetSpend={resetSpend}
+              nowMs={nowMs}
+              ready={resetReady}
+              creditsOnName={account.resetCreditsOn
+                ? machineName(account.resetCreditsOn.machineKey, account.resetCreditsOn.label)
+                : null}
+            />
+          ) : null}
+        </div>
       ) : null}
       {/* Outside the panel: using the last reset closes the panel before the
           host answers, and the answer still shows. */}
@@ -317,6 +333,7 @@ export function UsageAccountRow({
 
 function WindowMeter({
   cell,
+  brandColor,
   accountLabel,
   accountUrl,
   nowMs,
@@ -325,6 +342,7 @@ function WindowMeter({
   onOpenChange,
 }: {
   cell: AccountWindowCell;
+  brandColor: string;
   accountLabel: string;
   accountUrl?: string;
   nowMs: number;
@@ -337,8 +355,9 @@ function WindowMeter({
   const { segment, card } = cell;
   const left = Math.round(segment.percentLeft);
   const level = usageLeftLevel(segment.percentLeft);
-  // The popover header and the row meter read the same level.
-  const fill = usageLeftLevelColor(level, "var(--kit-fill)");
+  // Bars wear the provider's brand color while there is room, and shift to
+  // amber at 20% left and red at 5% (`usageLeftLevel`).
+  const fill = usageLeftLevelColor(level, brandColor);
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
   const closeTimerRef = useRef<number | null>(null);
@@ -451,13 +470,14 @@ function WindowMeter({
             </>
           ) : null}
         </span>
-        {/* A thin neutral meter whose fill is the HEADROOM — the same quantity
-            the number names, so "85% left" is a bar 85% full. It only takes a
-            colour once it means something: warn at 20% left, critical at 5%. */}
+        {/* A thin meter whose fill is the HEADROOM — wearing the provider's
+            brand color while there is room, shifting to amber at 20% left and
+            red at 5%. */}
         <span className="kit-meter" data-level={level ?? undefined} aria-hidden>
           <span
             style={{
               width: `${segment.percentLeft}%`,
+              background: level == null ? fill : undefined,
               transition: reducedMotion ? "none" : undefined,
             }}
           />
@@ -589,7 +609,12 @@ function WindowPopover({
           </div>
         </div>
         <span className="kit-meter" data-level={usageLeftLevel(segment.percentLeft) ?? undefined} aria-hidden>
-          <span style={{ width: `${segment.percentLeft}%` }} />
+          <span
+            style={{
+              width: `${segment.percentLeft}%`,
+              background: usageLeftLevel(segment.percentLeft) == null ? tone : undefined,
+            }}
+          />
         </span>
         {pace ? (
           <div className="flex min-w-0 items-center justify-between gap-3">

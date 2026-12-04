@@ -2477,4 +2477,173 @@ extension SyncRecoveryPolicyTests {
     store.showAgain(fleetKey: hidden)
     XCTAssertTrue(store.reading(hidden).showsBadge, "Show again brings the badge back at once.")
   }
+
+  // MARK: - ADE-341: awake DAEX Cloud lanes & live fleet slots
+
+  func testActiveProjectAwakeCloudMachineKeysIncludesRunningAndSkipsRestingOrOtherRepos() throws {
+    func makeInstance(id: String, status: String, machineKey: String?, origin: String?) throws -> CloudServerInstance {
+      var metadata: [String: String] = [:]
+      if let machineKey { metadata["ade_machine_key"] = machineKey }
+      if let origin { metadata["ade_project_origin"] = origin }
+      let payload: [String: Any] = [
+        "id": id,
+        "status": status,
+        "metadata": metadata,
+      ]
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      return try JSONDecoder().decode(CloudServerInstance.self, from: data)
+    }
+
+    let instances = [
+      try makeInstance(id: "c1", status: "running", machineKey: "mk-awake", origin: "github.com/yoink-labs/learnt"),
+      try makeInstance(id: "c2", status: "starting", machineKey: "mk-starting", origin: "github.com/yoink-labs/learnt"),
+      try makeInstance(id: "c3", status: "stopped", machineKey: "mk-sleeping", origin: "github.com/yoink-labs/learnt"),
+      try makeInstance(id: "c4", status: "deleted", machineKey: "mk-deleted", origin: "github.com/yoink-labs/learnt"),
+      try makeInstance(id: "c5", status: "running", machineKey: "mk-other", origin: "github.com/yoink-labs/other"),
+      try makeInstance(id: "c6", status: "running", machineKey: "mk-ghe", origin: "git.example.com/yoink-labs/learnt"),
+    ]
+
+    let matched = syncActiveProjectAwakeCloudMachineKeys(
+      instances: instances,
+      identity: "yoink-labs/learnt",
+      accountHost: "github.com"
+    )
+    XCTAssertEqual(matched, ["mk-awake", "mk-starting"])
+
+    XCTAssertTrue(syncCloudMachineConsumesProjectLiveSlot(isCloud: false, instance: instances[2], isWaking: false))
+    XCTAssertFalse(syncCloudMachineConsumesProjectLiveSlot(isCloud: true, instance: instances[2], isWaking: false))
+    XCTAssertFalse(syncCloudMachineConsumesProjectLiveSlot(isCloud: true, instance: instances[3], isWaking: false))
+    XCTAssertTrue(syncCloudMachineConsumesProjectLiveSlot(isCloud: true, instance: instances[2], isWaking: true))
+    XCTAssertTrue(syncCloudMachineConsumesProjectLiveSlot(isCloud: true, instance: instances[0], isWaking: false))
+
+    // The account project's host decides when it has one; a repository the
+    // account does not list yet falls back to the open checkout's origin host,
+    // so `owner/name` cannot match the same names on another Git host.
+    XCTAssertEqual(
+      syncActiveProjectRepoHost(accountHost: "GitHub.com", rosterOriginUrl: "git.example.com/yoink-labs/learnt"),
+      "github.com"
+    )
+    XCTAssertEqual(
+      syncActiveProjectRepoHost(accountHost: nil, rosterOriginUrl: "git@git.example.com:yoink-labs/learnt.git"),
+      "git.example.com"
+    )
+    XCTAssertNil(syncActiveProjectRepoHost(accountHost: "  ", rosterOriginUrl: nil))
+  }
+
+  // MARK: - ADE-313: slow writes hold late-result waiter instead of double-running
+
+  func testSyncCommandReadOnlyAndLateWriteDecision() {
+    let explicitRead = SyncRemoteCommandPolicy(viewerAllowed: true, readOnly: true)
+    let explicitWrite = SyncRemoteCommandPolicy(viewerAllowed: true, readOnly: false)
+    let queueableWrite = SyncRemoteCommandPolicy(viewerAllowed: true, queueable: true, readOnly: false)
+
+    // Explicit host flag overrides prefix heuristics.
+    XCTAssertTrue(syncCommandActionIsReadOnly(action: "custom.mutateLookingName", policy: explicitRead))
+    XCTAssertFalse(syncCommandActionIsReadOnly(action: "custom.getSomething", policy: explicitWrite))
+
+    // Fallback for older hosts without `readOnly`.
+    XCTAssertTrue(syncCommandActionIsReadOnly(action: "lanes.list", policy: nil))
+    XCTAssertTrue(syncCommandActionIsReadOnly(action: "lanes.refreshSnapshots", policy: nil))
+    XCTAssertTrue(syncCommandActionIsReadOnly(action: "prs.refresh", policy: nil))
+    XCTAssertTrue(syncCommandActionIsReadOnly(action: "ai.cursorCloudFleet", policy: nil))
+    XCTAssertFalse(syncCommandActionIsReadOnly(action: "ai.getCursorAgentUsage", policy: nil))
+    XCTAssertFalse(syncCommandActionIsReadOnly(action: "lanes.delete", policy: nil))
+
+    // Only non-queueable writes (excluding chat.send) hold a late-result waiter.
+    XCTAssertFalse(syncShouldHoldLateWriteResult(action: "lanes.list", policy: explicitRead, queueWhenOffline: true, attemptedLiveFailurePolicy: .enqueueSafely))
+    XCTAssertFalse(syncShouldHoldLateWriteResult(action: "chat.send", policy: explicitWrite, queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry))
+    XCTAssertFalse(syncShouldHoldLateWriteResult(action: "lanes.rename", policy: queueableWrite, queueWhenOffline: true, attemptedLiveFailurePolicy: .enqueueSafely))
+    XCTAssertTrue(syncShouldHoldLateWriteResult(action: "lanes.delete", policy: explicitWrite, queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry))
+
+    // One `bots.call` carries its method in `args`: the inner method decides,
+    // never the outer descriptor's policy.
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "chat.read"], policy: explicitWrite,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "getState"], policy: explicitWrite,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertTrue(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "chat.approve"], policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertTrue(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "updateNotes"], policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertTrue(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "ask"], policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    // `chat.send` keeps its own draft-restoring recovery.
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "chat.send"], policy: explicitWrite,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    // A malformed call without a method falls back to the outer policy.
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: nil, policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+  }
+
+  @MainActor
+  func testSlowWriteTimeoutReportsStillRunningAndAppliesLateResult() async throws {
+    let baseURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("ade-late-write-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
+    let database = DatabaseService(baseURL: baseURL)
+    let service = SyncService(database: database)
+    service.beginOutboundEnvelopeCaptureForTesting()
+    service.configureConnectedTransportForTesting()
+    defer {
+      service.endOutboundEnvelopeCaptureForTesting()
+      service.disconnect(clearCredentials: false)
+      database.close()
+      try? FileManager.default.removeItem(at: baseURL)
+    }
+
+    let writeTask = Task {
+      try await service.performCommandRequest(
+        action: "lanes.delete",
+        args: ["laneId": "lane-1"],
+        commandId: "cmd-slow-write-1",
+        timeoutNanoseconds: 60_000_000_000,
+        targetProjectId: "proj-1",
+        fallbackToActiveProjectScope: false,
+        holdLateWriteResult: true
+      )
+    }
+    var capturedId: String?
+    for _ in 0..<50 where capturedId == nil {
+      await Task.yield()
+      capturedId = service.capturedOutboundRequestIdsForTesting(type: "command").first
+    }
+    let requestId = try XCTUnwrap(capturedId)
+    service.firePendingRequestTimeoutForTesting(requestId: requestId)
+
+    do {
+      _ = try await writeTask.value
+      XCTFail("Expected slow write to report still-running error on timeout.")
+    } catch {
+      XCTAssertTrue(isSyncWriteStillRunningError(error))
+      XCTAssertFalse(isSyncRequestTimeoutError(error))
+      XCTAssertTrue(error.localizedDescription.hasPrefix("Still running on "))
+    }
+
+    XCTAssertTrue(service.hasLateWriteWaiterForTesting(requestId: requestId))
+    let lanesRevisionBefore = service.lanesProjectionRevision
+
+    service.resolvePendingRequestForTesting(
+      requestId: requestId,
+      result: .success(["ok": true, "result": ["deleted": true]])
+    )
+
+    XCTAssertFalse(service.hasLateWriteWaiterForTesting(requestId: requestId))
+    XCTAssertEqual(service.lastLateWriteOutcome?.action, "lanes.delete")
+    XCTAssertEqual(service.lastLateWriteOutcome?.succeeded, true)
+    XCTAssertGreaterThan(service.lanesProjectionRevision, lanesRevisionBefore)
+  }
 }

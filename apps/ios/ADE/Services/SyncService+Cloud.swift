@@ -1097,6 +1097,38 @@ extension SyncService {
     resolveCloudMachineKeys()
   }
 
+  /// Settles or unsettles a saved DAEX Cloud chat on the account server when
+  /// its computer is deleted or not connected (ADE-325), without waking it.
+  /// Returns `true` when handled via the account server.
+  func settleSavedCloudChatIfApplicable(sessionId: String, settled: Bool) async throws -> Bool {
+    guard let index = cloudSavedChats.firstIndex(where: { $0.chatId == sessionId }) else { return false }
+    let row = cloudSavedChats[index]
+    let machineKey = row.machineKey
+    // If a live connected machine owns this chat right now, let the live RPC path handle it.
+    // `focusedMachineKey` is a fleet key (`machine:<device>`); the row carries the
+    // account machine key, so compare through the account key.
+    let computerDeleted = row.computer?.isDeleted == true
+    let focusedAccountKey = focusedMachineKey.flatMap { cloudAccountMachineKey(fleetKey: $0) }
+    let hasLiveHost = !computerDeleted
+      && focusedAccountKey?.lowercased() == machineKey.lowercased()
+      && connectionState == .connected
+    if hasLiveHost { return false }
+    guard let client = await cloudServerClient() else { return false }
+    let result = try await client.settleSavedChats(machineKey: machineKey, chatIds: [sessionId], settled: settled)
+    if result.chatIds.contains(sessionId) {
+      for i in cloudSavedChats.indices where cloudSavedChats[i].chatId == sessionId && cloudSavedChats[i].machineKey.lowercased() == machineKey.lowercased() {
+        cloudSavedChats[i].settledAt = result.settledAt
+      }
+      objectWillChange.send()
+      resolveCloudMachineKeys()
+      return true
+    }
+    // The account named no change: already in the asked-for state, or the row
+    // moved. Only an already-asked-for row is handled here; otherwise the live
+    // command gets its chance rather than reporting a settle that never landed.
+    return settled ? row.settledAt != nil : row.settledAt == nil
+  }
+
   /// The `cloudDeletedLaneTicks` key of one deleted saved chat; lane keys are plain lane ids.
   private static func deletedChatKey(machineKey: String?, chatId: String) -> String {
     "chat:\(machineKey ?? "")/\(chatId)"
@@ -1425,13 +1457,25 @@ extension SyncService {
   /// the colors apart.
   func listedLanes(forOrigin origin: String) async -> [LaneSummary] {
     guard let identity = workRepoIdentity(originUrl: origin) else { return [] }
+    let originHost = workRepoHost(originUrl: origin)
+    var identities: Set<String> = [identity]
+    if originHost == "github.com",
+       let project = AccountProjectStore.shared.liveProjects.first(where: { accountProjectGitHubIdentities($0).contains(identity) }) {
+      identities.formUnion(accountProjectGitHubIdentities(project))
+    }
     var out: [LaneSummary] = []
     for machine in machineFleet?.listedMachines ?? [] {
-      for project in machine.projects where workRepoIdentity(originUrl: project.repoOriginUrl) == identity {
-        out.append(contentsOf: project.lanes.map { $0.asLaneSummary() })
+      for project in machine.projects {
+        if let projectIdentity = workRepoIdentity(originUrl: project.repoOriginUrl),
+           identities.contains(projectIdentity),
+           (projectIdentity == identity || workRepoHost(originUrl: project.repoOriginUrl) == originHost) {
+          out.append(contentsOf: project.lanes.map { $0.asLaneSummary() })
+        }
       }
     }
-    if let activeProject, workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName) == identity {
+    if let activeProject,
+       let activeIdentity = workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName),
+       identities.contains(activeIdentity) {
       out.append(contentsOf: (try? await fetchLanes()) ?? [])
     }
     return out
@@ -1662,8 +1706,12 @@ extension SyncService {
   /// those publishes ran. False when either read got no answer.
   func readCloudForPull() async -> Bool {
     async let machines: Void = AccountService.shared.loadMachines()
+    // `startingNow`: a read already out may have started before a new project
+    // copy was published; join it, then run one that starts after this pull.
+    async let projects: Void = AccountProjectStore.shared.refresh(startingNow: true)
     await refreshCloudServerInstances()
     await machines
+    await projects
     for _ in 0..<2 {
       await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
     }
@@ -1887,6 +1935,7 @@ extension SyncService {
           toolType: nonEmptyTrimmed(row.toolType) ?? "claude-chat",
           status: .idle,
           lastActivityAt: activity,
+          settledAt: nonEmptyTrimmed(row.settledAt),
           // As on desktop: a chat that waits on the person reads Needs you, a
           // turn its computer's sleep or delete cut reads Stopped, and a turn
           // that died on an error reads Failed.

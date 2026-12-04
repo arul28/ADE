@@ -10,15 +10,42 @@ import { AutomationsAccountList } from "./AutomationsAccountList";
 
 type AutomationsAvailabilityState = "checking" | "disabled" | "enabled";
 
+// `isPackaged` and `automationsEnabled` never change for a given app session,
+// so cache the first resolved verdict keyed by the `getInfo` function identity
+// (preserving test isolation when tests swap `window.ade.app.getInfo`).
+let cachedAvailabilityFn: unknown = null;
+let cachedAvailabilityState: Exclude<AutomationsAvailabilityState, "checking"> | null = null;
+
+function readCachedAvailability(): Exclude<AutomationsAvailabilityState, "checking"> | null {
+  try {
+    const getInfo = window.ade?.app?.getInfo;
+    if (typeof getInfo !== "function") return "enabled";
+    return cachedAvailabilityFn === getInfo ? cachedAvailabilityState : null;
+  } catch {
+    return "enabled";
+  }
+}
+
 function useAutomationsAvailabilityState(): AutomationsAvailabilityState {
-  const [state, setState] = useState<AutomationsAvailabilityState>("checking");
+  const [state, setState] = useState<AutomationsAvailabilityState>(
+    () => readCachedAvailability() ?? "checking",
+  );
 
   useEffect(() => {
+    const cached = readCachedAvailability();
+    if (cached) {
+      setState(cached);
+      return;
+    }
     let cancelled = false;
+    let getInfoFn: (() => Promise<{ isPackaged: boolean; automationsEnabled?: boolean }>) | null = null;
     let probe: Promise<{ isPackaged: boolean; automationsEnabled?: boolean }> | null = null;
     try {
       const getInfo = window.ade?.app?.getInfo;
-      probe = typeof getInfo === "function" ? getInfo() : null;
+      if (typeof getInfo === "function") {
+        getInfoFn = getInfo;
+        probe = getInfo();
+      }
     } catch {
       probe = null;
     }
@@ -30,10 +57,12 @@ function useAutomationsAvailabilityState(): AutomationsAvailabilityState {
     }
     probe.then(
       (info) => {
-        if (cancelled) return;
         // Older runtimes without the flag fall back to the pre-flag rule.
-        const enabled = info.automationsEnabled ?? !info.isPackaged;
-        setState(enabled ? "enabled" : "disabled");
+        const next: Exclude<AutomationsAvailabilityState, "checking"> =
+          (info.automationsEnabled ?? !info.isPackaged) ? "enabled" : "disabled";
+        cachedAvailabilityFn = getInfoFn;
+        cachedAvailabilityState = next;
+        if (!cancelled) setState(next);
       },
       () => {
         if (!cancelled) setState("enabled");

@@ -111,7 +111,7 @@ function foldRuntimeState(events: AgentChatEventEnvelope[]): DerivedRuntimeState
   for (const envelope of events) {
     const event = envelope.event;
     if (event.type === "status") {
-      turnActive = event.turnStatus === "started";
+      turnActive = event.turnStatus === "started" && event.silentTurn !== true;
     } else if (event.type === "done") {
       turnActive = false;
     } else if (event.type === "user_message" && event.steerId) {

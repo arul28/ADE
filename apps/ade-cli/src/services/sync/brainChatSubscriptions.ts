@@ -251,6 +251,7 @@ export function createBrainChatSubscriptions(args: {
         sessionId,
         maxBytes: clampChatSnapshotMaxBytes(payload.maxBytes),
         chatLogV2: chatLogV2Requested,
+        knownSize: hydrationStartOffset,
         logger: args.logger,
         logPrefix: "sync_brain",
       });

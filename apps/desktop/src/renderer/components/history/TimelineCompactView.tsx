@@ -155,7 +155,7 @@ export function TimelineCompactView({
   return (
     <div className="flex flex-1 flex-col min-h-0">
       {/* ---- header ---- */}
-      <div className="flex items-center border-b border-fg/[0.06] bg-fg/[0.02] backdrop-blur-xl px-2">
+      <div className="flex items-center border-b border-fg/[0.06] bg-bg/95 px-2">
         {activeColumns.map((col) => {
           const active = sortField === col.field;
           const SortIcon = sortDir === "asc" ? CaretUp : CaretDown;

@@ -8,11 +8,12 @@ import {
   tmpHomeRoot,
   waitFor,
 } from "./agentChatService.testHarness";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { connectSentry } from "../../../shared/sentry/capture";
 import { replaceDynamicCopilotModelDescriptors } from "../../../shared/modelRegistry";
-import { copilotSdkModelDescriptors } from "./copilotModelsDiscovery";
+import { copilotSdkModelDescriptors, invalidateCopilotModelCatalogCache, writeCopilotModelCatalogCache } from "./copilotModelsDiscovery";
+import { acquireCopilotSdkConnection } from "./copilotSdkPool";
 import { collapseChatTranscriptEvents } from "../../../renderer/components/chat/chatTranscriptRows";
 
 // ---------------------------------------------------------------------------
@@ -414,5 +415,111 @@ describe("copilot chat runtime", () => {
     expect(files.length, "the chat wrote its transcript and state").toBeGreaterThan(0);
     const leaked = files.filter((file) => fs.readFileSync(file).toString("utf8").includes(secret));
     expect(leaked, "no file on disk holds the password").toEqual([]);
+  });
+
+  const copilotCatalogIds = (catalog: Awaited<ReturnType<ReturnType<typeof createService>["service"]["getModelCatalog"]>>) =>
+    catalog.groups
+      .filter((group) => group.key === "copilot")
+      .flatMap((group) => group.providers.flatMap((provider) => provider.subsections.flatMap((sub) => sub.models.map((m) => m.id))));
+
+  async function withCopilotCatalogTestEnv(
+    liveModels: Array<Record<string, unknown>>,
+    run: (ctx: { service: ReturnType<typeof createService>["service"]; requestMock: ReturnType<typeof vi.fn> }) => Promise<void>,
+  ) {
+    const previousCopilotExec = process.env.COPILOT_EXECUTABLE;
+    const previousAdeHome = process.env.ADE_HOME;
+    const previousCopilotHome = process.env.COPILOT_HOME;
+    const testHome = fs.mkdtempSync(path.join(tmpHomeRoot, "copilot-catalog-"));
+    process.env.COPILOT_EXECUTABLE = path.join(testHome, "copilot-runtime");
+    process.env.ADE_HOME = testHome;
+    process.env.COPILOT_HOME = testHome;
+    invalidateCopilotModelCatalogCache();
+
+    const requestMock = vi.fn(async (method: string) => (method === "models" ? { models: liveModels, auto: null } : null));
+    const acquireMock = vi.mocked(acquireCopilotSdkConnection);
+    const originalImpl = acquireMock.getMockImplementation();
+    acquireMock.mockImplementation(async () => ({
+      pooled: { request: requestMock } as never,
+      generation: 1,
+      poolKey: "copilot-catalog-test",
+    }));
+
+    try {
+      const { service } = createService();
+      await run({ service, requestMock });
+    } finally {
+      if (originalImpl) acquireMock.mockImplementation(originalImpl);
+      if (previousCopilotExec === undefined) delete process.env.COPILOT_EXECUTABLE;
+      else process.env.COPILOT_EXECUTABLE = previousCopilotExec;
+      if (previousAdeHome === undefined) delete process.env.ADE_HOME;
+      else process.env.ADE_HOME = previousAdeHome;
+      if (previousCopilotHome === undefined) delete process.env.COPILOT_HOME;
+      else process.env.COPILOT_HOME = previousCopilotHome;
+      invalidateCopilotModelCatalogCache();
+    }
+  }
+
+  it("keeps Copilot stale after a passive refresh-stale catalog build so opening the Copilot picker loads the account's full model list", async () => {
+    await withCopilotCatalogTestEnv([
+      { id: "auto", name: "Auto" },
+      { id: "claude-opus-5.5", name: "Claude Opus 5.5", modelPickerCategory: "powerful", modelPickerPriceCategory: "high" },
+      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", modelPickerCategory: "powerful", modelPickerPriceCategory: "medium" },
+    ], async ({ service, requestMock }) => {
+      // Passive cold-start catalog build (default mode: "refresh-stale", no
+      // refreshProvider) never probes Copilot and falls back to Auto alone.
+      const passive = await service.getModelCatalog({ mode: "refresh-stale" });
+      expect(copilotCatalogIds(passive)).toEqual(["github-copilot/auto"]);
+      expect(requestMock).not.toHaveBeenCalled();
+
+      // Opening the Copilot rail asks refresh-stale for copilot: it must still
+      // report stale (not marked fresh by the passive build above).
+      const railCheck = await service.getModelCatalog({ mode: "refresh-stale", refreshProvider: "copilot" });
+      expect(railCheck.stale).toBe(true);
+
+      // The picker's follow-up force refresh loads the account's full list.
+      const forced = await service.getModelCatalog({ mode: "force", refreshProvider: "copilot" });
+      expect(copilotCatalogIds(forced)).toEqual([
+        "github-copilot/auto",
+        "github-copilot/claude-opus-5.5",
+        "github-copilot/gpt-6.2-sol",
+      ]);
+      expect(requestMock).toHaveBeenCalledWith("models");
+
+      // Once Copilot's live probe succeeded, a subsequent rail check is fresh.
+      const afterProbe = await service.getModelCatalog({ mode: "refresh-stale", refreshProvider: "copilot" });
+      expect(afterProbe.stale).toBe(false);
+    });
+  });
+
+  it("invalidates the cached chat catalog when Copilot's shared cache updates out-of-band and reuses it without a duplicate SDK probe", async () => {
+    await withCopilotCatalogTestEnv([
+      { id: "auto", name: "Auto" },
+      { id: "gpt-6-luna", name: "GPT-6 Luna" },
+    ], async ({ service, requestMock }) => {
+      const initial = await service.getModelCatalog({ mode: "cached" });
+      expect(copilotCatalogIds(initial)).toEqual(["github-copilot/auto"]);
+
+      // Simulate aiIntegrationService finishing Copilot discovery in the background.
+      writeCopilotModelCatalogCache(
+        copilotSdkModelDescriptors([
+          { id: "auto", name: "Auto" },
+          { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" },
+        ]),
+        null,
+      );
+
+      const staleCheck = await service.getModelCatalog({ mode: "cached" });
+      expect(staleCheck.stale).toBe(true);
+
+      // Automatic stale refresh picks up the freshly saved list with zero extra SDK probes.
+      const refreshed = await service.getModelCatalog({ mode: "force", refreshProvider: "copilot" });
+      expect(copilotCatalogIds(refreshed)).toEqual(["github-copilot/auto", "github-copilot/claude-sonnet-5.5"]);
+      expect(requestMock).not.toHaveBeenCalled();
+
+      // An explicit user Refresh always queries Copilot live.
+      const userRefreshed = await service.getModelCatalog({ mode: "force", refreshProvider: "copilot", userRefresh: true });
+      expect(copilotCatalogIds(userRefreshed)).toEqual(["github-copilot/auto", "github-copilot/gpt-6-luna"]);
+      expect(requestMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

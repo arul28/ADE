@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { resolveTrustedWindowsTool } from "../lib/trustedWindowsTools";
 // The supervisor polls the heartbeat on the brain's own beat interval and judges
@@ -707,14 +708,66 @@ export function readWindowsServicePidRecord(pidPath: string): WindowsServicePidR
   }
 }
 
-export function buildWindowsSupervisorQueryArgs(pid: number, launcherPath: string): string[] {
-  const launcherLiteral = powerShellSingleQuotedLiteral(launcherPath);
+function normalizeWindowsDirectory(value: string): string {
+  return path.win32.normalize(value.trim()).replace(/[\\/]+$/, "").toLowerCase();
+}
+
+function windowsProfileDir(env: NodeJS.ProcessEnv = process.env): string | null {
+  const explicit = env.USERPROFILE?.trim() || env.HOME?.trim();
+  if (explicit) return normalizeWindowsDirectory(explicit);
+  if (env !== process.env) return null;
+  try {
+    const home = os.homedir().trim();
+    return home ? normalizeWindowsDirectory(home) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * DAEX-WINDOW: after `~/.ade` moves to `~/.daex` (leaving `.ade` as a junction),
+ * a startup entry or running supervisor left by 1.2.137 still names the `.ade`
+ * spelling of the same launcher (`<UserProfile>\.ade\runtime\brain-service-<hash>.ps1`).
+ * Return both spellings ONLY when `launcherPath` lives under the user profile's
+ * default `.daex`/`.ade` (or `-alpha`) runtime folder; custom homes outside the
+ * user profile and beta return `[launcherPath]`.
+ */
+export function windowsLauncherPathSpellings(launcherPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const runtimeDir = path.win32.dirname(launcherPath);
+  if (path.win32.basename(runtimeDir).toLowerCase() !== "runtime") return [launcherPath];
+  const homeDir = path.win32.dirname(runtimeDir);
+  const homeName = path.win32.basename(homeDir).toLowerCase();
+  const twinName = homeName === ".daex"
+    ? ".ade"
+    : homeName === ".ade"
+      ? ".daex"
+      : homeName === ".daex-alpha"
+        ? ".ade-alpha"
+        : homeName === ".ade-alpha"
+          ? ".daex-alpha"
+          : null;
+  if (!twinName) return [launcherPath];
+  const parentDir = path.win32.dirname(homeDir);
+  const profileDir = windowsProfileDir(env);
+  if (!profileDir || normalizeWindowsDirectory(parentDir) !== profileDir) return [launcherPath];
+  const twinPath = path.win32.join(parentDir, twinName, path.win32.basename(runtimeDir), path.win32.basename(launcherPath));
+  return twinPath.toLowerCase() === launcherPath.toLowerCase() ? [launcherPath] : [launcherPath, twinPath];
+}
+
+export function buildWindowsSupervisorQueryArgs(
+  pid: number,
+  launcherPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const launcherLiterals = windowsLauncherPathSpellings(launcherPath, env)
+    .map(powerShellSingleQuotedLiteral)
+    .join(", ");
   const query = [
     "$ErrorActionPreference = 'Stop'",
     `$process = Get-CimInstance Win32_Process -Filter ${powerShellSingleQuotedLiteral(`ProcessId = ${pid}`)} -ErrorAction SilentlyContinue`,
     "if ($null -eq $process) { exit 3 }",
     "$commandLine = [string]$process.CommandLine",
-    `$matchesLauncher = $commandLine.IndexOf(${launcherLiteral}, [StringComparison]::OrdinalIgnoreCase) -ge 0`,
+    `$matchesLauncher = [bool](@(${launcherLiterals}) | Where-Object { $commandLine.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })`,
     "if (-not $matchesLauncher -or $process.Name -notmatch '^powershell(?:\\.exe)?$') { exit 4 }",
     "[Console]::Out.Write($process.ProcessId)",
   ].join("; ");
@@ -774,9 +827,10 @@ function runtimeStatusArgs(command: AdeServiceCommand, socketPath: string): stri
 
 export const defaultWindowsRuntimeReadiness: WindowsRuntimeReadinessProbe = (args) => {
   const { pidRecord, spawnSync: run } = args;
+  const supervisorEnv = args.command.env ? { ...process.env, ...args.command.env } : process.env;
   const supervisor = run(
     windowsPowerShellCommand(),
-    buildWindowsSupervisorQueryArgs(pidRecord.supervisorPid, args.launcherPath),
+    buildWindowsSupervisorQueryArgs(pidRecord.supervisorPid, args.launcherPath, supervisorEnv),
     { encoding: "utf8", windowsHide: true },
   );
   if (supervisor.status !== 0) {
@@ -861,6 +915,7 @@ export function queryWindowsSupervisor(args: {
   spawnSync: ServiceManagerSpawnSync;
   launcherPath: string;
   pidPath: string;
+  env?: NodeJS.ProcessEnv;
   readPidRecord?: (pidPath: string) => WindowsServicePidRecord | null;
 }): WindowsSupervisorState {
   const record = (args.readPidRecord ?? readWindowsServicePidRecord)(args.pidPath);
@@ -876,7 +931,7 @@ export function queryWindowsSupervisor(args: {
   }
   const result = args.spawnSync(
     windowsPowerShellCommand(),
-    buildWindowsSupervisorQueryArgs(record.supervisorPid, args.launcherPath),
+    buildWindowsSupervisorQueryArgs(record.supervisorPid, args.launcherPath, args.env),
     { encoding: "utf8", windowsHide: true },
   );
   if (result.status === 0) {

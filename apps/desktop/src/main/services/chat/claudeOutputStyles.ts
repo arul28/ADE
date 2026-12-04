@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseYaml } from "../shared/lazyPackages";
+import { compareTextInsensitive } from "../../../shared/formatting";
 import type { AgentChatClaudeOutputStyle, AgentChatClaudePlugin } from "../../../shared/types/chat";
 import { pathKey, pathsEqual } from "../shared/pathCompare";
 import { claudeConfigHome } from "../shared/providerConfigHomes";
@@ -253,7 +254,6 @@ function discoverOutputStyleFiles(
   source: AgentChatClaudeOutputStyle["source"],
   pluginPath?: string,
 ): AgentChatClaudeOutputStyle[] {
-  if (!fs.existsSync(dir)) return [];
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -289,7 +289,7 @@ function discoverPluginRoots(pluginsDir: string): string[] {
   const roots: string[] = [];
   const seen = new Set<string>();
   const visit = (dir: string, depth: number): void => {
-    if (depth > MAX_PLUGIN_DEPTH || !fs.existsSync(dir)) return;
+    if (depth > MAX_PLUGIN_DEPTH) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -387,7 +387,7 @@ export function discoverClaudeOutputStyles(cwd: string): AgentChatClaudeOutputSt
     }
   }
 
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return [...byName.values()].sort((a, b) => compareTextInsensitive(a.name, b.name));
 }
 
 export function resolveClaudeOutputStyle(cwd: string, requestedName: string): AgentChatClaudeOutputStyle | null {
