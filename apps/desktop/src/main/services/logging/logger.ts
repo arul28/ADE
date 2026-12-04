@@ -162,6 +162,7 @@ export function createFileLogger(
   let closed = false;
   let logDirReady = false;
   let logStream: fs.WriteStream | null = null;
+  let pendingStreamClose: Promise<void> | null = null;
   let idleCloseTimer: NodeJS.Timeout | null = null;
   let rotationBlockedUntil = 0;
 
@@ -198,31 +199,39 @@ export function createFileLogger(
     }
   };
 
-  const closeLogStream = (): Promise<void> => new Promise((resolve) => {
+  const trackStreamClose = (stream: fs.WriteStream, callEnd: boolean): Promise<void> => {
+    if (stream.closed) return pendingStreamClose ?? Promise.resolve();
+    const prior = pendingStreamClose;
+    const closing = new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        stream.off("close", finish);
+        resolve();
+      };
+      // Wait for `close` (not `end`'s `finish` callback, and not `destroyed`
+      // alone) so libuv has closed the OS file descriptor before callers rename
+      // the file or parent folder on Windows.
+      stream.once("close", finish);
+      if (callEnd && !stream.destroyed) {
+        stream.end();
+      }
+    });
+    const chained = prior ? prior.then(() => closing) : closing;
+    pendingStreamClose = chained;
+    void chained.finally(() => {
+      if (pendingStreamClose === chained) pendingStreamClose = null;
+    });
+    return chained;
+  };
+
+  const closeLogStream = (): Promise<void> => {
     const stream = logStream;
-    if (!stream) {
-      resolve();
-      return;
-    }
+    if (!stream) return pendingStreamClose ?? Promise.resolve();
     logStream = null;
-    if (stream.closed || stream.destroyed) {
-      resolve();
-      return;
-    }
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      stream.off("close", finish);
-      stream.off("error", finish);
-      resolve();
-    };
-    // Wait for `close` (not `end`'s `finish` callback) so libuv has closed the
-    // OS file descriptor before callers rename the file or parent folder on Windows.
-    stream.once("close", finish);
-    stream.once("error", finish);
-    stream.end();
-  });
+    return trackStreamClose(stream, true);
+  };
 
   // Moves the active log aside as the staging file. Returns false when there
   // is nothing to stage. A locked active log (Windows) cannot be renamed, so
@@ -304,6 +313,7 @@ export function createFileLogger(
       if (logStream === stream) {
         logStream = null;
       }
+      void trackStreamClose(stream, false);
       stream.destroy();
     });
     logStream = stream;

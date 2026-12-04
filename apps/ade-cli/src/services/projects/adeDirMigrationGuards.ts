@@ -12,7 +12,7 @@ import {
 import { normalizeProjectRootPath } from "./projectRoots";
 import { findListeningWindowsPipe, resolveMachineEndpointNames } from "./machineLayout";
 import { carryClaudeKeychainLoginsOnce } from "./claudeKeychainCarry";
-import { repointMovedHome } from "./dataFolderRepoint";
+import { hasHomeRepointPending, repointMovedHome } from "./dataFolderRepoint";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
 /**
@@ -174,17 +174,18 @@ export async function migrateMachineHomeAtStart(args: {
     else return null;
   }
   const [currentHome, legacyHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir);
+  const isHomeBusy = async (): Promise<boolean> => {
+    for (const home of [currentHome, legacyHome]) {
+      if (fs.existsSync(home) && await isAdeHomeInUse(home, channel, env)) return true;
+    }
+    return false;
+  };
   const outcome = await migrateAdeDir({
     parentDir: homeDir,
     kind: "home",
     channel,
     logger: args.logger,
-    isBusy: async () => {
-      for (const home of [currentHome, legacyHome]) {
-        if (fs.existsSync(home) && await isAdeHomeInUse(home, channel, env)) return true;
-      }
-      return false;
-    },
+    isBusy: isHomeBusy,
   });
   if (outcome.action === "current") {
     // Another process may have moved the home after early startup cached `~/.ade`.
@@ -205,11 +206,15 @@ export async function migrateMachineHomeAtStart(args: {
       args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { error: (error as NodeJS.ErrnoException)?.code ?? "threw" });
     }
   }
-  if (outcome.action === "moved" || outcome.action === "current") {
+  if (outcome.action === "moved" || (outcome.action === "current" && hasHomeRepointPending({ legacyHome, currentHome }))) {
     // Paths the home keeps about itself, and the history of chats whose
-    // working folder is inside it (`dataFolderRepoint.ts`).
+    // working folder is inside it (`dataFolderRepoint.ts`). On a home that was
+    // already current, skip while a brain or desktop bridge is running so we
+    // never rewrite JSON files or rename agent folders underneath it.
     try {
-      repointMovedHome({ legacyHome, currentHome, logger: args.logger });
+      if (outcome.action === "moved" || !(await isHomeBusy())) {
+        repointMovedHome({ legacyHome, currentHome, logger: args.logger });
+      }
     } catch (error) {
       args.logger?.warn?.("daex_dir.home_repoint_failed", { error: error instanceof Error ? error.message : String(error) });
     }
