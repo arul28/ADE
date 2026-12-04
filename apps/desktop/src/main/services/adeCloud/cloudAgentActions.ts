@@ -14,17 +14,18 @@
  * through a desktop's approval window, so those go to the desktop attached to
  * this brain over the desktop bridge; a brain with none says so.
  *
- * Spending hours and deletes ask first. A person's own client (the desktop, the CTO)
- * already decided. An agent's call raises an approval card in its own chat,
- * which gives up after five minutes. A full-auto chat or an automation run has
- * nobody watching, so ADE answers for it, never stalling the agent: yes to
- * spending hours within the agent limits, no to deleting a machine that chat didn't
- * make. Plan mode says no to all of it. Every answer ADE gives itself leaves
- * a line in the chat. An outside app on ADE MCP with write access is answered
- * the same way (it has no chat, so the line goes to the log), and a delete or
- * a cancel from it always needs the person. A size change always needs the
- * person: an agent nobody watches never makes one. A person is never counted
- * against the daily limit.
+ * Spending hours and deletes ask first. A person's own client (the desktop,
+ * web or phone) already decided. An agent's or scout's call checks saved
+ * always-allow rules and limits, or raises an approval card in its own chat,
+ * which gives up after five minutes. A full-auto chat shows the card when it
+ * hits a limit or when unattended spending is off; an automation run or DAEX
+ * MCP app has nobody watching, so ADE answers for it within the agent limits
+ * and declines when a limit blocks it. Plan mode says no to all of it. Every
+ * answer ADE gives itself leaves a line in the chat. An outside app on ADE MCP
+ * with write access is answered the same way (it has no chat, so the line goes
+ * to the log), and a delete or a cancel from it always needs the person. A size
+ * change always needs the person: an agent nobody watches never makes one. A
+ * person is never counted against the daily limit.
  *
  * An agent never makes a computer on its own: a make, a copy or a move asks
  * the person on a card in the agent's chat, a full-auto chat too, and with
@@ -116,7 +117,7 @@ import type { CloudDiskGrowAnswer, CloudDiskGrowHost } from "./cloudDiskGrowHost
 import { CLOUD_TIER_IDS, cloudTier, cloudTierOfMachine, cloudTierOfShape, cloudTierRateLabel, cloudTiers, isCloudTierId, type CloudTierId } from "../../../shared/cloudTiers";
 import { cloudCreditScaleOf, cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { cloudAdsViewOf, cloudPriceNowText, cloudPricingOf } from "../../../shared/cloudAdPriceWords";
-import { CLOUD_MAC_NAME, cloudMacOfferOf, cloudMacProviderRefusal, cloudMacRateText } from "../../../shared/cloudMac";
+import { CLOUD_MAC_NAME, cloudMacOfferOf, cloudMacProviderRefusal, cloudMacRateText, isCloudMacMachine } from "../../../shared/cloudMac";
 import { cloudLaneLaunchStartRefusal, cloudLaneStartBlock, type CloudLaneLaunchStatus } from "../../../shared/cloudLaneLaunch";
 import type { ChatLaunchArgs, ChatLaunchChatArgs } from "../../../shared/types";
 import { CLOUD_AUTO_SIZE } from "../../../../../account-directory/src/cloud/contract";
@@ -482,6 +483,13 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
        */
       macStart?: boolean;
       /**
+       * Starts a DAEX Cloud iPhone (5 credits/min, same as a Mac): only the
+       * person's yes or a saved `iphone` always-allow rule starts one. A
+       * full-auto chat or scout shows the card; an automation or DAEX MCP app
+       * is refused.
+       */
+      phoneStart?: boolean;
+      /**
        * A second yes on the card (a lane delete's "Keep for later"): the
        * person picks it instead of `confirm`, and the answer's `choice` says
        * so. Never picked for a caller nobody watches: that one gets `confirm`.
@@ -649,12 +657,16 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
     const macLimits = card.macStart === true && !viaAdeMcp && (automation || level === "full-auto") ? preReadLimits : null;
     const macStartAlone = macLimits != null && macLimits.fallback !== true
       && macLimits.unattendedSpend === true && macLimits.allowMacStart === true;
+    let limitNotice: string | null = alwaysAllowBlockNotice;
+    let limitBlocksAlwaysAllow = alwaysAllowBlockNotice != null;
     const personDecides = card.action === "person_only" || card.tierChange === true || card.makesComputer === true
       || (card.macStart === true && !macStartAlone)
+      || card.phoneStart === true
       || (card.action === "delete" && !card.madeByThisChat)
       || alwaysAllowBlockNotice != null;
     if (viaAdeMcp || automation || (level === "full-auto" && !personDecides)) {
       const where = viaAdeMcp ? `this app connected through ${BRAND.NAME} MCP` : automation ? "this automation run" : "this full-auto chat";
+      const personPresent = !viaAdeMcp && !automation && Boolean(chatSessionId && approvals);
       if (card.makesComputer) declineComputer(where);
       if (card.action === "person_only") {
         notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: only you can decide it.`);
@@ -663,6 +675,10 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
       if (card.macStart && !macStartAlone) {
         notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: only you can start a Mac.`);
         throw new CloudDeclined(`${card.title}: declined. A ${CLOUD_MAC_NAME} starts only with the person's yes. Start the lane on Linux, or ask them to start it on a Mac.`);
+      }
+      if (card.phoneStart) {
+        notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: only you can start the ${BRAND.CLOUD_NAME} iPhone.`);
+        throw new CloudDeclined(`${card.title}: declined. A ${BRAND.CLOUD_NAME} iPhone starts only with the person's yes.`);
       }
       if (card.tierChange) {
         notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: only you can change a computer's size.`);
@@ -695,38 +711,71 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
         notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: ${why}`);
         throw new CloudDeclined(`${card.title}: declined. ${why} ${change}`.trim());
       };
-      if (limits && !limits.unattendedSpend) refuse("your settings say unattended agents ask before anything that uses credits.");
-      if (limits && card.shape && !cloudShapeWithin(card.shape, limits.maxShape)) {
+      // A full-auto chat that hits a limit falls through to the approval card
+      // when a person's chat is there; automations and MCP apps decline cleanly.
+      let fallThroughToCard = false;
+      if (limits && !limits.unattendedSpend) {
+        if (!personPresent) refuse("your settings say unattended agents ask before anything that uses credits.");
+        fallThroughToCard = true;
+      }
+      if (!fallThroughToCard && limits && card.shape && !cloudShapeWithin(card.shape, limits.maxShape)) {
         const max = cloudShapeById(limits.maxShape);
-        refuse(`agents may pick up to ${max.label} on their own.`);
+        if (!personPresent) refuse(`agents may pick up to ${max.label} on their own.`);
+        const wanted = cloudShapeById(card.shape);
+        limitNotice = `${wanted.label} is larger than your auto-allow size limit (${max.label}).`;
+        limitBlocksAlwaysAllow = true;
+        fallThroughToCard = true;
       }
       // hoursCheck lets hours it couldn't read through, for a person to decide; nobody decides here.
-      const blocked = costs && card.usesHours !== false ? cloudUnattendedHoursBlock(await readAccount()) : null;
-      if (blocked) {
-        const why = blocked === "out_of_hours" ? CLOUD_OUT_OF_HOURS_MESSAGE : CLOUD_HOURS_UNKNOWN_MESSAGE;
-        notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: ${why}`);
-        throw new CloudDeclined(`${card.title}: declined. ${why}`);
+      if (!fallThroughToCard) {
+        const blocked = costs && card.usesHours !== false ? cloudUnattendedHoursBlock(await readAccount()) : null;
+        if (blocked === "out_of_hours") {
+          notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: ${CLOUD_OUT_OF_HOURS_MESSAGE}`);
+          throw new CloudDeclined(`${card.title}: declined. ${CLOUD_OUT_OF_HOURS_MESSAGE}`);
+        }
+        if (blocked === "hours_unknown") {
+          if (!personPresent) {
+            notice(`${BRAND.NAME} said no to "${card.title}" in ${where}: ${CLOUD_HOURS_UNKNOWN_MESSAGE}`);
+            throw new CloudDeclined(`${card.title}: declined. ${CLOUD_HOURS_UNKNOWN_MESSAGE}`);
+          }
+          limitNotice = `${BRAND.NAME} couldn't verify your ${BRAND.CLOUD_NAME} credits right now, so it asked first.`;
+          limitBlocksAlwaysAllow = true;
+          fallThroughToCard = true;
+        }
       }
-      if (limits && card.newMachine) {
-        // A count it can't read says no: nobody is here to decide instead.
+      if (!fallThroughToCard && limits && card.newMachine) {
+        // A count it can't read says no when nobody is here; with a chat, ask the person.
         const listed = await deps.machines.agentMadeToday().catch((error: unknown) => {
           logger.warn?.("cloud.agent_made_today_read_failed", { error: getErrorMessage(error) });
           return null;
         });
-        if (listed == null) refuse(`${BRAND.NAME} couldn't count today's new computers, so it can't check the daily limit. Try again soon.`, "");
-        // Makes still running are in neither count: they go on top of the larger one.
-        const made = agentNewComputersToday(listed ?? 0);
-        if (made >= limits.machinesPerDay) {
-          const perDay = limits.machinesPerDay;
-          refuse(
-            `your agents hit today's limit of ${perDay} new computer${perDay === 1 ? "" : "s"} a day.`,
-            `Change it in ${CLOUD_DAILY_LIMIT_SETTING}.`,
-          );
+        if (listed == null) {
+          if (!personPresent) refuse(`${BRAND.NAME} couldn't count today's new computers, so it can't check the daily limit. Try again soon.`, "");
+          limitNotice = `${BRAND.NAME} couldn't check today's new-computer count right now, so it asked first.`;
+          limitBlocksAlwaysAllow = true;
+          fallThroughToCard = true;
+        } else {
+          // Makes still running are in neither count: they go on top of the larger one.
+          const made = agentNewComputersToday(listed);
+          if (made >= limits.machinesPerDay) {
+            const perDay = limits.machinesPerDay;
+            if (!personPresent) {
+              refuse(
+                `your agents hit today's limit of ${perDay} new computer${perDay === 1 ? "" : "s"} a day.`,
+                `Change it in ${CLOUD_DAILY_LIMIT_SETTING}.`,
+              );
+            }
+            limitNotice = `Your agents reached today's limit of ${perDay} new computer${perDay === 1 ? "" : "s"} a day.`;
+            limitBlocksAlwaysAllow = true;
+            fallThroughToCard = true;
+          }
         }
       }
-      notice(`${BRAND.NAME} approved "${card.title}" for ${where}, within what you let agents do.`);
-      if (!card.newMachine) return { ...nothing, unattended: true, maker };
-      return { ...nothing, ...reserveSlot(), unattended: true, maker };
+      if (!fallThroughToCard) {
+        notice(`${BRAND.NAME} approved "${card.title}" for ${where}, within what you let agents do.`);
+        if (!card.newMachine) return { ...nothing, unattended: true, maker };
+        return { ...nothing, ...reserveSlot(), unattended: true, maker };
+      }
     }
     if (!chatSessionId || !approvals) {
       throw noChatToAsk();
@@ -735,7 +784,7 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
     const question = card.question?.trim() || `${card.title}?`;
     const normalizedProjectOrigin = laneStart?.projectOrigin ? normalizeGitRemoteIdentity(laneStart.projectOrigin) : null;
     const projectLabel = shortCloudProjectLabel(normalizedProjectOrigin);
-    const alwaysAllowOptions: CloudLaneApprovalAlwaysOption[] = laneStart && !matchedAlwaysAllow
+    const alwaysAllowOptions: CloudLaneApprovalAlwaysOption[] = laneStart && !matchedAlwaysAllow && !limitBlocksAlwaysAllow
       ? [
           ...(callerIdentity
             ? [{
@@ -781,12 +830,12 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
           specsLine: laneStart.specsLine,
           ...(laneStart.detailLine ? { detailLine: laneStart.detailLine } : {}),
           confirmLabel: card.confirm,
-          ...(alwaysAllowBlockNotice ? { limitNotice: alwaysAllowBlockNotice } : {}),
+          ...(limitNotice ? { limitNotice } : {}),
           alwaysAllowOptions,
           alwaysAllowNote,
         }
       : null;
-    const impactText = [alwaysAllowBlockNotice, body.trim()].filter(Boolean).join("\n");
+    const impactText = [limitNotice, body.trim()].filter(Boolean).join("\n");
     let response: Awaited<ReturnType<CloudChatApprovals["requestChatInput"]>>;
     try {
       response = await approvals.requestChatInput({
@@ -1062,12 +1111,70 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
       return await runAction(box, { instanceId: box.instanceId, action: "sleep" });
     },
 
-    /** A wake uses hours like opening one of its lanes; the server refuses it at 0 hours. */
+    /**
+     * Waking an asleep computer uses credits like starting a lane (and the
+     * server refuses it at 0 credits), so agents check approval, limits and
+     * saved always-allow rules first. A computer already running or starting
+     * skips the card (plan mode is still declined).
+     */
     async wake(rawArgs?: unknown) {
       const args = record(rawArgs);
       const { box, all } = await resolveMachine(text(args, "machine"));
       const approval = readApproval(args);
       await outsideAgentCheck(approval, all.account);
+      const name = box.name ?? box.instanceId;
+      if (box.state === "running" || box.state === "starting") {
+        if (approval.by === "agent" && !approval.viaAdeMcp && approval.chatSessionId && deps.approvals) {
+          if ((await deps.approvals.permissionLevel(approval.chatSessionId)) === "plan") {
+            deps.approvals.notice(approval.chatSessionId, `${BRAND.NAME} said no to "Wake "${name}"" for this chat: plan mode changes nothing.`);
+            throw new CloudDeclined(`Wake "${name}": declined, because this chat is in plan mode.`);
+          }
+        }
+      } else {
+        const isMac = isCloudMacMachine(box);
+        const catalog = cloudCatalogOf(all.account);
+        const words = cloudUnitWords(all.account);
+        const kind = cloudMachineKindOf(box.type);
+        const free = !isMac && (box.shapeId ? cloudHoursRate(kind, box.shapeId, catalog) === 0 : box.hoursRate === 0);
+        if (approval.by === "agent" && !free && cloudOutOfHours(all.account)) {
+          throw new Error(CLOUD_OUT_OF_HOURS_MESSAGE);
+        }
+        const offer = isMac ? cloudMacOfferOf(all.account) : null;
+        const macRate = offer
+          ? cloudMacRateText(offer, words, cloudAdsViewOf(all.account))
+          : "5 credits a minute · 4 with ads";
+        const specsLine = isMac
+          ? offer
+            ? `${offer.cpu} CPU, ${offer.memoryGb} GB, ${offer.driveGb} GB drive · ${macRate}`
+            : `${CLOUD_MAC_NAME} · ${macRate}`
+          : [
+              describeCloudMachineSize(box, catalog),
+              box.shapeId
+                ? describeCloudHoursUse(kind, box.shapeId, catalog, words)
+                : box.hoursRate != null
+                  ? `Uses ${formatCloudHoursRate(box.hoursRate, words)} while awake.`
+                  : "",
+            ].filter(Boolean).join(". ");
+        await approve(approval, {
+          action: "spend",
+          title: isMac ? `Wake "${name}" (${CLOUD_MAC_NAME})` : `Wake "${name}" on ${BRAND.CLOUD_NAME}`,
+          question: `Wake "${name}"?`,
+          body: isMac
+            ? `${BRAND.NAME} wakes "${name}" (${CLOUD_MAC_NAME}). It uses ${macRate} while it runs.`
+            : `${BRAND.NAME} wakes "${name}" (${specsLine || `${BRAND.CLOUD_NAME} computer`}).`,
+          confirm: isMac ? "Wake the Mac" : "Wake it",
+          ...(isMac ? { macStart: true } : { shape: box.shapeId ?? null }),
+          ...(free ? { usesHours: false as const } : {}),
+          personPlace: `Run it from a ${BRAND.NAME} chat, or wake it from Settings › ${BRAND.CLOUD_NAME}.`,
+          laneStart: {
+            os: isMac ? "mac" : "linux",
+            projectOrigin: deps.projectOriginUrl?.() ?? null,
+            specsLine,
+            detailLine: null,
+            macOffered: Boolean(cloudMacOfferOf(all.account)),
+          },
+        });
+      }
       // An outside agent's wake says so, and the server refuses it on the free plan.
       const viaAdeMcp = approval.by === "agent" && approval.viaAdeMcp === true;
       return await runAction(box, { instanceId: box.instanceId, action: "wake", ...(viaAdeMcp ? { origin: "mcp" as const } : {}) });
@@ -1718,6 +1825,7 @@ export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
       body: `${BRAND.NAME} starts a ${BRAND.CLOUD_NAME} iPhone (${model.label}). It uses ${rateText}, billed by the second, and stops after 5 minutes idle.`,
       confirm: "Start the iPhone",
       newMachine: true,
+      phoneStart: true,
       personPlace: `Run it from a ${BRAND.NAME} chat, or start it from the Apple panel in ${BRAND.NAME}.`,
       laneStart: {
         os: "iphone",

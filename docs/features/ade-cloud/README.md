@@ -1774,32 +1774,40 @@ brain can read it.
 
 **Who may start one.**
 
-- **The CTO** (`createLane`, `spawnChat` with `machine: "cloud"`) calls
-  `cloud.lane_launch` on its home brain; the card shows in the CTO chat.
+- **Scouts and the CTO** (`createLane`, `spawnChat` with `machine: "cloud"`,
+  `runMachineAction`, or `daex cloud` / `daex apple` in their shell) go through
+  the same cloud approval gate as any other agent (saved always-allow rules,
+  limits, or a single approval card in their chat — never skipping approval and
+  never asking twice via `confirmDestructive`).
 - **Automations** with `execution.cloud` run each run as a launch under the agent
   limits.
-- **Asking first**: `lane_launch` asks with the same `approve()` as
+- **Asking first**: `lane_launch`, `wake` (when the computer is asleep/stopped),
+  and `cloud_phone` (once per session start) ask with the same `approve()` as
   `cloud.create`: a card in an attended chat, the agent limits (daily count,
-  largest size, credits) in a full-auto chat or automation. On a cloud approval
-  card (Linux lane, Mac lane, or DAEX Cloud iPhone), the one-time start stays
-  the default action beside `Not now`, with the three always-allow choices
-  tucked behind one compact menu control: this agent (a scout on every machine,
-  or this chat; child chats do not inherit), any agent in this project (by git
-  repository, on all machines), or all agents in DAEX. Only a person's own click
-  on the card can save an always-allow (agents, automations, DAEX MCP apps and
-  CLI callers can never grant or widen one). Saved rules live on the account in
-  `CloudAgentLimits.alwaysAllow` (`GET/PUT /cloud/limits`), keep Linux, Mac, and
-  Cloud iPhone separate (both Mac and Cloud iPhone use 5 credits a minute, 4
-  with ads), never apply to outside DAEX MCP apps, and still enforce credits,
-  the daily count, largest size (Linux) and plan limits (when a limit blocks an
-  always-allowed start in a chat, DAEX asks on a card instead of silently
-  failing). The DAEX Cloud iPhone asks once when starting a new session and
-  never per tap, screenshot, or follow-up action while that session is running.
-  Every cloud approval card links directly to Settings › DAEX Cloud › What
-  agents may do (`#cloud-agent-limits` on desktop/web, `CloudLimitsScreen` on
-  iPhone), where every saved rule can be viewed and removed. Older apps that
-  don't know `adeCloudLaneApproval` still render the one-time start and Decline
-  via standard question options.
+  largest size, credits) in a full-auto chat or automation. When a full-auto
+  chat (or scout) hits a limit or has unattended spending off, DAEX shows the
+  approval card in that chat; when nobody is watching (an automation run, a
+  DAEX MCP app, or a chatless caller), DAEX declines cleanly with no card. On a
+  cloud approval card (Linux lane, Mac lane, wake, or DAEX Cloud iPhone), the
+  one-time start stays the default action beside `Not now`, with the three
+  always-allow choices tucked behind one compact menu control: this agent (a
+  scout on every machine, or this chat; child chats do not inherit), any agent
+  in this project (by git repository, on all machines), or all agents in DAEX.
+  Only a person's own click on the card can save an always-allow (agents,
+  automations, DAEX MCP apps and CLI callers can never grant or widen one).
+  Saved rules live on the account in `CloudAgentLimits.alwaysAllow` (`GET/PUT
+  /cloud/limits`), keep Linux, Mac, and Cloud iPhone separate (both Mac and
+  Cloud iPhone use 5 credits a minute, 4 with ads, and both ask even in
+  full-auto chats unless explicitly allowed), never apply to outside DAEX MCP
+  apps, and still enforce credits, the daily count, largest size (Linux) and
+  plan limits (when a limit blocks an always-allowed start in a chat, DAEX asks
+  on a card instead of silently failing). The DAEX Cloud iPhone asks once when
+  starting a new session and never per tap, screenshot, or follow-up action
+  while that session is running. Every cloud approval card links directly to
+  Settings › DAEX Cloud › What agents may do (`#cloud-agent-limits` on
+  desktop/web, `CloudLimitsScreen` on iPhone), where every saved rule can be
+  viewed and removed. Older apps that don't know `adeCloudLaneApproval` still
+  render the one-time start and Decline via standard question options.
 - **"May they start a Mac?"** (`CloudAgentLimits.allowMacStart`, default
   false in every preset): with "make or change computers" also on, a
   full-auto chat or an automation may start a DAEX Cloud Mac with no card,

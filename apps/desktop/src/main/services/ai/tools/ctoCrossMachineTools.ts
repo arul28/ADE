@@ -27,6 +27,8 @@ import {
   type CtoRemoteActionCall,
 } from "./ctoCrossMachine";
 import { BRAND } from "../../../../shared/brand";
+import { CLOUD_SELF_APPROVED_ACTIONS } from "../../../../shared/adeCloud";
+import { CLOUD_PHONE_SPEND_ACTIONS } from "../../../../shared/cloudPhone";
 import { executableTool } from "./executableTool";
 import { DEFAULT_ADE_TOOL_BUDGET_MS, REMOTE_CALL_ALLOWANCE_MS } from "./toolDeadline";
 
@@ -560,7 +562,15 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
       }
       try {
         const actionKind = classifyAdeActionForScout(domain, action);
-        const needsApproval = actionKind !== "read";
+        const normalizedDomain = domain.trim();
+        const normalizedAction = action.trim();
+        // Cloud and Cloud iPhone spend/delete actions run their own approval
+        // gate (saved always-allow rules, limits, or one rich card in this
+        // scout's chat), so skip `confirmDestructive` to avoid double-asking.
+        const delegatesApprovalToCloud =
+          (normalizedDomain === "cloud" && CLOUD_SELF_APPROVED_ACTIONS.has(normalizedAction))
+          || (normalizedDomain === "cloud_phone" && (CLOUD_PHONE_SPEND_ACTIONS as readonly string[]).includes(normalizedAction));
+        const needsApproval = actionKind !== "read" && !delegatesApprovalToCloud;
         const readOnly = actionKind !== "write";
         // A person can't decide on an action's name, so the card needs the reason.
         if (needsApproval && !purpose) {
@@ -571,7 +581,15 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
               : `${domain}.${action} changes something, so the user is asked first. Call again with purpose: what it does and why, in plain words.`,
           };
         }
-        const target = await targetFor(deps.crossMachine, machine);
+        const resolvedTarget = await targetFor(deps.crossMachine, machine);
+        // Account-wide cloud/cloud_phone actions run on the home brain so the
+        // scout's chat receives the approval card; computer-local actions
+        // (`clear_caches`, `grow_disk`) stay on the target computer.
+        const isComputerLocalCloudAction =
+          normalizedDomain === "cloud" && (normalizedAction === "clear_caches" || normalizedAction === "grow_disk");
+        const target = delegatesApprovalToCloud && !isComputerLocalCloudAction && !resolvedTarget.isThisMachine
+          ? deps.crossMachine.homeMachine()
+          : resolvedTarget;
         if (needsApproval && purpose) {
           const declined = await deps.confirmDestructive({
             title: actionKind === "sensitive_read" ? `Access on ${target.name}` : `A change on ${target.name}`,
@@ -593,6 +611,7 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
           action,
           ...(args ? { args } : {}),
           ...(arg !== undefined ? { arg } : {}),
+          ...(deps.currentSessionId ? { callerChatSessionId: deps.currentSessionId } : {}),
           ...(timeoutSeconds ? { timeoutMs: timeoutSeconds * 1000 } : {}),
         });
         return {

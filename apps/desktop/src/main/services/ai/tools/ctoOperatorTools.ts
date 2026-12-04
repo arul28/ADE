@@ -928,14 +928,22 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       throw new Error("A lane on DAEX Cloud starts where DAEX runs in the background. Ask the person to start it in the DAEX app (Run on: DAEX Cloud).");
     }
     // DAEX Scouts: the launch is for the named project (or the scout's note).
-    const target = (await remoteMachine(undefined, project)) ?? cross.homeMachine();
+    // `cloud.lane_launch` is account-wide and must run on this brain so the
+    // scout's own chat receives the approval card (or matches saved rules).
+    const resolvedTarget = (await remoteMachine(undefined, project)) ?? cross.homeMachine();
+    const useHomeWithOrigin = !resolvedTarget.isThisMachine && Boolean(resolvedTarget.project?.origin);
+    const target = useHomeWithOrigin ? cross.homeMachine() : resolvedTarget;
     const launchId = randomUUID();
     let status: unknown;
     try {
       status = await cross.runAction(target, {
         domain: "cloud",
         action: "lane_launch",
-        args: { launch: { ...launch, mode: "background", launchId, ...(size ? { cloud: { sizeId: size } } : {}) } },
+        args: {
+          launch: { ...launch, mode: "background", launchId, ...(size ? { cloud: { sizeId: size } } : {}) },
+          ...(useHomeWithOrigin && resolvedTarget.project?.origin ? { originUrl: resolvedTarget.project.origin } : {}),
+        },
+        callerChatSessionId: deps.currentSessionId,
         timeoutMs: CLOUD_LANE_START_TIMEOUT_MS,
       });
     } catch (error) {

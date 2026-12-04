@@ -164,6 +164,18 @@ export {
 export const ADE_CLOUD_APPROVAL_METADATA_KEY = "adeCloudApproval" as const;
 
 /**
+ * `cloud` actions whose own approval gate (`cloudAgentActions.ts`) checks
+ * limits, saved always-allow rules, or shows a chat approval card. Shared by
+ * the RPC server and the scout `runMachineAction` tool so neither skips
+ * approval and neither asks the person twice for the same action.
+ */
+export const CLOUD_SELF_APPROVED_ACTIONS: ReadonlySet<string> = new Set([
+  "create", "resize", "update", "copy", "move", "delete", "set_limits", "wake",
+  "lane_launch", "lane_start", "lane_delete", "lane_free",
+  "clear_caches", "saved_chat_delete", "session_delete", "backup_forget", "job_cancel",
+]);
+
+/**
  * ADE Cloud: Linux machines ADE runs for the person, each with ADE's brain as
  * its main process, signed in to their account, and listed with their other
  * computers.

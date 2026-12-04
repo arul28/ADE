@@ -10,7 +10,7 @@ import { BUILT_IN_BROWSER_MESSAGES_METHODS } from "../../desktop/src/shared/type
 import { CHAT_HAS_NO_PROOF_YET } from "../../desktop/src/shared/proofProvenance";
 import { resolveCurrentCliEntry } from "./lib/cliDelegation";
 import { DEMO_STEP_MAX_CHARS, RECORDING_MAX_MS, parseDemoStepFocus } from "../../desktop/src/shared/demoVideo/demoContract";
-import { cloudDomainEnabled } from "../../desktop/src/shared/adeCloud";
+import { CLOUD_SELF_APPROVED_ACTIONS, cloudDomainEnabled } from "../../desktop/src/shared/adeCloud";
 import { CLOUD_PHONE_SPEND_ACTIONS as CLOUD_PHONE_SPEND_ACTION_NAMES } from "../../desktop/src/shared/cloudPhone";
 import { createDemoEngineSet } from "../../desktop/src/main/services/demoVideo/demoEngines";
 import { localLinkOwnership } from "./services/projects/localLinkOwnership";
@@ -4445,10 +4445,8 @@ const SESSION_TOOL_HOLD_DOMAINS: ReadonlySet<string> = new Set(["ios_simulator",
  * unless a person's own client is asking.
  */
 const CLOUD_APPROVED_ACTIONS = new Set([
-  "create", "resize", "update", "copy", "move", "delete", "set_limits",
-  "lane_launch", "lane_launch_cancel",
-  // Clears a computer's caches: the person's dashboard, or an agent that asks with a card.
-  "clear_caches",
+  ...CLOUD_SELF_APPROVED_ACTIONS,
+  "lane_launch_cancel",
   // Grows this computer's disk, up to its size's maximum (Pricing v2: no plan disk).
   "grow_disk",
   // The card goes to the stamped chat, never one the caller names.
@@ -4457,13 +4455,15 @@ const CLOUD_APPROVED_ACTIONS = new Set([
   "recommend",
   // A launch's approval link and starting chat go only to who started it.
   "lane_launch_status",
-  // The account's lanes, chats, copies, backups and jobs: each delete asks in the stamped chat.
-  // `lane_start` makes a lane's new computer through `lane_launch`'s own card.
-  "lane_delete", "lane_free", "lane_start", "saved_chat_delete", "session_delete", "backup_forget", "job_cancel",
 ]);
 
-/** The `cloud` actions that add a computer that is not a new lane's: an agent's always waits on the person. */
-const CLOUD_COMPUTER_MAKE_ACTIONS: ReadonlySet<string> = new Set(["create", "copy", "move"]);
+/**
+ * In-process only: maps a `createCtoActionCaller` request object to the
+ * calling scout/CTO chat session id so account-wide cloud approval gates can
+ * match saved scout always-allow rules and post a single card in that chat.
+ * Never reachable from JSON-RPC wire callers.
+ */
+const TRUSTED_CTO_CHAT_SESSION_BY_REQUEST = new WeakMap<JsonRpcRequest, string>();
 
 /**
  * The move actions that name a source chat (`sourceSessionId`). A chat-bound
@@ -6849,8 +6849,9 @@ async function runTool(args: {
   session: SessionState;
   name: string;
   toolArgs: Record<string, unknown>;
+  trustedChatSessionId?: string | null;
 }): Promise<unknown> {
-  const { runtime, session, name, toolArgs } = args;
+  const { runtime, session, name, toolArgs, trustedChatSessionId = null } = args;
   const callerCtx = await resolveEffectiveCallerContext(runtime, session);
   if (isToolHiddenForStandaloneChat(name, callerCtx)) {
     throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `Unsupported tool: ${name}`);
@@ -7440,18 +7441,12 @@ async function runTool(args: {
       if (argsList || hasScalarArg) {
         throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `${domain}.${action} requires object arguments.`);
       }
-      // Who may say yes to spending or deleting: a person's own client (the
-      // desktop, the CTO thread) already decided; anyone else is an agent and
-      // is asked in its own chat. Never taken from the arguments. A chatless
-      // `ade --role cto` is not a person: an agent's shell can claim that role
-      // (the same rule as answering a card, above).
-      // A computer that is not a new lane's (make, copy, move) or changing
-      // agent limits (`set_limits`) is never the CTO's call: it is an agent
-      // there, so only a person's own click can grant or widen always-allow.
-      const makesComputer = domain === "cloud" && CLOUD_COMPUTER_MAKE_ACTIONS.has(action);
-      const personOnlyDesktop = domain === "cloud" && (makesComputer || action === "set_limits");
-      const callerIsPerson = mayUseUserOnlyActions(session)
-        || (!personOnlyDesktop && callerIsCto && !isTrustedChatlessAdeCliCaller(session) && await callerIsTrustedCto(runtime, session));
+      // Who may say yes to spending or deleting: only a person's own desktop
+      // client counts as the person here (web and phone reach cloud.write over
+      // sync as the person). A scout, CTO thread, agent, automation, or DAEX
+      // MCP app goes through the cloud approval gate (saved always-allow rules,
+      // limits, or a card in its chat). Never taken from the arguments.
+      const callerIsPerson = mayUseUserOnlyActions(session);
       // An outside app on an ADE MCP connection with write access (the runner
       // gives it the operator role) has no chat: it is an unattended agent,
       // held to the agent limits. Read only runs as `agent` and stays a
@@ -7461,7 +7456,9 @@ async function runTool(args: {
       // A caller with a chat is that chat's agent, asked in its chat: it never
       // takes the unattended ADE MCP path. The run, and the connection it was
       // started for, are this brain's own records.
-      const stampedChatSessionId = stampedChatSessionIdOf(session, callerCtx);
+      const stampedChatSessionId = stampedChatSessionIdOf(session, callerCtx)
+        ?? asOptionalTrimmedString(trustedChatSessionId)
+        ?? null;
       const viaAdeMcp = isVerifiedAdeMcpWriteRun(session, callerCtx);
       const { approval: _ignoredApproval, ...cloudArgs } = rawObjectArgs;
       scopedObjectArgs = {
@@ -7498,7 +7495,9 @@ async function runTool(args: {
         throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `cloud_phone.${action} requires object arguments.`);
       }
       const { approval: _ignoredApproval, ...phoneArgs } = rawObjectArgs;
-      const chatSessionId = stampedChatSessionIdOf(session, callerCtx);
+      const chatSessionId = stampedChatSessionIdOf(session, callerCtx)
+        ?? asOptionalTrimmedString(trustedChatSessionId)
+        ?? null;
       scopedObjectArgs = { ...phoneArgs, ...(chatSessionId ? { approval: { chatSessionId } } : {}) };
     }
     if (domain === "chat" && CROSS_MACHINE_MOVE_ACTIONS.has(action)) {
@@ -10678,12 +10677,16 @@ export function createAdeRpcRequestHandler(args: {
     else fileWatches.noteStop(watchArgs, clientId);
   };
 
-  const callAction = async (actionName: string, actionArgs: Record<string, unknown>): Promise<unknown> => {
+  const callAction = async (
+    actionName: string,
+    actionArgs: Record<string, unknown>,
+    trustedChatSessionId: string | null = null,
+  ): Promise<unknown> => {
     if (READ_ONLY_TOOLS.has(actionName)) {
-      return await runTool({ runtime, session, name: actionName, toolArgs: actionArgs });
+      return await runTool({ runtime, session, name: actionName, toolArgs: actionArgs, trustedChatSessionId });
     }
     if (MUTATION_TOOLS.has(actionName) || actionName === "spawn_agent" || actionName === "ask_user") {
-      return await runTool({ runtime, session, name: actionName, toolArgs: actionArgs });
+      return await runTool({ runtime, session, name: actionName, toolArgs: actionArgs, trustedChatSessionId });
     }
 
     throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `Unsupported DAEX action: ${actionName}`);
@@ -10949,7 +10952,8 @@ export function createAdeRpcRequestHandler(args: {
         domain && domainAction ? `${domain}.${domainAction}` : actionName,
       );
       try {
-        const result = await callAction(actionName, actionArgs);
+        const trustedChatSessionId = TRUSTED_CTO_CHAT_SESSION_BY_REQUEST.get(request) ?? null;
+        const result = await callAction(actionName, actionArgs, trustedChatSessionId);
         noteFileWatchAction(actionName, actionArgs, result);
         return result;
       } catch (error) {
@@ -11191,6 +11195,7 @@ export function createAdeRpcRequestHandler(args: {
 export type CtoActionCaller = (
   name: "run_ade_action" | "list_ade_actions",
   actionArgs: Record<string, unknown>,
+  options?: { chatSessionId?: string | null },
 ) => Promise<unknown>;
 
 /**
@@ -11215,13 +11220,16 @@ export async function createCtoActionCaller(args: {
     params: ctoCallerInitializeParams(args.serverVersion),
   });
   let sequence = 0;
-  return async (name, actionArgs) => {
+  return async (name, actionArgs, options) => {
     sequence += 1;
-    return await handler({
+    const request: JsonRpcRequest = {
       jsonrpc: "2.0",
       id: `cto-action-caller-${sequence}`,
       method: "ade/actions/call",
       params: { name, arguments: actionArgs },
-    });
+    };
+    const trustedChat = asOptionalTrimmedString(options?.chatSessionId);
+    if (trustedChat) TRUSTED_CTO_CHAT_SESSION_BY_REQUEST.set(request, trustedChat);
+    return await handler(request);
   };
 }
