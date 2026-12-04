@@ -73,26 +73,34 @@ export function PrChatTranscriptsSection() {
   }, [pinKey, attempt]);
 
   const loadComputerOverrides = useCallback(async () => {
-    const status = await fetchAccountStatus().catch(() => null);
-    const userId = status?.signedIn ? status.userId?.trim() || null : null;
-    if (!userId || !window.ade.accountSettings?.get) {
-      setAccountUserId(null);
-      setDeeplinkFooterDefault(true);
-      setDeeplinkFooterByComputer({});
-      return;
+    try {
+      const status = await fetchAccountStatus();
+      const userId = status?.signedIn ? status.userId?.trim() || null : null;
+      if (!userId || !window.ade.accountSettings?.get) {
+        setAccountUserId(null);
+        setDeeplinkFooterDefault(true);
+        setDeeplinkFooterByComputer({});
+        return;
+      }
+      const defaultRow = await window.ade.accountSettings.get({ scope: ACCOUNT_SCOPE_ALL, key: PR_DEEPLINK_FOOTER_KEY });
+      const baseDefault = defaultRow?.ok && typeof defaultRow.value === "boolean" ? defaultRow.value : true;
+      const overrides: Record<string, boolean> = {};
+      await Promise.all(computers.map(async (computer) => {
+        const key = accountDeviceSettingKey(computer.id, PR_DEEPLINK_FOOTER_KEY);
+        if (!key) return;
+        const row = await window.ade.accountSettings?.get({ scope: ACCOUNT_SCOPE_ALL, key });
+        if (row?.ok && typeof row.value === "boolean") overrides[computer.id] = row.value;
+      }));
+      setAccountUserId(userId);
+      setDeeplinkFooterDefault(baseDefault);
+      setDeeplinkFooterByComputer(overrides);
+    } catch (error) {
+      captureError(error, {
+        tags: { feature: "pr_deeplink_footer", action: "load_overrides" },
+        fingerprint: ["pr_deeplink_footer", "load_overrides"],
+        handled: true,
+      });
     }
-    const defaultRow = await window.ade.accountSettings.get({ scope: ACCOUNT_SCOPE_ALL, key: PR_DEEPLINK_FOOTER_KEY }).catch(() => null);
-    const baseDefault = defaultRow?.ok && typeof defaultRow.value === "boolean" ? defaultRow.value : true;
-    const overrides: Record<string, boolean> = {};
-    await Promise.all(computers.map(async (computer) => {
-      const key = accountDeviceSettingKey(computer.id, PR_DEEPLINK_FOOTER_KEY);
-      if (!key) return;
-      const row = await window.ade.accountSettings?.get({ scope: ACCOUNT_SCOPE_ALL, key }).catch(() => null);
-      if (row?.ok && typeof row.value === "boolean") overrides[computer.id] = row.value;
-    }));
-    setAccountUserId(userId);
-    setDeeplinkFooterDefault(baseDefault);
-    setDeeplinkFooterByComputer(overrides);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [computerIdsKey]);
 
@@ -108,13 +116,29 @@ export function PrChatTranscriptsSection() {
     try {
       const hasPerComputerDiff = computers.some((c) => (deeplinkFooterByComputer[c.id] ?? deeplinkFooterDefault) !== (deeplinkFooterEnabled ?? true));
       if (accountUserId && !hasPerComputerDiff && window.ade.accountSettings?.set) {
-        await window.ade.accountSettings.set({
+        const res = await window.ade.accountSettings.set({
           scope: ACCOUNT_SCOPE_ALL,
           key: PR_DEEPLINK_FOOTER_KEY,
           value: enabled,
           expectedAccountUserId: accountUserId,
         });
+        if (!res?.ok) throw new Error(res?.message || `${BRAND.NAME} couldn't save the setting.`);
+        // Clear any stale explicit per-computer rows so every computer follows the new account default.
+        if (window.ade.accountSettings.remove) {
+          await Promise.all(
+            Object.keys(deeplinkFooterByComputer).map(async (computerId) => {
+              const key = accountDeviceSettingKey(computerId, PR_DEEPLINK_FOOTER_KEY);
+              if (!key) return;
+              await window.ade.accountSettings?.remove?.({
+                scope: ACCOUNT_SCOPE_ALL,
+                key,
+                expectedAccountUserId: accountUserId,
+              });
+            }),
+          );
+        }
         setDeeplinkFooterDefault(enabled);
+        setDeeplinkFooterByComputer({});
       }
       const next = await saveProjectLocalConfig((snapshot) => ({
         ...snapshot.local,
@@ -139,14 +163,26 @@ export function PrChatTranscriptsSection() {
     setConfigBusy(true);
     setActionError(null);
     try {
-      const result = await window.ade.accountSettings.set({
-        scope: ACCOUNT_SCOPE_ALL,
-        key,
-        value: enabled,
-        expectedAccountUserId: accountUserId,
-      });
+      const result = enabled === deeplinkFooterDefault && window.ade.accountSettings.remove
+        ? await window.ade.accountSettings.remove({
+            scope: ACCOUNT_SCOPE_ALL,
+            key,
+            expectedAccountUserId: accountUserId,
+          })
+        : await window.ade.accountSettings.set({
+            scope: ACCOUNT_SCOPE_ALL,
+            key,
+            value: enabled,
+            expectedAccountUserId: accountUserId,
+          });
       if (!result?.ok) throw new Error(result?.message || `${BRAND.NAME} couldn't save the setting.`);
-      setDeeplinkFooterByComputer((prev) => ({ ...prev, [computerId]: enabled }));
+      setDeeplinkFooterByComputer((prev) => {
+        if (enabled === deeplinkFooterDefault) {
+          const { [computerId]: _removed, ...rest } = prev;
+          return rest;
+        }
+        return { ...prev, [computerId]: enabled };
+      });
       setAttempt((value) => value + 1);
     } catch (error) {
       setActionError(plainErrorText(error, `${BRAND.NAME} couldn't save the setting.`));

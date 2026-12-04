@@ -23,6 +23,7 @@ import { Banner } from "../ui/notice/Banner";
 import { branchNameFromRef, describePrTargetDiff, resolveLaneBaseBranch } from "./shared/laneBranchTargets";
 import { describeLanePrIssues } from "./shared/lanePrWarnings";
 import { plainErrorText } from "../../lib/plainError";
+import { captureError } from "../../../shared/sentry/capture";
 import { BRAND } from "../../../shared/brand";
 
 export type CreatePrModalInitialValues = {
@@ -321,7 +322,7 @@ export function CreatePrModal({
 
   React.useEffect(() => {
     const configPin = pinRef.current;
-    if (!open || !configPin) return;
+    if (!open || !configPin || typeof window.ade?.projectConfig?.get !== "function") return;
     let cancelled = false;
     normalIncludeAdeLinkTouchedRef.current = false;
     window.ade.projectConfig.get(configPin)
@@ -329,7 +330,13 @@ export function CreatePrModal({
         if (cancelled || normalIncludeAdeLinkTouchedRef.current) return;
         setNormalIncludeAdeLink(snapshot.effective.github?.prDeeplinkFooter !== false);
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        captureError(error, {
+          tags: { feature: "pr_create", action: "load_deeplink_footer_setting" },
+          fingerprint: ["pr_create", "load_deeplink_footer_setting"],
+          handled: true,
+        });
+      });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, pin?.key]);

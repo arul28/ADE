@@ -40,6 +40,9 @@ export function ClipboardDeeplinkBanner(): null {
     url: string;
     label: string;
   } | null>(null);
+  // Tracks the clipboard value seen when DAEX last gained focus so `blur` only
+  // suppresses links newly copied while DAEX was focused.
+  const clipboardOnFocusRef = React.useRef<string>("");
 
   React.useEffect(() => {
     if (isWebClientMode()) return;
@@ -47,12 +50,13 @@ export function ClipboardDeeplinkBanner(): null {
       ?.readClipboardText;
     if (typeof readApi !== "function") return;
 
-    const recordOwnClipboard = async () => {
+    const recordOwnClipboard = async (onlyIfChangedSinceFocus: boolean) => {
       try {
-        const text = await readApi();
-        if (text && looksLikeAdeDeeplink(text)) {
-          suppressClipboardDeeplink(text);
-        }
+        const raw = await readApi();
+        const text = raw?.trim() ?? "";
+        if (!text || !looksLikeAdeDeeplink(text)) return;
+        if (onlyIfChangedSinceFocus && text === clipboardOnFocusRef.current) return;
+        suppressClipboardDeeplink(text);
       } catch {
         // ignore
       }
@@ -62,6 +66,7 @@ export function ClipboardDeeplinkBanner(): null {
       try {
         const raw = await readApi();
         const text = raw?.trim() ?? "";
+        clipboardOnFocusRef.current = text;
         if (!text || !looksLikeAdeDeeplink(text)) {
           setCandidate(null);
           return;
@@ -86,13 +91,13 @@ export function ClipboardDeeplinkBanner(): null {
       void check();
     };
     const onBlur = () => {
-      // Anything already on the clipboard as the user leaves DAEX was copied
-      // here (or already seen); suppress it so returning after pasting stays quiet.
-      void recordOwnClipboard();
+      // Suppress any DAEX link newly copied while DAEX had focus (e.g. via
+      // native context menus) so returning after pasting elsewhere stays quiet.
+      void recordOwnClipboard(true);
     };
     const onCopy = () => {
       // Defer one tick so the browser/OS finishes writing the selection.
-      window.setTimeout(() => { void recordOwnClipboard(); }, 0);
+      window.setTimeout(() => { void recordOwnClipboard(false); }, 0);
     };
     const stopSuppressed = subscribeClipboardDeeplinkSuppressed((url) => {
       setCandidate((current) => (current?.url === url ? null : current));

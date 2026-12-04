@@ -19,6 +19,7 @@ import { requireChatPin } from "./chatMachinePin";
 import { branchNameFromRef, resolveLaneBaseBranch } from "../prs/shared/laneBranchTargets";
 import { buildLinearPrReference } from "../../../shared/linearMagicWords";
 import { BRAND } from "../../../shared/brand";
+import { captureError } from "../../../shared/sentry/capture";
 import { extractError } from "../../lib/format";
 
 /**
@@ -165,7 +166,7 @@ export const ChatPrInlineCreator = React.memo(function ChatPrInlineCreator({
   const pinKey = pin?.key ?? null;
 
   useEffect(() => {
-    if (!pin) return;
+    if (!pin || typeof window.ade?.projectConfig?.get !== "function") return;
     let cancelled = false;
     includeAdeLinkTouchedRef.current = false;
     window.ade.projectConfig.get(pin)
@@ -173,7 +174,13 @@ export const ChatPrInlineCreator = React.memo(function ChatPrInlineCreator({
         if (cancelled || includeAdeLinkTouchedRef.current) return;
         setIncludeAdeLink(snapshot.effective.github?.prDeeplinkFooter !== false);
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        captureError(error, {
+          tags: { feature: "chat_pr_create", action: "load_deeplink_footer_setting" },
+          fingerprint: ["chat_pr_create", "load_deeplink_footer_setting"],
+          handled: true,
+        });
+      });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pinKey]);
