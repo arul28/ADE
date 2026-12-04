@@ -1462,7 +1462,7 @@ export function cloudCanRunOf(answer: unknown): string[] {
 /** The line under a machine or device list that names what DAEX Cloud adds to it. */
 export function cloudCanRunNote(canRun: unknown): string[] {
   if (!Array.isArray(canRun) || !canRun.length) return [];
-  return [`None of these fits? ${ADE_CLOUD_NAME} can run: ${canRun.join(", ")}. Read the daex-cloud skill, then ask the person before you start one.`];
+  return [`None of these fits? ${ADE_CLOUD_NAME} can run: ${canRun.join(", ")}. Agents: read the daex-cloud skill, then ask the person before you start one.`];
 }
 
 /** `cloudComputerKeysOf` read from this machine's brain, inside a budget. Empty on any failure. */

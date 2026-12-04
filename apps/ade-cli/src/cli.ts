@@ -57,6 +57,7 @@ import {
   CLOUD_COMPUTER_LIST_BUDGET_MS,
   CLOUD_COMPUTER_LIST_REQUEST,
   MACHINE_ROW_KEY,
+  cloudCanRunNote,
   cloudCanRunOf,
   cloudComputerKeysOf,
   commandStartsComputer,
@@ -28411,7 +28412,13 @@ function buildMachinesPlan(args: string[]): CliPlan {
       const raw = values.result;
       const list = isRecord(raw) && isRecord(raw.result) && asString(raw.domain) && asString(raw.action) ? raw.result : raw;
       if (!isRecord(list) || !Array.isArray(list.machines)) return list;
-      return { ...list, machines: markCloudComputers(list.machines, cloudComputerKeysOf(values.cloud)) };
+      const canRun = cloudCanRunOf(values.cloud);
+      return {
+        ...list,
+        machines: markCloudComputers(list.machines, cloudComputerKeysOf(values.cloud)),
+        // What DAEX Cloud can start when none of these machines fits.
+        ...(canRun.length ? { cloudCanRun: canRun } : {}),
+      };
     };
     if (process.env.ADE_CHAT_SESSION_ID?.trim() || includeProjects) {
       return {
@@ -28421,12 +28428,7 @@ function buildMachinesPlan(args: string[]): CliPlan {
         machineOnly: true,
         machineAutoStart: true,
         steps: [{ key: "result", method: "machines.list", params: { includeProjects } }, cloudStep],
-        // `cloudCanRun`: what DAEX Cloud can start when none of these machines fits.
-        shapeResult: (values) => {
-          const list = withCloudMarks(values);
-          const canRun = cloudCanRunOf(values.cloud);
-          return isRecord(list) && canRun.length ? { ...list, cloudCanRun: canRun } : list;
-        },
+        shapeResult: withCloudMarks,
       };
     }
     return {
@@ -43323,6 +43325,7 @@ function formatAccountMachines(value: unknown): string {
     // noise on a list of awake machines.
     ...(anyAsleep ? ["A machine listed asleep wakes when you connect to it."] : []),
     ...cloudComputersListNote(machines.some(({ cloud }) => cloud)),
+    ...cloudCanRunNote(result.cloudCanRun),
   ].join("\n");
 }
 
