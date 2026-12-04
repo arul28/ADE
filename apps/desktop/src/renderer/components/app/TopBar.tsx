@@ -35,13 +35,13 @@ import {
 import type { CloneLocallyTarget } from "../projects/CloneLocallyDialog";
 import { cloneTargetFor, projectMenuSections } from "../projects/projectMenuEntries";
 import { ProjectCopiesMenu } from "../projects/ProjectCopiesMenu";
-import { RemoveProjectDialog, type RemoveProjectResult } from "../projects/RemoveProjectDialog";
+import type { RemoveProjectResult } from "../projects/RemoveProjectDialog";
 import { REQUEST_REMOVE_PROJECT_EVENT, notifyProjectCopiesChanged, type RemoveProjectRequest } from "../projects/removeProjectRequest";
 import { remainingCopyOrigins, repoCopyMayRemain, repoKeyForUrl } from "../projects/projectCopies";
 import { basenameCrossPlatform } from "../../../shared/pathDisplay";
 import { subscribeCopyJobReady } from "../projects/projectCopyJobs";
 import { useProjectCopiesMenu } from "../projects/useProjectCopiesMenu";
-import { ProjectIconDialog, type ProjectIconDialogTarget } from "../projects/ProjectIconDialog";
+import type { ProjectIconDialogTarget } from "../projects/ProjectIconDialog";
 import {
   forgetRemoteProjectIcon,
   getLastKnownRemoteIcon,
@@ -141,13 +141,16 @@ import { LinearQuickViewButton } from "./LinearQuickViewButton";
 import { GitHubIssuesButton } from "../issues/GitHubIssuesButton";
 import { JiraIssuesButton } from "../issues/JiraIssuesButton";
 import { CloudAgentsQuickViewButton } from "./cloudAgents/CloudAgentsQuickViewButton";
-import { PublishToGitHubDialog } from "../projects/PublishToGitHubDialog";
 import { useHasOwnComputer } from "../../state/ownComputers";
-import { ConnectionsPanel } from "./ConnectionsPanel";
 import {
   subscribeOpenConnectionsPanel,
   type ConnectionsPanelTab,
 } from "../../lib/connectionsPanel";
+
+const ConnectionsPanel = React.lazy(() => import("./ConnectionsPanel").then((m) => ({ default: m.ConnectionsPanel })));
+const PublishToGitHubDialog = React.lazy(() => import("../projects/PublishToGitHubDialog").then((m) => ({ default: m.PublishToGitHubDialog })));
+const RemoveProjectDialog = React.lazy(() => import("../projects/RemoveProjectDialog").then((m) => ({ default: m.RemoveProjectDialog })));
+const ProjectIconDialog = React.lazy(() => import("../projects/ProjectIconDialog").then((m) => ({ default: m.ProjectIconDialog })));
 import { HeaderActivityControl } from "../activity/HeaderActivityControl";
 import { HeaderUsageControl } from "../usage/HeaderUsageControl";
 import { useUsageHeaderPreferences } from "../usage/usageHeaderPreferences";
@@ -3520,14 +3523,18 @@ export function TopBar({
         width="w-[min(560px,calc(100vw_/_var(--ade-web-zoom-factor,1)_-_24px))]"
         onClose={closeConnections}
       >
-        <ConnectionsPanel
-          variant={webMode ? "web" : "desktop"}
-          initialTab={connectionsTab}
-          machineId={connectionsMachineId}
-          onClose={closeConnections}
-          onDisconnectRequested={handleRemoteTargetDisconnectRequested}
-          onRemoveRequested={handleRemoteTargetRemoveRequested}
-        />
+        {connectionsOpen ? (
+          <React.Suspense fallback={null}>
+            <ConnectionsPanel
+              variant={webMode ? "web" : "desktop"}
+              initialTab={connectionsTab}
+              machineId={connectionsMachineId}
+              onClose={closeConnections}
+              onDisconnectRequested={handleRemoteTargetDisconnectRequested}
+              onRemoveRequested={handleRemoteTargetRemoveRequested}
+            />
+          </React.Suspense>
+        ) : null}
       </HeaderSheet>
 
       <ContextMenu
@@ -3536,19 +3543,25 @@ export function TopBar({
         onClose={closeTabMenu}
         label="Project tab"
       />
-      <ProjectIconDialog target={iconDialogTarget} onClose={closeIconDialog} />
+      {iconDialogTarget ? (
+        <React.Suspense fallback={null}>
+          <ProjectIconDialog target={iconDialogTarget} onClose={closeIconDialog} />
+        </React.Suspense>
+      ) : null}
       {removeTarget ? (
-        <RemoveProjectDialog
-          key={removeTarget.groupId}
-          target={removeTarget}
-          onClose={closeRemoveDialog}
-          onRemoved={(result) => void handleProjectCopiesRemoved(
-            removeTarget.groupId,
-            removeTarget.recordScope,
-            removeTarget.repoKey,
-            result,
-          )}
-        />
+        <React.Suspense fallback={null}>
+          <RemoveProjectDialog
+            key={removeTarget.groupId}
+            target={removeTarget}
+            onClose={closeRemoveDialog}
+            onRemoved={(result) => void handleProjectCopiesRemoved(
+              removeTarget.groupId,
+              removeTarget.recordScope,
+              removeTarget.repoKey,
+              result,
+            )}
+          />
+        </React.Suspense>
       ) : null}
       <ProjectCopiesMenu
         menu={copiesMenuView && copiesMenu ? { x: copiesMenu.x, y: copiesMenu.y } : null}
@@ -3569,14 +3582,18 @@ export function TopBar({
           : null}
         onClose={closeCopiesMenu}
       />
-      <PublishToGitHubDialog
-        open={publishOpen}
-        onOpenChange={setPublishOpen}
-        defaultRepoName={publishDefaultName}
-        onPublished={() => {
-          refreshRemote();
-        }}
-      />
+      {publishOpen ? (
+        <React.Suspense fallback={null}>
+          <PublishToGitHubDialog
+            open={publishOpen}
+            onOpenChange={setPublishOpen}
+            defaultRepoName={publishDefaultName}
+            onPublished={() => {
+              refreshRemote();
+            }}
+          />
+        </React.Suspense>
+      ) : null}
     </header>
   );
 }

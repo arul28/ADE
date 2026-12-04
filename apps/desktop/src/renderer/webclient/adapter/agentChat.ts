@@ -84,7 +84,7 @@ const WEB_CHAT_PROJECT_SUBSCRIPTION_LIMIT = 8;
 export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"agentChat"> {
   const { client, commands, events, terminalRegistry } = infra;
   const chatSubscriptions = new Map<string, () => void>();
-  const deliveredEvents: string[] = [];
+  // Insertion-ordered Set gives O(1) dedupe + O(1) FIFO eviction at 500 keys.
   const deliveredEventSet = new Set<string>();
   let visibleSessionId: string | null = null;
 
@@ -92,10 +92,10 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
     const key = chatEventDedupKey(payload);
     if (deliveredEventSet.has(key)) return;
     deliveredEventSet.add(key);
-    deliveredEvents.push(key);
-    while (deliveredEvents.length > 500) {
-      const oldest = deliveredEvents.shift();
-      if (oldest) deliveredEventSet.delete(oldest);
+    while (deliveredEventSet.size > 500) {
+      const oldest = deliveredEventSet.values().next().value;
+      if (oldest === undefined) break;
+      deliveredEventSet.delete(oldest);
     }
     events.emit("agentChatEvent", payload);
   }
@@ -169,7 +169,6 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
     for (const unsubscribe of chatSubscriptions.values()) unsubscribe();
     chatSubscriptions.clear();
     visibleSessionId = null;
-    deliveredEvents.length = 0;
     deliveredEventSet.clear();
   }));
 

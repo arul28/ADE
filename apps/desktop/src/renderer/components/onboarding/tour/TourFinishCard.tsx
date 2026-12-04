@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { LockSimple } from "@phosphor-icons/react";
-import { openAdeTips } from "../tips/AdeTipsDialog";
+import { openAdeTips } from "../tips/adeTipsEvents";
 import { FLOATS_OVER_BROWSER_PROPS, modalOpen } from "../../ui/overlayState";
 import { CloudLogo } from "../../remoteTargets/cloudBrand";
 import { ProviderLogo } from "../../shared/ProviderLogos";

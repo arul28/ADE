@@ -1,4 +1,4 @@
-import { CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION } from "../../../account-directory/src/cloud/contract";
+import { CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION } from "../../../account-directory/src/cloud/pricingHeader";
 
 /**
  * The headers every call from this build to the account server's `/cloud/*`

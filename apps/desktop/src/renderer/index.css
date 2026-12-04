@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "./styles/surfaceKit.css";
 @import "./styles/scene.css";
 @import "./styles/foundation.css";

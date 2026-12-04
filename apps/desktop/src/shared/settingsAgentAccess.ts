@@ -17,7 +17,7 @@
  * never the boundary.
  */
 
-import { MCP_CATALOGUE } from "./mcpCatalogue";
+import { MCP_CATALOGUE_SETTINGS_INDEX } from "./mcpCatalogueIndex";
 import { mcpCatalogueSettingsEntryId } from "./settingsManifest";
 import { SETTING_ASK_REASONS, SETTING_VALUES } from "./settingValues";
 
@@ -62,7 +62,7 @@ const OWNER_ONLY: Record<Exclude<SettingOwnerOnlyReason, "preference">, readonly
     "mcp.servers",
     "mcp.found",
     // Each quick setup adds a server with its keys or sign-in.
-    ...MCP_CATALOGUE.filter((entry) => !entry.native).map((entry) => mcpCatalogueSettingsEntryId(entry.id)),
+    ...MCP_CATALOGUE_SETTINGS_INDEX.map(([id]) => mcpCatalogueSettingsEntryId(id)),
     "agents.providers",
     "agents.accounts",
     "agents.provider.claude",

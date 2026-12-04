@@ -13,7 +13,9 @@ import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
 import { MUSE_LOGIN_COMMAND, PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 import { captureError } from "../../../shared/sentry/capture";
 import { unwrapCtoMidTaskText } from "../../../shared/chatOutputContext";
-import { CloneToMachineDialog } from "../projects/CloneToMachineDialog";
+const CloneToMachineDialog = lazy(() =>
+  import("../projects/CloneToMachineDialog").then((m) => ({ default: m.CloneToMachineDialog })),
+);
 import { Suspense, lazy, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { compactFirstOffer } from "../../../shared/compactFirst";
 import { isSteerNoLongerQueuedError } from "../../../shared/steerOrder";
@@ -225,8 +227,10 @@ import {
   useThreadComments,
   waitForThreadCommentSaves,
 } from "./threadCommentsStore";
-import { ClaudeModUi } from "./ClaudeModUi";
-import { CopilotShellAuthCard } from "./CopilotShellAuthCard";
+const ClaudeModUi = lazy(() => import("./ClaudeModUi").then((m) => ({ default: m.ClaudeModUi })));
+const CopilotShellAuthCard = lazy(() =>
+  import("./CopilotShellAuthCard").then((m) => ({ default: m.CopilotShellAuthCard })),
+);
 import { registerDraftModelSetter } from "./draftModelSeam";
 import { useClaudeModsPrompt } from "./useClaudeModsPrompt";
 import { isWebClientMode } from "../../lib/webClientMode";
@@ -278,7 +282,9 @@ import { SceneReplyContext } from "./SceneFrame";
 import { ChatTerminalRevealContext } from "./ChatCodeBlockRun";
 import { UsageLimitChip } from "./UsageLimitChip";
 import { fallbackChainUnsupportedReason } from "../../../shared/chatFallbackChain";
-import { FallbackChainEditor } from "./fallbackChain/FallbackChainEditor";
+const FallbackChainEditor = lazy(() =>
+  import("./fallbackChain/FallbackChainEditor").then((m) => ({ default: m.FallbackChainEditor })),
+);
 import { FallbackChainMark, FallbackChainRow } from "./fallbackChain/FallbackChainMark";
 import { ChatWorkspacePathProvider, useWorkspacePathOpener } from "./chatWorkspacePaths";
 import { ChatRuntimeScopeProvider, useChatScopeDerivation } from "./ChatRuntimeScope";
@@ -393,13 +399,17 @@ import { importProviderLabel } from "../../../shared/externalSessionPolicy";
 import { CHAT_SHELL_HEADER_CLASS, ChatSurfaceShell } from "./ChatSurfaceShell";
 import { CHAT_COMPOSER_CHIP_ROW_ATTR, CHAT_COMPOSER_JUMP_SLOT_ATTR, ChatComposerOverlayClear } from "./chatComposerOverlayInset";
 import { chatAccentForRenderedChat, chatChipToneClass } from "./chatSurfaceTheme";
-import { ChatComputerUsePanel } from "./ChatComputerUsePanel";
+const ChatComputerUsePanel = lazy(() =>
+  import("./ChatComputerUsePanel").then((m) => ({ default: m.ChatComputerUsePanel })),
+);
 import { IosSimulatorRunningPill } from "../work/IosSimulatorRunningPill";
 import { AndroidEmulatorRunningPill } from "../work/AndroidEmulatorRunningPill";
 import { openAppleMiniPlayer } from "../apple/appleMiniPlayerStore";
 import { useChatPaneShowRequests } from "./useChatPaneShowRequests";
 import { appleEventAddresses } from "../apple/appleDeviceState";
-import { ChatSubagentsPanel } from "./ChatSubagentsPanel";
+const ChatSubagentsPanel = lazy(() =>
+  import("./ChatSubagentsPanel").then((m) => ({ default: m.ChatSubagentsPanel })),
+);
 import { useChatTerminalWatches } from "./ChatTerminalWatches";
 import type { RewindFilesConfirmDialogState } from "./RewindFilesConfirmDialog";
 import { buildRewindPreviewFiles, deriveRewindDiffSummaries } from "./rewindFilesPreview";
@@ -460,7 +470,9 @@ import {
 import { ChatActionsDrawerPanel } from "./ChatActionsDrawerPanel";
 import { ChatAccountNote } from "./ChatAccountNote";
 import { AdeFreeModelsComposerNote } from "./AdeFreeModelsComposerNote";
-import { ChatHandoffDialogs } from "./ChatHandoffDialogs";
+const ChatHandoffDialogs = lazy(() =>
+  import("./ChatHandoffDialogs").then((m) => ({ default: m.ChatHandoffDialogs })),
+);
 import { ChatSourcesPanel } from "./ChatSourcesPanel";
 import { deriveChatSources } from "../../../shared/chatSources";
 import {
@@ -513,10 +525,12 @@ import { takeAgentChatDraftHandoff } from "../../lib/agentChatDraftHandoff";
 import { LaneAccentDot } from "../lanes/LaneAccentDot";
 import { armLaneBranchDriftWarning, LaneBranchComposerChip } from "../lanes/LaneBranchDrift";
 import {
-  CreateLaneDialogHost,
   laneRecipeName,
   type NewLaneDraftConfig,
-} from "../lanes/CreateLaneDialogHost";
+} from "../lanes/createLaneRecipe";
+const CreateLaneDialogHost = lazy(() =>
+  import("../lanes/CreateLaneDialogHost").then((m) => ({ default: m.CreateLaneDialogHost })),
+);
 import { useDraftLaneStart } from "./useDraftLaneStart";
 import { peekNewLaneDefaultsCached, useNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
 import { describeAutoCreateStart } from "../lanes/laneStartOptions";
@@ -23102,7 +23116,8 @@ export function AgentChatPane({
   // has nothing, so the drawer never shows an empty agents area. A host-side
   // gate here used to miss plan-only and Claude-goal chats.
   const agentsTabContent = (
-    <ChatSubagentsPanel
+    <Suspense fallback={null}>
+      <ChatSubagentsPanel
       sessionId={selectedSessionId}
       snapshots={selectedSubagentSnapshots}
       workflowPlans={selectedWorkflowPlans}
@@ -23241,17 +23256,20 @@ export function AgentChatPane({
           : undefined,
       } : null}
     />
+    </Suspense>
   );
   const proofTabContent = (
     <div ref={proofDrawerRef}>
-      <ChatComputerUsePanel
-        snapshot={renderedComputerUseSnapshot}
-        events={selectedEventsForDisplay}
-        onRefresh={() => refreshComputerUseSnapshot(selectedSessionId, { force: true })}
-        allowLocalArtifactProtocol={!isRemoteChat}
-        focus={proofFocus}
-        onClearFocus={clearProofFocus}
-      />
+      <Suspense fallback={null}>
+        <ChatComputerUsePanel
+          snapshot={renderedComputerUseSnapshot}
+          events={selectedEventsForDisplay}
+          onRefresh={() => refreshComputerUseSnapshot(selectedSessionId, { force: true })}
+          allowLocalArtifactProtocol={!isRemoteChat}
+          focus={proofFocus}
+          onClearFocus={clearProofFocus}
+        />
+      </Suspense>
     </div>
   );
   const handoffLaneOptions = handoffLaneSourceLanes.length
@@ -23588,17 +23606,19 @@ export function AgentChatPane({
         <ArrowLeft size={12} weight="bold" aria-hidden className="shrink-0" />
         <span className="min-w-0 truncate">{spawnLineage.parentTitle ?? "Parent chat"}</span>
       </button>
-      <ChatSubagentsPanel
-        sessionId={spawnLineage.parentId}
-        snapshots={spawnParentSnapshots}
-        events={spawnParentEvents ?? EMPTY_CHAT_EVENTS}
-        variant="pane"
-        childChatStatuses={knownChatStatusesById}
-        resolveSpawnedChatTitle={resolveSpawnedChatTitle}
-        selectedChildSessionId={selectedSessionId}
-        onClearSelectedSubagent={backToSpawnParent}
-        shellsPin={chatRuntimePin}
-      />
+      <Suspense fallback={null}>
+        <ChatSubagentsPanel
+          sessionId={spawnLineage.parentId}
+          snapshots={spawnParentSnapshots}
+          events={spawnParentEvents ?? EMPTY_CHAT_EVENTS}
+          variant="pane"
+          childChatStatuses={knownChatStatusesById}
+          resolveSpawnedChatTitle={resolveSpawnedChatTitle}
+          selectedChildSessionId={selectedSessionId}
+          onClearSelectedSubagent={backToSpawnParent}
+          shellsPin={chatRuntimePin}
+        />
+      </Suspense>
     </div>
   ) : null;
   const fallbackChainRow = fallbackChainAvailable && selectedSession && selectedSession.sessionId === renderedSessionId ? (
@@ -24394,14 +24414,14 @@ export function AgentChatPane({
   ) : null;
   // What Claude mods draw for the open chat, on top of the prompt box.
   const claudeModUi = claudeModUiSessionId
-    ? <ClaudeModUi sessionId={claudeModUiSessionId} pin={chatRuntimePin} />
+    ? <Suspense fallback={null}><ClaudeModUi sessionId={claudeModUiSessionId} pin={chatRuntimePin} /></Suspense>
     : null;
   // A command's password prompt, for the person at this window only, on a
   // provider that relays one (`PROVIDER_SHELL_PASSWORD_PROMPTS`). It is read
   // from and answered on the chat's machine (its pin).
   const copilotShellAuthSessionId = relaysShellPasswordPrompts(selectedSession?.provider) && !subagentView ? threadCommentsSessionId : null;
   const copilotShellAuthCard = copilotShellAuthSessionId
-    ? <CopilotShellAuthCard sessionId={copilotShellAuthSessionId} pin={chatRuntimePin} />
+    ? <Suspense fallback={null}><CopilotShellAuthCard sessionId={copilotShellAuthSessionId} pin={chatRuntimePin} /></Suspense>
     : null;
   // The composer's model pick, also reachable from outside for a draft
   // (`draftModelSeam.ts`, the onboarding tour's first chat).
@@ -26235,42 +26255,52 @@ export function AgentChatPane({
         </Suspense>
       ) : null}
       {draftCloneDialog ? (
-        <CloneToMachineDialog
-          open
-          machine={{ machineId: draftCloneDialog.targetId, name: draftCloneDialog.name, targetId: draftCloneDialog.targetId }}
-          repoKey={draftCloneDialog.repoKey}
-          url={draftCloneDialog.url}
-          repoName={draftCloneDialog.repoName}
-          otherProjectPaths={draftCloneDialog.otherProjectPaths}
-          confirmLabel={draftCloneSends ? "Clone & send" : "Clone"}
-          sendsMessage={draftCloneSends}
-          onCancel={draftMachineSetup.closeCloneDialog}
-          onReady={() => draftMachineSetup.cloneDialogReady(draftCloneDialog.targetId, draftCloneDialog.name, { send: draftCloneSends })}
-        />
+        <Suspense fallback={null}>
+          <CloneToMachineDialog
+            open
+            machine={{ machineId: draftCloneDialog.targetId, name: draftCloneDialog.name, targetId: draftCloneDialog.targetId }}
+            repoKey={draftCloneDialog.repoKey}
+            url={draftCloneDialog.url}
+            repoName={draftCloneDialog.repoName}
+            otherProjectPaths={draftCloneDialog.otherProjectPaths}
+            confirmLabel={draftCloneSends ? "Clone & send" : "Clone"}
+            sendsMessage={draftCloneSends}
+            onCancel={draftMachineSetup.closeCloneDialog}
+            onReady={() => draftMachineSetup.cloneDialogReady(draftCloneDialog.targetId, draftCloneDialog.name, { send: draftCloneSends })}
+          />
+        </Suspense>
       ) : null}
       {/* The lane picker's "+": configure a new lane now; it is created when
           the chat is sent, exactly like "New lane". */}
-      <CreateLaneDialogHost
-        open={newLaneDialogOpen}
-        onOpenChange={setNewLaneDialogOpen}
-        behavior="configure-for-chat"
-        configurePin={draftExecutionBinding}
-        prefill={newLaneDialogPrefill}
-        onConfigured={handleNewLaneConfigured}
-        onNavigateToTemplates={openNewLaneTemplatesSettings}
-        onOpenLinearSettings={openNewLaneLinearSettings}
-        // A draft bound for ADE Cloud: no machine row, the size takes its place.
-        adeCloudTierId={adeCloudMode ? adeCloud.tierId : null}
-        onChooseAdeCloudTier={adeCloud.chooseTier}
-        // "Auto-fill" for branch variables tries the composer's model family first.
-        defaultModelId={modelId || null}
-        defaultProvider={sessionProvider ?? null}
-      />
-      <ChatHandoffDialogs
-        localOpen={localHandoffOpen}
-        localContent={localHandoffOpen && canShowHandoff ? handoffLocalView : null}
-        onCloseLocal={closeLocalHandoff}
-      />
+      {newLaneDialogOpen ? (
+        <Suspense fallback={null}>
+          <CreateLaneDialogHost
+            open={newLaneDialogOpen}
+            onOpenChange={setNewLaneDialogOpen}
+            behavior="configure-for-chat"
+            configurePin={draftExecutionBinding}
+            prefill={newLaneDialogPrefill}
+            onConfigured={handleNewLaneConfigured}
+            onNavigateToTemplates={openNewLaneTemplatesSettings}
+            onOpenLinearSettings={openNewLaneLinearSettings}
+            // A draft bound for ADE Cloud: no machine row, the size takes its place.
+            adeCloudTierId={adeCloudMode ? adeCloud.tierId : null}
+            onChooseAdeCloudTier={adeCloud.chooseTier}
+            // "Auto-fill" for branch variables tries the composer's model family first.
+            defaultModelId={modelId || null}
+            defaultProvider={sessionProvider ?? null}
+          />
+        </Suspense>
+      ) : null}
+      {localHandoffOpen ? (
+        <Suspense fallback={null}>
+          <ChatHandoffDialogs
+            localOpen={localHandoffOpen}
+            localContent={localHandoffOpen && canShowHandoff ? handoffLocalView : null}
+            onCloseLocal={closeLocalHandoff}
+          />
+        </Suspense>
+      ) : null}
       {crossMachineHandoffMounted && selectedSessionId && !chatScope && (selectedSession?.laneId ?? laneId) ? (
         <Suspense fallback={null}>
         <CrossMachineHandoffModal
@@ -26335,18 +26365,20 @@ export function AgentChatPane({
         </Suspense>
       ) : null}
       {fallbackEditor ? (
-        <FallbackChainEditor
-          key={`${fallbackEditor.pin.key}:${fallbackEditor.sessionId}`}
-          sessionId={fallbackEditor.sessionId}
-          pin={fallbackEditor.pin}
-          api={agentChatApiRef.current}
-          chatTitle={fallbackEditor.title}
-          onClose={() => setFallbackEditor(null)}
-          onSaved={(view) => patchSessionSummary(view.sessionId, {
-            fallbackChain: view.fallbackChain,
-            fallbackChainState: view.fallbackChainState,
-          })}
-        />
+        <Suspense fallback={null}>
+          <FallbackChainEditor
+            key={`${fallbackEditor.pin.key}:${fallbackEditor.sessionId}`}
+            sessionId={fallbackEditor.sessionId}
+            pin={fallbackEditor.pin}
+            api={agentChatApiRef.current}
+            chatTitle={fallbackEditor.title}
+            onClose={() => setFallbackEditor(null)}
+            onSaved={(view) => patchSessionSummary(view.sessionId, {
+              fallbackChain: view.fallbackChain,
+              fallbackChainState: view.fallbackChainState,
+            })}
+          />
+        </Suspense>
       ) : null}
     </>
     </ChatWorkspacePathProvider>

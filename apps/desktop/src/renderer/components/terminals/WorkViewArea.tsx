@@ -1,6 +1,6 @@
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { SponsoredTerminalViewer } from "../chat/sponsored/SponsoredTerminalViewer";
-import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
+import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { RemoteMachineUpdateGate } from "../remoteTargets/RemoteMachineUpdateGate";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { STANDARD_EASE } from "../../lib/motion";
@@ -36,7 +36,9 @@ const EMPTY_GRID_SETS: WorkGridSet[] = [];
 import { scheduleTerminalViewPreload, TerminalView } from "./LazyTerminalView";
 import { ToolLogo } from "./ToolLogos";
 import { AgentChatPane, type AgentChatSessionCreatedOptions } from "../chat/AgentChatPane";
-import { SavedTerminalCopyView } from "./SavedTerminalCopy";
+const SavedTerminalCopyView = lazy(() =>
+  import("./SavedTerminalCopy").then((m) => ({ default: m.SavedTerminalCopyView })),
+);
 import { isSavedTerminalSession } from "../../state/cloudSavedTerminals";
 import { ChatCommandMenu, handleCommandMenuKeyDown, type ChatCommandMenuHandle, type ChatCommandMenuItem } from "../chat/ChatCommandMenu";
 import {
@@ -1033,7 +1035,13 @@ function SessionSurfaceBody({
     );
   }
   // A CLI or shell of an ADE Cloud computer at rest: its saved text, read-only.
-  if (isSavedTerminalSession(session)) return <SavedTerminalCopyView session={session} runtimePin={runtimePin ?? null} />;
+  if (isSavedTerminalSession(session)) {
+    return (
+      <Suspense fallback={null}>
+        <SavedTerminalCopyView session={session} runtimePin={runtimePin ?? null} />
+      </Suspense>
+    );
+  }
   if (isRunningPtySession(session)) {
     if (isAgentCliSession(session)) {
       return (

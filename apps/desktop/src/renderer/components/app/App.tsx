@@ -19,7 +19,6 @@ import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
 
 import { AppShell } from "./AppShell";
-import { AppleRenderHost } from "../apple/AppleRenderHost";
 import {
   ACCOUNT_SETTINGS_ROUTE,
   isMachineSelectableSettingsTab,
@@ -29,18 +28,11 @@ import {
 import { openPlaceById } from "../../../shared/openPlaces";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
-import {
-  InboundDeeplinkModal,
-  type InboundDeeplinkDispatchOptions,
-  type InboundDeeplinkTarget,
+import type {
+  InboundDeeplinkDispatchOptions,
+  InboundDeeplinkTarget,
 } from "./InboundDeeplinkModal";
 import { DialogHost } from "../ui/dialog/confirm";
-import { LaneShareSheetHost } from "../laneShare/LaneShareSheetHost";
-import { BrowserAgentAccessPromptHost } from "./BrowserAgentAccessPrompt";
-import { QuitPromptHost } from "./QuitPromptHost";
-import { GitFolderTrustPromptHost } from "./GitFolderTrustPrompt";
-import { LeftoverWorktreeDialogHost } from "../lanes/LeftoverWorktreeDialogHost";
-import { ClipboardDeeplinkBanner } from "./ClipboardDeeplinkBanner";
 import { CrossRepoPrBanner } from "./CrossRepoPrBanner";
 import { ProjectRecoveryScreen } from "./ProjectRecoveryScreen";
 import { ProjectHostRecoveryScreen, ProjectHostStartingBanner } from "./ProjectHostRecoveryScreen";
@@ -51,14 +43,32 @@ import { useAppBannerAnchorRef } from "../ui/notice/appBannerAnchor";
 // Home loads when a window has no project, not with every launch (its tool
 // logos alone are a few hundred KB).
 const ProjectWelcomePage = React.lazy(() => import("../projects/ProjectWelcomePage").then((module) => ({ default: module.ProjectWelcomePage })));
-import { OnboardingBootstrap } from "../onboarding/OnboardingBootstrap";
+// Modals, overlays, and desktop-only hosts load on demand so the initial
+// signed-in bundle stays lean.
+const AppleRenderHost = React.lazy(() => import("../apple/AppleRenderHost").then((module) => ({ default: module.AppleRenderHost })));
+const InboundDeeplinkModal = React.lazy(() => import("./InboundDeeplinkModal").then((module) => ({ default: module.InboundDeeplinkModal })));
+const LaneShareSheetHost = React.lazy(() => import("../laneShare/LaneShareSheetHost").then((module) => ({ default: module.LaneShareSheetHost })));
+const BrowserAgentAccessPromptHost = React.lazy(() => import("./BrowserAgentAccessPrompt").then((module) => ({ default: module.BrowserAgentAccessPromptHost })));
+const QuitPromptHost = React.lazy(() => import("./QuitPromptHost").then((module) => ({ default: module.QuitPromptHost })));
+const GitFolderTrustPromptHost = React.lazy(() => import("./GitFolderTrustPrompt").then((module) => ({ default: module.GitFolderTrustPromptHost })));
+const LeftoverWorktreeDialogHost = React.lazy(() => import("../lanes/LeftoverWorktreeDialogHost").then((module) => ({ default: module.LeftoverWorktreeDialogHost })));
+const ClipboardDeeplinkBanner = React.lazy(() => import("./ClipboardDeeplinkBanner").then((module) => ({ default: module.ClipboardDeeplinkBanner })));
+const OnboardingBootstrap = React.lazy(() => import("../onboarding/OnboardingBootstrap").then((module) => ({ default: module.OnboardingBootstrap })));
+const OnboardingTourHost = React.lazy(() => import("../onboarding/tour/OnboardingTourHost").then((module) => ({ default: module.OnboardingTourHost })));
+const OnboardingHintHost = React.lazy(() => import("../onboarding/hints/OnboardingHintHost").then((module) => ({ default: module.OnboardingHintHost })));
+import { AdeTipsDialogHost } from "../onboarding/tips/AdeTipsDialogHost";
+import {
+  isHintOpen,
+  isTourOpen,
+  ONBOARDING_HINT_IDS,
+  readOnboardingProgress,
+  subscribeOnboardingProgress,
+} from "../../onboarding/onboardingProgress";
+import { useOnboardingSync } from "../../onboarding/onboardingSync";
+const SpotlightHost = React.lazy(() => import("../onboarding/spotlight/SpotlightHost").then((module) => ({ default: module.SpotlightHost })));
+const FoundFeatureToastHost = React.lazy(() => import("../onboarding/tips/FoundFeatureToasts").then((module) => ({ default: module.FoundFeatureToastHost })));
 import { LaunchGate } from "../onboarding/LaunchGate";
 import { UpdateRequiredGate } from "./UpdateRequiredGate";
-import { FoundFeatureToastHost } from "../onboarding/tips/FoundFeatureToasts";
-import { OnboardingHintHost } from "../onboarding/hints/OnboardingHintHost";
-import { OnboardingTourHost } from "../onboarding/tour/OnboardingTourHost";
-import { AdeTipsDialogHost } from "../onboarding/tips/AdeTipsDialog";
-import { SpotlightHost } from "../onboarding/spotlight/SpotlightHost";
 import { subscribeWhatsNewRequests, whatsNewRequested } from "../announcements/whatsNewEvents";
 import { serializeProjectRoute, useProjectRouteOwnership } from "./useProjectRouteOwnership";
 import { linearIssueRef } from "../../../shared/issueRefs";
@@ -984,8 +994,12 @@ const ProjectSurface = React.memo(function ProjectSurface({
         </ProjectSurfaceRouterScope>
       </div>
       {/* `ade apple render` for this project's lanes when no Apple pane is
-          open: idle until a request comes, then an off-screen 3D view. */}
-      <AppleRenderHost binding={projectBinding} />
+          open: idle until a request comes, then an off-screen 3D view. Desktop only. */}
+      {!isWebClientMode() ? (
+        <React.Suspense fallback={null}>
+          <AppleRenderHost binding={projectBinding} />
+        </React.Suspense>
+      ) : null}
     </AppStoreProvider>
   );
 });
@@ -2110,19 +2124,21 @@ function AppNavigationBridge() {
   return (
     <>
       {lookupSync}
-      <InboundDeeplinkModal
-        target={inboundTarget}
-        lanes={lanes}
-        onClose={() => setInboundTarget(null)}
-        onDispatchTarget={dispatchLatest}
-        projectOpen={Boolean(project?.rootPath)}
-        onLaneOpened={(laneId) => {
-          const params = new URLSearchParams({ laneId });
-          void refreshLanes({ includeStatus: false })
-            .catch(() => undefined)
-            .finally(() => navigate(`/lanes?${params.toString()}`));
-        }}
-      />
+      <React.Suspense fallback={null}>
+        <InboundDeeplinkModal
+          target={inboundTarget}
+          lanes={lanes}
+          onClose={() => setInboundTarget(null)}
+          onDispatchTarget={dispatchLatest}
+          projectOpen={Boolean(project?.rootPath)}
+          onLaneOpened={(laneId) => {
+            const params = new URLSearchParams({ laneId });
+            void refreshLanes({ includeStatus: false })
+              .catch(() => undefined)
+              .finally(() => navigate(`/lanes?${params.toString()}`));
+          }}
+        />
+      </React.Suspense>
     </>
   );
 }
@@ -2165,6 +2181,31 @@ function BrowserHashRouteBridge() {
   }, [navigate]);
 
   return null;
+}
+
+function OnboardingGuidedHelpHosts() {
+  // Keep account-wide onboarding/tips/budget sync mounted even while the lazy
+  // tour and hint overlays are unloaded or after the tour finishes.
+  useOnboardingSync();
+  const progress = React.useSyncExternalStore(subscribeOnboardingProgress, readOnboardingProgress);
+  const tourOpen = isTourOpen(progress);
+  const hintOpen = ONBOARDING_HINT_IDS.some((id) => isHintOpen(id, progress));
+  // Latch once activated in this session so a host never unmounts mid-animation
+  // (e.g. when a hint's 3rd appearance marks it shown while its cursor is open).
+  const [tourMounted, setTourMounted] = React.useState(tourOpen);
+  const [hintMounted, setHintMounted] = React.useState(hintOpen);
+  React.useEffect(() => {
+    if (tourOpen) setTourMounted(true);
+  }, [tourOpen]);
+  React.useEffect(() => {
+    if (hintOpen) setHintMounted(true);
+  }, [hintOpen]);
+  return (
+    <React.Suspense fallback={null}>
+      {tourMounted || tourOpen ? <OnboardingTourHost /> : null}
+      {hintMounted || hintOpen ? <OnboardingHintHost /> : null}
+    </React.Suspense>
+  );
 }
 
 export function App() {
@@ -2216,10 +2257,16 @@ export function App() {
         >
           {/* Switches the whole look at the times set in Appearance › Schedule. */}
           <AppearanceScheduleHost />
-          <OnboardingBootstrap />
+          <React.Suspense fallback={null}>
+            <OnboardingBootstrap />
+          </React.Suspense>
           <AppNavigationBridge />
           <CrossRepoPrBanner />
-          <ClipboardDeeplinkBanner />
+          {!isWebClientMode() ? (
+            <React.Suspense fallback={null}>
+              <ClipboardDeeplinkBanner />
+            </React.Suspense>
+          ) : null}
           {usesBrowserRouter ? <BrowserHashRouteBridge /> : null}
           <Routes>
             <Route path="/startup" element={<Navigate to="/work" replace />} />
@@ -2227,27 +2274,24 @@ export function App() {
           </Routes>
           {/* The one host for confirmDialog / promptDialog (ui/dialog). */}
           <DialogHost />
-          {/* The lane share sheet, opened from any lane menu or mark. */}
-          <LaneShareSheetHost />
-          {/* The guided tour after first-run setup, then contextual hints; both
-              render nothing unless onboarding is on. */}
-          <OnboardingTourHost />
-          <OnboardingHintHost />
           {/* "What's new" pages: once per computer, inside a project, after onboarding. */}
           <AnnouncementsHostLoader />
-          {/* ADE Tips, opened from the help menu, the home widget or the palette. */}
-          <AdeTipsDialogHost />
-          {/* A quiet toast when a feature is used for the first time, on any machine. */}
-          <FoundFeatureToastHost />
-          {/* The ring "Try it" leaves around the control it went to. */}
-          <SpotlightHost />
-          {/* "May this agent use the ADE browser?" — only when the setting asks. */}
-          <BrowserAgentAccessPromptHost />
-          {/* "Quit ADE?" — main asks the window it is quitting from. */}
-          <QuitPromptHost />
-          {/* "Trust this folder?" — git refused a folder the user chose to open. */}
-          <GitFolderTrustPromptHost />
-          <LeftoverWorktreeDialogHost />
+          {/* Secondary overlays and desktop-only hosts: lazy so initial workspace mount stays small. */}
+          <React.Suspense fallback={null}>
+            <AdeTipsDialogHost />
+            <FoundFeatureToastHost />
+            <SpotlightHost />
+            <LaneShareSheetHost />
+            <OnboardingGuidedHelpHosts />
+            {!isWebClientMode() ? (
+              <>
+                <BrowserAgentAccessPromptHost />
+                <QuitPromptHost />
+                <GitFolderTrustPromptHost />
+                <LeftoverWorktreeDialogHost />
+              </>
+            ) : null}
+          </React.Suspense>
         </div>
       </Router>
     </LaunchGate>

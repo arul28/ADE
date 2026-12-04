@@ -1,22 +1,22 @@
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { ArrowRight, CircleNotch, WarningCircle } from "@phosphor-icons/react";
 import { fetchAccountStatus, accountSessionTitle, type AdeAccountSessionState } from "../../lib/account";
-import { AnotherDeviceSignInPanel } from "../account/AnotherDeviceSignInPanel";
 import { useSignInFlow } from "../account/useSignInFlow";
 import type { ClerkSignInSetup } from "../../webclient/account/useClerkSignIn";
 import { ClerkSignInPanel } from "./ClerkSignInPanel";
 import { COLORS } from "../lanes/laneDesignTokens";
-import { BrainRepairButton } from "../settings/BrainRepairButton";
 import { AdeWordmark } from "../ui/AdeWordmark";
 import { PRIVACY_URL, TERMS_URL } from "../../../shared/legalLinks";
-import { openExternalUrl } from "../../lib/openExternal";
 import { markPrivacyPolicyNoticeSeen } from "../../lib/privacyPolicyNotice";
+import { isWebClientMode } from "../../lib/webClientMode";
 import { BRAND } from "../../../shared/brand";
 
-// The notice system (popover, issue report) loads only when a sign-in error
-// shows. Imported here eagerly, it added 7 requests and about 105 KB of JS to
-// ADE Web's signed-out page (#1951).
+// The notice system (popover, issue report), brain repair (confirm dialog,
+// issue report), and another-device QR panel load only when shown. Imported
+// eagerly, they added ~200 KB of desktop/fallback JS to DAEX Web's sign-in page.
 const Banner = lazy(() => import("../ui/notice/Banner").then((module) => ({ default: module.Banner })));
+const BrainRepairButton = lazy(() => import("../settings/BrainRepairButton").then((module) => ({ default: module.BrainRepairButton })));
+const AnotherDeviceSignInPanel = lazy(() => import("../account/AnotherDeviceSignInPanel").then((module) => ({ default: module.AnotherDeviceSignInPanel })));
 
 /**
  * Every sign-in that runs in the desktop or web renderer passes this card (the
@@ -30,9 +30,9 @@ function LegalLink({ href, children }: { href: string; children: string }) {
       href={href}
       target="_blank"
       rel="noreferrer"
-      onClick={(event) => {
+      onClick={isWebClientMode() ? undefined : (event) => {
         event.preventDefault();
-        openExternalUrl(href);
+        void import("../../lib/openExternal").then((m) => m.openExternalUrl(href));
       }}
     >
       {children}
@@ -116,7 +116,9 @@ export function GlassSignInCard({
       ) : unreadable ? (
         <div style={{ marginTop: 26, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
           {repair.available ? (
-            <BrainRepairButton repair={repair} height={44} />
+            <Suspense fallback={null}>
+              <BrainRepairButton repair={repair} height={44} />
+            </Suspense>
           ) : (
             <button
               type="button"
@@ -137,7 +139,9 @@ export function GlassSignInCard({
         </div>
       ) : otherDevice.prompt ? (
         <div style={{ marginTop: 22 }}>
-          <AnotherDeviceSignInPanel prompt={otherDevice.prompt} onCancel={otherDevice.cancel} />
+          <Suspense fallback={null}>
+            <AnotherDeviceSignInPanel prompt={otherDevice.prompt} onCancel={otherDevice.cancel} />
+          </Suspense>
         </div>
       ) : (
         <div style={{ marginTop: 26, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>

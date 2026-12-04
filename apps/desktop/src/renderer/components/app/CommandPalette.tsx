@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { openAdeTips } from "../onboarding/tips/AdeTipsDialog";
+import { openAdeTips } from "../onboarding/tips/adeTipsEvents";
 import { openWhatsNew } from "../announcements/whatsNewEvents";
 import { showMeAroundAgain } from "../../onboarding/onboardingProgress";
 import { resetOnboardingTiers } from "../../onboarding/resetOnboardingTiers";

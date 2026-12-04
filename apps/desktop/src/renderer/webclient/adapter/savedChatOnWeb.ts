@@ -11,6 +11,7 @@ import {
   type SavedChatRouteDependencies,
 } from "../../../shared/savedChatRoute";
 import type { BrowserAccountClient } from "../account/client";
+import { webAccountCloudApi } from "../account/cloudApi";
 import { requestWebAppNavigation } from "./appNavigation";
 
 /**
@@ -31,7 +32,7 @@ export function webSavedChatReads(
   return {
     // The account client only when a read runs: an online machine that pairs needs none.
     readAccount: (machineKey, chatId) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       return api
         ? readSavedChatAccount(machineKey, chatId, {
           listSavedChats: (args) => api.savedChats(args).catch(() => {
@@ -47,7 +48,7 @@ export function webSavedChatReads(
         : Promise.resolve({ copy: null, computerDeleted: null, instanceId: null });
     },
     computerGone: (machineKey, instanceId) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       return api ? computerGoneByOwnRead(machineKey, instanceId, {
         // The web keeps no computer list: the computer's own read answers.
         liveComputerListed: () => false,

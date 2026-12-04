@@ -13,7 +13,13 @@ module.exports = {
   ...base,
   content: [
     "./src/renderer/webclient/shell/**/*.{ts,tsx}",
-    "./src/renderer/components/onboarding/**/*.{ts,tsx}",
+    "!./src/renderer/webclient/shell/**/*.test.{ts,tsx}",
+    "!./src/renderer/webclient/shell/**/__tests__/**",
+    "./src/renderer/components/onboarding/WebSignInGate.tsx",
+    "./src/renderer/components/onboarding/GlassSignInCard.tsx",
+    "./src/renderer/components/onboarding/ClerkSignInPanel.tsx",
+    "./src/renderer/components/onboarding/GateBackdrop.tsx",
+    "./src/renderer/components/onboarding/AnotherDeviceSignInPanel.tsx",
     "./src/renderer/components/app/AppearanceRoot.tsx",
     "./src/renderer/components/app/ThemeDocumentSync.tsx",
     "./src/renderer/components/app/ReportIssueButton.tsx",
@@ -21,6 +27,7 @@ module.exports = {
     "./src/renderer/components/settings/BrainRepairButton.tsx",
     "./src/renderer/components/terminals/WorkToolPickerBackdrop.tsx",
     "./src/renderer/components/ui/SmartTooltip.tsx",
+    "./src/renderer/components/ui/notice/Banner.tsx",
     "./src/renderer/scene/SceneImageLayer.tsx",
   ],
 };

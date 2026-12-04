@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, HardDrives } from "@phosphor-icons/react";
 import { RemoteSettingsBanner } from "../settings/RemoteContextBadge";
 import { ADE_CLOUD_PLACE_ID, ProvidersPlaceProvider, SettingsMachineScopeProvider, type ProvidersPlace } from "../settings/SettingsMachineScope";
 import { useSettingsMachinePage } from "../settings/SettingsMachinesNav";
 import { SettingsMachinesContext, settingsMachineNames, type ProviderPageLink, type SettingsMachinesValue } from "../settings/machines/settingsMachinesContext";
-import { providerDescriptor } from "../settings/providers/descriptors";
+import { settingsProviderLabel } from "../settings/providers/providerLabels";
 import { BRAND } from "../../../shared/brand";
 import { MachinePicker, reachableMachines } from "../settings/ProvidersMachinePicker";
 import { useProjectMachines, type ProjectMachine } from "../../state/projectMachines";
@@ -320,7 +320,6 @@ export function SettingsPage({
   // sidebar opens both on every computer);
   // undefined keeps whatever the URL has.
   const navigateToTab = useCallback((next: SettingsTabId, hash?: string, machineId?: string | null, page?: ProviderPageLink) => {
-    setSection(next);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set("tab", next);
     // A provider's page belongs to the link that opened it.
@@ -343,10 +342,13 @@ export function SettingsPage({
     if (targetMachine === ADE_CLOUD_PLACE_ID && next !== "agents") nextParams.delete("machine");
     else if (targetMachine && (next === "machines" || next === "agents" || targetMachine !== THIS_MACHINE_ID)) nextParams.set("machine", targetMachine);
     else nextParams.delete("machine");
-    navigate(
-      { pathname: location.pathname, search: `?${nextParams.toString()}`, hash: hash ? `#${hash}` : "" },
-      { replace: true },
-    );
+    React.startTransition(() => {
+      setSection(next);
+      navigate(
+        { pathname: location.pathname, search: `?${nextParams.toString()}`, hash: hash ? `#${hash}` : "" },
+        { replace: true },
+      );
+    });
   }, [location.pathname, navigate, searchParams]);
 
   // Scroll a hash target into view once its tab is mounted. Resolving through
@@ -594,7 +596,7 @@ export function SettingsPage({
                 {providersPlace === "computer" && pageMachine
                   ? (
                     <>
-                      {(openProvider ? providerDescriptor(openProvider)?.label : null) ?? "AI tools"} on{" "}
+                      {(openProvider ? settingsProviderLabel(openProvider) : null) ?? "AI tools"} on{" "}
                       <span data-ph-mask="">{pageMachine.isThisMachine ? "this computer" : machinesValue.machineNames.get(pageMachine.machineId) ?? pageMachine.machineName}</span>
                     </>
                   )
@@ -641,11 +643,17 @@ export function SettingsPage({
             // or be saved onto, the next machine's page.
             <SettingsMachineScopeProvider key={pageScope.machineId} scope={pageScope}>
               <ProvidersPlaceProvider place={providersPlace}>
-                {machinePending ? null : <TabContent tab={section} machine={pageScope} standalone={standalone} />}
+                {machinePending ? null : (
+                  <React.Suspense fallback={<div className="h-32 w-full animate-pulse rounded-lg bg-muted/20" />}>
+                    <TabContent tab={section} machine={pageScope} standalone={standalone} />
+                  </React.Suspense>
+                )}
               </ProvidersPlaceProvider>
             </SettingsMachineScopeProvider>
           ) : (
-            <TabContent tab={section} machine={null} standalone={standalone} />
+            <React.Suspense fallback={<div className="h-32 w-full animate-pulse rounded-lg bg-muted/20" />}>
+              <TabContent tab={section} machine={null} standalone={standalone} />
+            </React.Suspense>
           )}
         </div>
         </SettingsMachinesContext.Provider>

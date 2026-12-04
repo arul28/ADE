@@ -772,7 +772,7 @@ describe("TopBar", () => {
 
     const connectionsButton = getConnectionsControl();
     fireEvent.click(connectionsButton);
-    const mobileTab = screen.getByRole("tab", { name: "Phone" });
+    const mobileTab = await screen.findByRole("tab", { name: "Phone" });
     fireEvent.click(mobileTab);
 
     await act(async () => {
@@ -1022,11 +1022,11 @@ describe("TopBar", () => {
       expect(getStatus).not.toHaveBeenCalled();
 
       act(() => openConnectionsPanel("mobile"));
-      const mobileTab = screen.getByRole("tab", { name: "Phone" });
       await act(async () => {
         vi.advanceTimersByTime(0);
-        await flushMicrotasks(2);
+        await flushMicrotasks(4);
       });
+      const mobileTab = screen.getByRole("tab", { name: "Phone" });
 
       expect(getConnectionsControl().getAttribute("aria-expanded")).toBe("true");
       expect(mobileTab.getAttribute("aria-selected")).toBe("true");
@@ -1512,11 +1512,11 @@ describe("TopBar", () => {
     expect(screen.queryByRole("button", { name: "Web, not connected" })).toBeNull();
   });
 
-  it("switches between mobile and web within one connections panel", () => {
+  it("switches between mobile and web within one connections panel", async () => {
     renderTopBarWithRouter();
 
     fireEvent.click(getConnectionsControl());
-    const mobileTab = screen.getByRole("tab", { name: "Phone" });
+    const mobileTab = await screen.findByRole("tab", { name: "Phone" });
     const webTab = screen.getByRole("tab", { name: "Web" });
     fireEvent.click(mobileTab);
     expect(screen.getByTestId("sync-devices-section").getAttribute("data-variant")).toBe("phone");
@@ -1530,10 +1530,10 @@ describe("TopBar", () => {
     expect(screen.getAllByTestId("sync-devices-section")).toHaveLength(1);
   });
 
-  it("traps focus on the visible web clients summary", () => {
+  it("traps focus on the visible web clients summary", async () => {
     renderTopBarWithRouter();
     fireEvent.click(getConnectionsControl());
-    fireEvent.click(screen.getByRole("tab", { name: "Web" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Web" }));
 
     const first = screen.getByTitle("Close connections");
     const summary = screen.getByText("Web clients summary");
@@ -1546,20 +1546,21 @@ describe("TopBar", () => {
     expect(document.activeElement).toBe(summary);
   });
 
-  it("closes the web tab on Escape without disturbing connection state", () => {
+  it("closes the web tab on Escape without disturbing connection state", async () => {
     renderTopBarWithRouter();
 
     const connectionsButton = getConnectionsControl();
     fireEvent.click(connectionsButton);
-    fireEvent.click(screen.getByRole("tab", { name: "Web" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Web" }));
     const dialog = screen.getByRole("dialog", { name: "Connections" });
+    const labelBeforeEscape = connectionsButton.getAttribute("aria-label");
 
     fireEvent.keyDown(dialog, { key: "Escape" });
 
     expect(screen.queryByTestId("sync-devices-section")).toBeNull();
     expect(screen.queryByRole("dialog", { name: "Connections" })).toBeNull();
     expect(connectionsButton.getAttribute("aria-expanded")).toBe("false");
-    expect(connectionsButton.getAttribute("aria-label")).toBe("Connections, not connected");
+    expect(connectionsButton.getAttribute("aria-label")).toBe(labelBeforeEscape);
   });
 
   it("occludes the native browser while the connections machines tab is open", async () => {
@@ -1603,7 +1604,7 @@ describe("TopBar", () => {
       renderTopBarWithRouter();
 
       fireEvent.click(getConnectionsControl());
-      fireEvent.click(screen.getByRole("tab", { name: "Phone" }));
+      fireEvent.click(await screen.findByRole("tab", { name: "Phone" }));
 
       expect(
         (await screen.findByTestId("sync-devices-section")).getAttribute("data-variant"),

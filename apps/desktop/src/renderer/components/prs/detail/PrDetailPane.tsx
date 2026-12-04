@@ -58,7 +58,7 @@ import { PrChecksTab } from "./PrChecksTab";
 import { resolveMergeabilityDeadline, type MergeabilityDeadline } from "./mergeabilityDeadline";
 import { PrManageLaneDialogHost } from "../shared/PrManageLaneDialogHost";
 import { COLORS, MONO_FONT, SANS_FONT, LABEL_STYLE, cardStyle } from "../../lanes/laneDesignTokens";
-import { AdeDiffViewer } from "../../shared/AdeDiffViewer";
+import { LazyAdeDiffViewer as AdeDiffViewer } from "../../shared/LazyAdeDiffViewer";
 import { DiffFileTree, type DiffFileTreeEntry } from "../../shared/DiffFileTree";
 import { readPersistedFlag, writePersistedFlag } from "../../shared/persistedFlag";
 import { usePrs } from "../state/PrsContext";

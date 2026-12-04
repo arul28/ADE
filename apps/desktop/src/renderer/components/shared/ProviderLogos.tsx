@@ -31,7 +31,7 @@ import droidMarkSrc from "../../assets/provider-logos/droid.svg";
 import piMarkSrc from "../../assets/provider-logos/pi.svg";
 import museMarkSrc from "@lobehub/icons-static-svg/icons/meta-color.svg";
 import devinMarkSrc from "../../assets/provider-logos/devin.svg";
-import devinGlyphSrc from "../../assets/provider-logos/devin-glyph.svg";
+export { DevinMark } from "./DevinMark";
 
 type LogoProps = { size?: number; className?: string };
 
@@ -125,30 +125,6 @@ export function DevinLogo({ size = 16, className }: LogoProps) {
  * (the top-bar quick-view), so it reads at the same weight as Cursor Cloud
  * rather than as a tiny boxed app icon.
  */
-export function DevinMark({ size = 15, className }: LogoProps) {
-  const mask = `url("${devinGlyphSrc}")`;
-  return (
-    <span
-      aria-hidden
-      data-devin-mark
-      className={cn("inline-block shrink-0", className)}
-      style={{
-        width: size,
-        height: size,
-        backgroundColor: "currentColor",
-        WebkitMaskImage: mask,
-        WebkitMaskSize: "contain",
-        WebkitMaskRepeat: "no-repeat",
-        WebkitMaskPosition: "center",
-        maskImage: mask,
-        maskSize: "contain",
-        maskRepeat: "no-repeat",
-        maskPosition: "center",
-      }}
-    />
-  );
-}
-
 /**
  * The round DAEX mark: the white "æ" glyph on the app icon's violet, as a
  * disc. The glyph is the dark-theme wordmark picture (`logo.png`, white with

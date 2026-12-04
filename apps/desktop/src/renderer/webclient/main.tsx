@@ -4,8 +4,7 @@ import "./gate.css";
 import jetbrainsMonoUrl from "../../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 import geistVariableUrl from "../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2?url";
 import geistMonoVariableUrl from "../../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2?url";
-import { AdeSyncClient, bindProjectHostRecoveryClient } from "./sync";
-import { WebClientRoot } from "./shell/WebClientRoot";
+import { WebClientBoot } from "./shell/WebClientBoot";
 import { installScrollingIndicator } from "../lib/scrollingIndicator";
 import { installAnimationPhaseAlignment } from "../lib/animationPhaseAlignment";
 import { isAdeUnavailableError } from "../lib/adeAvailability";
@@ -62,10 +61,6 @@ document.documentElement.setAttribute("data-theme", document.documentElement.get
 // (`?daex_entry=`), kept for the sign-up before the shell rewrites the address bar.
 rememberSignupSourceFromUrl();
 
-const client = new AdeSyncClient();
-// Single-client boot: this one client is always the machine on screen.
-bindProjectHostRecoveryClient(client);
-
 // Scrollbars show only while you scroll the region under the pointer.
 installScrollingIndicator();
 installAnimationPhaseAlignment();
@@ -81,7 +76,7 @@ window.addEventListener("unhandledrejection", (event) => {
 installStaleChunkReload();
 
 createRoot(document.getElementById("root") as HTMLElement).render(
-  <WebClientRoot client={client} />,
+  <WebClientBoot />,
 );
 
 // Error tracking after the first paint, as its own chunk (see ./sentry.ts).
