@@ -915,7 +915,7 @@ export class RemoteConnectionPool {
         // Measure optional route latency asynchronously so cold connects never
         // stall queued actions by an extra round trip.
         const startedAt = Date.now();
-        void entry.client.call("ping", {}, { timeoutMs: 5_000 }).then(() => {
+        void Promise.resolve().then(() => entry.client.call("ping", {}, { timeoutMs: 5_000 })).then(() => {
           if (this.entries.get(target.id) !== entryPromise || !entry.result.route) return;
           entry.result = {
             ...entry.result,
