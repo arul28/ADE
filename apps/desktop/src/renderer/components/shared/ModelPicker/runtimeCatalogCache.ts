@@ -355,7 +355,7 @@ function shouldMarkRefreshProviderFresh(
   provider: AgentChatModelCatalogRefreshProvider,
   cursorFlavor?: "sdk" | "cli",
 ): boolean {
-  if (provider !== "cursor") return true;
+  if (provider !== "cursor" && provider !== "copilot") return true;
   return catalogContainsRefreshProvider(catalog, provider, cursorFlavor);
 }
 
@@ -388,7 +388,7 @@ export function runtimeCatalogProviderIsFresh(
   scopeKey: string = DEFAULT_RUNTIME_CATALOG_SCOPE,
 ): boolean {
   const scope = peekRuntimeCatalogScope(scopeKey);
-  if (!scope) return false;
+  if (!scope || scope.invalidated) return false;
   if (provider === "cursor") {
     if (!scope.catalog || !catalogContainsRefreshProvider(scope.catalog, provider, cursorFlavor)) {
       return false;
@@ -399,6 +399,9 @@ export function runtimeCatalogProviderIsFresh(
       const at = scope.cursorSourceRefreshedAt.get(source);
       return Boolean(at && Date.now() - at <= ttl);
     });
+  }
+  if (provider === "copilot" && (!scope.catalog || !catalogContainsRefreshProvider(scope.catalog, "copilot"))) {
+    return false;
   }
   const refreshedAt = scope.providerRefreshedAt.get(provider);
   return Boolean(refreshedAt && Date.now() - refreshedAt <= runtimeCatalogRefreshTtlMs(provider));
@@ -448,16 +451,33 @@ export function rememberRuntimeCatalog(
   // A cached read, or a host answer it flags stale, can be the very list the
   // invalidation was about, so only a fresh answer clears the mark.
   if (args.mode !== "cached" && catalog.stale !== true) scope.invalidated = false;
-  notifyRuntimeCatalogChanged(scopeKey);
   const cursorFlavor = args.refreshProvider === "cursor" ? args.cursorSource : undefined;
+  if (catalog.stale === true) {
+    // A provider-scoped stale answer (e.g. Copilot failed to probe live) drops
+    // only that provider's TTL without wiping unrelated providers' TTLs. A
+    // global stale answer (no refreshProvider) clears all provider TTLs so the
+    // next rail click re-checks with the host.
+    if (args.refreshProvider === "cursor") {
+      for (const source of cursorFlavor ? [cursorFlavor] : (["sdk", "cli"] as const)) {
+        scope.cursorSourceRefreshedAt.delete(source);
+      }
+    } else if (args.refreshProvider) {
+      scope.providerRefreshedAt.delete(args.refreshProvider);
+    } else {
+      scope.providerRefreshedAt.clear();
+      scope.cursorSourceRefreshedAt.clear();
+    }
+  }
+  notifyRuntimeCatalogChanged(scopeKey);
   // Cached catalogs can include ADE's static OpenCode rows without a live
-  // probe. Only a force, or a refresh-stale the host already marked not-stale,
-  // may start a live-inventory TTL. Cursor may still be marked from a cached
-  // catalog that actually carries Cursor rows.
+  // probe, and a force response marked `stale: true` means the host could not
+  // probe live (e.g. missing runtime or fallback cache). Only a non-stale
+  // active answer may start a live-inventory TTL. Cursor may still be marked
+  // from a cached catalog that actually carries Cursor rows.
   if (
     args.refreshProvider
     && args.mode !== "cached"
-    && (args.mode === "force" || catalog.stale !== true)
+    && catalog.stale !== true
     && shouldMarkRefreshProviderFresh(catalog, args.refreshProvider, cursorFlavor)
   ) {
     markRuntimeCatalogProviderFresh(scopeKey, args.refreshProvider, Date.now(), cursorFlavor);

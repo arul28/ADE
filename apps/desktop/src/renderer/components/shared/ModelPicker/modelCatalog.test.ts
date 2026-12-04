@@ -959,3 +959,63 @@ describe("ensureRuntimeCatalogDescriptors", () => {
     expect(second.models.find((model) => model.id === id)?.contextWindow).toBe(424242);
   });
 });
+
+describe("runtime catalog Copilot freshness", () => {
+  beforeEach(() => {
+    resetModelPickerRuntimeCatalogForTests();
+  });
+
+  it("keeps Copilot stale when a refresh returns no Copilot models or the host marks the catalog stale", () => {
+    rememberRuntimeCatalog({
+      fetchedAt: "2026-05-18T00:00:00.000Z",
+      stale: false,
+      groups: [],
+    } as unknown as AgentChatModelCatalog, { mode: "force", refreshProvider: "copilot" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(false);
+
+    const copilotCatalog = (stale: boolean) => ({
+      fetchedAt: "2026-05-18T00:00:01.000Z",
+      stale,
+      groups: [{
+        key: "copilot",
+        displayName: "GitHub Copilot",
+        providers: [{
+          key: "github-copilot",
+          displayName: "GitHub Copilot",
+          badgeColor: "#8250df",
+          modelCount: 1,
+          subsections: [{
+            key: "default",
+            label: "GitHub Copilot",
+            models: [{
+              id: "github-copilot/auto",
+              runtimeModelId: "auto",
+              provider: "copilot",
+              providerKey: "github-copilot",
+              groupKey: "copilot",
+              displayName: "Auto",
+              isDefault: true,
+              isAvailable: true,
+            }],
+          }],
+        }],
+      }],
+    } as unknown as AgentChatModelCatalog);
+
+    // An unprobed force response flagged stale by the host never marks Copilot
+    // fresh, and does not drop unrelated providers' freshness TTLs.
+    rememberRuntimeCatalog(copilotCatalog(false), { mode: "force", refreshProvider: "opencode" });
+    expect(runtimeCatalogProviderIsFresh("opencode")).toBe(true);
+    rememberRuntimeCatalog(copilotCatalog(true), { mode: "force", refreshProvider: "copilot" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(false);
+    expect(runtimeCatalogProviderIsFresh("opencode")).toBe(true);
+
+    rememberRuntimeCatalog(copilotCatalog(false), { mode: "force", refreshProvider: "copilot" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(true);
+
+    // When a later cached read reports host-side staleness (e.g. background
+    // Copilot model discovery landed), the provider is no longer fresh.
+    rememberRuntimeCatalog(copilotCatalog(true), { mode: "cached" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(false);
+  });
+});

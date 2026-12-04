@@ -877,6 +877,7 @@ vi.mock("./droidModelsDiscovery", () => ({
 
 vi.mock("../ai/authDetector", () => ({
   detectAllAuth: vi.fn(async () => []),
+  readCopilotSavedLogins: vi.fn(async () => []),
   // The ACP adapter reads this to resolve a binary and to gate the catalog.
   // Every ACP CLI reports installed and signed in unless a test says otherwise.
   detectCliAuthStatuses: vi.fn(async () =>
