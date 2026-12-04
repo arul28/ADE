@@ -258,7 +258,7 @@ export function createProjectConfigAccountLayer(args: {
       const oldValue = key.parseRow(old.value);
       const older = old.scope === null || oldValue === undefined ? null : { scope: old.scope, key: key.row, value: oldValue };
       const row = own ?? older;
-      if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !followsAccount(saved, key, here)) return null;
+      if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !stillMirrored(saved, key, key.coerce(here))) return null;
       if (!key.takenOffRow) return row;
       const listedHere = ownList(saved, key, here);
       if (!own) return listedHere ? null : row;
@@ -283,21 +283,10 @@ export function createProjectConfigAccountLayer(args: {
   const ownList = (saved: LayerState, key: MovedKey, here: unknown): boolean =>
     Boolean(key.takenOffRow) && (here === undefined ? saved.mirroredValues[key.row] === null : !stillMirrored(saved, key, key.coerce(here)));
 
-  /** The file's value came from the row for the whole account, not from the repository's older one. */
-  const followsAccount = (saved: LayerState, key: MovedKey, here: unknown): boolean =>
-    here !== undefined && isDeepStrictEqual(saved.mirroredValues[accountMark(key)], key.coerce(here));
-  const accountMark = (key: MovedKey): string => `${ACCOUNT_SCOPE_ALL}|${key.row}`;
-
   /** Notes where the file's value now comes from; `here` is what the file held. */
-  const markHomed = (saved: LayerState, key: MovedKey, here: unknown, value: unknown, scope: string): void => {
-    if (ownList(saved, key, here)) {
-      if (asFileValue(value) === undefined) saved.mirroredValues[key.row] = null;
-      return;
-    }
-    markMirrored(saved, key, value);
-    if (!key.staysHere) return;
-    if (scope === ACCOUNT_SCOPE_ALL) saved.mirroredValues[accountMark(key)] = value;
-    else delete saved.mirroredValues[accountMark(key)];
+  const markHomed = (saved: LayerState, key: MovedKey, here: unknown, value: unknown): void => {
+    if (!ownList(saved, key, here)) markMirrored(saved, key, value);
+    else if (asFileValue(value) === undefined) saved.mirroredValues[key.row] = null;
   };
 
   /** Null when nothing was saved there yet. */
@@ -475,7 +464,6 @@ export function createProjectConfigAccountLayer(args: {
   const unmarkMirrored = (saved: LayerState, key: MovedKey): void => {
     saved.mirrored = saved.mirrored.filter((row) => row !== key.row);
     delete saved.mirroredValues[key.row];
-    delete saved.mirroredValues[accountMark(key)];
   };
 
   return {
@@ -515,9 +503,9 @@ export function createProjectConfigAccountLayer(args: {
         const row = rowInEffect(target, saved, key, here);
         if (row) next = key.write(next, asFileValue(row.value));
         else if (homedGone(target, saved, key, here)) next = key.write(next, undefined);
-        if (row?.scope === ACCOUNT_SCOPE_ALL && key.staysHere?.(here) && !followsAccount(saved, key, here)) {
+        if (row && key.staysHere?.(here) && !stillMirrored(saved, key, key.coerce(here))) {
           // The account says the same now, so this copy follows it from here on.
-          markHomed(saved, key, here, row.value, row.scope);
+          markMirrored(saved, key, row.value);
           shared = true;
         }
       }
@@ -581,7 +569,7 @@ export function createProjectConfigAccountLayer(args: {
           && isDeepStrictEqual(options.chosen, key.path);
         if (isDeepStrictEqual(wanted, shown) && !spread) {
           keepInNotice(saved, key, here, row);
-          if (row) markHomed(saved, key, here, row.value, row.scope);
+          if (row) markHomed(saved, key, here, row.value);
           continue;
         }
         const home = homeRow(key);
@@ -590,7 +578,7 @@ export function createProjectConfigAccountLayer(args: {
         if (home !== null && writeHomed(target, key, home, wanted, shown, put)) {
           written.push(key.row);
           if (wanted === undefined) unmarkMirrored(saved, key);
-          else markHomed(saved, key, here, wanted, ACCOUNT_SCOPE_ALL);
+          else markHomed(saved, key, here, wanted);
         } else {
           args.logger.warn("projectConfig.account_setting_write_refused", { key: key.row });
           refused.push(key.label);
@@ -764,7 +752,7 @@ export function createProjectConfigAccountLayer(args: {
         const value = row ? asFileValue(row.value) : undefined;
         keepInNotice(saved, key, here, row);
         if (!row) unmarkMirrored(saved, key);
-        else markHomed(saved, key, here, row.value, row.scope);
+        else markHomed(saved, key, here, row.value);
         if (isDeepStrictEqual(value, here)) continue;
         next = key.write(next, value);
         changed = true;

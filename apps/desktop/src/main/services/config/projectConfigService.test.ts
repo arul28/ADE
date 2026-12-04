@@ -1859,15 +1859,6 @@ describe("projectConfigService - settings that follow the account", () => {
     late.service.updateAiConfig({ chat: { scheduledWorkPaused: false } });
     expect(paused(late)).toBe(false);
 
-    // Paused in this repository before the update; another project resumes after it.
-    const older = makeAccountStore();
-    older.rows.set(`${SCOPE}|ai.chat.scheduledWorkPaused`, true);
-    const onlyThis = makeComputer("pause-older", older, { ai: { chat: { scheduledWorkPaused: true } } });
-    onlyThis.service.moveSettingsToAccount();
-    older.rows.set("all|ai.chat.scheduledWorkPaused", false);
-    onlyThis.service.moveSettingsToAccount();
-    expect(paused(onlyThis)).toBe(true);
-
     all.forEach((computer) => computer.service.moveSettingsToAccount());
     a.edit((local) => { local.github = { autoMapByBranch: true }; });
     expect(all.map(paused)).toEqual([true, false, false]);
