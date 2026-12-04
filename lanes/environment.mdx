@@ -57,7 +57,7 @@ For lanes that need more than a running server, DAEX can run an **env-init** seq
     Each step reports `pending → running → done` (or `failed`) with a duration, so you can watch the lane bootstrap. A step that fails stops the run: later steps do not run.
   </Accordion>
   <Accordion title="Reusable templates" icon="copy">
-    Rather than configure env init lane by lane, package it once as a **template**: a complete init recipe plus an optional setup script. Manage templates in **Settings → Lane Templates**, set a default, and new lanes pick it up. The setup script can carry platform-specific variants (Unix vs. Windows commands) and expose the primary worktree's path to its commands.
+    Rather than configure env init lane by lane, package it once as a **template**: a complete init recipe plus an optional setup script. Manage templates in **Settings → Lanes**, set a default, and new lanes pick it up. The setup script can carry platform-specific variants (Unix vs. Windows commands) and expose the primary worktree's path to its commands.
 
     The setup script runs last, after every other init step, in the lane's worktree. Commands run as shell commands, so pipes, `&&`, and variables work. Your commands see the lane's runtime variables (`PORT`, `PORT_RANGE_START`, `PORT_RANGE_END`, `HOSTNAME`, `PROXY_HOSTNAME`, `LANE_NAME`, `LANE_SLUG`, `LANE_BRANCH`, `LANE_WORKTREE`), plus `$PRIMARY_WORKTREE_PATH` when **Pass the main folder path** is on. Commands run in order and stop at the first one that fails; a script file that is configured but missing counts as a failure.
 
@@ -67,7 +67,7 @@ For lanes that need more than a running server, DAEX can run an **env-init** seq
   </Accordion>
   <Accordion title="Where to find these settings" icon="sliders">
     - **Settings → Proxy & Preview**: start/stop the proxy and configure OAuth redirect.
-    - **Settings → Lane Templates**: manage reusable init recipes and the default template.
+    - **Settings → Lanes**: manage reusable init recipes and the default template.
     - **Settings → Diagnostics**: the global health view across lanes.
   </Accordion>
 </AccordionGroup>
