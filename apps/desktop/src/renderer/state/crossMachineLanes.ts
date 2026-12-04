@@ -1584,6 +1584,7 @@ onKeptSlicesForgotten(() => {
   const machineIds = Object.keys(store.crossMachineLanesByMachineId);
   if (machineIds.length > 0) store.dropCrossMachineLanes(machineIds);
   retainedSlots.clear();
+  sessionFeeds.forgetUnlistedChats();
   runtime.laneReadAtMsByMachineId.clear();
   runtime.laneStatusReadAtMsByMachineId.clear();
   keptReadClocks = null;
@@ -2156,6 +2157,7 @@ async function readThisMachine(
     ]);
     if (generation !== runtime.generation) return;
     noteForeignSessionPage(slotId, sessions);
+    sessionFeeds.noteListedSessions(slotId, sessions);
     const lanes = await resolveLaneCadence(
       slotId,
       laneResult,
