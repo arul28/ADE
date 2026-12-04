@@ -362,6 +362,13 @@ function repairLeftoverWorktreeRecords(args: {
   }
 }
 
+const WINDOWS_TRANSIENT_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [50, 100, 150] as const;
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Moves the data folder under `parentDir` to its new name when it is safe to,
  * and makes sure the old name links to the new one. Never throws for a folder
@@ -379,6 +386,10 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
 
   if (currentStat && isRealDirectory(currentPath)) {
     if (!legacyStat || legacyStat.isSymbolicLink()) {
+      // Another process may have moved the folder after this process cached the
+      // legacy path at module load (for example desktop early logging).
+      forgetResolvedAdeDirs();
+      forgetResolvedAdeLayouts();
       repairLeftoverWorktreeRecords({ parentDir: args.parentDir, legacyPath, currentPath, logger });
     }
     if (!legacyStat) return { action: "current", linked: ensureLegacyLink(currentPath, legacyPath, logger) };
@@ -431,25 +442,54 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
     }
   }
 
-  let busy = true;
-  try {
-    busy = await (args.isBusy?.() ?? false);
-  } catch (error) {
-    logger?.warn?.("daex_dir.busy_check_failed", { parentDir: args.parentDir, error: errorText(error) });
-    busy = true;
-  }
-  if (busy) {
+  const checkBusy = async (): Promise<boolean> => {
+    try {
+      return await (args.isBusy?.() ?? false);
+    } catch (error) {
+      logger?.warn?.("daex_dir.busy_check_failed", { parentDir: args.parentDir, error: errorText(error) });
+      return true;
+    }
+  };
+  if (await checkBusy()) {
     logger?.info?.("daex_dir.move_deferred", { parentDir: args.parentDir, kind: args.kind, reason: "busy" });
     return { action: "kept-legacy", reason: "busy" };
   }
 
-  try {
-    fs.renameSync(legacyPath, currentPath);
-  } catch (error) {
-    // Another process moved it between the checks and the rename: look again.
-    if (errorCode(error) === "ENOENT" && attempt < 2) return migrateAdeDir(args, attempt + 1);
-    logger?.warn?.("daex_dir.move_failed", { parentDir: args.parentDir, kind: args.kind, error: errorText(error) });
-    return { action: "kept-legacy", reason: "rename-failed", error: errorText(error) };
+  let renameError: unknown = null;
+  for (let retry = 0; ; retry += 1) {
+    try {
+      fs.renameSync(legacyPath, currentPath);
+      renameError = null;
+      break;
+    } catch (error) {
+      renameError = error;
+      const code = errorCode(error);
+      // Another process moved it between the checks and the rename (either
+      // before creating the link -> ENOENT, or after creating the link ->
+      // EISDIR/EPERM/EEXIST while `currentPath` is now a real directory).
+      if (attempt < 2 && (code === "ENOENT" || isRealDirectory(currentPath))) {
+        return migrateAdeDir(args, attempt + 1);
+      }
+      // On Windows, a transient handle (the update progress window reading
+      // `install-steps.log`, antivirus, or a just-exited process) briefly
+      // refuses directory rename with EPERM/EBUSY/EACCES.
+      const retryDelay = process.platform === "win32" && code && WINDOWS_TRANSIENT_RENAME_CODES.has(code)
+        ? WINDOWS_RENAME_RETRY_DELAYS_MS[retry]
+        : undefined;
+      if (retryDelay === undefined) break;
+      await delayMs(retryDelay);
+      if (attempt < 2 && isRealDirectory(currentPath)) {
+        return migrateAdeDir(args, attempt + 1);
+      }
+      if (await checkBusy()) {
+        logger?.info?.("daex_dir.move_deferred", { parentDir: args.parentDir, kind: args.kind, reason: "busy" });
+        return { action: "kept-legacy", reason: "busy" };
+      }
+    }
+  }
+  if (renameError) {
+    logger?.warn?.("daex_dir.move_failed", { parentDir: args.parentDir, kind: args.kind, error: errorText(renameError) });
+    return { action: "kept-legacy", reason: "rename-failed", error: errorText(renameError) };
   }
 
   if (!ensureLegacyLink(currentPath, legacyPath, logger)) {

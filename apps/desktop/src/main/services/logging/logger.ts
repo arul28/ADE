@@ -40,6 +40,11 @@ export type FileLoggerOptions = {
    * locked. Lines keep going to the active log meanwhile.
    */
   rotationRetryBackoffMs?: number;
+  /**
+   * Pre-formatted JSONL lines carried over when a logger reopens at a new path
+   * (for example after the machine home moves from `~/.ade` to `~/.daex`).
+   */
+  initialQueuedLines?: readonly string[];
 };
 
 export type Logger = {
@@ -54,6 +59,15 @@ export type Logger = {
   // handed to an in-flight async flush, so call it immediately after the write
   // that matters, while that line is still queued.
   flushSync?: () => void;
+};
+
+export type FileLogger = Logger & {
+  /**
+   * Stops pending timers, waits for any in-flight flush, and closes the open
+   * file descriptor (awaiting `close` so Windows releases its directory lock).
+   * Returns any queued JSONL lines that had not yet been written to disk.
+   */
+  close: () => Promise<string[]>;
 };
 
 function resolveMinLevel(): number {
@@ -119,7 +133,7 @@ function createConsoleMirror(level: LogLevel, event: string, meta?: Record<strin
 export function createFileLogger(
   logFilePath: string,
   options: FileLoggerOptions = {},
-): Logger {
+): FileLogger {
   const minLevel = resolveMinLevel();
   const logDir = path.dirname(logFilePath);
   const rotatedLogFilePath = getRotatedLogFilePath(logFilePath);
@@ -140,10 +154,12 @@ export function createFileLogger(
   let queuedLines: string[] = [];
   let flushTimer: NodeJS.Timeout | null = null;
   let flushInProgress = false;
+  let activeFlushPromise: Promise<void> | null = null;
   // The batch a running flush() spliced out of queuedLines but has not yet
   // written. flushSync must be able to reach it.
   let inFlightPayload: string | null = null;
   let flushRequested = false;
+  let closed = false;
   let logDirReady = false;
   let logStream: fs.WriteStream | null = null;
   let idleCloseTimer: NodeJS.Timeout | null = null;
@@ -189,7 +205,23 @@ export function createFileLogger(
       return;
     }
     logStream = null;
-    stream.end(() => resolve());
+    if (stream.closed || stream.destroyed) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      stream.off("close", finish);
+      stream.off("error", finish);
+      resolve();
+    };
+    // Wait for `close` (not `end`'s `finish` callback) so libuv has closed the
+    // OS file descriptor before callers rename the file or parent folder on Windows.
+    stream.once("close", finish);
+    stream.once("error", finish);
+    stream.end();
   });
 
   // Moves the active log aside as the staging file. Returns false when there
@@ -295,12 +327,13 @@ export function createFileLogger(
     stream.write(payload, "utf8", finish);
   });
 
-  const flush = async (): Promise<void> => {
+  const flush = (): Promise<void> => {
+    if (closed) return Promise.resolve();
     if (flushInProgress) {
       flushRequested = true;
-      return;
+      return activeFlushPromise ?? Promise.resolve();
     }
-    if (queuedLines.length === 0) return;
+    if (queuedLines.length === 0) return Promise.resolve();
     if (flushTimer) {
       clearTimeout(flushTimer);
       flushTimer = null;
@@ -312,36 +345,45 @@ export function createFileLogger(
     flushInProgress = true;
     inFlightPayload = payload;
 
-    try {
-      if (!ensureLogDir()) return;
-      await rotateIfNeeded(bytes);
-      await writePayload(payload);
-      if (estimatedFileSize !== null) estimatedFileSize += bytes;
-    } catch {
-      // Last ditch: avoid crashing the app on log write failures.
-    } finally {
-      inFlightPayload = null;
-      flushInProgress = false;
-      if (flushRequested || queuedLines.length > 0) {
-        flushRequested = false;
-        void flush();
-      } else {
-        armIdleClose();
+    const run = (async () => {
+      try {
+        if (!ensureLogDir()) return;
+        await rotateIfNeeded(bytes);
+        await writePayload(payload);
+        if (estimatedFileSize !== null) estimatedFileSize += bytes;
+      } catch {
+        // Last ditch: avoid crashing the app on log write failures.
+      } finally {
+        inFlightPayload = null;
+        flushInProgress = false;
+        activeFlushPromise = null;
+        if (!closed) {
+          if (flushRequested || queuedLines.length > 0) {
+            flushRequested = false;
+            void flush();
+          } else {
+            armIdleClose();
+          }
+        }
       }
-    }
+    })();
+    activeFlushPromise = run;
+    return run;
   };
 
   const armIdleClose = () => {
+    if (closed) return;
     if (idleCloseTimer) clearTimeout(idleCloseTimer);
     idleCloseTimer = setTimeout(() => {
       idleCloseTimer = null;
-      if (flushInProgress || queuedLines.length > 0) return;
+      if (closed || flushInProgress || queuedLines.length > 0) return;
       void closeLogStream();
     }, idleCloseMs);
     idleCloseTimer.unref?.();
   };
 
   const scheduleFlush = () => {
+    if (closed) return;
     if (queuedLines.length >= flushBatchSize) {
       void flush();
       return;
@@ -363,6 +405,7 @@ export function createFileLogger(
   // lost one, and a duplicated line beats a missing one if the async write also
   // lands.
   const flushSync = () => {
+    if (closed) return;
     if (flushTimer) {
       clearTimeout(flushTimer);
       flushTimer = null;
@@ -379,7 +422,25 @@ export function createFileLogger(
     }
   };
 
+  const close = async (): Promise<string[]> => {
+    closed = true;
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (idleCloseTimer) {
+      clearTimeout(idleCloseTimer);
+      idleCloseTimer = null;
+    }
+    if (activeFlushPromise) {
+      await activeFlushPromise;
+    }
+    await closeLogStream();
+    return queuedLines.splice(0, queuedLines.length);
+  };
+
   const writeLine = (level: LogLevel, event: string, meta?: Record<string, unknown>) => {
+    if (closed) return;
     // Ahead of the level filter: ADE_LOG_LEVEL=error must not hide warnings
     // from error tracking. Info and debug never leave the machine.
     forwardLogToSentry(level, event, meta);
@@ -406,11 +467,18 @@ export function createFileLogger(
     createConsoleMirror(level, event, meta);
   };
 
+  if (options.initialQueuedLines?.length) {
+    queuedLines.push(...options.initialQueuedLines);
+    writesSinceRotateCheck += options.initialQueuedLines.length;
+    scheduleFlush();
+  }
+
   return {
     debug: (event, meta) => writeLine("debug", event, meta),
     info: (event, meta) => writeLine("info", event, meta),
     warn: (event, meta) => writeLine("warn", event, meta),
     error: (event, meta) => writeLine("error", event, meta),
-    flushSync
+    flushSync,
+    close,
   };
 }

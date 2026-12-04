@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { defaultHomeSpellings, LEGACY_ADE_DIR_NAME, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
+import { defaultHomeSpellings, forgetResolvedAdeDirs, LEGACY_ADE_DIR_NAME, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import {
   ensureLegacyAdeDirLink,
@@ -149,13 +149,14 @@ async function isProjectOpenInAnotherBrain(
 
 /**
  * DAEX-WINDOW: moves this machine's default home from `~/.ade` to `~/.daex`
- * (`~/.ade-alpha` to `~/.daex-alpha`) at a brain start, before the brain
- * opens anything in it. Only a channel's default home: unset `ADE_HOME`, or
- * one that names a default home under either name (services pass it
- * explicitly). Any other `ADE_HOME` (a scratch home, a test, a dev machine)
- * is the person's folder and stays as it is. Skipped while any brain runs on
- * the home. A machine with no home yet gets `~/.daex` and its link now, so
- * nothing in this first run starts a separate `~/.ade`.
+ * (`~/.ade-alpha` to `~/.daex-alpha`) at a desktop or brain start, before the
+ * process opens anything in it. Only a channel's default home: unset
+ * `ADE_HOME`, or one that names a default home under either name (services and
+ * Alpha pass it explicitly). Any other `ADE_HOME` (a scratch home, a test, a
+ * dev machine) is the person's folder and stays as it is. Skipped while any
+ * brain or desktop bridge runs on the home. A machine with no home yet gets
+ * `~/.daex` and its link now, so nothing in this first run starts a separate
+ * `~/.ade`.
  */
 export async function migrateMachineHomeAtStart(args: {
   env?: NodeJS.ProcessEnv;
@@ -212,7 +213,9 @@ export async function migrateMachineHomeAtStart(args: {
   if (outcome.action === "fresh" && !explicit) {
     try {
       fs.mkdirSync(currentHome, { recursive: true, mode: 0o700 });
-      return { action: "current", linked: ensureLegacyAdeDirLink({ parentDir: homeDir, kind: "home", channel, logger: args.logger }) };
+      const linked = ensureLegacyAdeDirLink({ parentDir: homeDir, kind: "home", channel, logger: args.logger });
+      forgetResolvedAdeDirs();
+      return { action: "current", linked };
     } catch (error) {
       args.logger?.warn?.("daex_dir.home_create_failed", { error: error instanceof Error ? error.message : String(error) });
     }
