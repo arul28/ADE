@@ -62,8 +62,8 @@ renderer or iOS.
   standalone runtime's build installs only that package, and the CLI bundle
   inlines the SDK from there. Bump both together; `verify-built-cli.mjs`
   fails a build whose bundles name a package `apps/ade-cli` does not install.
-- `@microsoft/copilot-sdk` 2.0.4 (`apps/desktop/package.json`) ships runtime
-  1.0.117 (SDK protocol 4) in `@microsoft/copilot-sdk-<platform>`. DAEX pins
+- `@microsoft/copilot-sdk` 2.0.7 (`apps/desktop/package.json`) ships runtime
+  1.0.120 (SDK protocol 4) in `@microsoft/copilot-sdk-<platform>`. DAEX pins
   it as tool `copilot` (from `package-lock.json`) and downloads it to
   `~/.ade/tools`; the installer does not carry it.
 - The worker starts it as a child process with
@@ -72,7 +72,7 @@ renderer or iOS.
   default is to load the runtime into the worker process; DAEX never does,
   since it runs its own pinned runtime with its own env and home.
 - The terminal pin `copilot-cli` (`apps/ade-cli/scripts/pins/copilot-cli.json`)
-  is 1.0.117 too, so a chat and a terminal run the same Copilot. The runtime
+  is 1.0.120 too, so a chat and a terminal run the same Copilot. The runtime
   must stay the version its SDK names (the SDK's `package.json`
   `copilotCliVersion`); move `copilot-cli` to that version with a chat bump.
   Both share `~/.copilot`, so a session one wrote can be continued in the
@@ -144,8 +144,15 @@ renderer or iOS.
   only on rows listing `long_context`. The chip toggles it.
 - **Auto profile: Copilot Fusion** (`copilotAutoTier`: `standard`, `high`,
   `max` or `intelligence`; `shared/copilotAutoTier.ts`) replaces the effort
-  picker on Auto. Fusion is Copilot's Auto with quality tiers; Intelligence is
-  an Auto preference that is not a Fusion tier.
+  picker on Auto. Auto and Fusion are two engines in one picker slot: Auto
+  (`balance`, Fusion Standard) picks one model per message; Fusion High and
+  Max (`hydrafusion`, `hydrafusion-max`, `auto.tiers[].type: "fusion"`) can
+  run several models in passes (Single, Cascade, Critique). Copilot's pickers
+  show "Copilot Fusion" in Auto's place when the account is offered a Fusion
+  tier, and "Auto" otherwise; DAEX names the Auto row the same way
+  (`copilotSdkModelDescriptors`). Intelligence is an Auto "Optimize for"
+  preference, offered only when the account lists it. Fusion Fast is never
+  user-pickable (`pickerVisible: false`).
   - **Sent as** `model: "fusion"` plus `github.capi.fusionTier` on
     create/resume for a Fusion tier, `model: "auto"` plus `github.capi.autoTier:
     "intelligence"` for Intelligence (the two options cannot be combined); the
@@ -159,24 +166,98 @@ renderer or iOS.
     send `balance`.
   - **Only the account's tiers.** The worker's `models` read is the whole
     `models.list` answer, and its `auto.tiers[]` rides on the Auto row of the
-    model catalog (`copilotAutoTiers`, cache version 3), per machine. A tier
+    model catalog (`copilotAutoTiers`, cache version 5, which also names the
+    Copilot login the list was read under), per machine. A tier
     Copilot hides from pickers is left out; one it lists but refuses (`status.enabled:
     false`, e.g. "This tier is not available for the user's Copilot plan") is
     shown disabled with that reason. With no metadata yet the picker offers
-    Standard and Intelligence only; High and Max are never offered blind. A
-    live switch the plan refuses posts "Copilot Fusion High isn't available on
-    this Copilot plan (…)" and keeps the last profile (`copilotAutoTierRefusalMessage`).
-    A live probe on an individual plan (runtime 1.0.112) accepted Standard and
-    Intelligence and refused High and Max this way.
+    Standard alone; High, Max and Intelligence are never offered blind. A
+    refused live switch posts Copilot's own reason and keeps the last profile
+    (`copilotAutoTierRefusalMessage`): the plan ("This tier is not available
+    for your Copilot plan.") or a model the tier needs ("Copilot Fusion Max is
+    unavailable because you do not have access to the following required
+    models: GPT-6 Astra. …", an Enterprise seat, runtime 1.0.117). A chat saved
+    on a tier the account can no longer use reopens on Copilot's default with
+    that notice, since Copilot refuses the whole session otherwise.
   - **Cost.** High and Max run several passes per message (a first answer, then
     review and repair), and each pass is a billed model request. The picker
     says so under each, picking one posts a notice, and when a Fusion turn ran
     more than one pass (`session.fusion_completed` `phaseCount`) the chat says
     how many, with the models from each pass's `assistant.usage` `fusion`
-    attribution.
+    attribution, after the turn, with the premium requests it used (the
+    worker's `usage_metrics` delta). One live Cascade turn on High (Claude
+    Opus 5.5 solver, GPT-6 Luna judge that rejected it, Opus repair) ran 3
+    passes, 4 model requests and 32 premium requests in 8 minutes.
+  - **Auto is always `model: "auto"`.** Sending no model gives the account's
+    default model (Claude Sonnet 5.5 on a live Enterprise seat), not Auto, and
+    a later tier switch then fails ("requires the selected model to be
+    `auto`"). A chat opened before this rule routes through Auto on resume.
+  - **Cost is in AI credits.** Copilot bills per token in GitHub AI credits
+    (1 credit = US$0.01); `session.fusion_completed` `totalNanoAiu` / 1e9 is
+    the turn's exact cost, and the note after a High or Max turn gives it,
+    with its passes or the one model a Single pass used. `totalPremiumRequests`
+    undercounts (a live Critique turn: 31 "premium requests", 76 credits).
+    Copilot picks Single, Cascade or Critique per prompt; DAEX cannot force one.
+  - **The pass is the working line.** `assistant.fusion_phase_started` is a
+    `working` activity marked `showDetail`, so the working indicator says its
+    detail ("Copilot Fusion: reviewing the first answer (gpt-6-luna)"); other
+    providers' details stay off that line unless they opt in. Every
+    `assistant.fusion_phase_*` event, and any `assistant.*` event while a pass
+    is open, counts as the turn's activity for the quiet watchdog
+    (`isCopilotFusionPassEvent`), since the held drafts stream nothing to the
+    chat. A turn Copilot starts itself (`/after`, `/every`) says its passes and
+    cost too.
+  - **Only the committed answer is the reply.** A multi-pass turn streams
+    each pass's draft as ordinary `assistant.message` events, and a review can
+    reject one; Copilot's saved history keeps only the committed answer
+    (`fusion.commitId`). From `assistant.fusion_phase_started` to
+    `session.fusion_commit_started` DAEX shows no reply text, only the pass in
+    the activity line ("Copilot Fusion: reviewing the first answer
+    (gpt-6-luna)"); the plan's `hint` (`session.fusion_resolved`) and a
+    review's rejection with its rationale (`assistant.fusion_phase_completed`
+    `verdict: "reject"`) are notices. A turn that commits nothing shows its
+    last draft. A rejected draft's file edits are not undone by Copilot.
   - A `pending` answer shows "Applies from the next message";
     `session.auto_tier_switch_failed` restores the last confirmed profile.
-  - The phone offers Standard and Intelligence only.
+  - The phone offers the account's tiers, or Standard alone when its machine
+    reported none.
+- **Model picker.** Copilot's rows keep its own order (Auto, or "Copilot
+  Fusion" when the plan offers a Fusion tier, then `modelPickerCategory`
+  Powerful, Versatile and Lightweight, models with a `model_pending_deprecation`
+  notice last). Each row's line names its group and `modelPickerPriceCategory`
+  band ("Low cost" … "Very high cost"), and a retiring model carries a
+  "Retiring" pill with GitHub's notice (`copilotModelsDiscovery.ts`,
+  `withCopilotCatalogOrder`). The phone keeps the same order and says the same
+  facts under the name (`workCopilotModelFacts`). The saved list is served
+  only for the Copilot login it was read under (cache v5 `login`).
+- **Usage meter and account.** The meter asks the pinned runtime for its
+  current account (`account.getCurrentAuth`), which signs in as chats do (an
+  env or carried token, Copilot's own `copilot login`, else the GitHub CLI's),
+  and reads its `copilotUser` record: plan, AI-credit quota, reset date, and
+  the GitHub login, which names the account on the usage card. A runtime keeps
+  that record from its start, and on disk (`copilot-user-cache.json`, safe to
+  delete), so the meter drops the saved one and starts its own short-lived
+  runtime: every 15 minutes at most, 5 after a Copilot turn, or on Refresh. A
+  token is read only when the runtime cannot answer (a failed read is kept 15
+  minutes too, so polls do not start a runtime each time) or when no
+  `copilot login` is saved (the runtime would sign in with the same env token
+  or GitHub CLI login). Signed in with no `copilotUser` record, the card says
+  so for that login rather than reading another account's token. Reading the GitHub CLI's
+  token first showed the wrong account whenever `gh` and `copilot login` were
+  different people. The SDK's own `account.getQuota` reports the read time as
+  `resetDate`, so it is not used.
+- **Files changed.** A Copilot turn's row lists only the files its edit tools
+  reported (`fileEdits` on `apply_patch` and the like), so another agent's or
+  the person's edit in the lane during the turn is not shown as Copilot's. A
+  turn that ran a shell or an MCP tool keeps the whole lane diff
+  (`copilotTurnOwnPaths`), and so does one whose edit tool completed without
+  naming a file (`fileEdits` is experimental).
+- **Helper model.** Titles, lane names and summaries run on MAI Code 2 Flash
+  when the account lists it (lightweight, low price band, on every paid plan;
+  checked live), else the account's cheapest `low` band model; an Auto-only
+  account (Free, Student) uses Auto (`copilotHelperModelId`). Copilot's price
+  band (`modelPickerPriceCategory`) is the descriptor's `costTier`; the old
+  per-request `billing.multiplier` is gone.
 
 ## Permission levels
 
@@ -196,11 +277,22 @@ with session create and resume (`permissionMode`), so a resumed session never
 starts a turn in the mode it was saved with. Plan's session mode, and the check
 of what Copilot accepted, still follow once the session is open.
 
-**Read-only commands still ask in Ask.** Copilot says it runs commands it
-recognizes as read-only without asking, but on Windows (PowerShell) `git
-status`, `git log`, `ls`, `Get-ChildItem` and `Get-Content` all reached DAEX's
-card in live checks on runtimes 1.0.112 and 1.0.117; Copilot marked each one
-`readOnly: false`. macOS and Linux shells were not checked.
+**Read-only commands run without a card.** From runtime 1.0.119, a manual
+mode (Plan, Ask, Auto-edit) sends DAEX a shell request that Copilot would
+have run unasked, marked `readOnly: true` (with `canOfferSessionApproval:
+false`); 1.0.117 ran those itself. DAEX approves such a shell request once,
+unless policy denies by fallback or it writes through a redirection, so
+nothing changes for the person. Only `kind: "shell"` counts: an MCP request's
+`readOnly` is the tool's own claim. Plan mode does not take the runtime's mark
+(a command whose writing part was allowed for the session can carry it); there
+only DAEX's own reader decides. Copilot's PowerShell parser marks no
+command read-only (runtime 1.0.120 on Windows, checked live: `git status`,
+`ls` and `Get-Content` arrive `readOnly: false`), so a request with
+`shellType: "powershell"` is judged by DAEX's own PowerShell reader
+(`copilotShellRequestReadsOnly`); `New-Item`, a `>` redirection and a
+provider path (`gci env:`, `Get-Content env:GITHUB_TOKEN`, `HKCU:\…`, which
+read secrets with no `$` to catch) still ask, as does a pipe into a reader that
+takes paths (`Get-Content paths.txt | Get-Item`).
 
 - **Allow for this session** appears only when Copilot can remember it
   (`canOfferSessionApproval` plus a `promptRequest` to scope the rule). The

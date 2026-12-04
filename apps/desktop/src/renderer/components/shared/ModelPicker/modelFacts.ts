@@ -173,5 +173,23 @@ export function modelDetailLine(model: ModelDescriptor, options?: { omitProvider
   }
   const context = options?.omitContext ? null : formatContextWindow(model.contextWindow);
   if (context) parts.push(context);
+  // Copilot's own picker group and price band, in its words.
+  if (model.family === "github-copilot") {
+    if (model.copilotCategory) parts.push(COPILOT_CATEGORY_LABELS[model.copilotCategory]);
+    if (model.costTier) parts.push(COPILOT_COST_LABELS[model.costTier]);
+  }
   return parts.join(" · ");
 }
+
+const COPILOT_CATEGORY_LABELS: Record<NonNullable<ModelDescriptor["copilotCategory"]>, string> = {
+  powerful: "Powerful",
+  versatile: "Versatile",
+  lightweight: "Lightweight",
+};
+
+const COPILOT_COST_LABELS: Record<NonNullable<ModelDescriptor["costTier"]>, string> = {
+  low: "Low cost",
+  medium: "Medium cost",
+  high: "High cost",
+  very_high: "Very high cost",
+};

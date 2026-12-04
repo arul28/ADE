@@ -366,7 +366,7 @@ export function piUiNoticeToChatEvents(
   if (!message) return [];
 
   if (payload.level === "progress") {
-    return [{ type: "activity", activity: "working", detail: message, ...(turnId ? { turnId } : {}) }];
+    return [{ type: "activity", activity: "working", detail: message, showDetail: true, ...(turnId ? { turnId } : {}) }];
   }
   return [{
     type: "system_notice",

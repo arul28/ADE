@@ -132,7 +132,7 @@ export type CopilotSdkImportedMessage = { role: "user" | "assistant"; text: stri
 
 export type CopilotSdkWorkerRequest =
   | { type: "init"; requestId: string; payload: CopilotSdkWorkerInit }
-  | { type: "auth" | "models" | "account_quota" | "dispose"; requestId: string; payload?: { gitHubToken?: string } }
+  | { type: "auth" | "models" | "current_auth" | "dispose"; requestId: string; payload?: undefined }
   | { type: "account_logout"; requestId: string; payload: { host: string; login: string } }
   | { type: "create" | "resume"; requestId: string; payload: CopilotSdkSessionConfig }
   | { type: "send"; requestId: string; payload: { chatId: string; prompt: string; attachments?: CopilotSdkAttachment[]; mode?: "enqueue" | "immediate"; agentMode?: CopilotSdkAgentMode; displayPrompt?: string } }

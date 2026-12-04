@@ -1098,17 +1098,17 @@ func workCopilotContextTier(_ raw: String?) -> String {
   raw == "long_context" ? "long_context" : "default"
 }
 
-/// Copilot's Auto routing profiles when the brain reported none, in the order
-/// the effort slot lists them. The phone sends `balance` for Fusion Standard,
-/// which every brain accepts; a newer brain stores and reports it as
-/// `standard`. High and Max are never offered blind: they depend on the plan.
-let workCopilotAutoTiers = ["balance", "intelligence"]
+/// Copilot's Auto routing profile when the brain reported none. The phone
+/// sends `balance` for Fusion Standard, which every brain accepts; a newer
+/// brain stores and reports it as `standard`. High, Max and Intelligence are
+/// never offered blind: Copilot offers each only to some accounts.
+let workCopilotAutoTiers = ["balance"]
 
 /// What the Copilot Auto profile pills offer (desktop
 /// `copilotAutoTierPickerOptions`): the account's tiers when the chat's
 /// machine reported them (`copilotAutoTiers` on the Auto model, with a tier
-/// the plan refuses kept, disabled, with its reason), else Standard and
-/// Intelligence. A saved tier the list lacks stays shown, so it is not lost.
+/// the plan refuses kept, disabled, with its reason), else Standard alone.
+/// A saved tier the list lacks stays shown, so it is not lost.
 func workCopilotAutoTierOptions(
   reported: [AgentChatCopilotAutoTierOption],
   selected: String?

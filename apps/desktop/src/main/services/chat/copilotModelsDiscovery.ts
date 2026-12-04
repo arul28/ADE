@@ -5,6 +5,7 @@ import { resolveAdeCacheFile } from "../shared/adeCacheFile";
 import { writeTextAtomic } from "../shared/utils";
 import type { Logger } from "../logging/logger";
 import { acquireCopilotSdkConnection, releaseCopilotSdkConnection } from "./copilotSdkPool";
+import { readCopilotSavedLogins } from "../ai/authDetector";
 
 type CopilotModel = {
   id?: unknown;
@@ -15,7 +16,26 @@ type CopilotModel = {
   defaultReasoningEffort?: unknown;
   billing?: { multiplier?: unknown; tokenPrices?: CopilotTierPrices & { longContext?: CopilotTierPrices } };
   supportedContextTiers?: unknown;
+  /** Copilot's own price band for its picker: `low`, `medium`, `high` or `very_high`. */
+  modelPickerPriceCategory?: unknown;
+  /** Copilot's own picker group: `lightweight`, `versatile` or `powerful`. */
+  modelPickerCategory?: unknown;
+  /** Notices about the model; `model_pending_deprecation` says it is being retired. */
+  infoMessages?: unknown;
 };
+
+const COPILOT_PRICE_BANDS = new Set(["low", "medium", "high", "very_high"]);
+const COPILOT_CATEGORIES = ["powerful", "versatile", "lightweight"] as const;
+
+/** Copilot's retirement notice for a model (`infoMessages[].code: "model_pending_deprecation"`), or null. */
+function copilotRetiringNote(model: CopilotModel): string | null {
+  if (!Array.isArray(model.infoMessages)) return null;
+  for (const entry of model.infoMessages) {
+    const row = entry && typeof entry === "object" ? entry as { code?: unknown; message?: unknown } : null;
+    if (row?.code === "model_pending_deprecation") return typeof row.message === "string" && row.message.trim() ? row.message.trim() : "Being retired.";
+  }
+  return null;
+}
 
 /** One context tier's prompt budget (SDK 2 removed its old name, `contextMax`). */
 type CopilotTierPrices = { maxPromptTokens?: unknown };
@@ -60,6 +80,7 @@ function copilotModelDescriptor(model: CopilotModel, id: string): ModelDescripto
   const efforts = Array.isArray(model.supportedReasoningEfforts)
     ? model.supportedReasoningEfforts.filter((effort): effort is string => typeof effort === "string")
     : [];
+  const retiringNote = copilotRetiringNote(model);
   return {
     id: `github-copilot/${id}`,
     shortId: id,
@@ -74,6 +95,15 @@ function copilotModelDescriptor(model: CopilotModel, id: string): ModelDescripto
     ...(contextTiers.length ? { supportedContextTiers: contextTiers } : {}),
     ...(longContextWindow ? { longContextWindow } : {}),
     ...(typeof model.billing?.multiplier === "number" ? { billingMultiplier: model.billing.multiplier } : {}),
+    // Copilot dropped per-request multipliers for token prices; its picker's
+    // price band ranks models for DAEX's helper choice (`isCheaperModel`).
+    ...(typeof model.modelPickerPriceCategory === "string" && COPILOT_PRICE_BANDS.has(model.modelPickerPriceCategory)
+      ? { costTier: model.modelPickerPriceCategory as NonNullable<ModelDescriptor["costTier"]> }
+      : {}),
+    ...((COPILOT_CATEGORIES as readonly unknown[]).includes(model.modelPickerCategory)
+      ? { copilotCategory: model.modelPickerCategory as NonNullable<ModelDescriptor["copilotCategory"]> }
+      : {}),
+    ...(retiringNote ? { retiringNote } : {}),
     color: "#8250df",
     providerRoute: "copilot-sdk",
     providerModelId: id,
@@ -98,11 +128,34 @@ export function copilotSdkModelDescriptors(models: readonly unknown[], auto?: un
     seen.add(id);
     rows.push(copilotModelDescriptor(model, id));
   }
-  const descriptors = rows.length ? rows : COPILOT_AUTO_ONLY.map((model) => copilotModelDescriptor(model, "auto"));
+  // Copilot's picker order: Auto (or Copilot Fusion) first, then its groups
+  // (powerful, versatile, lightweight), models being retired last; the
+  // account's own order within a group.
+  const rank = (descriptor: ModelDescriptor): number => {
+    if (descriptor.providerModelId === "auto") return -1;
+    if (descriptor.retiringNote) return COPILOT_CATEGORIES.length + 1;
+    const group = descriptor.copilotCategory ? COPILOT_CATEGORIES.indexOf(descriptor.copilotCategory) : -1;
+    return group === -1 ? COPILOT_CATEGORIES.length : group;
+  };
+  const ordered = rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row);
+  const descriptors = ordered.length ? ordered : COPILOT_AUTO_ONLY.map((model) => copilotModelDescriptor(model, "auto"));
   const autoTiers = copilotAutoTierOptionsFromMetadata(auto);
-  return autoTiers
-    ? descriptors.map((descriptor) => (descriptor.providerModelId === "auto" ? { ...descriptor, copilotAutoTiers: autoTiers } : descriptor))
-    : descriptors;
+  // Copilot's own pickers show "Copilot Fusion" in Auto's place when the
+  // account is offered a Fusion tier (High or Max, enabled or not), and
+  // "Auto" otherwise; the row is the same `auto` model either way.
+  const fusion = copilotOffersFusion(auto);
+  return descriptors.map((descriptor) => (descriptor.providerModelId === "auto"
+    ? { ...descriptor, ...(fusion ? { displayName: "Copilot Fusion" } : {}), ...(autoTiers ? { copilotAutoTiers: autoTiers } : {}) }
+    : descriptor));
+}
+
+/** Whether `models.list`'s Auto metadata offers a Fusion tier (`auto.tiers[].type === "fusion"`) a picker may show. */
+function copilotOffersFusion(auto: unknown): boolean {
+  const tiers = auto && typeof auto === "object" ? (auto as { tiers?: unknown }).tiers : null;
+  return Array.isArray(tiers) && tiers.some((tier) => {
+    const row = tier && typeof tier === "object" ? tier as { type?: unknown; status?: { pickerVisible?: unknown } } : null;
+    return row?.type === "fusion" && row.status?.pickerVisible !== false;
+  });
 }
 
 /** The worker's `models` answer: `{ models, auto }` (an older worker answered the bare list). */
@@ -122,15 +175,17 @@ export async function refreshCopilotModelCatalog(args: {
   baseEnv: NodeJS.ProcessEnv;
   logger?: Logger;
 }): Promise<CopilotModelCatalogCache> {
+  // Read before the list, so a login that lands during the read marks it old.
+  const login = await copilotLoginKey(args.baseEnv);
   const connection = await acquireCopilotSdkConnection(args);
   try {
     const answer = copilotModelsAnswer(await connection.pooled.request<unknown>("models"));
     const descriptors = copilotSdkModelDescriptors(answer.models, answer.auto);
     try {
-      return writeCopilotModelCatalogCache(descriptors);
+      return writeCopilotModelCatalogCache(descriptors, login);
     } catch (error) {
       args.logger?.warn("agent_chat.copilot_model_cache_write_failed", { error: error instanceof Error ? error.message : String(error) });
-      return { savedAt: Date.now(), descriptors };
+      return { savedAt: Date.now(), descriptors, login };
     }
   } finally {
     releaseCopilotSdkConnection(connection.poolKey, connection.generation);
@@ -141,29 +196,50 @@ export async function refreshCopilotModelCatalog(args: {
 export const COPILOT_MODELS_TTL_MS = 6 * 60 * 60_000;
 // 2: context tiers and windows read from `billing.tokenPrices`.
 // 3: the Auto row carries the account's Auto profiles (`copilotAutoTiers`).
-const COPILOT_MODELS_CACHE_VERSION = 3;
+// 4: names the Copilot login it was read under (`login`); a v3 list may be another account's.
+// 5: rows carry Copilot's picker group, price band and retirement notice, in its order.
+const COPILOT_MODELS_CACHE_VERSION = 5;
 const COPILOT_MODELS_CACHE_FILE = "copilot-model-catalog-cache.json";
 
-export type CopilotModelCatalogCache = { savedAt: number; descriptors: ModelDescriptor[] };
+/** `login` is Copilot's own current login when the list was read (`host:login`), or null when it had none (the GitHub CLI's). */
+export type CopilotModelCatalogCache = { savedAt: number; descriptors: ModelDescriptor[]; login: string | null };
+
+/**
+ * Copilot's own current login on this machine (`copilot login`, kept in its
+ * config.json), as `host:login`, or null when it has none and signs in with
+ * the GitHub CLI. A login made in a terminal changes it without DAEX knowing,
+ * so a saved model list read under another one is another account's list.
+ */
+export async function copilotLoginKey(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const current = (await readCopilotSavedLogins(env))[0];
+  return current ? `${current.host}:${current.login}` : null;
+}
 
 /** The last model list Copilot gave this machine, or null when there is none. */
 export function readCopilotModelCatalogCache(): CopilotModelCatalogCache | null {
   try {
     const parsed = JSON.parse(fs.readFileSync(resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE), "utf8")) as Record<string, unknown>;
     if (parsed.version !== COPILOT_MODELS_CACHE_VERSION || typeof parsed.savedAt !== "number" || !Array.isArray(parsed.descriptors)) return null;
+    const login = typeof parsed.login === "string" ? parsed.login : null;
     const descriptors = parsed.descriptors.filter((entry): entry is ModelDescriptor => Boolean(
       entry && typeof entry === "object" && (entry as ModelDescriptor).family === "github-copilot"
       && typeof (entry as ModelDescriptor).id === "string" && typeof (entry as ModelDescriptor).providerModelId === "string",
     ));
-    return descriptors.length ? { savedAt: parsed.savedAt, descriptors } : null;
+    return descriptors.length ? { savedAt: parsed.savedAt, descriptors, login } : null;
   } catch {
     return null;
   }
 }
 
+/** The saved model list when it is the current Copilot login's, else null (a terminal `copilot login` to someone else). */
+export async function readCopilotModelCatalogCacheForLogin(env: NodeJS.ProcessEnv = process.env): Promise<CopilotModelCatalogCache | null> {
+  const cache = readCopilotModelCatalogCache();
+  return cache && cache.login === await copilotLoginKey(env) ? cache : null;
+}
+
 /** Save a live model list so the next read (and the next launch) serves it without a Copilot runtime. */
-export function writeCopilotModelCatalogCache(descriptors: ModelDescriptor[]): CopilotModelCatalogCache {
-  const next = { savedAt: Date.now(), descriptors };
+export function writeCopilotModelCatalogCache(descriptors: ModelDescriptor[], login: string | null): CopilotModelCatalogCache {
+  const next = { savedAt: Date.now(), descriptors, login };
   writeTextAtomic(resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE), JSON.stringify({ version: COPILOT_MODELS_CACHE_VERSION, ...next }));
   return next;
 }

@@ -204,6 +204,27 @@ async function untrackedFiles(cwd: string, statusStdout: string, only?: Readonly
 }
 
 /**
+ * The summary narrowed to the files an agent reported writing (`paths`,
+ * absolute or relative to `cwd`), with totals recounted. A file the agent
+ * wrote that git does not list (ignored) stays out: the row shows git's view.
+ */
+export function turnDiffSummaryForPaths(summary: TurnDiffSummary, paths: ReadonlySet<string>, cwd: string): TurnDiffSummary {
+  const wanted = new Set<string>();
+  for (const raw of paths) {
+    const relative = path.isAbsolute(raw) ? path.relative(cwd, raw) : raw;
+    // Outside the checkout; `..config` is a file name inside it.
+    if (relative && !/^\.\.([\\/]|$)/.test(relative)) wanted.add(relative.split(path.sep).join("/"));
+  }
+  const files = summary.files.filter((file) => wanted.has(file.path));
+  return {
+    ...summary,
+    files,
+    totalAdditions: files.reduce((sum, file) => sum + file.additions, 0),
+    totalDeletions: files.reduce((sum, file) => sum + file.deletions, 0),
+  };
+}
+
+/**
  * The turn's diffstat, or `null` when git could not answer.
  *
  * `null` and an empty `files` array mean different things — the first is "ask

@@ -92,6 +92,10 @@ export type ModelDescriptor = {
   longContextWindow?: number;
   /** Copilot Auto only: the Auto profiles this account may pick (`shared/copilotAutoTier.ts`). */
   copilotAutoTiers?: AgentChatCopilotAutoTierOption[];
+  /** Copilot's own picker group for the model (`modelPickerCategory`). */
+  copilotCategory?: "lightweight" | "versatile" | "powerful";
+  /** Copilot's notice that the model is being retired ("… has a planned deprecation date of 2026-12-14."). */
+  retiringNote?: string;
   /** Provider-reported multiplier used for request-cost display when available. */
   billingMultiplier?: number;
   serviceTiers?: string[];
@@ -2872,6 +2876,15 @@ export function createDynamicMuseModelDescriptor(
 /** Copilot's live SDK model list (`listModels`), as `copilotSdkModelDescriptors` builds it. */
 export function replaceDynamicCopilotModelDescriptors(descriptors: ModelDescriptor[]): void {
   replaceLiveModelDescriptors("copilot", descriptors);
+}
+
+/**
+ * The live Copilot rows in the order Copilot's list gave them (DAEX puts it
+ * in Copilot's picker order: its groups, models being retired last), so the
+ * picker keeps that order instead of sorting them by name.
+ */
+export function liveCopilotModelIdsInOrder(): string[] {
+  return [...(dynamicAcpByProvider.get("copilot")?.keys() ?? [])];
 }
 
 /**

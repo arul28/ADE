@@ -1,5 +1,6 @@
 import type { PermissionRequestResult } from "@microsoft/copilot-sdk";
 import { asRecord as record, toOptionalString as text } from "../shared/utils";
+import { shellCommandIsReadOnly } from "./readOnlyShellCommand";
 
 type SessionApproval = Extract<PermissionRequestResult, { kind: "approve-for-session" }>;
 
@@ -109,4 +110,23 @@ export function copilotSessionApprovalLabel(approval: SessionApproval): string {
     default:
       return "Allow for this session";
   }
+}
+
+/**
+ * Whether a Copilot shell request only reads, so a manual mode runs it without
+ * a card. Runtime 1.0.119+ marks the requests it would have run unasked
+ * `readOnly` (1.0.117 never did). Its PowerShell parser marks none (runtime
+ * 1.0.120 on Windows: `git status`, `ls`, `Get-Content` all `readOnly:
+ * false`), so a PowerShell request is judged by DAEX's own PowerShell reader,
+ * which refuses provider paths such as `env:`. A write redirection never
+ * counts. Only shell requests: an MCP request's `readOnly` is the tool's own claim.
+ *
+ * The runtime's mark covers only what still needs approval, so a command whose
+ * writing part was allowed for the session can carry it. Plan mode must not
+ * write at all, so there only DAEX's reader decides.
+ */
+export function copilotShellRequestReadsOnly(request: Record<string, unknown>, planMode: boolean): boolean {
+  if (request.kind !== "shell" || request.hasWriteFileRedirection === true) return false;
+  if (!planMode && (request.readOnly === true || record(request.promptRequest)?.readOnly === true)) return true;
+  return request.shellType === "powershell" && shellCommandIsReadOnly(request.fullCommandText, "powershell");
 }

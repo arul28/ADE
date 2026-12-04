@@ -571,6 +571,7 @@ import {
   collectTurnDiffSummary,
   countAddedLines,
   parseNumstatZ,
+  turnDiffSummaryForPaths,
   type WorkingTreeFingerprint,
 } from "./turnDiffSummary";
 import {
@@ -1894,9 +1895,9 @@ import type { CopilotRewindListing, CopilotRewindPreview, CopilotRewindResult } 
 import type { CopilotSdkQueueRequest, CopilotSdkQueueResult, CopilotSdkTaskControl, CopilotSdkTaskControlResult } from "./copilotSdkProtocol";
 import { copilotPersonAnswer } from "./copilotSdkProtocol";
 import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
-import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
-import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel } from "./copilotSdkPermissions";
-import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
+import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, copilotTurnOwnPaths, isCopilotFusionPassEvent, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
+import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel, copilotShellRequestReadsOnly } from "./copilotSdkPermissions";
+import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, readCopilotModelCatalogCacheForLogin, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
 import { pinnedToolDownload, pinnedToolInstallGeneration } from "../../../../../ade-cli/src/services/tools/onDemand";
 import { holdToolInstallsWhileRunning } from "../../../../../ade-cli/src/services/tools/inUse";
@@ -2011,6 +2012,7 @@ import type { ModelRouterService } from "../router/modelRouterService";
 import { scheduleTurnUsageFollowUps } from "../usage/turnUsageReconcilers";
 import { noteSpendCapAmendment, noteSpendCapTurn } from "../usage/spendCapAccount";
 import { createChatSpendCapGate, type ChatSpendCapCheck } from "./chatSpendCapGate";
+import { noteCopilotCreditsSpent } from "../usage/extraProviderQuota";
 import { usageAccountId } from "../usage/usageAccountId";
 import {
   codexFiveHourUsedPercent,
@@ -7975,6 +7977,20 @@ function copilotModelOffersLongContext(descriptor: ModelDescriptor | null | unde
   const saved = readCopilotModelCatalogCache()?.descriptors.find((row) =>
     row.id === descriptor.id || row.providerModelId === descriptor.providerModelId);
   return saved?.supportedContextTiers?.includes("long_context") === true;
+}
+
+type CopilotPickerFacts = Pick<AgentChatModelInfo, "copilotCategory" | "costTier" | "retiringNote">;
+
+/** Copilot's picker group, price band and retirement notice, from the first source that has each. */
+function copilotPickerFacts(...sources: Array<CopilotPickerFacts | null | undefined>): CopilotPickerFacts {
+  const copilotCategory = sources.find((source) => source?.copilotCategory)?.copilotCategory;
+  const costTier = sources.find((source) => source?.costTier)?.costTier;
+  const retiringNote = sources.find((source) => source?.retiringNote)?.retiringNote;
+  return {
+    ...(copilotCategory ? { copilotCategory } : {}),
+    ...(costTier ? { costTier } : {}),
+    ...(retiringNote ? { retiringNote } : {}),
+  };
 }
 
 /** The chat runs Copilot's Auto model (Fusion's profiles apply only there). */
@@ -24183,11 +24199,17 @@ export function createAgentChatService(args: {
    */
   const turnDiffSummariesInFlight = new Map<string, number>();
 
-  const emitTurnDiffSummaryIfChanged = async (managed: ManagedChatSession, turnId: string): Promise<void> => {
+  /**
+   * `onlyPaths`: the files this turn's agent is known to have written (a
+   * provider that reports every write, Copilot so far); other lane changes
+   * made during the turn (the person's, another agent's) are not its. Null
+   * keeps the whole lane diff.
+   */
+  const emitTurnDiffSummaryIfChanged = async (managed: ManagedChatSession, turnId: string, onlyPaths?: ReadonlySet<string> | null): Promise<void> => {
     const sessionId = managed.session.id;
     turnDiffSummariesInFlight.set(sessionId, (turnDiffSummariesInFlight.get(sessionId) ?? 0) + 1);
     try {
-      await emitTurnDiffSummary(managed, turnId);
+      await emitTurnDiffSummary(managed, turnId, onlyPaths ?? null);
     } finally {
       const left = (turnDiffSummariesInFlight.get(sessionId) ?? 1) - 1;
       if (left > 0) turnDiffSummariesInFlight.set(sessionId, left);
@@ -24195,7 +24217,7 @@ export function createAgentChatService(args: {
     }
   };
 
-  const emitTurnDiffSummary = async (managed: ManagedChatSession, turnId: string): Promise<void> => {
+  const emitTurnDiffSummary = async (managed: ManagedChatSession, turnId: string, onlyPaths: ReadonlySet<string> | null): Promise<void> => {
     const beforeSha = managed.turnBeforeSha;
     const beforeTreePromise = managed.turnBeforeTree;
     managed.turnBeforeSha = null;
@@ -24217,12 +24239,13 @@ export function createAgentChatService(args: {
       // as "nothing happened" and return on — so the most common shape of agent
       // turn, edit-and-wait-for-review, showed no files-changed row at all.
       // `collectTurnDiffSummary` compares against the working tree in that case.
-      const summary = await collectTurnDiffSummary({
+      const collected = await collectTurnDiffSummary({
         cwd: managed.laneWorktreePath,
         beforeSha,
         afterSha,
         beforeTree,
       });
+      const summary = collected && onlyPaths ? turnDiffSummaryForPaths(collected, onlyPaths, managed.laneWorktreePath) : collected;
       if (!summary || summary.files.length === 0) return;
 
       emitChatEvent(managed, {
@@ -29362,6 +29385,7 @@ export function createAgentChatService(args: {
     managed: ManagedChatSession,
     event: Extract<AgentChatEvent, { type: "done" }>,
   ): void => {
+    if (managed.session.provider === "copilot") noteCopilotCreditsSpent();
     if (!turnUsageLedger) return;
     const record = turnUsageLedger.settle({ session: managed.session, event, projectRoot });
     if (!record) return;
@@ -72533,7 +72557,7 @@ export function createAgentChatService(args: {
         if (runtime.activeTurnId !== turnId) return;
         runtime.busy = false;
         runtime.activeTurnId = null;
-        void emitTurnDiffSummaryIfChanged(managed, turnId);
+        void emitTurnDiffSummaryIfChanged(managed, turnId, copilotTurnOwnPaths(runtime.eventMapperState));
         markSessionIdleWithFreshCache(managed);
         const held = runtime.eventMapperState.heldRateLimitError;
         runtime.eventMapperState.heldRateLimitError = null;
@@ -72543,6 +72567,7 @@ export function createAgentChatService(args: {
           runtime.eventMapperState.turnError = held.message;
           emitChatEvent(managed, held);
         }
+        for (const notice of takeCopilotFusionTurnNotice(runtime.eventMapperState, turnId)) emitChatEvent(managed, notice);
         const endStatus = runtime.interrupted ? "interrupted" : runtime.eventMapperState.turnError ? "failed" : "completed";
         emitChatEvent(managed, { type: "status", turnStatus: endStatus, turnId });
         emitChatEvent(managed, {
@@ -72631,9 +72656,34 @@ export function createAgentChatService(args: {
       acquired.pooled.bridge.onEvent = (_chatId, event) => {
         if (openingEvents.length < 50 && (event as { type?: unknown } | null)?.type === "session.mcp_server_status_changed") openingEvents.push(event);
       };
-      const openFresh = () => acquired.pooled.openSession({ chatId: managed.session.id, ...sessionOptions }, false);
+      // A chat saved on an Auto tier this account cannot use (Fusion Max on an
+      // account without its models, High after a plan change) fails to open at
+      // all: Copilot refuses the whole session. Open it on Copilot's default
+      // tier instead, and say why once.
+      const openSession = async (config: Parameters<typeof acquired.pooled.openSession>[0], resume: boolean) => {
+        try {
+          return await acquired.pooled.openSession(config, resume);
+        } catch (error) {
+          const tier = sessionOptions.autoTier;
+          const refused = tier ? copilotAutoTierRefusalMessage(error, tier) : null;
+          if (!refused) throw error;
+          logger.warn("agent_chat.copilot_auto_tier_refused_on_open", { sessionId: managed.session.id, tier });
+          sessionOptions.autoTier = null;
+          managed.session.copilotAutoTier = null;
+          persistChatState(managed);
+          emitSessionModeMeta(managed);
+          emitChatEvent(managed, {
+            type: "system_notice",
+            noticeKind: "warning",
+            severity: "warning",
+            message: `${refused} This chat now uses Copilot's default.`,
+          });
+          return await acquired.pooled.openSession({ ...config, autoTier: null }, resume);
+        }
+      };
+      const openFresh = () => openSession({ chatId: managed.session.id, ...sessionOptions }, false);
       const opened = persistedSessionId
-        ? await acquired.pooled.openSession({ chatId: managed.session.id, sessionId: persistedSessionId, ...sessionOptions }, true)
+        ? await openSession({ chatId: managed.session.id, sessionId: persistedSessionId, ...sessionOptions }, true)
           .catch(async (error: unknown) => {
             // Copilot no longer has this conversation (its session store was
             // cleared, or the chat moved from a machine that held it). Start a
@@ -72827,6 +72877,11 @@ export function createAgentChatService(args: {
           current.interrupted = current.interrupted || aborted;
           current.turnSettled?.(aborted);
         }
+        // A Fusion pass's draft and review reach Copilot, not the chat, so they
+        // are the turn's sign of life for the quiet watchdog.
+        if (current.activeTurnId && isCopilotFusionPassEvent(current.eventMapperState, eventRecord.type)) {
+          quietTurns.activity(target.session.id, current.activeTurnId);
+        }
         for (const mapped of mapCopilotSdkEvent(event, { turnId: current.activeTurnId, state: current.eventMapperState })) emitChatEvent(target, mapped);
       };
       acquired.pooled.bridge.onWorkerExit = (chatId, error) => {
@@ -72910,6 +72965,14 @@ export function createAgentChatService(args: {
           && kind === "shell"
           && request.hasWriteFileRedirection !== true
           && shellCommandIsReadOnlyOnPlatform(request.fullCommandText)
+          && !permissionPolicyDeniesByFallback(target.session)
+        ) {
+          return { kind: "approve-once", approvedInteractively: false };
+        }
+        // A shell request that only reads runs without a card (`copilotShellRequestReadsOnly`).
+        if (
+          !managedApprovalRequired
+          && copilotShellRequestReadsOnly(request, mode === "plan")
           && !permissionPolicyDeniesByFallback(target.session)
         ) {
           return { kind: "approve-once", approvedInteractively: false };
@@ -73496,12 +73559,14 @@ export function createAgentChatService(args: {
           runtime.eventMapperState.premiumRequestCost = premiumDelta;
         }
       }
+      // A Copilot Fusion turn says what it ran and what it used.
+      for (const notice of takeCopilotFusionTurnNotice(runtime.eventMapperState, turnId)) emitChatEvent(managed, notice);
       runtime.busy = false;
       runtime.activeTurnId = null;
       runtime.turnSettled = undefined;
       // The turn's files from Git, with the start state a file rewind (Undo)
       // needs; Copilot's own edit events alone carry neither.
-      void emitTurnDiffSummaryIfChanged(managed, turnId);
+      void emitTurnDiffSummaryIfChanged(managed, turnId, copilotTurnOwnPaths(runtime.eventMapperState));
       markSessionIdleWithFreshCache(managed);
       // A rate-limit error held for the Auto-switch question that nothing
       // answered with "yes" is still this turn's error.
@@ -73531,7 +73596,7 @@ export function createAgentChatService(args: {
       runtime.activeTurnId = null;
       runtime.turnSettled?.(runtime.interrupted);
       runtime.turnSettled = undefined;
-      void emitTurnDiffSummaryIfChanged(managed, turnId);
+      void emitTurnDiffSummaryIfChanged(managed, turnId, copilotTurnOwnPaths(runtime.eventMapperState));
       markSessionIdleWithFreshCache(managed);
       const message = error instanceof Error ? error.message : String(error);
       // An interrupt (the user's, or the worker dying, which reports itself)
@@ -87790,15 +87855,23 @@ export function createAgentChatService(args: {
               const baseEnv = userProcessEnv();
               const runtime = resolveCopilotSdkRuntime({ env: baseEnv });
               // A list read never starts the runtime's download.
-              if (runtime.source === "fallback-command") return readCopilotModelCatalogCache()?.descriptors ?? copilotSdkModelDescriptors([]);
-              return (await refreshCopilotModelCatalog({
-                cliPath: runtime.path,
-                baseDirectory: copilotConfigHome({ env: baseEnv }), baseEnv, logger,
-              })).descriptors;
+              if (runtime.source === "fallback-command") return (await readCopilotModelCatalogCacheForLogin(baseEnv))?.descriptors ?? copilotSdkModelDescriptors([]);
+              try {
+                return (await refreshCopilotModelCatalog({
+                  cliPath: runtime.path,
+                  baseDirectory: copilotConfigHome({ env: baseEnv }), baseEnv, logger,
+                })).descriptors;
+              } catch (error) {
+                // A failed read keeps this login's last list.
+                const saved = await readCopilotModelCatalogCacheForLogin(baseEnv);
+                if (!saved) throw error;
+                logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
+                return saved.descriptors;
+              }
             })()
           // Without a probe, serve the account's last real list: a paid plan's
           // models (and their context tiers) must not collapse to Auto.
-          : readCopilotModelCatalogCache()?.descriptors ?? copilotSdkModelDescriptors([]);
+          : (await readCopilotModelCatalogCacheForLogin(userProcessEnv()))?.descriptors ?? copilotSdkModelDescriptors([]);
         // The catalog builds rows from the registry, so the live list must be in it.
         replaceDynamicCopilotModelDescriptors(descriptors);
         return descriptors.map((d, index) => ({
@@ -87810,6 +87883,7 @@ export function createAgentChatService(args: {
           contextWindow: d.contextWindow,
           ...(d.longContextWindow ? { longContextWindow: d.longContextWindow } : {}),
           ...(d.copilotAutoTiers ? { copilotAutoTiers: d.copilotAutoTiers } : {}),
+          ...copilotPickerFacts(d),
         }));
       } catch (error) {
         logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
@@ -88176,6 +88250,7 @@ export function createAgentChatService(args: {
                 (provider === "cursor" && shouldRefreshProvider("cursor"))
                 || (provider === "droid" && shouldRefreshProvider("droid"))
                 || (provider === "muse" && shouldRefreshProvider("muse"))
+                || (provider === "copilot" && shouldRefreshProvider("copilot"))
                 || (provider === "pi" && shouldRefreshPi)
                 || (isAcpChatProvider(provider) && shouldRefreshProvider(provider)),
               // Only a person's Refresh for this provider checks a cached
@@ -88496,6 +88571,7 @@ export function createAgentChatService(args: {
                   ...(descriptor.copilotAutoTiers ?? entry?.info.copilotAutoTiers
                     ? { copilotAutoTiers: descriptor.copilotAutoTiers ?? entry?.info.copilotAutoTiers }
                     : {}),
+                  ...copilotPickerFacts(descriptor, entry?.info),
                 } : {}),
                 isAvailable: Boolean(entry),
                 connected: providerMeta?.connected ?? Boolean(entry),
@@ -91337,8 +91413,9 @@ export function createAgentChatService(args: {
           }
         } catch (error) {
           if (managed.runtime === runtime && managed.session.copilotAutoTier === tier) {
-            managed.session.copilotAutoTier = runtime.autoTier;
-            runtime.pendingAutoTier = null;
+            // A refused switch leaves Copilot's earlier pick in place, a
+            // pending one too (accepted, applying from the next message).
+            managed.session.copilotAutoTier = runtime.pendingAutoTier ?? runtime.autoTier;
             // A tier the plan does not include (Fusion High or Max on most
             // plans) is refused by name; say so rather than the raw RPC text.
             const refused = tier ? copilotAutoTierRefusalMessage(error, tier) : null;

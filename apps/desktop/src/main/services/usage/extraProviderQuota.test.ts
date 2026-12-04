@@ -23,6 +23,9 @@ import {
 
 const NOW = Date.parse("2026-09-21T16:00:00.000Z");
 
+/** No Copilot runtime on the machine: the meter reads a token instead. */
+const noCopilotRuntime = async (): Promise<unknown> => { throw new Error("no Copilot runtime"); };
+
 const kimiHomes: string[] = [];
 
 /** A real `$KIMI_CODE_HOME`: the login resolver reads `config.toml` and the slot from disk. */
@@ -173,6 +176,7 @@ describe("extra provider quota polls", () => {
       fetchImpl,
       readText: async () => null,
       readGhToken,
+      readCopilotRuntimeAuth: noCopilotRuntime,
     });
     expect(absent.disposition).toBe("not_signed_in");
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -186,8 +190,52 @@ describe("extra provider quota polls", () => {
       fetchImpl: fetchMock({ quotaSnapshots: { premiumInteractions: { percentRemaining: 80 } } }),
       readText: async () => null,
       readGhToken,
+      readCopilotRuntimeAuth: noCopilotRuntime,
     });
     expect(authed.windows[0]?.percentUsed).toBe(20);
+  });
+
+  it("names the account Copilot's own login uses, never the GitHub CLI's, and asks its runtime sparingly", async () => {
+    // `copilot login` is one person, the GitHub CLI another (a borrowed seat).
+    const config = JSON.stringify({ loggedInUsers: [{ host: "https://github.com", login: "copilot-seat" }], lastLoggedInUser: { host: "https://github.com", login: "copilot-seat" } });
+    const readText = async (file: string) => (file.endsWith("config.json") ? config : null);
+    const fetchImpl = fetchMock({ quotaSnapshots: { premiumInteractions: { percentRemaining: 10 } } });
+    const readGhToken = vi.fn(async () => "gh-cli-token");
+    const runtime = vi.fn(async () => ({
+      authInfo: { type: "user", login: "copilot-seat", copilotUser: { copilot_plan: "business", quota_snapshots: { premium_interactions: { percent_remaining: 60 } } } },
+    }));
+    const io = { nowMs: NOW, env, homeDir: home, platform: "darwin" as const, fetchImpl, readText, readGhToken, readCopilotRuntimeAuth: runtime };
+    const first = await pollCopilotQuota({ reason: "automatic" }, io);
+    expect(first.accountEmail).toBe("copilot-seat");
+    expect(first.windows[0]?.percentUsed).toBe(40);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(readGhToken).not.toHaveBeenCalled();
+    // An automatic poll inside the window reuses the answer; a Refresh asks again.
+    await pollCopilotQuota({ reason: "automatic" }, { ...io, nowMs: NOW + 60_000 });
+    expect(runtime).toHaveBeenCalledTimes(1);
+    await pollCopilotQuota({ reason: "user" }, { ...io, nowMs: NOW + 120_000 });
+    expect(runtime).toHaveBeenCalledTimes(2);
+
+    // Signed in with no Copilot record: the card says so for that login, it does not read the other account's token.
+    resetQuotaIdentityCacheForTests();
+    const noRecord = await pollCopilotQuota({ reason: "automatic" }, { ...io, readCopilotRuntimeAuth: async () => ({ authInfo: { type: "user", login: "copilot-seat" } }) });
+    expect(noRecord.windows).toEqual([]);
+    expect(noRecord.errors.join(" ")).toContain("copilot-seat");
+    expect(readGhToken).not.toHaveBeenCalled();
+
+    // A failed read is kept too, so automatic polls fall back to a token without starting a runtime each time.
+    resetQuotaIdentityCacheForTests();
+    const failing = vi.fn(noCopilotRuntime);
+    await pollCopilotQuota({ reason: "automatic" }, { ...io, readCopilotRuntimeAuth: failing });
+    await pollCopilotQuota({ reason: "automatic" }, { ...io, readCopilotRuntimeAuth: failing, nowMs: NOW + 60_000 });
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(readGhToken).toHaveBeenCalled();
+
+    // No `copilot login` saved: the runtime would sign in as the token read does, so it is not started.
+    resetQuotaIdentityCacheForTests();
+    const unused = vi.fn(noCopilotRuntime);
+    await pollCopilotQuota({ reason: "automatic" }, { ...io, readText: async () => null, env: { ...env, GH_TOKEN: "gho_env" }, readCopilotRuntimeAuth: unused });
+    expect(unused).not.toHaveBeenCalled();
   });
 
   it("polls Kimi from its credentials file, honors the region, and stamps its identity", async () => {
@@ -288,6 +336,7 @@ describe("extra provider quota polls", () => {
       platform: "darwin" as const,
       readText: async () => null,
       readGhToken: async () => null,
+      readCopilotRuntimeAuth: noCopilotRuntime,
       fetchImpl: vi.fn(async (url: string) => url.includes("copilot_internal")
         ? new Response(JSON.stringify({ quota_snapshots: { premium_interactions: { percent_remaining: 75 } } }))
         : new Response(JSON.stringify({ login: "ada", email: "ada@example.com" }), { status: userStatus })),
@@ -325,6 +374,7 @@ describe("extra provider quota polls", () => {
       platform: "darwin" as const,
       readText: async () => null,
       readGhToken: async () => null,
+      readCopilotRuntimeAuth: noCopilotRuntime,
       fetchImpl: vi.fn(async (url: string) => url.includes("copilot_internal")
         ? new Response(JSON.stringify({ quota_snapshots: { premium_interactions: { percent_remaining: 75 } } }))
         : new Response(JSON.stringify({ email: "first@example.com" }), { status: userStatus })),
@@ -378,6 +428,7 @@ describe("extra provider quota polls", () => {
       fetchImpl,
       readText: async () => null,
       readGhToken: async () => null,
+      readCopilotRuntimeAuth: noCopilotRuntime,
     });
     expect(result.accountEmail).toBe("ada@example.com");
     expect(result.windows[0]).toMatchObject({

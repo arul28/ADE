@@ -932,6 +932,7 @@ export function mapMuseNotification(
         type: "activity",
         activity: "working",
         detail: tool ? `Muse is reviewing ${tool}` : "Muse is reviewing an action",
+        showDetail: true,
         ...(notification.params.turnId ? { turnId: notification.params.turnId } : {}),
       }];
     }

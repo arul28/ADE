@@ -97,6 +97,12 @@ let disposed = false;
  * autoModeRecovery"), so this worker's later sessions open without it.
  */
 let autoModeRecoveryUnsupported = false;
+/**
+ * The runtime refused `hooks.enableHostHooks` (it came in runtime 1.0.118; an
+ * older runtime still runs while the pinned one downloads), so utility
+ * sessions open without it from then on.
+ */
+let hostHooksOptionUnsupported = false;
 /** A title or summary call; the SDK default (60 s) is too tight for a cold runtime. */
 const UTILITY_TIMEOUT_MS = 120_000;
 
@@ -360,7 +366,10 @@ function sessionRouting(config: CopilotSdkSessionConfig, resume: boolean): Pick<
   // Auto with a tier: a Fusion tier is `model: "fusion"` plus `fusionTier`
   // (the CLI's `--model fusion --fusion-tier`; the stored model id stays
   // `auto`); Intelligence is an Auto preference, `autoTier`. The two options
-  // cannot be combined. Auto without a tier keeps Copilot's default routing.
+  // cannot be combined. Auto without a tier is still `model: "auto"`: no
+  // model at all is the account's default model (Claude Sonnet 5.5 on a live
+  // Enterprise seat, runtime 1.0.120), not Auto, and a later tier switch
+  // then fails ("requires the selected model to be `auto`").
   const auto = !selected;
   const fusionTier = auto ? copilotFusionTierOf(config.autoTier) : null;
   const capi: CopilotSdk.CapiSessionOptions = {
@@ -368,7 +377,7 @@ function sessionRouting(config: CopilotSdkSessionConfig, resume: boolean): Pick<
     ...(fusionTier ? { fusionTier } : auto && config.autoTier ? { autoTier: config.autoTier } : {}),
   };
   return {
-    model: fusionTier ? "fusion" : auto && config.autoTier ? "auto" : selected,
+    model: fusionTier ? "fusion" : auto ? "auto" : selected,
     ...(resume ? { inference: { defaultProvider: null } } : {}),
     ...(Object.keys(capi).length ? { github: { capi } } : {}),
   };
@@ -423,9 +432,24 @@ function sessionConfig(config: CopilotSdkSessionConfig, resume = false, autoMode
     // The opt-in is not persisted, so a resume supplies it again (off is sent
     // too, so a resumed session drops it). Copilot has no image generation on
     // a custom (BYOK) route. The machine's provider settings can turn it off.
+    //
+    // `change_session_directory` (the user's `sessionDirectoryTool` setting in
+    // the shared ~/.copilot, honored by SDK sessions since runtime 1.0.119)
+    // would move the agent out of its lane's worktree, so it is never offered.
+    // Utility sessions also skip the user's and plugins' hooks and startup
+    // prompts, as they skip their MCP servers.
     ...(interactive
-      ? (customRoute ? {} : { tools: { imageGeneration: { enabled: config.imageGeneration !== false } } })
-      : { tools: { availableTools: [] }, instructions: { skipCustomInstructions: true } }),
+      ? {
+        tools: {
+          ...(customRoute ? {} : { imageGeneration: { enabled: config.imageGeneration !== false } }),
+          excludedTools: ["change_session_directory"],
+        },
+      }
+      : {
+        tools: { availableTools: [] },
+        instructions: { skipCustomInstructions: true },
+        ...(hostHooksOptionUnsupported ? {} : { hooks: { enableHostHooks: false } }),
+      }),
     permissions: {
       onRequest: interactive
         // The safety judge's recommendation (`assistedApproval`), managed policy
@@ -543,7 +567,9 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
     const list = await client.rpc.models.list({});
     return { models: list.models ?? [], auto: list.auto ?? null };
   }
-  if (req.type === "account_quota") return client.rpc.account.getQuota(req.payload?.gitHubToken ? { gitHubToken: req.payload.gitHubToken } : {});
+  // The account this runtime signs in with (an env token, Copilot's own login,
+  // else the GitHub CLI's), with its Copilot user record: plan and quota.
+  if (req.type === "current_auth") return client.rpc.account.getCurrentAuth();
   if (req.type === "account_logout") return client.rpc.account.logout({ authInfo: { type: "user", ...req.payload } });
   if (req.type === "create" || req.type === "resume") {
     const resume = req.type === "resume" && Boolean(req.payload.sessionId);
@@ -739,7 +765,8 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
       throw new Error("Could not safely enumerate Copilot user MCP servers for a utility session.");
     }
     const configuredNames = Object.keys(configuredServers);
-    const session = await client.createSession(sessionConfig({
+    const owner = client;
+    const open = () => owner.createSession(sessionConfig({
       chatId: id,
       sessionId: id,
       cwd: req.payload.cwd,
@@ -749,6 +776,18 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
       disabledMcpServers: configuredNames,
       utility: true,
     }));
+    let session: Session;
+    // Utility requests overlap: another one can set the flag while this opens,
+    // so retry by whether this open sent the option.
+    const sentHostHooks = !hostHooksOptionUnsupported;
+    try {
+      session = await open();
+    } catch (error) {
+      if (!sentHostHooks || !/Unknown session option 'hooks\.enableHostHooks'/i.test(error instanceof Error ? error.message : String(error))) throw error;
+      hostHooksOptionUnsupported = true;
+      postLog("info", "Copilot runtime does not take hooks.enableHostHooks; utility sessions open without it");
+      session = await open();
+    }
     try {
       const materialized = await session.rpc.mcp.list();
       postLog("debug", "Copilot utility MCP isolation", {

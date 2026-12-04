@@ -759,15 +759,17 @@ budget (floor 2,000 chars) and re-sends once on a fresh provider session.
 
 ## Auto-title generation
 
-Titles and lane names use one helper model per vendor, so content never crosses
-vendors (`shared/backgroundUtilityModel.ts`, `sessionNaming.ts`):
+Titles and lane names run on a cheap model of the chat's own provider and
+account (`shared/backgroundUtilityModel.ts`, `sessionNaming.ts`). Any model
+vendor that provider serves may name the chat:
 
 | Chat provider | Model | Runs via |
 |---|---|---|
 | Claude | `BACKGROUND_UTILITY_CLAUDE_CLI_MODEL` (low) | pinned `claude -p` |
 | Codex | `BACKGROUND_UTILITY_CODEX_CLI_MODEL` (low) | pinned `codex exec` |
 | Cursor | `BACKGROUND_UTILITY_CURSOR_MODEL_ID` | Cursor SDK pool |
-| Copilot, Muse, Qwen, Kimi, Grok, Antigravity | chat's model | each runtime's one-shot mode |
+| Copilot | MAI Code 2 Flash when the account lists it, else its cheapest `low` price band; Auto-only plans (Free, Student) use Auto (`copilotHelperModelId`) | Copilot SDK one-shot |
+| Muse, Qwen, Kimi, Grok, Antigravity | cheapest or lighter model the provider lists, else the chat's model | each runtime's one-shot mode |
 | Droid, Devin, Pi | chat's model | pinned CLI print mode, read-only/no tools |
 | OpenCode, API-key, OpenRouter, local | chat's model | `runOpenCodeTextPrompt` |
 

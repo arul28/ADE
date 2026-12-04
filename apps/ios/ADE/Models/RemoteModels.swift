@@ -7350,6 +7350,11 @@ struct AgentChatModelInfo: Codable, Equatable, Identifiable {
   var longContextWindow: Int? = nil
   /// Copilot Auto only: the profiles the machine's Copilot account may pick.
   var copilotAutoTiers: [AgentChatCopilotAutoTierOption]? = nil
+  /// Copilot's picker group (`lightweight`, `versatile`, `powerful`), price
+  /// band (`low` … `very_high`) and retirement notice for the model.
+  var copilotCategory: String? = nil
+  var costTier: String? = nil
+  var retiringNote: String? = nil
 }
 
 /// One Copilot Auto profile as the account's Copilot reports it (desktop
@@ -7456,6 +7461,10 @@ struct AgentChatModelCatalogModel: Codable, Equatable, Identifiable {
   var longContextWindow: Int? = nil
   /// Copilot Auto only: the profiles the machine's Copilot account may pick.
   var copilotAutoTiers: [AgentChatCopilotAutoTierOption]? = nil
+  /// Copilot's picker group, price band and retirement notice (`AgentChatModelInfo`'s).
+  var copilotCategory: String? = nil
+  var costTier: String? = nil
+  var retiringNote: String? = nil
 }
 
 struct AgentChatModelCatalogSubsection: Codable, Equatable, Identifiable {

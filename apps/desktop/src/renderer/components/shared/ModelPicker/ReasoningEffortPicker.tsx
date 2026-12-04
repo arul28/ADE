@@ -1,6 +1,6 @@
 import { forwardRef, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDown, Check } from "@phosphor-icons/react";
+import { CaretDown } from "@phosphor-icons/react";
 import { usesCodexNamedEffortLabels, type ModelDescriptor } from "../../../../shared/modelRegistry";
 import { harnessEffortTiers, type HarnessPresetBody } from "../../../../shared/harnessPresets";
 import { cn } from "../../ui/cn";
@@ -204,6 +204,16 @@ function reasoningToneKeyForIndex(index: number, total: number): ReasoningToneKe
   if (ratio <= 0.52) return "smart";
   if (ratio < 1) return "deep";
   return "max";
+}
+
+/** The effort track and its sliding indicator; Copilot Fusion's profile track uses the same look. */
+const SLIDER_TRACK_CLASS = "ade-reasoning-slider-track relative flex h-9 select-none items-stretch rounded-full bg-black/25 p-[3px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]";
+const SLIDER_THUMB_CLASS = "ade-reasoning-slider-thumb pointer-events-none absolute inset-y-[3px] rounded-full";
+
+/** As in ModelPicker: focus that moved elsewhere stays; focus that fell to the page goes back to the trigger. */
+function keepFocusMovedElsewhere(event: Event): void {
+  const active = document.activeElement;
+  if (active && active !== document.body) event.preventDefault();
 }
 
 /** Where the sliding indicator starts, as a fraction of the track, for a tier. */
@@ -549,63 +559,60 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
 
   const copilotAuto = descriptor?.family === "github-copilot" && descriptor.providerModelId === "auto";
   if (copilotAuto && onCopilotAutoTierChange) {
-    // The account's tiers when its machine reported them; else Standard and
-    // Intelligence. A saved tier the list lacks stays shown, so it is not lost.
+    // The account's tiers when its machine reported them; else Standard. A
+    // saved tier the list lacks stays shown, so it is not lost. Drawn as the
+    // effort picker is (meter, tone, sliding track): Copilot Fusion's
+    // profiles are its effort levels.
     const selected = normalizeCopilotAutoTier(copilotAutoTier) ?? "standard";
     const listed = copilotAutoTierPickerOptions(descriptor?.copilotAutoTiers);
     const options = listed.some((option) => option.tier === selected)
       ? listed
       : [...listed, { tier: selected, label: copilotAutoTierLabel(selected), enabled: true, multiPass: copilotAutoTierIsMultiPass(selected) }];
-    const selectedLabel = options.find((option) => option.tier === selected)?.label ?? copilotAutoTierLabel(selected);
-    const selectedMultiPass = options.find((option) => option.tier === selected)?.multiPass === true;
-    const handleOptionKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
-      let nextIndex: number | null = null;
-      if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-        nextIndex = (index + 1) % options.length;
-      } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-        nextIndex = (index - 1 + options.length) % options.length;
-      } else if (event.key === "Home") {
-        nextIndex = 0;
-      } else if (event.key === "End") {
-        nextIndex = options.length - 1;
-      }
-      if (nextIndex == null) return;
+    const optionTiers = options.map((option) => option.tier);
+    const selectedIndex = Math.max(0, optionTiers.indexOf(selected));
+    const selectedOption = options[selectedIndex];
+    const selectedLabel = selectedOption?.label ?? copilotAutoTierLabel(selected);
+    const selectedMultiPass = selectedOption?.multiPass === true;
+    // Standard reads as a steady level; High and Max climb the same tones as effort.
+    const toneKeys: ReasoningToneKey[] = options.length >= 3 ? ["steady", "deep", "max", "ultra"] : ["steady", "deep"];
+    const toneOf = (index: number) => REASONING_TONE_STYLES[toneKeys[Math.min(index, toneKeys.length - 1)] ?? "steady"];
+    const copilotTone = toneOf(selectedIndex);
+    const refused = options.filter((option) => !option.enabled);
+    const pick = (option: (typeof options)[number]) => {
+      if (!option.enabled) return;
+      onCopilotAutoTierChange(option.tier);
+    };
+    const handleOptionKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      const step = event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowDown" ? -1 : 0;
+      if (!step) return;
       event.preventDefault();
-      copilotOptionRefs.current[nextIndex]?.focus();
-      const next = options[nextIndex];
-      if (next?.enabled) onCopilotAutoTierChange(next.tier);
+      for (let index = selectedIndex + step; index >= 0 && index < options.length; index += step) {
+        const next = options[index];
+        if (next?.enabled) {
+          pick(next);
+          copilotOptionRefs.current[index]?.focus();
+          return;
+        }
+      }
     };
     return (
       <Popover.Root open={open} onOpenChange={(next) => setOpen(disabled ? false : next)}>
         <Popover.Trigger asChild>
-          <button
-            type="button"
+          <ReasoningEffortTrigger
+            label={selectedLabel}
+            shortLabel={selectedLabel}
+            tone={copilotTone}
+            tiers={optionTiers}
+            activeIndex={selectedIndex}
+            compact={compact}
             disabled={disabled}
-            data-state={open ? "open" : "closed"}
-            className={cn(
-              "inline-flex min-w-0 items-center rounded-md border font-sans transition-colors duration-150",
-              compact ? "h-6 gap-1.5 px-1.5 text-[9px]" : "h-8 gap-2 px-2.5 text-[11px] sm:text-[12px]",
-              "border-fg/[0.06] bg-fg/[0.03] text-fg/80 hover:border-fg/[0.12] hover:bg-fg/[0.06]",
-              open && "border-fg/[0.12] bg-fg/[0.06]",
-              disabled && "cursor-not-allowed opacity-60 hover:border-fg/[0.06] hover:bg-fg/[0.03]",
-              triggerClassName,
-              className,
-            )}
-            aria-label="Copilot Auto profile"
-            title={selectedMultiPass ? "Several passes per message; each counts toward your Copilot usage." : undefined}
-            aria-haspopup="dialog"
-            aria-expanded={open}
-          >
-            <span className="shrink-0 font-medium leading-none text-fg/80">{selectedLabel}</span>
-            <CaretDown
-              size={compact ? 9 : 10}
-              weight="bold"
-              className={cn(
-                "shrink-0 text-muted-fg/60 transition-transform duration-150",
-                open && "rotate-180 text-fg/80",
-              )}
-            />
-          </button>
+            open={open}
+            ultra={false}
+            squeezed={squeezed}
+            className={cn(triggerClassName, className)}
+            aria-label="Copilot Fusion profile"
+            title={selectedMultiPass ? "Several passes per message; each counts toward your Copilot usage." : "Copilot Fusion profile"}
+          />
         </Popover.Trigger>
         <Popover.Portal container={portalContainer ?? undefined}>
           <Popover.Content
@@ -616,25 +623,35 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
             avoidCollisions
             className="outline-none"
             style={{ zIndex: Z_LAYERS.popover }}
+            onCloseAutoFocus={keepFocusMovedElsewhere}
           >
             <div
-              className="relative isolate flex w-[288px] flex-col overflow-hidden rounded-2xl border border-fg/[0.08] bg-(color:--work-popover-bg) p-2.5 shadow-[0_18px_48px_rgba(0,0,0,0.58)] backdrop-blur-md"
+              data-copilot-fusion-picker-content="true"
+              className="ade-reasoning-effort-content relative isolate flex w-[288px] flex-col overflow-hidden rounded-2xl border border-fg/[0.08] bg-(color:--work-popover-bg) p-2.5 shadow-[0_18px_48px_rgba(0,0,0,0.58)] backdrop-blur-md"
               role="radiogroup"
-              aria-label="Copilot Auto profile"
+              aria-label="Copilot Fusion profile"
+              style={{ "--reasoning-fill-rgb": copilotTone.rgb } as React.CSSProperties}
             >
               <div className="flex items-center justify-between gap-3 px-1 pb-2.5 pt-0.5">
-                <span className="font-sans text-[12px] leading-none text-muted-fg/72">Copilot Fusion</span>
-                <span className="shrink-0 font-sans text-[10px] leading-none text-muted-fg/50">Profile</span>
+                <div className="flex min-w-0 items-center gap-2 font-sans text-[12px] leading-none text-muted-fg/72">
+                  <EffortMeter tiers={optionTiers} activeIndex={selectedIndex} color={copilotTone.color} />
+                  <span>Copilot Fusion</span>
+                  <span className="font-semibold" style={{ color: toneText(copilotTone.color) }}>{selectedLabel}</span>
+                </div>
+                <span className="shrink-0 font-sans text-[10px] leading-none text-muted-fg/50">One model → Several</span>
               </div>
-              <div className="flex flex-col gap-0.5">
+              <div className={SLIDER_TRACK_CLASS}>
+                <div
+                  className={SLIDER_THUMB_CLASS}
+                  style={{
+                    left: 3,
+                    transform: `translateX(${selectedIndex * 100}%)`,
+                    width: `calc((100% - 6px) / ${options.length})`,
+                  }}
+                  aria-hidden
+                />
                 {options.map((option, index) => {
-                  const isActive = selected === option.tier;
-                  // A tier Copilot lists but this plan refuses: shown, not pickable, with its reason.
-                  const note = !option.enabled
-                    ? option.reason ?? "Not available on this Copilot plan."
-                    : option.multiPass
-                      ? "Several passes per message; each counts toward your Copilot usage."
-                      : null;
+                  const isActive = index === selectedIndex;
                   return (
                     <button
                       key={option.tier}
@@ -642,32 +659,40 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
                       role="radio"
                       aria-checked={isActive}
                       aria-disabled={!option.enabled || undefined}
-                      disabled={!option.enabled && !isActive}
-                      title={option.description}
+                      aria-label={option.enabled ? option.label : `${option.label}, not available`}
+                      title={option.enabled ? option.description : option.reason ?? "Not available on this Copilot account."}
                       ref={(el) => { copilotOptionRefs.current[index] = el; }}
                       tabIndex={isActive ? 0 : -1}
-                      onKeyDown={(event) => handleOptionKeyDown(event, index)}
-                      onClick={() => {
+                      onKeyDown={handleOptionKeyDown}
+                      onClick={(event) => {
+                        event.stopPropagation();
                         if (!option.enabled) return;
-                        onCopilotAutoTierChange(option.tier);
+                        pick(option);
                         setOpen(false);
                       }}
                       className={cn(
-                        "flex w-full flex-col items-stretch gap-1 rounded-lg px-2.5 py-2 text-left font-sans text-[12px] leading-none outline-none transition-colors duration-150",
+                        "relative z-[1] min-w-0 flex-1 rounded-full px-1 text-center font-sans text-[11px] font-medium leading-none outline-none transition-colors duration-200",
                         "focus-visible:ring-1 focus-visible:ring-fg/25",
-                        isActive ? "bg-fg/[0.06] text-fg" : "text-muted-fg/75 hover:bg-fg/[0.05] hover:text-fg/90",
-                        !option.enabled && "cursor-not-allowed opacity-55 hover:bg-transparent hover:text-muted-fg/75",
+                        option.enabled ? "cursor-pointer" : "cursor-not-allowed text-muted-fg/35 line-through decoration-fg/20",
+                        option.enabled && (isActive ? "text-fg" : "text-muted-fg/65 hover:text-fg/90"),
                       )}
+                      style={isActive ? { color: toneText(copilotTone.color) } : undefined}
                     >
-                      <span className="flex w-full items-center justify-between gap-3">
-                        <span className="truncate">{option.label}</span>
-                        {isActive ? <Check size={12} weight="bold" className="shrink-0 text-fg/70" /> : null}
-                      </span>
-                      {note ? <span className="font-sans text-[10px] leading-4 text-muted-fg/60">{note}</span> : null}
+                      <span className="block truncate">{option.label}</span>
                     </button>
                   );
                 })}
               </div>
+              <p className="mt-2.5 px-1 font-sans text-[10px] leading-4 text-muted-fg/60">
+                {selectedMultiPass
+                  ? "Several models and passes per message (draft, review, fix); each pass counts toward your Copilot usage."
+                  : selectedOption?.description ?? "Copilot picks one model for each message."}
+              </p>
+              {refused.map((option) => (
+                <p key={option.tier} className="mt-1.5 px-1 font-sans text-[10px] leading-4 text-muted-fg/45">
+                  <span className="font-medium text-muted-fg/60">{option.label}:</span> {option.reason ?? "Not available on this Copilot account."}
+                </p>
+              ))}
               {copilotAutoTierPending ? (
                 <p role="status" className="mt-2 px-1 font-sans text-[10px] leading-4 text-muted-fg/60">
                   Applies from the next message
@@ -740,9 +765,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
           avoidCollisions
           className="outline-none"
           style={{ zIndex: Z_LAYERS.popover }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-          }}
+          onCloseAutoFocus={keepFocusMovedElsewhere}
         >
           <div
             data-reasoning-effort-picker-content="true"
@@ -778,7 +801,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
             </div>
             <div
               data-reasoning-slider-track
-              className="ade-reasoning-slider-track relative flex h-9 touch-none select-none items-stretch rounded-full bg-black/25 p-[3px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]"
+              className={cn(SLIDER_TRACK_CLASS, "touch-none")}
               onPointerDown={handleTrackPointerDown}
               onPointerMove={handleTrackPointerMove}
               onPointerUp={handleTrackPointerUp}
@@ -793,7 +816,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
               <div
                 data-reasoning-slider-thumb
                 className={cn(
-                  "ade-reasoning-slider-thumb pointer-events-none absolute inset-y-[3px] rounded-full",
+                  SLIDER_THUMB_CLASS,
                   activeIndex < 0 && "opacity-0",
                 )}
                 style={{
@@ -939,9 +962,10 @@ type TriggerProps = {
 const ReasoningEffortTrigger = memo(
   forwardRef<HTMLButtonElement, TriggerProps & React.ButtonHTMLAttributes<HTMLButtonElement>>(
     function ReasoningEffortTrigger(
-      { label, shortLabel, tone, tiers, activeIndex, compact, disabled, open, ultra, squeezed, className, ...rest },
+      { label, shortLabel, tone, tiers, activeIndex, compact, disabled, open, ultra, squeezed, className, "aria-label": ariaLabel, title, ...rest },
       ref,
     ) {
+      const name = ariaLabel ?? "Reasoning effort";
       return (
         <button
           {...rest}
@@ -951,8 +975,8 @@ const ReasoningEffortTrigger = memo(
           data-reasoning-effort-picker-trigger="true"
           data-reasoning-ultra={ultra ? "true" : undefined}
           disabled={disabled}
-          aria-label="Reasoning effort"
-          title={squeezed ? `Reasoning effort: ${label}` : "Reasoning effort"}
+          aria-label={name}
+          title={title ?? (squeezed ? `${name}: ${label}` : name)}
           aria-haspopup="dialog"
           aria-expanded={open}
           className={cn(

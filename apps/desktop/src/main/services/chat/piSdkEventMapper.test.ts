@@ -70,7 +70,7 @@ describe("piUiResponseFromAnswer", () => {
 describe("piUiNoticeToChatEvents", () => {
   it("renders progress as transient activity and anything else as a notice", () => {
     expect(piUiNoticeToChatEvents({ origin: "extension", level: "progress", message: "indexing" }, "turn-1"))
-      .toEqual([{ type: "activity", activity: "working", detail: "indexing", turnId: "turn-1" }]);
+      .toEqual([{ type: "activity", activity: "working", detail: "indexing", showDetail: true, turnId: "turn-1" }]);
     expect(piUiNoticeToChatEvents({ origin: "extension", level: "warn", message: "skipped" }))
       .toEqual([{ type: "system_notice", noticeKind: "warning", message: "skipped" }]);
   });

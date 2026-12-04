@@ -1420,7 +1420,7 @@ Runs in Claude, Codex and Copilot chats on desktop and iPhone; other providers
 show ordinary rows; hosted web shows fallback text. `PROVIDER_MEDIA[…].mcpApps`
 (`shared/providerCapabilities.ts`) records each provider's answer.
 
-- **Copilot** (SDK 2.0.4, experimental): the worker opens interactive sessions
+- **Copilot** (SDK 2.0.7, experimental): the worker opens interactive sessions
   with `mcp.enableApps`; the runtime keeps it only behind its `MCP_APPS` flag
   (or `COPILOT_MCP_APPS=true`) and says so in `capabilities.ui.mcpApps`, which
   the runtime keeps as `CopilotRuntime.mcpApps`. The tool call names its page

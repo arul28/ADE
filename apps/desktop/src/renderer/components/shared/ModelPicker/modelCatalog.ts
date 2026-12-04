@@ -516,6 +516,10 @@ export function descriptorsFromAgentChatModelCatalog(
             // Copilot Auto: the profiles this catalog's machine's account may
             // pick. Never another machine's: the local registry's row is not a fallback.
             copilotAutoTiers: model.copilotAutoTiers?.length ? model.copilotAutoTiers : undefined,
+            // Copilot's picker group, price band and retirement notice.
+            ...(model.copilotCategory ? { copilotCategory: model.copilotCategory } : {}),
+            ...(model.costTier ? { costTier: model.costTier } : {}),
+            ...(model.retiringNote ? { retiringNote: model.retiringNote } : {}),
             subProvider: useSubsectionAsProvider
               ? subsection.label || model.providerName || provider.displayName || undefined
               : model.providerName || provider.displayName || subsection.label || undefined,
