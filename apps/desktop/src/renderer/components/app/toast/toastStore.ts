@@ -261,6 +261,22 @@ export function dismissToast(id: string): void {
   emit();
 }
 
+/** The toasts "Clear all" closes: every one the person could close with ×. */
+export function clearableToasts(stack: readonly Toast[] = toasts): Toast[] {
+  return stack.filter((toast) => toast.dismissible !== false);
+}
+
+/**
+ * "Clear all": close every toast in the store as × would, shown or not yet
+ * (a held corner keeps toasts nobody has seen).
+ */
+export function clearAllToasts(): void {
+  for (const toast of clearableToasts()) {
+    toast.onClose?.();
+    dismissToast(toast.id);
+  }
+}
+
 /** Freeze a toast's countdown while the person's pointer is on it. */
 export function pauseToast(id: string): void {
   const entry = timers.get(id);

@@ -21,6 +21,10 @@
   background: color-mix(in srgb, var(--color-fg) 6%, transparent) !important;
   color: var(--color-fg) !important;
 }
+.ade-notice-btn[data-variant="float"]:hover {
+  background: color-mix(in srgb, var(--color-fg) 6%, var(--color-card)) !important;
+  color: var(--color-fg) !important;
+}
 .ade-notice-btn[data-variant="link"]:not(:disabled):hover {
   text-decoration: underline;
   text-underline-offset: 2px;

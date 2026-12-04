@@ -7,6 +7,7 @@ import type { PrEventPayload, PrNotificationKind, PrSummary } from "../../../sha
 import { nowIso } from "../shared/utils";
 import { githubBackgroundRequestPauseUntilMs } from "../github/githubCredentialHealth";
 import { BRAND } from "../../../shared/brand";
+import { isPrNews, PR_NEWS_MAX_AGE_MS } from "./prNews";
 
 function clampMs(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -201,6 +202,13 @@ function lifecycleNotificationKind(
   return null;
 }
 
+/** When GitHub made the change a lifecycle toast is about. */
+function lifecycleChangedAt(kind: PrNotificationKind, pr: PrSummary): string | null {
+  if (kind === "opened") return pr.createdAt;
+  if (kind === "merged") return pr.mergedAt ?? pr.updatedAt;
+  return pr.updatedAt;
+}
+
 /**
  * Build a fingerprint string from a PR, excluding volatile timing fields
  * (lastSyncedAt, createdAt, updatedAt, projectId) so that the polling
@@ -318,8 +326,21 @@ export function createPrPollingService({
       headSha: string | null;
       checksFailureAnnounced: boolean;
       reviewAnnouncedStatus: ReviewAnnouncement["announcedStatus"];
+      syncedAtMs: number;
     }
   >();
+
+  /** The last pass that read PRs, and when reading began or began again after a gap. */
+  let lastReadAtMs = 0;
+  let readingSinceMs = 0;
+  /**
+   * The first look at a PR after a gap. Like the first poll after a start, it
+   * is a baseline: checks and reviews that changed while nobody watched are
+   * remembered, not announced.
+   */
+  const isFirstReadAfterGap = (previousSyncedAtMs: number): boolean =>
+    Date.now() - readingSinceMs <= PR_NEWS_MAX_AGE_MS
+    && previousSyncedAtMs < readingSinceMs - PR_NEWS_MAX_AGE_MS;
 
   const schedule = (delayMs: number) => {
     if (timer) clearTimeout(timer);
@@ -375,6 +396,7 @@ export function createPrPollingService({
         rateLimitResumeAtMs = Date.now() + untilReset;
         return;
       }
+      if (Date.now() - lastReadAtMs > PR_NEWS_MAX_AGE_MS) readingSinceMs = Date.now();
       const targetedPrIds = Array.from(pendingTargetedPrIds);
       pendingTargetedPrIds.clear();
       const relayHealthy = isGithubRelayHealthy?.() === true;
@@ -404,6 +426,7 @@ export function createPrPollingService({
       }
       if (existing.length === 0) {
         consecutiveFailures = 0;
+        lastReadAtMs = Date.now();
         if (!initialized) {
           initialized = true;
           lastByPrId.clear();
@@ -436,6 +459,7 @@ export function createPrPollingService({
       } else {
         await prService.refresh({ background: true });
       }
+      lastReadAtMs = Date.now();
       const prs = prService.listAll();
       try {
         await onPullRequestsSnapshot?.({ prs, polledAt });
@@ -470,6 +494,7 @@ export function createPrPollingService({
             headSha: failure.memory.headSha,
             checksFailureAnnounced: failure.memory.announced,
             reviewAnnouncedStatus: review.memory.announcedStatus,
+            syncedAtMs: Date.parse(pr.lastSyncedAt ?? "") || 0,
           });
           lastFingerprintByPrId.set(pr.id, getPrFingerprint(pr));
         }
@@ -527,7 +552,7 @@ export function createPrPollingService({
         }
         const shouldNotifyStatusKind = (kind: PrNotificationKind): boolean => {
           if (pr.state !== "open" && pr.state !== "draft") return false;
-          if (!prev) return false;
+          if (!prev || isFirstReadAfterGap(prev.syncedAtMs)) return false;
           if (kind === "checks_failing") return failure.announce;
           if (kind === "review_requested") return review.announceRequested;
           if (kind === "changes_requested") return review.announceChangesRequested;
@@ -535,7 +560,8 @@ export function createPrPollingService({
           return false;
         };
 
-        const lifecycleKind = lifecycleNotificationKind(prev?.state ?? null, pr.state);
+        const changedTo = lifecycleNotificationKind(prev?.state ?? null, pr.state);
+        const lifecycleKind = changedTo && isPrNews(lifecycleChangedAt(changedTo, pr)) ? changedTo : null;
         const kinds: PrNotificationKind[] = [
           ...(lifecycleKind ? [lifecycleKind] : []),
           "checks_failing",
@@ -577,6 +603,7 @@ export function createPrPollingService({
           headSha: failure.memory.headSha,
           checksFailureAnnounced: failure.memory.announced,
           reviewAnnouncedStatus: review.memory.announcedStatus,
+          syncedAtMs: Date.parse(pr.lastSyncedAt ?? "") || 0,
         });
         lastFingerprintByPrId.set(pr.id, nextFingerprint);
       }

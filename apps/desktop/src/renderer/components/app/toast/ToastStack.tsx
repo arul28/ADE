@@ -3,7 +3,11 @@ import { useNoticeCornerHeld } from "./cornerNoticeDock";
 import { AnimatePresence, motion, type HTMLMotionProps } from "motion/react";
 
 import { ToastCard } from "../../ui/notice/ToastCard";
+import { NOTICE_FLOAT_SURFACE } from "../../ui/notice/noticeTones";
+import { FLOATS_OVER_BROWSER_PROPS } from "../../ui/overlayState";
 import {
+  clearableToasts,
+  clearAllToasts,
   dismissToast,
   pauseToast,
   resumeToast,
@@ -27,12 +31,43 @@ export const TOAST_MOTION_PROPS = {
  * Renders the shared toast store through the one `ToastCard`. Mounted inside
  * AppShell's bottom-right viewport; the viewport is `pointer-events-none`, so
  * each card re-enables pointer events itself. Oldest first, so the newest toast
- * sits closest to the corner.
+ * sits closest to the corner. "Clear all" sits above the oldest card while
+ * there is more than one to clear.
  */
 export function ToastStack() {
   const toasts = useToasts();
   return (
     <AnimatePresence initial={false}>
+      {clearableToasts(toasts).length > 1 ? (
+        <motion.div
+          key="clear-all"
+          {...TOAST_MOTION_PROPS}
+          style={{ display: "flex", justifyContent: "flex-end" }}
+        >
+          <button
+            type="button"
+            className="ade-notice-btn"
+            data-variant="float"
+            onClick={clearAllToasts}
+            {...FLOATS_OVER_BROWSER_PROPS}
+            style={{
+              ...NOTICE_FLOAT_SURFACE,
+              pointerEvents: "auto",
+              height: 26,
+              padding: "0 12px",
+              borderRadius: 999,
+              border: "1px solid var(--color-border)",
+              fontFamily: "var(--font-sans)",
+              fontSize: 12,
+              fontWeight: 500,
+              color: "var(--color-secondary-fg)",
+              cursor: "pointer",
+            }}
+          >
+            Clear all
+          </button>
+        </motion.div>
+      ) : null}
       {toasts.map((toast) => (
         <motion.div key={toast.id} {...TOAST_MOTION_PROPS}>
           <ToastStackCard toast={toast} />

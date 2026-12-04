@@ -9,6 +9,7 @@ import type { AdeDb } from "../state/kvDb";
 import type { createAutomationService } from "./automationService";
 import type { AutomationSecretService } from "./automationSecretService";
 import type { createPrService } from "../prs/prService";
+import { isPrNews } from "../prs/prNews";
 import {
   createGitHubRelayAuthAuditLog,
   ACCOUNT_RELAY_TOKEN_HEADER,
@@ -1447,6 +1448,7 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
       let pageCursor = startCursor;
       let lastSeenCursor = startCursor;
       let lastDeliveryAt: string | null = null;
+      let readBeforeReplay = false;
       while (true) {
         const pageIngestedPrIds = new Set<string>();
         const pageUrl = new URL(eventsUrl);
@@ -1462,6 +1464,21 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
         const events = Array.isArray(payload.events)
           ? useLegacyProjectRoute ? [...payload.events].reverse() : payload.events
           : [];
+        // Events that piled up while this machine was away: learn what GitHub
+        // says now first, so none of them is taken for news.
+        const firstEventAt = typeof events[0]?.createdAt === "string" ? events[0].createdAt : null;
+        if (!readBeforeReplay && repo && firstEventAt && !isPrNews(firstEventAt)) {
+          readBeforeReplay = true;
+          try {
+            await run.wait(Promise.resolve(args.prService?.readPullsChangedSince?.(repo, Date.parse(firstEventAt))));
+          } catch (error) {
+            if (error instanceof GithubRelayPollSupersededError) throw error;
+            args.logger.warn("automations.github_relay_replay_read_failed", {
+              repo: `${repo.owner}/${repo.name}`,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         let pageLastCursor = pageCursor;
         for (const event of events) {
           const eventId = typeof event.eventId === "string" ? event.eventId : "";
@@ -1495,6 +1512,14 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
           // so a burst of check-run webhooks cannot fan out into repeated REST reads.
           if (ingested?.processed && !ingested.duplicate && ingested.linkedPrIds.length > 0) {
             for (const prId of ingested.linkedPrIds) pageIngestedPrIds.add(prId);
+          }
+          // A rule must not start on a PR state that is hours out of date (a
+          // review of a PR that has merged since).
+          if (ingested?.contradicted) {
+            args.logger.info("automations.github_relay_outdated_event_skipped", { githubEvent, eventId });
+            pageLastCursor = eventCursor ?? eventId;
+            await run.wait(yieldToEventLoop());
+            continue;
           }
           const logDispatchFailure = (error: unknown, triggerType: string) => {
             args.logger.warn("automations.github_relay_dispatch_failed", {

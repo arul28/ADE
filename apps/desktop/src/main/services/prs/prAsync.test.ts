@@ -55,9 +55,9 @@ function createSummary(overrides: Partial<PrSummary> = {}): PrSummary {
     reviewStatus: "approved",
     additions: 3,
     deletions: 1,
-    lastSyncedAt: "2026-03-24T00:00:00.000Z",
-    createdAt: "2026-03-24T00:00:00.000Z",
-    updatedAt: "2026-03-24T00:00:00.000Z",
+    lastSyncedAt: "2026-03-24T11:59:00.000Z",
+    createdAt: "2026-03-24T11:59:00.000Z",
+    updatedAt: "2026-03-24T11:59:00.000Z",
     ...overrides,
   };
 }
