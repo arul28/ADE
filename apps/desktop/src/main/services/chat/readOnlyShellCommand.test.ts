@@ -148,6 +148,15 @@ describe("shellCommandIsReadOnly (powershell)", () => {
     ["Get-Content '.ade/*/*'", false],
     ["ls # \"\nRemove-Item x\n# \"", false],
     ["echo a#b", true],
+    // A provider path reads secrets with no `$`: every env var, a token, the registry.
+    ["gci env:", false],
+    ["Get-Content env:GITHUB_TOKEN", false],
+    ["gc README.md,env:GITHUB_TOKEN", false],
+    ["Get-Content -Path:env:GITHUB_TOKEN", false],
+    ["gci Microsoft.PowerShell.Core\\Environment::", false],
+    ["Get-Item HKCU:\\Software", false],
+    ["Get-Content C:\\repo\\README.md", true],
+    ["git show HEAD:src/a.ts", true],
   ])("%j is read-only: %s", (command, readOnly) => {
     expect(shellCommandIsReadOnly(command, "powershell")).toBe(readOnly);
   });
