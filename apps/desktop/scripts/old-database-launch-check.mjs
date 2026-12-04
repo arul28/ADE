@@ -200,7 +200,9 @@ const oldBrain = await startBrain(oldCommand, oldSocket, path.join(work, "old-br
 run(oldCommand, ["--socket", oldSocket, "init", project]);
 const laneBefore = primaryLaneId(run(oldCommand, ["--socket", oldSocket, "lanes", "list", "--project-root", project, "--text"]));
 await stopBrain(oldBrain);
-const dbPath = path.join(project, ".ade", "ade.db");
+const dbPath = fs.existsSync(path.join(project, ".daex", "ade.db"))
+  ? path.join(project, ".daex", "ade.db")
+  : path.join(project, ".ade", "ade.db");
 if (!fs.existsSync(dbPath)) fail(`${oldVersion} made no project database at ${dbPath}`);
 log(`${oldVersion} made ${dbPath} (${fs.statSync(dbPath).size} bytes), lane ${laneBefore}`);
 

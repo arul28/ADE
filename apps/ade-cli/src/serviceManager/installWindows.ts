@@ -57,6 +57,7 @@ import {
   renderWindowsServiceLauncher,
   waitForWindowsRuntimeReadiness,
   windowsConsoleHostCommand,
+  windowsLauncherPathSpellings,
   windowsPowerShellCommand,
   type WindowsRuntimeReadinessProbe,
   type WindowsServicePidRecord,
@@ -502,15 +503,19 @@ function windowsRunCommandLauncherPath(command: string): string | null {
   return fileArg ? fileArg[1] ?? fileArg[2] ?? null : null;
 }
 
-/** True when a Run value's command launches this exact launcher script. */
+/** True when a Run value's command launches this exact launcher script (or its pre-rename `.ade`/`.daex` twin). */
 export function windowsRunCommandNamesLauncher(
   command: string,
   launcherPath: string,
 ): boolean {
-  const normalizedLauncher = normalizeWindowsPathText(launcherPath);
-  if (!normalizedLauncher) return false;
   const fileArg = windowsRunCommandLauncherPath(command);
-  return fileArg != null && normalizeWindowsPathText(fileArg) === normalizedLauncher;
+  if (fileArg == null) return false;
+  const normalizedFile = normalizeWindowsPathText(fileArg);
+  if (!normalizedFile) return false;
+  return windowsLauncherPathSpellings(launcherPath).some((candidate) => {
+    const normalizedCandidate = normalizeWindowsPathText(candidate);
+    return normalizedCandidate !== "" && normalizedFile === normalizedCandidate;
+  });
 }
 
 /**
@@ -905,8 +910,9 @@ function windowsPowerShellRunner(run: ServiceManagerSpawnSync): WindowsPowerShel
  */
 function isLauncherSupervisor(facts: WindowsProcessFacts, launcherPath: string): boolean {
   const executable = facts.executablePath ? path.win32.basename(facts.executablePath).toLowerCase() : "";
-  return /^powershell(\.exe)?$/.test(executable)
-    && facts.commandLine.toLowerCase().includes(launcherPath.toLowerCase());
+  if (!/^powershell(\.exe)?$/.test(executable)) return false;
+  const lowerCommand = facts.commandLine.toLowerCase();
+  return windowsLauncherPathSpellings(launcherPath).some((candidate) => lowerCommand.includes(candidate.toLowerCase()));
 }
 
 const LAUNCHER_START_INFO_LINE = /^\$startInfo\.(FileName|Arguments) = '((?:[^']|'')*)'\s*$/gm;
@@ -1255,15 +1261,18 @@ type WindowsPredecessorGroup = { supervisor: WindowsProcessFacts; children: Wind
  * by another logon session, before either removes or starts anything.
  */
 function buildWindowsPredecessorQueryArgs(launcherPath: string): string[] {
+  const launcherLiterals = windowsLauncherPathSpellings(launcherPath)
+    .map(powerShellSingleQuotedLiteral)
+    .join(", ");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     // Command lines carry user paths, which may hold non-ASCII; the facts must reach
     // the caller byte-for-byte, so they match what the verified kill reads back.
     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
-    `$launcher = ${powerShellSingleQuotedLiteral(launcherPath)}`,
+    `$launchers = @(${launcherLiterals})`,
     "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    "$escaped = [Regex]::Escape($launcher)",
-    `$pattern = '(?i)(?:^|\\s)-File\\s+(?:"' + $escaped + '"|' + $escaped + ')(?=\\s|$)'`,
+    "$escaped = ($launchers | ForEach-Object { [Regex]::Escape($_) }) -join '|'",
+    `$pattern = '(?i)(?:^|\\s)-File\\s+(?:"(?:' + $escaped + ')"|(?:' + $escaped + '))(?=\\s|$)'`,
     "$lines = [System.Collections.Generic.List[string]]::new()",
     // A process that exits between the listing and this call makes CIM answer
     // "Not found". Under `Stop` that failed the whole check, and the update it

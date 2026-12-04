@@ -707,14 +707,43 @@ export function readWindowsServicePidRecord(pidPath: string): WindowsServicePidR
   }
 }
 
+/**
+ * DAEX-WINDOW: after `~/.ade` moves to `~/.daex` (leaving `.ade` as a junction),
+ * a startup entry or running supervisor left by 1.2.137 still names the `.ade`
+ * spelling of the same launcher (`<home>\.ade\runtime\brain-service-<hash>.ps1`).
+ * Return both spellings when `launcherPath` lives under a default `.daex`/`.ade`
+ * (or `-alpha`) runtime folder; custom homes and beta return `[launcherPath]`.
+ */
+export function windowsLauncherPathSpellings(launcherPath: string): string[] {
+  const runtimeDir = path.win32.dirname(launcherPath);
+  if (path.win32.basename(runtimeDir).toLowerCase() !== "runtime") return [launcherPath];
+  const homeDir = path.win32.dirname(runtimeDir);
+  const homeName = path.win32.basename(homeDir).toLowerCase();
+  const twinName = homeName === ".daex"
+    ? ".ade"
+    : homeName === ".ade"
+      ? ".daex"
+      : homeName === ".daex-alpha"
+        ? ".ade-alpha"
+        : homeName === ".ade-alpha"
+          ? ".daex-alpha"
+          : null;
+  if (!twinName) return [launcherPath];
+  const parentDir = path.win32.dirname(homeDir);
+  const twinPath = path.win32.join(parentDir, twinName, path.win32.basename(runtimeDir), path.win32.basename(launcherPath));
+  return twinPath.toLowerCase() === launcherPath.toLowerCase() ? [launcherPath] : [launcherPath, twinPath];
+}
+
 export function buildWindowsSupervisorQueryArgs(pid: number, launcherPath: string): string[] {
-  const launcherLiteral = powerShellSingleQuotedLiteral(launcherPath);
+  const launcherLiterals = windowsLauncherPathSpellings(launcherPath)
+    .map(powerShellSingleQuotedLiteral)
+    .join(", ");
   const query = [
     "$ErrorActionPreference = 'Stop'",
     `$process = Get-CimInstance Win32_Process -Filter ${powerShellSingleQuotedLiteral(`ProcessId = ${pid}`)} -ErrorAction SilentlyContinue`,
     "if ($null -eq $process) { exit 3 }",
     "$commandLine = [string]$process.CommandLine",
-    `$matchesLauncher = $commandLine.IndexOf(${launcherLiteral}, [StringComparison]::OrdinalIgnoreCase) -ge 0`,
+    `$matchesLauncher = [bool](@(${launcherLiterals}) | Where-Object { $commandLine.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })`,
     "if (-not $matchesLauncher -or $process.Name -notmatch '^powershell(?:\\.exe)?$') { exit 4 }",
     "[Console]::Out.Write($process.ProcessId)",
   ].join("; ");

@@ -157,12 +157,77 @@ function Get-ProcessAfterKill([string]$TargetProcessId) {
   return @{ Readable = $true; Process = $(if ($found.Count -gt 0) { $found[0] } else { $null }) }
 }
 
+function Resolve-ChannelAdeHome([string]$Channel) {
+  $userProfile = [Environment]::GetFolderPath("UserProfile")
+  if ($Channel -eq "beta") {
+    $daexBeta = Join-Path $userProfile ".daex-beta"
+    if (Test-Path -LiteralPath $daexBeta -PathType Container) {
+      $betaItem = Get-Item -LiteralPath $daexBeta -Force -ErrorAction SilentlyContinue
+      if ($betaItem -and -not ($betaItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return $daexBeta
+      }
+    }
+    return Join-Path $userProfile ".ade-beta"
+  }
+  $primaryName = if ($Channel -eq "stable") { ".daex" } else { ".daex-$Channel" }
+  $legacyName = if ($Channel -eq "stable") { ".ade" } else { ".ade-$Channel" }
+  $primaryPath = Join-Path $userProfile $primaryName
+  $legacyPath = Join-Path $userProfile $legacyName
+  $holdsState = {
+    param([string]$Dir)
+    (Test-Path -LiteralPath (Join-Path $Dir "projects.json")) -or (Test-Path -LiteralPath (Join-Path $Dir "secrets"))
+  }
+  $primaryExists = Test-Path -LiteralPath $primaryPath -PathType Container
+  $legacyExists = Test-Path -LiteralPath $legacyPath -PathType Container
+  if ($primaryExists) {
+    $primaryItem = Get-Item -LiteralPath $primaryPath -Force -ErrorAction SilentlyContinue
+    $legacyItem = if ($legacyExists) { Get-Item -LiteralPath $legacyPath -Force -ErrorAction SilentlyContinue } else { $null }
+    $primaryIsReal = $primaryItem -and -not ($primaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $legacyIsReal = $legacyItem -and -not ($legacyItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($primaryIsReal -and $legacyIsReal -and -not (& $holdsState $primaryPath) -and (& $holdsState $legacyPath)) {
+      return $legacyPath
+    }
+    if ($primaryIsReal -or -not $legacyIsReal) {
+      return $primaryPath
+    }
+  }
+  if ($legacyExists) {
+    return $legacyPath
+  }
+  return $primaryPath
+}
+
+function Get-ChannelHomeSpellings([string]$Channel) {
+  $resolved = Resolve-ChannelAdeHome $Channel
+  $homes = [System.Collections.Generic.List[string]]::new()
+  $homes.Add($resolved)
+  if ($Channel -ne "beta") {
+    $userProfile = [Environment]::GetFolderPath("UserProfile")
+    foreach ($name in @(
+      $(if ($Channel -eq "stable") { ".daex" } else { ".daex-$Channel" }),
+      $(if ($Channel -eq "stable") { ".ade" } else { ".ade-$Channel" })
+    )) {
+      $candidate = Join-Path $userProfile $name
+      if (-not ($homes | Where-Object { [string]::Equals($_, $candidate, [StringComparison]::OrdinalIgnoreCase) })) {
+        $homes.Add($candidate)
+      }
+    }
+  }
+  return @($homes)
+}
+
+function Test-IsAnyChannelSupervisorProcess($Process, [string[]]$LauncherPrefixes) {
+  foreach ($prefix in $LauncherPrefixes) {
+    if (Test-IsChannelSupervisorProcess $Process $prefix) { return $true }
+  }
+  return $false
+}
+
 function Stop-InstalledProductProcesses {
   $normalizedAppExe = [IO.Path]::GetFullPath($appExe)
-  $channelAdeHome = Join-Path ([Environment]::GetFolderPath("UserProfile")) $homeName
-  $launcherPrefix = Join-Path $channelAdeHome "runtime\brain-service-"
+  $launcherPrefixes = @(Get-ChannelHomeSpellings $PackageChannel | ForEach-Object { Join-Path $_ "runtime\brain-service-" })
   $allProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop)
-  $supervisors = @($allProcesses | Where-Object { Test-IsChannelSupervisorProcess $_ $launcherPrefix })
+  $supervisors = @($allProcesses | Where-Object { Test-IsAnyChannelSupervisorProcess $_ $launcherPrefixes })
   foreach ($supervisor in $supervisors) {
     if ((Invoke-TaskKill ([string]$supervisor.ProcessId)) -ne 0) {
       # The process list is a snapshot, so a supervisor can exit on its own
@@ -173,7 +238,7 @@ function Stop-InstalledProductProcesses {
       if (-not $after.Readable) {
         throw "Could not verify that ADE supervisor $($supervisor.ProcessId) stopped before repair."
       }
-      if ($after.Process -and (Test-IsChannelSupervisorProcess $after.Process $launcherPrefix)) {
+      if ($after.Process -and (Test-IsAnyChannelSupervisorProcess $after.Process $launcherPrefixes)) {
         throw "Could not stop channel-owned ADE supervisor $($supervisor.ProcessId) before repair."
       }
     }
@@ -216,14 +281,23 @@ function Assert-InstalledProduct([string]$Phase) {
   })) {
     throw "$Phase did not add the ADE terminal directory to the user PATH."
   }
+  $expectedHome = Resolve-ChannelAdeHome $PackageChannel
+  $expectedLauncherGlob = "$([Management.Automation.WildcardPattern]::Escape((Join-Path $expectedHome 'runtime\brain-service-')))*.ps1"
+  $channelLauncherGlobs = @(Get-ChannelHomeSpellings $PackageChannel | ForEach-Object {
+    "$([Management.Automation.WildcardPattern]::Escape((Join-Path $_ 'runtime\brain-service-')))*.ps1"
+  })
   $startupValues = if (Test-Path -LiteralPath $runKey) {
     (Get-Item -LiteralPath $runKey).GetValueNames() | Where-Object { $_ -like "ADE Runtime (*" }
   } else { @() }
   $ownedStartup = @($startupValues | Where-Object {
-    [string](Get-Item -LiteralPath $runKey).GetValue($_) -like "*$homeName*brain-service-*.ps1*"
+    [string](Get-Item -LiteralPath $runKey).GetValue($_) -like "*$expectedLauncherGlob*"
   })
-  if ($ownedStartup.Count -ne 1) {
-    throw "$Phase expected one channel-owned ADE startup entry, found $($ownedStartup.Count)."
+  $channelStartup = @($startupValues | Where-Object {
+    $value = [string](Get-Item -LiteralPath $runKey).GetValue($_)
+    [bool]($channelLauncherGlobs | Where-Object { $value -like "*$_*" })
+  })
+  if ($ownedStartup.Count -ne 1 -or $channelStartup.Count -ne 1) {
+    throw "$Phase expected one channel-owned ADE startup entry under $expectedHome, found $($ownedStartup.Count) matching and $($channelStartup.Count) total for channel."
   }
   $displayEntries = @(Get-ChildItem -LiteralPath $uninstallRoot -ErrorAction SilentlyContinue | ForEach-Object {
     Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
@@ -258,9 +332,13 @@ function Assert-UninstalledProduct {
     throw "Uninstall left an unowned ADE terminal PATH entry behind."
   }
 
+  $channelLauncherGlobs = @(Get-ChannelHomeSpellings $PackageChannel | ForEach-Object {
+    "$([Management.Automation.WildcardPattern]::Escape((Join-Path $_ 'runtime\brain-service-')))*.ps1"
+  })
   $remainingStartup = if (Test-Path -LiteralPath $runKey) {
     @((Get-Item -LiteralPath $runKey).GetValueNames() | Where-Object {
-      [string](Get-Item -LiteralPath $runKey).GetValue($_) -like "*$homeName*brain-service-*.ps1*"
+      $value = [string](Get-Item -LiteralPath $runKey).GetValue($_)
+      [bool]($channelLauncherGlobs | Where-Object { $value -like "*$_*" })
     })
   } else { @() }
   if ($remainingStartup.Count -ne 0) { throw "Uninstall left its ADE brain startup entry behind." }
@@ -273,7 +351,6 @@ function Assert-UninstalledProduct {
   }
 }
 
-$homeName = if ($PackageChannel -eq "stable") { ".ade" } else { ".ade-$PackageChannel" }
 $fileClass = if ($PackageChannel -eq "stable") { "com.ade.desktop.files" } else { "com.ade.desktop.$PackageChannel.files" }
 $launchedApp = $null
 $uninstallVerified = $false
