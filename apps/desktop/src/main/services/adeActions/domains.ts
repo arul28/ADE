@@ -63,6 +63,7 @@ export const ADE_ACTION_DOMAIN_NAMES = [
   "tiling_tree",
   "remote_work",
   "machine_stats",
+  "work_paths",
   "work_tools",
   "computer_use_artifacts",
   "ios_simulator",

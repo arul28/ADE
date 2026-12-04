@@ -1,6 +1,8 @@
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { WorkPathRowRuns } from "../paths/WorkPathRowRuns";
+import { retryWorkPathCopy, useWorkPathCopyErrors, useWorkPathRunChats, workPathChatKey, workPathCopyKey } from "../paths/useWorkPathRuns";
 import { useNavigate } from "react-router-dom";
 import { Archive, ArrowClockwise, CaretDown, CaretRight, CircleDashed, CircleNotch, Desktop, Funnel, Kanban, ListBullets, MagnifyingGlass, Moon, NotePencil, PushPin, Square, Terminal, Trash, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
@@ -1689,6 +1691,18 @@ export const SessionListPane = React.memo(function SessionListPane({
     () => [...runningFiltered, ...awaitingInputFiltered, ...endedFiltered, ...pinnedSettled, ...visibleSnoozed, ...visibleSettled],
     [runningFiltered, awaitingInputFiltered, endedFiltered, pinnedSettled, visibleSnoozed, visibleSettled],
   );
+  // Path runs: one read per machine copy on the list, through that copy's pin,
+  // then kept current by change events. Only the tab's own copy and foreign
+  // machines that are online are read; a session's remembered pin may name a
+  // resting DAEX Cloud computer or a gone one, and reading never wakes one.
+  // A row checks one set; only a chat with runs mounts anything for them.
+  const workPathPins = useMemo(() => {
+    const pins: Array<OpenProjectBinding | null> = [projectBinding ?? null];
+    for (const row of foreignRows) if (row.online && row.binding) pins.push(row.binding);
+    return pins;
+  }, [foreignRows, projectBinding]);
+  const workPathRunChats = useWorkPathRunChats(workPathPins);
+  const workPathCopyErrors = useWorkPathCopyErrors();
   // Settled rows live in their own quiet tier: excluded from lane folders' main
   // run and from time buckets, rendered in a per-group settled tail instead.
   const settledIdSet = useMemo(
@@ -2952,6 +2966,10 @@ export const SessionListPane = React.memo(function SessionListPane({
       : null;
     const disabledReason = machineBlocked
       ?? (laneDeleteProgress ? `${getLaneDeleteStatusLabel(laneDeleteProgress)} lane` : null);
+    // The row's machine, the tab's own copy included. Null only when unknown.
+    const rowPin = foreignRow?.binding ?? resolveSessionRuntimePin(session);
+    const pathRunsCopyKey = workPathCopyKey(rowPin, projectBinding?.key ?? null);
+    const hasPathRuns = !options?.boardCard && workPathRunChats.has(workPathChatKey(pathRunsCopyKey, session.id));
     const card = (
       <SessionCard
         key={session.id}
@@ -3027,7 +3045,7 @@ export const SessionListPane = React.memo(function SessionListPane({
         focusMark={focusMarks?.get(session.id) ?? null}
         // The row's machine, the tab's own copy included: its snooze, delta
         // and dev-server stop go there. Null only when the machine is unknown.
-        runtimePin={foreignRow?.binding ?? resolveSessionRuntimePin(session)}
+        runtimePin={rowPin}
         machineMarker={options?.machineMarker ?? (showLaneIdentity ? markersByLaneId.get(foreignRow ? foreignLaneKey(foreignRow.machineId, session.laneId) : session.laneId) : null) ?? null}
         // A card that names its lane also says the lane lives on a cloud.
         laneCloud={options?.laneCloud ?? (showLaneIdentity ? laneCloudProvider(sessionLane) : null)}
@@ -3043,10 +3061,17 @@ export const SessionListPane = React.memo(function SessionListPane({
         disabledBusy={!foreignRow}
       />
     );
-    if (!isFirst) return card;
+    // A chat's Path runs sit directly below its row.
+    const row = hasPathRuns ? (
+      <React.Fragment key={session.id}>
+        {card}
+        <WorkPathRowRuns copyKey={pathRunsCopyKey} pin={rowPin} chatSessionId={session.id} laneId={session.laneId ?? null} />
+      </React.Fragment>
+    ) : card;
+    if (!isFirst) return row;
     return (
       <div key={`tour-${session.id}`} data-tour="work.sessionItem">
-        {card}
+        {row}
       </div>
     );
   };
@@ -4726,6 +4751,18 @@ export const SessionListPane = React.memo(function SessionListPane({
           </div>
         ) : null}
       </div>
+
+      {/* A machine whose Path runs could not be read: one quiet line, only then. */}
+      {workPathCopyErrors.map((failure) => (
+        <div key={failure.copyKey} className="flex items-center gap-2 px-2.5 py-1 text-[10px] text-muted-fg/70" role="status" title={failure.error}>
+          <span className="min-w-0 flex-1 truncate">
+            Could not load Paths{failure.machineName ? ` from ${failure.machineName}` : ""}.
+          </span>
+          <button type="button" className="shrink-0 font-medium text-fg/70 hover:underline" onClick={() => retryWorkPathCopy(failure.copyKey)}>
+            Retry
+          </button>
+        </div>
+      ))}
 
       {settleUndo ? (
         <div

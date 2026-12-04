@@ -1073,6 +1073,7 @@ export const IPC = {
   automationsListScheduledCleanups: "ade.automations.listScheduledCleanups",
   automationsCancelScheduledCleanup: "ade.automations.cancelScheduledCleanup",
   automationsEvent: "ade.automations.event",
+  workPathsRequest: "ade.workPaths.request",
   adeActionsListRegistry: "ade.actions.listRegistry",
   keybindingsGet: "ade.keybindings.get",
   keybindingsSet: "ade.keybindings.set",

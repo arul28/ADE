@@ -347,6 +347,9 @@ import {
   toRuntimeFileWatchArgs,
 } from "./actionArgs";
 import { createSessionBoardMoveActions } from "./sessionBoardMove";
+import { buildWorkPathActionDomain } from "../workPaths/actionDomain";
+import { workPathServiceFor } from "../workPaths/workPathService";
+import { ADE_ACTION_ACCESS } from "../../../shared/adeActionAccess";
 import { noteSessionInputOrigin } from "../chat/sessionInputOrigins";
 import { requestProjectSecretFromUser } from "../secrets/projectSecretRequest";
 import { runWithSecrets } from "../secrets/secretExec";
@@ -5758,6 +5761,25 @@ function buildProjectHealthDomainService(runtime: AdeRuntime): OpaqueService | n
   };
 }
 
+function buildWorkPathAwareGitDomain(runtime: AdeRuntime): OpaqueService | null {
+  const git = toService(runtime.gitService);
+  if (!git) return null;
+  const result = { ...git };
+  for (const verb of ADE_ACTION_ACCESS.git!.write) {
+    const call = git[verb];
+    if (typeof call !== "function") continue;
+    result[verb] = async (...args: unknown[]) => {
+      try {
+        return await call.apply(git, args);
+      } finally {
+        const laneId = asActionRecord(args[0]).laneId;
+        if (typeof laneId === "string") workPathServiceFor(runtime)?.noteChanged(laneId, true);
+      }
+    };
+  }
+  return result;
+}
+
 export function getAdeActionDomainServices(
   runtime: AdeRuntime,
 ): Partial<Record<AdeActionDomain, OpaqueService | null | undefined>> {
@@ -5775,7 +5797,7 @@ export function getAdeActionDomainServices(
     lane_share: toService(buildLaneShareDomainService(runtime)),
     lane: toService(buildLaneDomainService(runtime)),
     proxy: toService(buildProxyDomainService(runtime)),
-    git: toService(runtime.gitService),
+    git: toService(buildWorkPathAwareGitDomain(runtime)),
     diff: toService(runtime.diffService),
     conflicts: toService(runtime.conflictService),
     pr: toService(buildPrDomainService(runtime)),
@@ -5840,6 +5862,7 @@ export function getAdeActionDomainServices(
     tiling_tree: toService(buildTilingTreeDomainService(runtime)),
     remote_work: toService(buildRemoteWorkDomainService(runtime)),
     machine_stats: toService(buildMachineStatsDomainService(runtime)),
+    work_paths: toService(buildWorkPathActionDomain(runtime)),
     work_tools: toService(runtime.workToolsStateService),
     computer_use_artifacts: toService(buildComputerUseArtifactsDomainService(runtime)),
     ios_simulator: toService(runtime.iosSimulatorService),

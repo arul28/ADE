@@ -7,6 +7,7 @@ import "./lib/nodeWarnings";
 // $ADE_CLI_PATH): folds each DAEX_* variable into its ADE_* name
 // (shared/envAliases.ts). Import-free, so it cannot pull in node:sqlite.
 import "../../desktop/src/shared/envAliasesInit";
+import { formatPathsResult, parsePathsCommand, PATHS_HELP } from "./commands/paths";
 // Right after on purpose: hands this run to $ADE_CLI_PATH when a shell rc put an
 // older `ade` first on PATH, before the rest of the bundle loads.
 import { pendingCliDelegation } from "./lib/cliDelegationEntry";
@@ -1797,6 +1798,7 @@ const TOP_LEVEL_HELP = `${ADE_BANNER}
     $ daex link lane | session | file | commit | artifact | branch | pr | linear-issue
                                                      Build a shareable deeplink (copies to clipboard)
     $ daex linear install                           Register ${BRAND.NAME} as Linear's "Open in coding tool" target
+    $ daex paths list | start | status              Run and report Path checks
     $ daex skill list | show <name>                 Browse ${BRAND.NAME}'s bundled agent skills (local)
     $ daex brain start | stop | status              Manage the background ${BRAND.NAME} brain
     $ daex runtime run --socket <path>              Run a manual runtime for dev/test work
@@ -2104,6 +2106,7 @@ export const CLI_COMMAND_ALIASES: Record<string, string> = {
 
 // Built on the first read (`help/lazyRecord.ts`): the brain never prints these pages.
 export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
+  paths: PATHS_HELP,
   sync: SYNC_HELP,
   doctor: DOCTOR_HELP,
   status: STATUS_HELP,
@@ -26391,6 +26394,42 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
   if (primary === "history") return buildHistoryPlan(args);
   if (primary === "session" || primary === "sessions")
     return buildSessionPlan(args);
+  if (primary === "paths") {
+    let request: ReturnType<typeof parsePathsCommand>;
+    try {
+      request = parsePathsCommand(args, process.env.DAEX_CHAT_SESSION_ID ?? process.env.ADE_CHAT_SESSION_ID);
+    } catch (error) {
+      throw new CliUsageError(error instanceof Error ? error.message : String(error));
+    }
+    if (!request) return { kind: "help", text: PATHS_HELP };
+    if (request.action === "start") {
+      const { args: start } = request;
+      const dispatch = actionStep("result", "work_paths", "start", start);
+      const staticParams = dispatch.params as JsonObject;
+      return {
+        kind: "execute", label: "paths start", formatText: formatPathsResult,
+        steps: [
+          actionStep("definitions", "work_paths", "definitions", { chatSessionId: start.chatSessionId }),
+          {
+            ...dispatch,
+            params: (values) => {
+              const list = unwrapActionEnvelope(values.definitions) as import("../../desktop/src/shared/workPaths").WorkPathResult | undefined;
+              const selected = list?.action === "definitions" ? list.definitions.find((path) => path.id === start.pathId) : undefined;
+              if (!selected || selected.invalid) throw new CliUsageError(selected?.invalid ?? `Unknown Path "${start.pathId}".`);
+              return {
+                ...staticParams,
+                arguments: { ...(staticParams.arguments as JsonObject), args: { ...start, digest: selected.digest, source: selected.source } },
+              };
+            },
+          },
+        ],
+      };
+    }
+    return {
+      kind: "execute", label: `paths ${args[0]}`, formatText: formatPathsResult,
+      steps: [actionStep("result", "work_paths", request.action, request.args)],
+    };
+  }
   if (primary === "chat" || primary === "chats" || primary === "work")
     return buildChatPlan(args);
   // Drafts (formerly "prompt stash") and their scheduled sends. One noun: there
@@ -46533,6 +46572,16 @@ export function deviceShowCommandHere(command: readonly string[]): string[] | nu
   return kept;
 }
 
+function pathsMachineTarget(parsed: ParsedCli): ParsedCli {
+  const command = [...parsed.command];
+  const machine = readValue(command, ["--machine"]);
+  const machineProject = readValue(command, ["--machine-project"]);
+  if (machine !== null && (!machine.trim() || machine.startsWith("--"))) throw new CliUsageError("--machine needs a machine name.");
+  if (machineProject && !machine) throw new CliUsageError("--machine-project needs --machine <name>.");
+  if (machine?.includes(",")) throw new CliUsageError("A Path run belongs to one machine. Pass one --machine.");
+  return { ...parsed, command, options: { ...parsed.options, machine, machineProject } };
+}
+
 async function runCli(
   argv: string[],
 ): Promise<{ output: string; exitCode: number }> {
@@ -46560,7 +46609,7 @@ async function runCli(
     await applyAccountProjectSelector(chosen.options);
     return await withShellScopeFor(chosen.options, async () => await runCloudIphoneCommand(chosen, cloudCommand));
   }
-  const parsed = extractMachineTargeting(chosen);
+  const parsed = chosen.command[0] === "paths" ? pathsMachineTarget(chosen) : extractMachineTargeting(chosen);
   await applyAccountProjectSelector(parsed.options);
   return await withShellScopeFor(parsed.options, async () => {
     if (isChatLocateCommand(parsed.command)) return await runChatLocate(parsed);

@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { parseYaml } from "../../../../desktop/src/main/services/shared/lazyPackages";
 import { harnessBodyLabel, harnessPresetIsValid, importHarnessPreset } from "../../../../desktop/src/shared/harnessPresets";
 import { parseAdeThemeFile } from "../../../../desktop/src/shared/theme/validate";
+import { WORK_PATH_FILE, type WorkPathDefinition } from "../../../../desktop/src/shared/workPaths";
+import { parseWorkPathDefinition } from "../../../../desktop/src/shared/workPathEngine";
 
 export const MARKETPLACE_MAX_ITEMS = 100;
 export const MARKETPLACE_MAX_FILE_BYTES = 512 * 1024;
@@ -31,7 +33,21 @@ export type MarketplaceItemPreview = {
   digest: string;
   files: { path: string; bytes: number; executableInSource: boolean }[];
   content: string;
+  /**
+   * A `path` item's definition, parsed by the Path runtime's own parser. The
+   * review reads each script's text through the `file` action, so file
+   * bodies never ride in the preview.
+   */
+  path?: MarketplacePathPreview;
 };
+export type MarketplacePathPreview = { definition: WorkPathDefinition };
+
+/** Item types installed as a folder, and the primary file inside the folder. Every other type is one file. */
+const FOLDER_ITEM_FILES: Record<string, string> = { skill: "SKILL.md", path: WORK_PATH_FILE };
+
+export function marketplaceFolderItemFile(type: string): string | null {
+  return Object.hasOwn(FOLDER_ITEM_FILES, type) ? FOLDER_ITEM_FILES[type] : null;
+}
 
 type ReadBlob = (entry: MarketplaceTreeEntry) => Promise<Buffer>;
 
@@ -59,7 +75,7 @@ function id(value: unknown): string {
 }
 
 export function marketplaceItemSupported(type: string): boolean {
-  return type === "skill" || type === "prompt" || type === "theme" || type === "custom-provider";
+  return type === "skill" || type === "path" || type === "prompt" || type === "theme" || type === "custom-provider";
 }
 
 function decode(bytes: Buffer): string {
@@ -179,7 +195,8 @@ export async function describeCatalog(catalog: MarketplaceCatalog, tree: Marketp
   let remainingBytes = 2 * 1024 * 1024;
   for (const item of catalog.items) {
     if (item.description && item.title) continue;
-    const primary = item.type === "skill" ? [item.path, "SKILL.md"].filter(Boolean).join("/") : item.path;
+    const folderFile = marketplaceFolderItemFile(item.type);
+    const primary = folderFile ? [item.path, folderFile].filter(Boolean).join("/") : item.path;
     const entry = byPath.get(primary);
     if (!entry || !marketplaceItemSupported(item.type) || entry.mode !== "100644" || entry.size == null || entry.size > Math.min(remainingBytes, 64 * 1024)) continue;
     remainingBytes -= entry.size;
@@ -188,6 +205,10 @@ export async function describeCatalog(catalog: MarketplaceCatalog, tree: Marketp
       if (item.type === "skill") {
         const skill = parseSkillMetadata(content, item.path.split("/").at(-1));
         item.description = skill.description;
+      } else if (item.type === "path") {
+        const definition = parsePathFile(content);
+        item.title ||= definition.name.slice(0, 120);
+        item.description ||= definition.description.slice(0, 1024);
       } else if (item.type === "theme") {
         const parsed = parseAdeThemeFile(content);
         if (parsed.ok) {
@@ -212,10 +233,11 @@ export async function inspectMarketplaceItem(
 ): Promise<{ preview: MarketplaceItemPreview; contents: Map<string, Buffer> }> {
   if (!marketplaceItemSupported(item.type)) throw new Error(`The ${item.type} item type is not supported yet.`);
   const skill = item.type === "skill";
-  const path = skill && item.path === "" ? "" : marketplacePath(item.path);
-  const prefix = skill ? (path ? `${path}/` : "") : path.slice(0, path.lastIndexOf("/") + 1);
-  const primary = skill ? `${prefix}SKILL.md` : path;
-  const entries = tree.filter((entry) => skill ? entry.path.startsWith(prefix) : entry.path === primary);
+  const folderFile = marketplaceFolderItemFile(item.type);
+  const path = folderFile && item.path === "" ? "" : marketplacePath(item.path);
+  const prefix = folderFile ? (path ? `${path}/` : "") : path.slice(0, path.lastIndexOf("/") + 1);
+  const primary = folderFile ? `${prefix}${folderFile}` : path;
+  const entries = tree.filter((entry) => folderFile ? entry.path.startsWith(prefix) : entry.path === primary);
   if (!entries.some((entry) => entry.path === primary)) throw new Error(`Marketplace item is missing ${primary}.`);
   if (entries.length > MAX_ITEM_FILES) throw new Error("The marketplace item has too many files.");
   const keys = new Map<string, { spelling: string; file: boolean }>();
@@ -256,8 +278,12 @@ export async function inspectMarketplaceItem(
   let description = "";
   let license: string | null = null;
   let compatibility: string | null = null;
+  let pathPreview: MarketplacePathPreview | undefined;
   if (skill) {
     ({ name, description, license, compatibility } = parseSkillMetadata(content, path.split("/").at(-1)));
+  } else if (item.type === "path") {
+    pathPreview = { definition: inspectPathDefinition(item, content, contents) };
+    ({ name, description } = pathPreview.definition);
   } else if (item.type === "custom-provider") {
     const { preset } = importHarnessPreset(content);
     if (!harnessPresetIsValid(preset)) throw new Error("Invalid custom provider settings.");
@@ -275,7 +301,29 @@ export async function inspectMarketplaceItem(
   const licensePath = entries.find((entry) => LICENSE_FILE.test(entry.path.slice(prefix.length)))?.path
     ?? tree.find((entry) => LICENSE_FILE.test(entry.path) && entry.mode === "100644")?.path ?? null;
   return {
-    preview: { item, name, description, license, licensePath, compatibility, digest: digest.digest("hex"), files, content },
+    preview: { item, name, description, license, licensePath, compatibility, digest: digest.digest("hex"), files, content, ...(pathPreview && { path: pathPreview }) },
     contents,
   };
+}
+
+/** `path.yml` through the Path runtime's own parser, after a bounded YAML read (no aliases, no repeated keys). */
+function parsePathFile(content: string): WorkPathDefinition {
+  return parseWorkPathDefinition(parseYaml(content, { maxAliasCount: 0, uniqueKeys: true }));
+}
+
+/** Validate a Path's `path.yml` with the same parser the Path runtime uses, against its folder. */
+function inspectPathDefinition(item: MarketplaceCatalogItem, content: string, contents: Map<string, Buffer>): WorkPathDefinition {
+  let definition: WorkPathDefinition;
+  try {
+    definition = parsePathFile(content);
+  } catch (error) {
+    throw new Error(`This Path's ${WORK_PATH_FILE} is not valid: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (definition.id !== item.id) throw new Error(`The Path ID in ${WORK_PATH_FILE} (${definition.id}) must match its catalog ID (${item.id}).`);
+  for (const step of definition.steps) {
+    if (step.prTemplate && !contents.has(step.prTemplate.replace(/^\.\//, ""))) {
+      throw new Error(`Step "${step.title}" names a PR template that is not in the Path's folder: ${step.prTemplate}.`);
+    }
+  }
+  return definition;
 }

@@ -161,11 +161,9 @@ export function adeScaffoldFileContents(): ReadonlyMap<string, string> {
 }
 
 /**
- * The data folder's `.gitignore`. Its text stays byte for byte what every
- * earlier build wrote (old brand name included): `adeScaffoldFileContents`
- * compares it to tell DAEX's file from a person's edit, and older builds
- * rewrite any other text, so a change would show as a modified file in every
- * repository. The same file serves `.daex/` and `.ade/`.
+ * The data folder's generated `.gitignore`. Keep it stable unless the shared
+ * asset allowlist changes: `adeScaffoldFileContents` compares the generated
+ * text with the file on disk. The same file serves `.daex/` and `.ade/`.
  */
 export function buildAdeGitignore(): string {
   return [
@@ -180,6 +178,8 @@ export function buildAdeGitignore(): string {
     "!templates/**",
     "!skills/",
     "!skills/**",
+    "!paths/",
+    "!paths/**",
     "!workflows/",
     "!workflows/linear/",
     "!workflows/linear/**",
@@ -198,7 +198,7 @@ export function buildAdeGitignore(): string {
  */
 const VOLATILE_ADE_DIRS = ["artifacts", "cache", "secrets", "transcripts", "worktrees"] as const;
 const WATCHER_VOLATILE_ADE_DIRS = [...VOLATILE_ADE_DIRS, "agent-configs", "logs", "tmp", "runtime"] as const;
-const VOLATILE_ADE_FILES = ["ade.db", "ade.db-shm", "ade.db-wal", "ade.sock", "local.secret.yaml"] as const;
+const VOLATILE_ADE_FILES = ["ade.db", "ade.db-shm", "ade.db-wal", "ade.sock", "local.secret.yaml", "work-path-runs.sqlite", "work-path-runs.sqlite-journal"] as const;
 
 export type VolatileAdePathScope = "files" | "watcher";
 
@@ -226,6 +226,6 @@ export function isVolatileAdeRuntimePath(relPath: string, scope: VolatileAdePath
   const first = inner.split("/")[0] ?? "";
   const dirs: readonly string[] = scope === "watcher" ? WATCHER_VOLATILE_ADE_DIRS : VOLATILE_ADE_DIRS;
   if (dirs.includes(first)) return true;
-  if (scope === "watcher") return inner === "ade.db" || inner === "ade.sock" || inner.startsWith("ade.db-");
+  if (scope === "watcher") return inner === "ade.db" || inner === "ade.sock" || inner.startsWith("ade.db-") || inner.startsWith("work-path-runs.sqlite");
   return (VOLATILE_ADE_FILES as readonly string[]).includes(inner);
 }

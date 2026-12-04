@@ -1,8 +1,8 @@
-import type { MarketplaceCatalog, MarketplaceItemPreview } from "../../../ade-cli/src/services/marketplace/marketplaceCatalog";
+import type { MarketplaceCatalog, MarketplaceItemPreview, MarketplacePathPreview } from "../../../ade-cli/src/services/marketplace/marketplaceCatalog";
 import type { MarketplaceDestination, MarketplaceInstallation } from "../../../ade-cli/src/services/marketplace/marketplaceInstall";
 import type { MarketplaceSource } from "../../../ade-cli/src/services/marketplace/marketplaceGit";
 
-export type { MarketplaceDestination, MarketplaceInstallation };
+export type { MarketplaceDestination, MarketplaceInstallation, MarketplacePathPreview };
 
 export const OFFICIAL_MARKETPLACE = "https://github.com/yoink-labs/daex-marketplace";
 export const OFFICIAL_MARKETPLACE_REF = "refs/tags/v0.2.0";

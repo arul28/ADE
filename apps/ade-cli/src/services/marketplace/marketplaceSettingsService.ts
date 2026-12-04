@@ -30,6 +30,45 @@ function sourceInput(value: MarketplaceInputSource): MarketplaceInputSource {
   };
 }
 
+/**
+ * The files of a reviewed item at one commit, so a review's file reads do not
+ * fetch the source again for each file. A commit never changes, so an entry
+ * stays valid; it is kept a short while, for a few items, and never for a
+ * private source.
+ */
+type ItemFiles = { at: number; files: Promise<Map<string, Buffer>> };
+const itemFiles = new Map<string, ItemFiles>();
+const ITEM_FILES_LIMIT = 4;
+const ITEM_FILES_TTL_MS = 15 * 60_000;
+
+function itemFilesKey(source: MarketplaceInputSource, commit: string, itemId: string): string | null {
+  return source.privateGithub ? null : JSON.stringify([source.url, source.folder ?? "", commit, itemId]);
+}
+
+function keepItemFiles(key: string | null, files: Promise<Map<string, Buffer>>): void {
+  if (!key) return;
+  const now = Date.now();
+  for (const [entry, value] of itemFiles) if (now - value.at > ITEM_FILES_TTL_MS) itemFiles.delete(entry);
+  itemFiles.delete(key);
+  itemFiles.set(key, { at: now, files });
+  while (itemFiles.size > ITEM_FILES_LIMIT) itemFiles.delete(itemFiles.keys().next().value!);
+  // A failed read is not kept.
+  files.catch(() => { if (itemFiles.get(key)?.files === files) itemFiles.delete(key); });
+}
+
+function readItemFiles(source: MarketplaceInputSource, commit: string, itemId: string): Promise<Map<string, Buffer>> {
+  const key = itemFilesKey(source, commit, itemId);
+  const hit = key ? itemFiles.get(key) : undefined;
+  if (hit && Date.now() - hit.at <= ITEM_FILES_TTL_MS) return hit.files;
+  const files = readMarketplaceSnapshot({ ...source, ref: commit }, itemId).then((snapshot) => {
+    if (snapshot.commit !== commit) throw new Error("This is a different Git revision.");
+    if (!snapshot.item) throw new Error("Choose an item to review.");
+    return snapshot.item.contents;
+  });
+  keepItemFiles(key, files);
+  return files;
+}
+
 export async function runMarketplaceSettingsRequest(request: MarketplaceRequest, projectRoot: string | null, trash?: (path: string) => Promise<void>): Promise<MarketplaceResult> {
   if (!request || typeof request !== "object") throw new Error("Choose a marketplace action.");
   if (request.action === "skillDetails" || request.action === "skillFolders" || request.action === "reviewSkillFolder" || request.action === "changeSkillFolder") {
@@ -62,9 +101,9 @@ export async function runMarketplaceSettingsRequest(request: MarketplaceRequest,
   if (request.action === "file") {
     const revision = requiredText(request.revision, 64);
     if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(revision)) throw new Error("Review the file at a Git commit.");
-    const snapshot = await readMarketplaceSnapshot({ ...sourceInput(request.source), ref: revision }, requiredText(request.itemId, 64));
-    if (snapshot.commit !== revision) throw new Error("This is a different Git revision.");
-    const content = snapshot.item?.contents.get(marketplacePath(request.path));
+    // One fetch per reviewed item and commit, shared by every file the review opens.
+    const contents = await readItemFiles(sourceInput(request.source), revision, requiredText(request.itemId, 64));
+    const content = contents.get(marketplacePath(request.path));
     if (!content) throw new Error("This file is outside the marketplace item.");
     const decoded = new TextDecoder("utf-8", { fatal: true }).decode(content);
     if (decoded.includes("\0")) throw new Error("This file is binary and cannot be previewed as text.");
@@ -79,6 +118,8 @@ export async function runMarketplaceSettingsRequest(request: MarketplaceRequest,
     const snapshot = await readMarketplaceSnapshot(sourceInput(request.source), requiredText(request.itemId, 64));
     if (!snapshot.item) throw new Error("Choose an item to install.");
     const { source, commit, item } = snapshot;
+    // The review's own snapshot answers its file reads.
+    keepItemFiles(itemFilesKey(source, commit, item.preview.item.id), Promise.resolve(item.contents));
     const review = reviewMarketplaceInstall({ root, source, commit, item: item.preview, scope });
     if (request.action === "apply") {
       const pin = await applyMarketplaceInstall(root, review, item.contents, requiredText(request.reviewId, 64));

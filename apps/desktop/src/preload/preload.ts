@@ -1,3 +1,4 @@
+import { WORK_PATH_APPROVAL_NOT_APPLICABLE_ACTION, WORK_PATH_CHANGED_EVENT, type WorkPathBridge, type WorkPathChangedEvent, type WorkPathResult } from "../shared/workPaths";
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { MarketplaceRequest, MarketplaceResult } from "../shared/marketplace";
 import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../shared/providerMachineSettings";
@@ -3854,6 +3855,11 @@ async function callProjectRuntimeSyncOr<T>(
  * pump-liveness check and the dispatcher both read this array, so they cannot
  * disagree about what is wired.
  */
+const remoteWorkPathChangedFanout = createRemoteRuntimeFanout<WorkPathChangedEvent>({
+  eventType: WORK_PATH_CHANGED_EVENT,
+  label: "Paths",
+  onSubscribe: () => ensureRemoteRuntimeEventPump(),
+});
 const remoteAgentChatEventFanout = createRemoteRuntimeFanout<AgentChatEventEnvelope>({
   eventType: "agent_chat_event",
   label: "agent chat",
@@ -4113,6 +4119,7 @@ const remoteWorkToolShowRequestFanout = createRemoteRuntimeFanout<WorkToolShowRe
  * its subscriber — a domain that is not in here is not wired at all.
  */
 export const REMOTE_RUNTIME_FANOUTS: readonly RemoteRuntimeFanoutEntry[] = [
+  remoteWorkPathChangedFanout,
   remoteAgentChatEventFanout,
   remoteAccountSettingsChangedFanout,
   remoteAccountProjectsChangedFanout,
@@ -16234,6 +16241,39 @@ const adeBridge = {
    * publish. Both calls degrade to "unknown" rather than throwing, because this
    * is a passive mirror — it must never break the pane it describes.
    */
+  workPaths: {
+    request: (request, pin) => {
+      const action = request.action === "act"
+        ? request.act.type === "notApplicable" ? WORK_PATH_APPROVAL_NOT_APPLICABLE_ACTION : request.act.type
+        : request.action;
+      const args = request.action === "act"
+        ? { runId: request.runId, chatSessionId: request.chatSessionId, ...request.act }
+        : { ...request };
+      if (!pin && (request.action === "act" || request.action === "start" || request.chatSessionId)) {
+        return Promise.reject(new Error("Paths needs the chat's machine and project."));
+      }
+      return callPinnedOrBoundRuntimeActionOr<WorkPathResult>(pin, "work_paths", action, { args }, () =>
+        ipcRenderer.invoke(IPC.workPathsRequest, request));
+    },
+    onChanged: (listener, pin) => {
+      if (pin) {
+        return startPinnedRuntimeEventPump({
+          pin, label: "Paths", suppressReplay: true,
+          dispatch: ({ payload }) => {
+            const event = toWrappedEvent<WorkPathChangedEvent>(payload, WORK_PATH_CHANGED_EVENT);
+            if (event) listener(event, pin.key);
+          },
+        });
+      }
+      return remoteWorkPathChangedFanout.subscribe((event) => listener(event, currentProjectBinding?.key ?? null));
+    },
+    onResync: (listener, pin) => pin
+      ? startPinnedRuntimeEventPump({
+          pin, label: "Paths", suppressReplay: true, dispatch: () => {},
+          onResync: () => listener(pin.key),
+        })
+      : subscribeActiveRuntimeEventResync(() => listener(currentProjectBinding?.key ?? null)),
+  } satisfies WorkPathBridge,
   workTools: {
     getLaneState: async (
       laneId: string,

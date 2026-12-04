@@ -1,3 +1,5 @@
+import type { WorkPathRequest, WorkPathResult } from "../../../shared/workPaths";
+import { buildWorkPathActionDomain } from "../workPaths/actionDomain";
 import { checkPerson } from "../passwords/personCheck";
 import { readSavedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
 import type { MarketplaceRequest } from "../../../shared/marketplace";
@@ -7773,6 +7775,19 @@ export function registerIpc({
     requireWebhookIngress().replayDelivery(arg));
   handle(IPC.automationsWebhookSendTest, async (_event, arg: AutomationWebhookTestRequest & { config?: AutomationWebhookTriggerConfig | null }) =>
     requireWebhookIngress().sendTest(arg));
+
+  handle(IPC.workPathsRequest, async (_event, request: WorkPathRequest): Promise<WorkPathResult> => {
+    // Chat-scoped reads and all writes go through the pinned action bridge.
+    // A runtime-less local project can still read its own project-wide Paths.
+    if (!request || (request.action !== "definitions" && request.action !== "runs") || request.chatSessionId) {
+      throw new Error("Paths needs the chat's machine and project.");
+    }
+    const ctx = getCtx();
+    const service = buildWorkPathActionDomain({ ...ctx, projectRoot: ctx.project.rootPath } as unknown as AdeRuntime);
+    const call = service?.[request.action];
+    if (typeof call !== "function") throw new Error("Paths could not load on this runtime.");
+    return await call(request) as WorkPathResult;
+  });
 
   handle(IPC.adeActionsListRegistry, async (): Promise<AdeActionRegistryEntry[]> => {
     const ctx = getCtx();

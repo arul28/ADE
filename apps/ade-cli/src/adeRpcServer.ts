@@ -1,3 +1,4 @@
+import { WORK_PATH_CALLER, type WorkPathCaller } from "../../desktop/src/main/services/workPaths/actionDomain";
 // First: folds DAEX_* env vars into the ADE_* names the code reads (shared/envAliases.ts).
 import "../../desktop/src/shared/envAliasesInit";
 import {
@@ -8141,6 +8142,14 @@ async function runTool(args: {
         dispatchArgsList = [{ ...argsList[0], createdBy: await callerLaneCreator(runtime, session) }, ...argsList.slice(1)];
       }
     }
+    if (domain === "work_paths") {
+      const input = requireObjectArgsForScopedAdeAction(domain, action, argsList, hasScalarArg, scopedObjectArgs);
+      const sessionId = asOptionalTrimmedString(session.identity.chatSessionId) ?? undefined;
+      const caller: WorkPathCaller = mayUseUserOnlyActions(session)
+        ? { kind: "person" }
+        : { kind: "agent", sessionId, parentSessionId: sessionId ? directParentSessionId(runtime, sessionId) ?? undefined : undefined };
+      scopedObjectArgs = { ...input, [WORK_PATH_CALLER]: caller };
+    }
     // Last, on the very object dispatched (positional args were refused above).
     if (personMarkedDraftAction) scopedObjectArgs = withDraftPersonMark(session, scopedObjectArgs);
     const drivenDevice = isUserClient
@@ -8197,7 +8206,7 @@ async function runTool(args: {
         } else {
           result = await (callable as (args?: Record<string, unknown>) => Promise<unknown>).call(
             service,
-            Object.keys(scopedObjectArgs).length > 0 ? scopedObjectArgs : undefined,
+            domain === "work_paths" || Object.keys(scopedObjectArgs).length > 0 ? scopedObjectArgs : undefined,
           );
         }
       }

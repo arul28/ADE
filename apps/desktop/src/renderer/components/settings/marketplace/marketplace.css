@@ -37,6 +37,7 @@
 .ade-marketplace-mark[data-type="skill"] { --mark-tint: #c58df3; }
 .ade-marketplace-mark[data-type="theme"] { --mark-tint: #60bbce; }
 .ade-marketplace-mark[data-type="prompt"] { --mark-tint: #ecab68; }
+.ade-marketplace-mark[data-type="path"] { --mark-tint: #e88a9a; }
 .ade-marketplace-mark[data-type="custom-provider"] { --mark-tint: #82bd97; }
 .ade-marketplace-hero-art { width: 100%; height: 100%; object-fit: cover; object-position: center 55%; }
 .ade-marketplace-source-status, .ade-ca-group-label small { font-weight: normal; font-size: 12px; color: var(--kit-text-2); }
@@ -154,3 +155,35 @@
 .ade-skill-transfer select { background: var(--color-bg); color: var(--color-fg); border: 1px solid var(--kit-rule); border-radius: var(--radius-sm); padding: 4px 6px; max-width: 100%; }
 .ade-skill-transfer .ade-marketplace-actions { margin-top: 4px; }
 .ade-skill-delete { color: var(--kit-text-2); padding-block: 4px; }
+
+/* A Path's review: needed skills, steps and checks, then each script as code. */
+.ade-marketplace-path { display: grid; gap: 14px; max-height: 46vh; overflow: auto; padding: 14px 16px; border: 1px solid var(--kit-rule); border-radius: var(--radius-md); background: var(--color-bg); }
+.ade-marketplace-path section { display: grid; gap: 6px; }
+.ade-marketplace-path-label { margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--kit-text-2); }
+.ade-marketplace-path code { font-size: 11px; overflow-wrap: anywhere; }
+.ade-marketplace-path-skills { display: flex; flex-wrap: wrap; gap: 6px; }
+.ade-marketplace-path-skill { display: inline-flex; gap: 6px; align-items: baseline; padding: 2px 7px; border: 1px solid var(--kit-rule); border-radius: 6px; font-size: 11px; }
+.ade-marketplace-path-skill[data-installed="true"] span { color: var(--color-success, #3fb26b); }
+.ade-marketplace-path-skill[data-installed="false"] span { color: var(--color-warning, #d98a1c); }
+.ade-marketplace-path-steps { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--kit-rule); border-radius: var(--radius-md); }
+.ade-marketplace-path-step { display: grid; gap: 4px; padding: 8px 12px; }
+.ade-marketplace-path-step + .ade-marketplace-path-step { border-top: 1px solid var(--kit-rule); }
+.ade-marketplace-path-step-head { display: flex; gap: 8px; align-items: baseline; }
+.ade-marketplace-path-step-head .kit-num { color: var(--kit-text-2); font-size: 11px; }
+.ade-marketplace-path-step > p { margin: 0 0 0 18px; color: var(--kit-text-2); font-size: 12px; white-space: pre-wrap; }
+.ade-marketplace-path-aside { margin-left: auto; color: var(--kit-text-2); font-size: 11px; white-space: nowrap; }
+.ade-marketplace-path-checks { display: grid; gap: 3px; margin: 0 0 0 18px; padding: 0; list-style: none; font-size: 12px; }
+.ade-marketplace-path-checks li { display: flex; gap: 8px; align-items: baseline; }
+.ade-marketplace-path-chip { padding: 0 5px; border: 1px solid var(--kit-rule); border-radius: 4px; color: var(--kit-text-2); }
+.ade-marketplace-path-script { display: grid; margin: 0; border: 1px solid color-mix(in srgb, var(--color-warning, #d98a1c) 45%, var(--kit-rule)); border-radius: var(--radius-md); overflow: hidden; }
+.ade-marketplace-path-warning { display: grid; gap: 2px; padding: 8px 12px; font-size: 12px; background: color-mix(in srgb, var(--color-warning, #d98a1c) 12%, var(--color-bg)); }
+.ade-marketplace-path-warning strong { font-weight: 500; color: var(--color-warning, #d98a1c); }
+.ade-marketplace-path-script figcaption { display: flex; justify-content: space-between; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--kit-rule); font-size: 12px; color: var(--kit-text-2); }
+.ade-marketplace-path-script pre { margin: 0; max-height: 240px; overflow: auto; border: 0; border-top: 1px solid var(--kit-rule); border-radius: 0; }
+.ade-marketplace-path-files { display: flex; justify-content: space-between; gap: 12px; margin: 0; font-size: 11px; color: var(--kit-text-2); }
+.ade-marketplace-path-script-file { display: grid; }
+.ade-marketplace-path-script-file figcaption { background: color-mix(in srgb, var(--color-fg) 3%, transparent); }
+.ade-marketplace-path-file-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.ade-marketplace-path-file { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 4px 8px; border: 1px solid var(--kit-rule); border-radius: 6px; font-size: 12px; color: var(--color-fg); background: transparent; text-align: start; cursor: pointer; }
+.ade-marketplace-path-file span { color: var(--kit-text-2); }
+.ade-marketplace-path-file-list pre { margin: 4px 0 0; max-height: 240px; overflow: auto; }

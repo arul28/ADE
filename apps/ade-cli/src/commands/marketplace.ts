@@ -12,6 +12,8 @@ import {
   reviewMarketplaceInstall,
 } from "../services/marketplace/marketplaceInstall";
 import { isRemoteMcpInvocation, listAgentSkills } from "../services/skills/agentSkillCatalogService";
+import { WORK_PATH_FILE } from "../../../desktop/src/shared/workPaths";
+import { powerShellSingleQuotedLiteral, shellQuote } from "../serviceManager/common";
 
 const USAGE = `Usage:
   daex skill marketplace browse [url] [--ref <ref>] [--folder <path>] [--private-github]
@@ -27,13 +29,47 @@ function terminalText(value: string): string {
   return value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
 }
 
-function previewLines(item: MarketplaceItemPreview): string[] {
+const PATH_FILE_PRINT_BYTES = 64 * 1024;
+const PATH_FILES_PRINT_TOTAL = 512 * 1024;
+
+/**
+ * A Path's other files, printed in full so the review shows every file a
+ * script check's command can run or load. A file past the bounds, or not
+ * text, names the command that shows it.
+ */
+function pathFileLines(item: MarketplaceItemPreview, contents: Map<string, Buffer> | undefined, showCommand: (file: string) => string): string[] {
+  if (item.item.type !== "path" || !contents) return [];
+  const out = ["", "A script check's command can run or load any file in this Path's folder. Every file:"];
+  let budget = PATH_FILES_PRINT_TOTAL;
+  for (const file of item.files) {
+    if (file.path === WORK_PATH_FILE) continue;
+    const bytes = contents.get(file.path);
+    let text: string | null = null;
+    if (bytes && bytes.length <= Math.min(PATH_FILE_PRINT_BYTES, budget)) {
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        if (text.includes("\0")) text = null;
+      } catch { text = null; }
+    }
+    out.push("", `--- ${file.path}${file.executableInSource ? " (executable in source)" : ""} ---`);
+    if (text === null) {
+      out.push(`Not printed here. Show it with: ${showCommand(file.path)}`);
+    } else {
+      budget -= bytes!.length;
+      out.push(text);
+    }
+  }
+  return out;
+}
+
+function previewLines(item: MarketplaceItemPreview, contents?: Map<string, Buffer>, showCommand?: (file: string) => string): string[] {
   return ["", `${item.name} [${item.item.type}]`, item.description,
     `License: ${item.license ?? item.licensePath ?? "Unknown"}`,
     ...(item.compatibility ? [`Compatibility: ${item.compatibility}`] : []),
     `Content digest: ${item.digest}`,
     ...item.files.map((file) => `  ${file.path} (${file.bytes} bytes${file.executableInSource ? ", executable in source" : ""})`),
-    "", item.content];
+    "", item.content,
+    ...(showCommand ? pathFileLines(item, contents, showCommand) : [])];
 }
 
 export async function runMarketplaceCommand(args: string[], cwd: string): Promise<{ output: string; exitCode: number }> {
@@ -97,6 +133,13 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
     if (content.includes("\0")) throw new Error("This file is binary and cannot be previewed as text.");
     return output({ source, commit, file, content }, [content]);
   }
+  // Item paths and source values come from an untrusted catalog. Quote each
+  // one as a literal the person's shell never expands (POSIX single quotes;
+  // PowerShell single quotes on Windows), so copying the command runs nothing.
+  const quote = (part: string) => /^[\w@+=:,./-]+$/.test(part) ? part
+    : process.platform === "win32" ? powerShellSingleQuotedLiteral(part) : shellQuote(part);
+  const showFile = (file: string) => ["daex skill marketplace inspect", ...[id ?? "", source.url, "--ref", commit,
+    ...(source.folder ? ["--folder", source.folder] : []), ...(source.privateGithub ? ["--private-github"] : []), "--file", file, "--text"].map(quote)].join(" ");
   const lines = [
     `${catalog.name} — ${source.url}`,
     `Publisher: ${source.publisher ?? "Unknown"}`,
@@ -109,7 +152,7 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
     if (values.approve) {
       const pin = await applyMarketplaceInstall(root, review, snapshot.item.contents, values.approve);
       return output({ pin }, [`Installed ${pin.current.id} in ${scope} at ${commit}.`, `Installation key: ${pin.key}`,
-        ...(scope === "library" && pin.current.type === "skill" ? [`Enable it for a project with daex skill marketplace enable ${pin.key} --scope project.`] : []),
+        ...(scope === "library" && (pin.current.type === "skill" || pin.current.type === "path") ? [`Enable it for a project with daex skill marketplace enable ${pin.key} --scope project.`] : []),
         ...(!pin.enabled ? ["This destination remains disabled."] : [])]);
     }
     const existing = item?.item.type === "skill" && destination !== "library"
@@ -117,6 +160,7 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
       : null;
     const effect = item?.item.type === "skill"
       ? "Makes the skill available through the DAEX skill catalog when enabled for a project."
+      : item?.item.type === "path" ? "Makes the Path available to start from a chat when enabled for a project. Its script checks run their commands in the chat's lane worktree, with $DAEX_PATH_DIR set to the Path's folder, and a command can run or load any file in that folder. path.yml and every file in the folder are shown below."
       : item?.item.type === "prompt" ? "Saves the prompt for copying into an editable composer."
       : item?.item.type === "custom-provider" ? "Saves a template for the Custom provider editor in Settings → Marketplace → Library."
       : "Saves the theme for import through Settings → Appearance → Theme files.";
@@ -126,11 +170,11 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
       ...lines, `Destination: ${scope}`, effect,
       ...(review.installed ? [`Current revision: ${review.installed.current.commit}`, ...(!review.installed.enabled ? ["This destination remains disabled after updating."] : [])] : []),
       ...(existing ? [`A skill already uses this name (${existing.source}): ${existing.path}. Earlier skill sources keep priority.`] : []),
-      ...previewLines(review.item), "", `To approve this install, repeat the command with --approve ${reviewId}.`,
+      ...previewLines(review.item, snapshot.item.contents, showFile), "", `To approve this install, repeat the command with --approve ${reviewId}.`,
     ]);
   }
   const catalogWithSupport = { ...catalog, items: catalog.items.map((entry) => ({ ...entry, supported: marketplaceItemSupported(entry.type) })) };
   return output({ source, commit, trust: "untrusted", catalog: catalogWithSupport, ...(item ? { item } : {}) }, item
-    ? [...lines, ...previewLines(item)]
+    ? [...lines, ...previewLines(item, snapshot.item?.contents, showFile)]
     : [...lines, "", ...catalogWithSupport.items.map((entry) => `${entry.id} [${entry.type}]${entry.supported ? "" : " (unsupported)"}`)]);
 }
