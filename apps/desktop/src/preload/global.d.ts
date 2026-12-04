@@ -182,7 +182,7 @@ import type {
   AppOpenSystemSettingsPaneResult,
   SystemSettingsPaneId,
 } from "../shared/types/systemSettings";
-import type { LocalizedRemoteUrl } from "../shared/remoteLoopbackUrl";
+import type { LocalizedRemoteUrl, RemoteLoopbackTunnel } from "../shared/remoteLoopbackUrl";
 import type {
   MacDesktopActionResult,
   MacDesktopClaimArgs,
@@ -4440,11 +4440,20 @@ declare global {
           args: BuiltInBrowserBoundsArgs,
           pin?: OpenProjectBinding | null,
         ) => Promise<BuiltInBrowserStatus>;
-        /** Resolve a loopback URL onto a forward to the pinned machine. */
+        /**
+         * Resolve a loopback URL onto a forward to the pinned machine. An
+         * address on one of this window's own forwards is read as the remote
+         * port behind it.
+         */
         localizeRemoteUrl: (
           args: { url: string },
           pin?: OpenProjectBinding | null,
         ) => Promise<LocalizedRemoteUrl>;
+        /** The tunnel a tab already on one of this window's forwards shows, or null. Makes no forward. */
+        describeOwnForward: (
+          args: { url: string },
+          pin?: OpenProjectBinding | null,
+        ) => Promise<RemoteLoopbackTunnel | null>;
         /** Tell the pinned machine this desktop took its browser-open request. */
         acknowledgeRemoteRequest: (
           args: BuiltInBrowserRemoteRequestAck,

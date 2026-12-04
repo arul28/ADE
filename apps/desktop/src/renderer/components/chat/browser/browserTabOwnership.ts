@@ -30,6 +30,11 @@ export function browserTabOwnerKind(tab: OwnershipFields): BrowserTabOwnerKind {
   return tab.ownerChatSessionId || tab.openedByChatSessionId ? "chat" : "free";
 }
 
+/** Your tab, with an agent working in it right now (its chat holds the lease). */
+export function browserTabAgentInUse(tab: OwnershipFields): boolean {
+  return !tab.handoff && browserTabOwnerKind(tab) === "you" && Boolean(tab.ownerChatSessionId);
+}
+
 /** The chat whose group an agent tab sits in; null for a person's or a free tab. */
 export function browserTabChatId(tab: OwnershipFields): string | null {
   if (browserTabOwnerKind(tab) !== "chat") return null;

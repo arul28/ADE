@@ -10291,6 +10291,15 @@ struct WorkToolsBrowserTabFrame: Codable, Equatable {
   /// An HTTP sign-in the page waits on. The phone shows a sign-in sheet and
   /// answers with `WorkToolsBrowserTabInputEvent.httpAuth`. Nil from an older host.
   var pendingHttpAuth: WorkToolsHttpAuthChallenge?
+  /// Why the page did not load. The desktop paints a failed load as a plain
+  /// white page, so the card says why instead. Nil from an older host.
+  var loadError: WorkToolsBrowserTabLoadError?
+}
+
+/// A tab's failed page load, from `WorkToolsBrowserTabFrame.loadError`.
+struct WorkToolsBrowserTabLoadError: Codable, Equatable {
+  var code: Int?
+  var description: String?
 }
 
 /// The phone's picture of a tab, in points, and the screen scale. Sent with

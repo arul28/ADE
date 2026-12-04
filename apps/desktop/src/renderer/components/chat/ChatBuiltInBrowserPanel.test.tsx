@@ -400,6 +400,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Tunnels a case saved for its tabs must not describe the next case's tabs.
+  window.localStorage.removeItem("ade.browser.tabTunnels.v1");
   // Claim registries are module state: a panel that unmounted without its
   // effect cleanup running would answer the next case's command.
   resetAppMenuCommandsForTests();
@@ -501,6 +503,44 @@ describe("ChatBuiltInBrowserPanel", () => {
     expect(screen.queryByText(/Agent wants to reach port/)).toBeNull();
   });
 
+  it("describes a tab restored on an old forward as the other machine's, and reloads it through a new tunnel", async () => {
+    // Forwards die with the app; main restores the tab at the forward address
+    // it last loaded. The tunnel saved for that tab id brings back the remote
+    // address, and Reload must not reload the dead port.
+    window.localStorage.setItem("ade.browser.tabTunnels.v1", JSON.stringify({
+      "tab-restored": {
+        machineKey: "target-studio",
+        machineLabel: "Mac Studio",
+        remotePort: 3000,
+        remoteOrigin: "http://localhost:3000",
+        localPort: 52999,
+        localOrigin: "http://127.0.0.1:52999",
+        savedAt: 1,
+      },
+    }));
+    const { api } = installBrowserApi();
+    const restored = statusWith({
+      activeTabId: "tab-restored",
+      url: "http://127.0.0.1:52999/app",
+      tabs: [makeBuiltInBrowserTab({ id: "tab-restored", url: "http://127.0.0.1:52999/app", title: null })],
+    });
+    api.getStatus.mockResolvedValue(restored);
+
+    render(<ChatBuiltInBrowserPanel sessionId="chat-1" runtimePin={REMOTE_PIN} />);
+
+    const urlInput = screen.getByLabelText("DAEX browser URL") as HTMLInputElement;
+    await waitFor(() => expect(urlInput.value).toBe("http://localhost:3000/app"));
+    expect((await screen.findByTestId("browser-url-tunnel")).textContent).toContain("Mac Studio");
+
+    fireEvent.click(screen.getByLabelText("Reload"));
+    await waitFor(() => expect(api.localizeRemoteUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "http://localhost:3000/app" }),
+      REMOTE_PIN,
+    ));
+    expect(api.navigate).toHaveBeenCalledWith(expect.objectContaining({ url: "http://localhost:3000/app" }), REMOTE_PIN);
+    expect(api.reload).not.toHaveBeenCalled();
+  });
+
   it("hands the OS the loaded URL, not the tunneled origin on display", async () => {
     const { api } = installBrowserApi();
     const openExternal = (window.ade.app as unknown as { openExternal: ReturnType<typeof vi.fn> })
@@ -524,7 +564,7 @@ describe("ChatBuiltInBrowserPanel", () => {
 
     // The pill is the tab admitting it is looking at another machine; from here
     // `currentUrl` is the remote origin while `status.url` is the forward.
-    expect(await screen.findByTitle("Tunneled to port 3000 on Mac Studio")).toBeTruthy();
+    expect((await screen.findByTestId("browser-url-tunnel")).textContent).toContain("Mac Studio");
     // And the omnibox never shows the ephemeral forward port, not even for the
     // one status cycle between the navigate and the refresh.
     await waitFor(() => expect(urlInput.value).toBe("http://localhost:3000/app"));
@@ -681,6 +721,25 @@ describe("ChatBuiltInBrowserPanel", () => {
         REMOTE_PIN,
       );
     });
+
+    // An address on one of this window's own forwards loads the remote port
+    // behind it, so that port is the one a person is asked about, never the
+    // meaningless forward port.
+    (api as unknown as { describeOwnForward: unknown }).describeOwnForward = vi.fn(async ({ url }: { url: string }) => (
+      new URL(url).port === "52413"
+        ? { machineKey: "target-studio", machineLabel: "Mac Studio", remotePort: 3000, remoteOrigin: "http://localhost:3000", localPort: 52413, localOrigin: "http://127.0.0.1:52413" }
+        : null
+    ));
+    api.emitRemoteRequest({
+      requestId: "bbr-forward",
+      url: "http://127.0.0.1:52413/settings",
+      laneId: "lane-1",
+      chatSessionId: "chat-1",
+      openPanel: true,
+      requestedAt: "2026-09-07T00:00:01.000Z",
+    });
+    expect(await screen.findByText("Agent wants to reach port 3000 on Mac Studio")).toBeTruthy();
+    expect(screen.queryByText("Agent wants to reach port 52413 on Mac Studio")).toBeNull();
   });
 
   it("ignores a forwarded open addressed to a different chat", async () => {
@@ -842,6 +901,51 @@ describe("ChatBuiltInBrowserPanel", () => {
         tabCollection: "personal",
       }), null);
     });
+  });
+
+  it("puts the page back when something outside the pane hid it, and never fights its own hide", async () => {
+    const { api, emit } = installBrowserApi();
+    render(<ChatBuiltInBrowserPanel sessionId="chat-1" />);
+    await waitFor(() => {
+      expect(api.setBounds).toHaveBeenCalledWith(expect.objectContaining({ visible: true }), null);
+    });
+    // The pane's own start-up placements settle first, so each count below is
+    // only the answer to the status that preceded it.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+
+    // The pane's own hide (a splitter drag): main saying "hidden" is its
+    // answer to the pane, not a hide to undo.
+    window.dispatchEvent(new Event(ADE_WORK_SIDEBAR_BROWSER_RESIZE_START_EVENT));
+    await waitFor(() => {
+      expect(api.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false }), null);
+    });
+    const hiddenAt = api.setBounds.mock.calls.length;
+    emit({ type: "status", status: statusWith({ visible: false }) });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(api.setBounds.mock.calls.slice(hiddenAt).map(([bounds]) => (bounds as { visible: boolean }).visible))
+      .not.toContain(true);
+    window.dispatchEvent(new Event(ADE_WORK_SIDEBAR_BROWSER_RESIZE_END_EVENT));
+    await waitFor(() => {
+      expect(api.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true }), null);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+
+    // Another surface hid the view (the Work pane's own hide on a reconnect)
+    // and main says so. The pane's placement did not change, so without the
+    // re-send nothing ever sent it again and the page stayed blank.
+    const sentBefore = api.setBounds.mock.calls.length;
+    emit({ type: "status", status: statusWith({ visible: false }) });
+    await waitFor(() => expect(api.setBounds.mock.calls.length).toBeGreaterThan(sentBefore));
+    expect(api.setBounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ width: 640, height: 360, visible: true }),
+      null,
+    );
   });
 
   it("temporarily hides the browser while the Work sidebar splitter is being dragged", async () => {
@@ -2415,9 +2519,8 @@ describe("ChatBuiltInBrowserPanel", () => {
 
   describe("closing the active tab", () => {
     /*
-      The tab strip hides itself at one tab and took its × with it, so the last
-      tab could not be closed from anywhere — a page you were done with had to
-      be navigated away from instead.
+      The last tab could not be closed from anywhere once the strip hid at one
+      tab. The strip now always shows its ×; the ⋯ menu and ⌘W close it too.
     */
     it("closes the last tab from the ⋯ menu and lands on the launchpad", async () => {
       const { api, emit } = installBrowserApi();
@@ -2590,15 +2693,19 @@ describe("ChatBuiltInBrowserPanel", () => {
    * switches the tab.
    */
   describe("tab strip accessibility", () => {
-    it("draws no strip at all for a single tab", async () => {
+    it("lets a person close the only tab", async () => {
       const { api, emit } = installBrowserApi();
       render(<ChatBuiltInBrowserPanel sessionId="chat-1" />);
       await screen.findByTestId("browser-toolbar-row");
 
-      // One tab is not a choice, and the tool header above already names the
-      // page — so 28px of furniture restating it is 28px of the page gone.
-      expect(screen.queryByRole("tablist")).toBeNull();
-      expect(screen.queryByRole("tab")).toBeNull();
+      // The strip used to hide at one tab, and its close button went with it,
+      // so the last tab could not be closed at all.
+      expect(await screen.findAllByRole("tab")).toHaveLength(1);
+      fireEvent.click(screen.getByLabelText(`Close ${browserStatus.tabs[0]!.title}`));
+      await waitFor(() => expect(api.closeTab).toHaveBeenCalledWith(
+        expect.objectContaining({ tabId: browserStatus.tabs[0]!.id }),
+        null,
+      ));
 
       const twoTabs = statusWith({
         activeTabId: "tab-1",
