@@ -20,6 +20,7 @@ function priceOverridesPath(): string {
   return path.join(resolveMachineAdeDir(), "usage-price-overrides.json");
 }
 const PRICE_OVERRIDES_FORMAT_VERSION = 1;
+const JOIN_AGAIN_MS = 2 * 60_000;
 /** The account's row, under the `all` scope. */
 const PRICE_OVERRIDES_ACCOUNT_KEY = "usage.modelPrices";
 /** The account store never uploads a larger value (`MAX_UPLOAD_VALUE_CHARS`). */
@@ -40,8 +41,12 @@ export type UsagePriceOverridesFile = PriceOverridesList & {
   accountUserId?: string;
   /** The list this computer had before an account's replaced it. */
   own?: PriceOverridesList;
-  /** The accounts whose list `own` has joined. Once each is enough: a price removed there must not come back. */
-  ownJoined?: string[];
+  /**
+   * When `own` joined each account's list. It joins again for two minutes, in
+   * case another computer saved the list at the same moment; after that, a price
+   * removed there must not come back.
+   */
+  ownJoined?: Record<string, number>;
   /** Models changed while the account could not be asked; they join its list when it can. */
   unsent?: { accountUserId: string; models: string[] };
 };
@@ -119,7 +124,9 @@ function loadPriceOverrides(): LoadedPriceOverrides {
     file = parsePriceOverridesFile(raw);
     if (isRecord(raw) && typeof raw.accountUserId === "string") file.accountUserId = raw.accountUserId;
     if (isRecord(raw) && isRecord(raw.own)) file.own = parsePriceOverridesFile(raw.own);
-    if (isRecord(raw) && Array.isArray(raw.ownJoined)) file.ownJoined = raw.ownJoined.filter((id): id is string => typeof id === "string");
+    if (isRecord(raw) && isRecord(raw.ownJoined)) {
+      file.ownJoined = Object.fromEntries(Object.entries(raw.ownJoined).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
+    }
     if (isRecord(raw) && isRecord(raw.unsent) && typeof raw.unsent.accountUserId === "string" && Array.isArray(raw.unsent.models)) {
       file.unsent = { accountUserId: raw.unsent.accountUserId, models: raw.unsent.models.filter((key): key is string => typeof key === "string") };
     }
@@ -187,8 +194,8 @@ const ownList = (file: UsagePriceOverridesFile): PriceOverridesList | undefined 
 /** `list` as the account's copy here, keeping aside the list this computer made itself. */
 function asAccountFile(list: PriceOverridesList, userId: string, before: UsagePriceOverridesFile, joined = true): UsagePriceOverridesFile {
   const own = ownList(before);
-  const accounts = joined ? [...new Set([...(before.ownJoined ?? []), userId])] : before.ownJoined;
-  return { ...listOf(list), accountUserId: userId, ...(own ? { own } : {}), ...(own && accounts?.length ? { ownJoined: accounts } : {}) };
+  const ownJoined = joined ? { [userId]: Date.now(), ...before.ownJoined } : before.ownJoined;
+  return { ...listOf(list), accountUserId: userId, ...(own ? { own } : {}), ...(own && ownJoined ? { ownJoined } : {}) };
 }
 
 /** The account's list, or undefined when it has none this build can read. */
@@ -218,7 +225,7 @@ export function syncAccountPriceOverrides(): void {
   const file = loadPriceOverrides().file;
   const unsent = file.unsent?.accountUserId === userId ? file.unsent.models : [];
   let list = readAccountList(account);
-  const own = file.ownJoined?.includes(userId) ? undefined : ownList(file);
+  const own = Date.now() - (file.ownJoined?.[userId] ?? Infinity) > JOIN_AGAIN_MS ? undefined : ownList(file);
   const onlyHere = own && list
     ? [...Object.keys(own.prices), ...Object.keys(own.aliases)].filter((key) => !(key in list!.prices) && !(key in list!.aliases))
     : [];
@@ -311,6 +318,9 @@ export function updateUsagePriceOverrides(change: {
         delete file.prices[key];
       }
     }
+    // Removed by a person, so it must not join again from this computer's old list.
+    if (before.own && !(key in file.prices)) delete before.own.prices[key];
+    if (before.own && !(key in file.aliases)) delete before.own.aliases[key];
   }
   const list = listOf(file);
   // A list made here that is too long for the account stays on this computer.

@@ -47,7 +47,7 @@ describe("keys in lane templates", () => {
     expect(keys(computer("desktop"))).toEqual({ API_TOKEN: "old" });
 
     laptop.setTemplates([template("Web app", { API_TOKEN: "new" })]);
-    expect(keys(laptop)).toEqual({ API_TOKEN: "new" });
+    expect([keys(laptop), keys(computer("desktop"))]).toEqual([{ API_TOKEN: "new" }, { API_TOKEN: "old" }]);
     expect(JSON.stringify([...store.rows.values()])).not.toContain("new");
     fs.rmSync(dir, { recursive: true, force: true });
   });

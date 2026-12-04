@@ -259,11 +259,13 @@ export function createProjectConfigAccountLayer(args: {
       const older = old.scope === null || oldValue === undefined ? null : { scope: old.scope, key: key.row, value: oldValue };
       const row = own ?? older;
       if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !stillMirrored(saved, key, key.coerce(here))) return null;
-      if (!own || !key.takenOffRow) return row;
+      if (!key.takenOffRow) return row;
+      const listedHere = ownList(saved, key, here);
+      if (!own) return listedHere ? null : row;
       const takenOff = takenOffHere(target, key);
       // Saved by beta.45, whose row was the whole list.
       if (!takenOff) return own;
-      const projects = asList(older ? oldValue : key.coerce(here)).filter((item) => !takenOff.includes(item));
+      const projects = asList(older && !listedHere ? oldValue : key.coerce(here)).filter((item) => !takenOff.includes(item));
       return { ...own, value: [...new Set([...projects, ...asList(ownValue)])] };
     } catch (error) {
       readFailed("get", error);
@@ -277,6 +279,10 @@ export function createProjectConfigAccountLayer(args: {
 
   const takenOffRow = (key: MovedKey): string | null =>
     key.takenOffRow ? accountDeviceSettingKey(args.computer?.() ?? null, key.takenOffRow) : null;
+  /** A list this computer's file had before any account's: it stays this project's older list. */
+  const ownList = (saved: LayerState, key: MovedKey, here: unknown): boolean =>
+    Boolean(key.takenOffRow) && here !== undefined && !stillMirrored(saved, key, key.coerce(here));
+
   /** Null when nothing was saved there yet. */
   const takenOffHere = (target: Target, key: MovedKey): unknown[] | null => {
     const row = takenOffRow(key);
@@ -557,7 +563,7 @@ export function createProjectConfigAccountLayer(args: {
           && isDeepStrictEqual(options.chosen, key.path);
         if (isDeepStrictEqual(wanted, shown) && !spread) {
           keepInNotice(saved, key, here, row);
-          if (row) markMirrored(saved, key, row.value);
+          if (row && !ownList(saved, key, here)) markMirrored(saved, key, row.value);
           continue;
         }
         const home = homeRow(key);
@@ -565,8 +571,8 @@ export function createProjectConfigAccountLayer(args: {
         if (home === null && !row) continue;
         if (home !== null && writeHomed(target, key, home, wanted, shown, put)) {
           written.push(key.row);
-          if (wanted !== undefined) markMirrored(saved, key, wanted);
-          else unmarkMirrored(saved, key);
+          if (wanted === undefined) unmarkMirrored(saved, key);
+          else if (!ownList(saved, key, here)) markMirrored(saved, key, wanted);
         } else {
           args.logger.warn("projectConfig.account_setting_write_refused", { key: key.row });
           refused.push(key.label);
@@ -739,8 +745,8 @@ export function createProjectConfigAccountLayer(args: {
         if (!row && !homedGone(target, saved, key, here)) continue;
         const value = row ? asFileValue(row.value) : undefined;
         keepInNotice(saved, key, here, row);
-        if (row) markMirrored(saved, key, row.value);
-        else unmarkMirrored(saved, key);
+        if (!row) unmarkMirrored(saved, key);
+        else if (!ownList(saved, key, here)) markMirrored(saved, key, row.value);
         if (isDeepStrictEqual(value, here)) continue;
         next = key.write(next, value);
         changed = true;

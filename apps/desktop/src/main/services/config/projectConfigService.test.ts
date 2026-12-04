@@ -1917,7 +1917,12 @@ describe("projectConfigService - settings that follow the account", () => {
     const laptopNoRemote = makeComputer("laptop", store, {});
     laptopNoRemote.origin.url = null;
     const desktop = makeComputer("desktop", store, {});
-    for (const computer of [laptop, laptopOther, desktop]) computer.service.moveSettingsToAccount();
+    // Signs in after the update: its own list stays, whatever the repository's older row says.
+    const late = makeComputer("late", store, { ai: { disabledProviders: ["kimi"] } });
+    for (const computer of [laptop, laptopOther, desktop, late]) computer.service.moveSettingsToAccount();
+    late.service.updateAiConfig({ disabledProviders: ["kimi", "grok"] });
+    late.service.moveSettingsToAccount();
+    expect([off(late), off(desktop)]).toEqual([["kimi", "grok"], ["droid"]]);
 
     laptop.service.updateAiConfig({ disabledProviders: [...off(laptop), "qwen"] });
     expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([["droid", "qwen"], ["cursor", "qwen"], ["droid"]]);

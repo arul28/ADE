@@ -344,10 +344,19 @@ describe("user prices and Map to", () => {
     expect(inputs()).toEqual({ "only-here": 1, both: 2, "only-there": 2 });
     expect(row).toMatchObject({ prices: { "only-here": price(1) } });
 
-    // Removed on another computer: this one's old list must not bring it back.
+    // Another computer joined at the same moment and its save replaced this one's.
+    row = { version: 1, prices: { both: price(2), "other-computer": price(3) }, aliases: {} };
+    overrides.syncAccountPriceOverrides();
+    expect(inputs()).toEqual({ "only-here": 1, both: 2, "other-computer": 3 });
+    overrides.updateUsagePriceOverrides({ models: ["other-computer"], price: null });
+    expect(inputs()).toEqual({ "only-here": 1, both: 2 });
+
+    // Removed later on another computer: this one's old list must not bring it back.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000);
     row = { version: 1, prices: { both: price(2) }, aliases: {} };
     overrides.syncAccountPriceOverrides();
     expect(inputs()).toEqual({ both: 2 });
+    clock.mockRestore();
     unlink();
   });
 
