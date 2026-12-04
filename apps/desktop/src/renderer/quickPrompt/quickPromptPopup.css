@@ -3,3 +3,151 @@
   background: transparent !important;
   backdrop-filter: none !important;
 }
+
+/*
+ * From the notch (macOS, a built-in screen with a notch): the black shape the
+ * notch helper draws IS the box's surface, so the box drops its own cards and
+ * sits on it as one piece (docs/plans/daex-notch.md).
+ *
+ * - The bar's row is the band beside the notch: the project on the left wing,
+ *   the screenshot on the right, no plates.
+ * - The composer loses its glass card; the text sits straight on the black.
+ * - Its controls stay quiet inline text, and Send is a white circle.
+ * - The launch shelf (machine and lane) is a last row under a hairline, not
+ *   a drawer of its own.
+ *
+ * The tokens are pinned to light-on-black whatever the theme, since the notch
+ * is black in every theme. Menus that open from here are portalled outside
+ * and keep the app's own look.
+ */
+html[data-quick-prompt-notch] #root {
+  color-scheme: dark;
+  --color-fg: #f2f2f4;
+  --color-muted-fg: rgb(255 255 255 / 52%);
+  --color-border: rgb(255 255 255 / 10%);
+  --color-card: transparent;
+}
+
+html[data-quick-prompt-notch] [data-quick-prompt-bar] {
+  height: var(--qp-notch-height);
+  padding-top: 0;
+  align-items: center;
+}
+
+html[data-quick-prompt-notch] [data-quick-prompt-bar] > div {
+  height: 100%;
+  padding-inline: 6px;
+}
+
+html[data-quick-prompt-notch] [data-quick-prompt-bar] [data-quick-prompt-solid] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+html[data-quick-prompt-notch] [data-quick-prompt-bar] [data-quick-prompt-project] {
+  padding-inline: 6px;
+  color: rgb(255 255 255 / 78%);
+}
+
+html[data-quick-prompt-notch] [data-quick-prompt-bar] button:hover {
+  background: rgb(255 255 255 / 8%);
+}
+
+html[data-quick-prompt-notch] [data-chat-composer-dock] [data-beam] {
+  margin: 0;
+}
+
+html[data-quick-prompt-notch] [data-chat-composer-wrapper] .ade-liquid-glass {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+/* The card's own row rules (an empty strip over the text draws one) have no card to divide. */
+html[data-quick-prompt-notch] [data-chat-composer-wrapper] .ade-liquid-glass > div {
+  border-color: transparent;
+}
+
+html[data-quick-prompt-notch] [data-chat-composer-wrapper] .ade-liquid-glass::before,
+html[data-quick-prompt-notch] [data-chat-composer-wrapper] .ade-liquid-glass::after,
+html[data-quick-prompt-notch] [data-chat-composer-sheen] {
+  display: none;
+}
+
+html[data-quick-prompt-notch] [data-chat-composer-text] {
+  font-size: 15px;
+  line-height: 1.45;
+  box-shadow: none;
+}
+
+html[data-quick-prompt-notch] [data-chat-composer-text]::placeholder {
+  color: rgb(255 255 255 / 34%);
+}
+
+html[data-quick-prompt-notch] .ade-chat-composer-footer :is(
+  [data-model-picker-trigger],
+  [data-reasoning-effort-picker-trigger],
+  .ade-chat-composer-permission-trigger
+) {
+  color: rgb(255 255 255 / 62%);
+}
+
+html[data-quick-prompt-notch] [data-send-control] {
+  background: transparent;
+}
+
+/* One white pill, its two halves (send, and the send menu) alike; dim while there is nothing to send. */
+html[data-quick-prompt-notch] [data-send-control] [data-send-part] {
+  background: rgb(255 255 255 / 94%);
+  color: #000;
+  border-color: rgb(0 0 0 / 12%);
+}
+
+html[data-quick-prompt-notch] [data-send-control]:has([data-send-part]:first-child:disabled) [data-send-part] {
+  background: rgb(255 255 255 / 12%);
+  color: rgb(255 255 255 / 60%);
+  border-color: rgb(255 255 255 / 10%);
+}
+
+html[data-quick-prompt-notch] .ade-chat-launch-shelf {
+  width: 100%;
+  margin-top: -6px;
+  padding: 6px 8px 0;
+  border: 0;
+  border-top: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+html[data-quick-prompt-notch] .ade-chat-launch-shelf > .ade-scene-frost {
+  display: none;
+}
+
+html[data-quick-prompt-notch] .ade-chat-launch-shelf button {
+  color: rgb(255 255 255 / 55%);
+}
+
+html[data-quick-prompt-notch] .ade-chat-launch-shelf button:hover {
+  color: rgb(255 255 255 / 85%);
+}
+
+/* The cards that stand in for the box (Started, It didn't start, no project) drop their glass too. */
+html[data-quick-prompt-notch] div[data-quick-prompt-solid].pt-6 {
+  padding-top: 8px;
+}
+
+html[data-quick-prompt-notch] [data-quick-prompt-solid] > .ade-liquid-glass {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+html[data-quick-prompt-notch] [data-quick-prompt-solid] > .ade-liquid-glass::before,
+html[data-quick-prompt-notch] [data-quick-prompt-solid] > .ade-liquid-glass::after {
+  display: none;
+}

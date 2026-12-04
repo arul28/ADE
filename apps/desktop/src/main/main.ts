@@ -6,6 +6,7 @@ import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneV
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
 import { registerQuickPrompt, type QuickPromptProjectTarget } from "./services/quickPrompt/registerQuickPrompt";
+import { resolveNotchHelperPath } from "./services/notch/notchHelper";
 import { QUICK_PROMPT_ROUTE_HASH } from "../shared/quickPromptRoute";
 import { focusedProjectWindow, focusedWindowExceptPopup, isProjectWindow, liveProjectWindows, markProjectWindow } from "./projectWindows";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
@@ -11951,6 +11952,7 @@ app.whenReady().then(async () => {
     return { ownerWindowId: win.id, key, project: session.project, binding: session.binding };
   };
   quickPromptPicks = registerQuickPrompt({
+    notchHelperPath: resolveNotchHelperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
     logger: getMachineMainLogger(),
     globalStatePath,
     savedSettings: saved.quickPrompt,

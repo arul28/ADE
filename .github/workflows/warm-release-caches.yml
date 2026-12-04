@@ -27,11 +27,13 @@ on:
     paths:
       - "apps/desktop/native/ADEDesktopDriver/**"
       - "apps/desktop/native/ADECaptureHelper/**"
+      - "apps/desktop/native/ADENotchHelper/**"
       - "apps/desktop/native/ADESimHelper/**"
       - "apps/desktop/native/ADEMedia/**"
       - "apps/desktop/native/ADEMusicHostMac/**"
       - "apps/desktop/scripts/build-mac-desktop-driver.mjs"
       - "apps/desktop/scripts/build-capture-helper.mjs"
+      - "apps/desktop/scripts/build-notch-helper.mjs"
       - "apps/desktop/scripts/build-sim-helper.mjs"
       - "apps/desktop/scripts/build-ade-media.mjs"
       - "apps/desktop/scripts/build-music-host-mac.mjs"

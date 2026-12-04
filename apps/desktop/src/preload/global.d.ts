@@ -2603,6 +2603,8 @@ declare global {
           hold: (on: boolean) => void;
           /** Clicks pass through the window (the pointer is over its empty part). */
           setPointerThrough: (through: boolean) => void;
+          /** The box changed size (more lines, a card): the notch around it follows. */
+          box: (box: import("../shared/quickPrompt").QuickPromptBox) => void;
           /** Opens a chat or route in a project window, brings it forward and hides the pop-up. */
           openInMain: (target: import("../shared/quickPrompt").QuickPromptOpenInMain) => Promise<{ ok: boolean }>;
           pickProject: (picks: readonly import("../shared/quickPrompt").QuickPromptProjectPick[]) => Promise<void>;

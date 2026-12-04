@@ -8515,6 +8515,7 @@ const adeBridge = {
       setBusy: (busy: boolean): void => ipcRenderer.send(IPC.quickPromptPopupBusy, busy),
       hold: (on: boolean): void => ipcRenderer.send(IPC.quickPromptPopupHold, on),
       setPointerThrough: (through: boolean): void => ipcRenderer.send(IPC.quickPromptPopupPointer, through),
+      box: (box: import("../shared/quickPrompt").QuickPromptBox): void => ipcRenderer.send(IPC.quickPromptPopupBox, box),
       openInMain: async (target: import("../shared/quickPrompt").QuickPromptOpenInMain): Promise<{ ok: boolean }> =>
         ipcRenderer.invoke(IPC.quickPromptPopupOpenInMain, target),
       /**

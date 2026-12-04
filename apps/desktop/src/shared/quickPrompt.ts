@@ -177,10 +177,36 @@ export type QuickPromptShow = {
    * hands it back as it came with an open (`QuickPromptOpenInMain`).
    */
   projectKey: string | null;
+  /**
+   * The notch this show hangs from, in screen points (macOS, a built-in screen
+   * with a notch); null or absent for the centred pop-up. The page then draws
+   * the box as the notch's own surface: its first row sits in the band beside
+   * the notch, `height` tall, around a gap `width` wide.
+   */
+  notch?: { width: number; height: number } | null;
 };
 
 /** The page's answer to a show: its box is on screen at this zoom (main sizes the window by it). */
-export type QuickPromptReady = { seq: number; zoomFactor: number };
+/**
+ * Where the box (the bar, the composer or a card) sits in the pop-up window, in
+ * CSS pixels; main multiplies by the page's zoom. On a Mac with a notch the
+ * notch grows to hold exactly this, and the window is placed so the box
+ * hangs from it.
+ */
+export type QuickPromptBox = { x: number; y: number; width: number; height: number };
+
+export type QuickPromptReady = { seq: number; zoomFactor: number; box?: QuickPromptBox | null };
+
+/** A box from the page, or null when it is not one (main trusts no shape from a renderer). */
+export function readQuickPromptBox(input: unknown): QuickPromptBox | null {
+  if (!input || typeof input !== "object") return null;
+  const { x, y, width, height } = input as Record<string, unknown>;
+  const values = [x, y, width, height];
+  if (!values.every((value) => typeof value === "number" && Number.isFinite(value))) return null;
+  const box = { x: x as number, y: y as number, width: width as number, height: height as number };
+  if (box.width <= 0 || box.height <= 0 || box.width > 4000 || box.height > 4000) return null;
+  return box;
+}
 
 /**
  * Why the pop-up hides. Main logs each hide with its reason.
@@ -189,9 +215,10 @@ export type QuickPromptReady = { seq: number; zoomFactor: number };
  * - `toggle`: the key pressed again while the box is on screen.
  * - `blur`: another app took the keyboard (a click outside the box).
  * - `other-window`: another DAEX window took the keyboard.
+ * - `notch-gone`: the notch helper stopped while the box hung from it (the box has no black behind it then).
  * - `open`: something opens in a project window, which comes forward.
  */
-export type QuickPromptHideReason = "escape" | "sent-timeout" | "toggle" | "blur" | "other-window" | "open";
+export type QuickPromptHideReason = "escape" | "sent-timeout" | "toggle" | "blur" | "other-window" | "open" | "notch-gone";
 
 /** The hides the pop-up's page asks for; main sees the others itself. */
 export type QuickPromptPopupHideReason = Extract<QuickPromptHideReason, "escape" | "sent-timeout">;

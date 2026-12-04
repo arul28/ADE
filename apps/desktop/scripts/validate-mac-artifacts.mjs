@@ -309,6 +309,14 @@ async function assertBundledMusicHost(resourcesPath, description) {
  * (see assertUniversalBinary): a one-arch helper fails with nothing but an
  * EACCES-shaped silence.
  */
+/** The notch helper (the quick prompt on a Mac with a notch): universal, like the capture helper. */
+async function assertBundledNotchHelper(resourcesPath, description) {
+  const helperPath = path.join(resourcesPath, "native", "ade-notch-helper");
+  await assertPathExists(helperPath, `native notch helper for ${description}`);
+  await assertExecutable(helperPath, `native notch helper for ${description}`);
+  await assertUniversalBinary(helperPath, "Native notch helper", description);
+}
+
 async function assertBundledCaptureHelper(resourcesPath, description) {
   const helperPath = path.join(resourcesPath, "native", "ade-capture-helper");
   await assertPathExists(helperPath, `native capture helper for ${description}`);
@@ -524,6 +532,7 @@ async function validatePackagedRuntime(appPath, description, expectedArch, optio
   await assertPathExists(smokeScriptPath, "unpacked packaged runtime smoke script");
   await assertBundledMacDesktopDriver(resourcesPath, description);
   await assertBundledCaptureHelper(resourcesPath, description);
+  await assertBundledNotchHelper(resourcesPath, description);
   await assertBundledAdeMedia(resourcesPath, description);
   await assertBundledMusicHost(resourcesPath, description);
   await assertNoRuntimeFetchedToolPayload(nodeModulesPath, description);

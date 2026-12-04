@@ -64,6 +64,7 @@ function collectDesktopRuntimeExecutableCandidates(rootPath) {
     "ade-capture-helper",
     "ade-capture-helper.exe",
     "ade-desktop-driver.exe",
+    "ade-notch-helper",
     "ade-sim-helper",
     "ade-media",
     path.join("ade-music-host", "ade-music-host"),
