@@ -7,8 +7,7 @@ import type {
   OpenProjectBinding,
 } from "../../../shared/types";
 import { renumberAttachmentTokens } from "../../../shared/attachmentLabels";
-import { partitionDraftMachineAttachments } from "./draftAttachmentTransfer";
-import { isHeldAttachmentPath } from "./heldChatAttachments";
+import { isPortableDraftAttachment, partitionDraftMachineAttachments } from "./draftAttachmentTransfer";
 
 /** All a person put in a prompt box, on its way to another one. Model and settings stay with their box. */
 export type ComposerDraftContent = {
@@ -39,11 +38,6 @@ export function isSameMachine(a: OpenProjectBinding | null, b: OpenProjectBindin
   return a.kind === "remote" ? b.kind === "remote" && a.targetId === b.targetId : b.kind !== "remote";
 }
 
-/** A file named by its place in the project is in the other machine's copy too. */
-function isProjectPath(path: string): boolean {
-  return !isHeldAttachmentPath(path) && !/^(?:[\\/~]|[A-Za-z]:)/.test(path);
-}
-
 /** The part of a box's content that a box with this room can take. */
 export function draftContentFor(
   room: ComposerFileRoom,
@@ -54,7 +48,7 @@ export function draftContentFor(
   const { removedAttachments, linkedAttachments, movableAttachments } = partitionDraftMachineAttachments(box.attachments, linkedVisualPaths);
   const removed = room === "none"
     ? [...removedAttachments, ...movableAttachments]
-    : removedAttachments.filter(({ path }) => !isHeldAttachmentPath(path) && !isProjectPath(path));
+    : removedAttachments;
   const stays = new Set<AgentChatFileRef>([...removed, ...linkedAttachments]);
   const visuals = box.iosContextItems.length + box.appControlContextItems.length + box.builtInBrowserContextItems.length;
   const attachments = box.attachments.filter((attachment) => !stays.has(attachment));
@@ -72,7 +66,5 @@ export function draftContentFor(
 
 /** The files a send must copy to the chat's machine, when it is another one. */
 export function carriedMachineFiles(attachments: readonly AgentChatFileRef[]): string[] {
-  return attachments.flatMap((attachment) => (
-    attachment.type === "image-url" || isHeldAttachmentPath(attachment.path) || isProjectPath(attachment.path) ? [] : [attachment.path]
-  ));
+  return attachments.flatMap((attachment) => isPortableDraftAttachment(attachment) ? [] : [attachment.path]);
 }

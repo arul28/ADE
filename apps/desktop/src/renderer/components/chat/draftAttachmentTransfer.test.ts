@@ -80,17 +80,25 @@ describe("draft attachment transfer", () => {
       { path: "/tmp/ios.png", type: "image" },
       { path: "/tmp/pasted.txt", type: "file", intent: "user_prompt" },
       { path: "/tmp/spec.md", type: "file" },
+      { path: "ade-held:upload/screenshot.png", type: "image" },
+      { path: "src/checkout.ts", type: "file" },
+      { path: "C:\\work\\release.md", type: "file" },
+      { path: "\\\\host\\share\\release.md", type: "file" },
     ], new Set(["/tmp/ios.png"]))).toEqual({
-      portableAttachments: [{
-        path: "https://example.com/image.png",
-        type: "image-url",
-        url: "https://example.com/image.png",
-      }],
+      portableAttachments: [
+        { path: "https://example.com/image.png", type: "image-url", url: "https://example.com/image.png" },
+        { path: "ade-held:upload/screenshot.png", type: "image" },
+        { path: "src/checkout.ts", type: "file" },
+      ],
       movableAttachments: [
         { path: "/tmp/clipboard.png", type: "image" },
         { path: "/tmp/pasted.txt", type: "file", intent: "user_prompt" },
       ],
-      removedAttachments: [{ path: "/tmp/spec.md", type: "file" }],
+      removedAttachments: [
+        { path: "/tmp/spec.md", type: "file" },
+        { path: "C:\\work\\release.md", type: "file" },
+        { path: "\\\\host\\share\\release.md", type: "file" },
+      ],
       linkedAttachments: [{ path: "/tmp/ios.png", type: "image" }],
     });
   });

@@ -27,6 +27,7 @@ import { readAttachmentStagingMode } from "./chatAttachmentStaging";
 import type { ChatNoticeAction } from "./chatNotice";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { isHeldAttachmentPath } from "./heldChatAttachments";
 
 
 export type DraftAttachmentMachineScope = {
@@ -71,8 +72,15 @@ export function shouldTransferDraftAttachments(
   );
 }
 
+/** URLs, bytes held on this device, and references relative to the project travel as-is. */
+export function isPortableDraftAttachment(attachment: AgentChatFileRef): boolean {
+  return attachment.type === "image-url"
+    || isHeldAttachmentPath(attachment.path)
+    || !/^(?:[\\/~]|[A-Za-z]:)/.test(attachment.path);
+}
+
 /**
- * Sort a draft's attachments for a machine switch: URLs need nothing, an
+ * Sort a draft's attachments for a machine switch: portable attachments need nothing, an
  * attachment this window can stage again (any image, or a file whose bytes or
  * local path it kept, such as a long paste) moves, and the rest stays behind.
  */
@@ -91,8 +99,10 @@ export function partitionDraftMachineAttachments(
   const removedAttachments: AgentChatLocalFileRef[] = [];
   const linkedAttachments: AgentChatLocalFileRef[] = [];
   for (const attachment of attachments) {
-    if (attachment.type === "image-url") portableAttachments.push(attachment);
-    else if (linkedVisualAttachmentPaths.has(attachment.path)) linkedAttachments.push(attachment);
+    if (attachment.type !== "image-url" && linkedVisualAttachmentPaths.has(attachment.path)) {
+      linkedAttachments.push(attachment);
+    } else if (attachment.type === "image-url") portableAttachments.push(attachment);
+    else if (isPortableDraftAttachment(attachment)) portableAttachments.push(attachment);
     else if (attachment.type === "image" || draftAttachmentSource(attachment.path)) movableAttachments.push(attachment);
     else removedAttachments.push(attachment);
   }
@@ -244,7 +254,7 @@ export function useDraftAttachmentTransfer(args: {
 
   useEffect(() => {
     if (!blockedReason) return;
-    if (attachments.some((attachment) => attachment.type !== "image-url")) return;
+    if (attachments.some((attachment) => !isPortableDraftAttachment(attachment))) return;
     setBlockedReason(null);
     setError((current) => current === blockedReason ? null : current);
   }, [attachments, blockedReason, setError]);
@@ -260,9 +270,8 @@ export function useDraftAttachmentTransfer(args: {
       return;
     }
     const currentMachine = { ...machine, scopeKey };
-    const hasMachineOwnedDraftContent = attachments.some(
-      (attachment) => attachment.type !== "image-url",
-    ) || visualContextCount > 0;
+    const hasMachineOwnedDraftContent = attachments.some((attachment) => !isPortableDraftAttachment(attachment))
+      || visualContextCount > 0;
     let previousMachine = previousMachineRef.current;
     if (!previousMachine || previousMachine.scopeKey !== currentMachine.scopeKey) {
       transferSequenceRef.current += 1;

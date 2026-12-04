@@ -209,6 +209,10 @@ export function useStartModeArrival(
   rootRef: RefObject<Element | null>,
   boxRef: RefObject<AgentChatPaneComposerHandle | null>,
 ): void {
+  // Each arrival must close over the request it saw, even after pending changes.
+  // The compiler currently folds that snapshot back into the mutable binding.
+  "use no memo";
+
   useLayoutEffect(() => {
     if (shown) boxRef.current?.keepLateFiles();
     if (!shown || pending?.to !== page || pending.projectKey !== projectKey) return undefined;

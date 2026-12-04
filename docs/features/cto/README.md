@@ -19,13 +19,16 @@ instead of tool rows) with a settings page of
 five sections: Look, Brain, Memory, Routines, Instructions.
 
 The start switch (`components/work/StartModeSwitch.tsx`) opens this page from the
-new-chat page and back; `startModeCarry.ts` moves the prompt box and all it
-holds (`composerDraftCarry.ts`: words, files, issues, selected elements). The
-model and settings stay with their page. A box that is the answer field of an
-open question gives and takes nothing. While the new-chat page is open, the CTO's page loads behind it
-(`warm`): it only reads the saved chat. Never call `cto.ensureSession`,
-`cto.getState` or `cto.getIdentity` there, because they write on the CTO's
-machine and can start work.
+new-chat page and back. The prompt carries its text, attachments, issues, and
+selected elements. Files staged on another machine are copied when their bytes
+can travel. Machine-specific selections and files that cannot be copied stay in
+their original composer. Each composer keeps its own model, permissions, lane,
+and machine. A composer that answers an open question gives and takes nothing.
+
+The new-chat page prepares the scout's page in the background using the saved
+home and chat. This read-only path skips home sync and the calls that can write
+to the scout's machine or start work (`cto.ensureSession`, `cto.getState`, and
+`cto.getIdentity`).
 
 ## Source file map
 
