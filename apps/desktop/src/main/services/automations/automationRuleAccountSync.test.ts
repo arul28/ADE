@@ -374,5 +374,15 @@ describe("automation rules that follow the account", () => {
     expect(store.read()?.rows).toEqual([]);
     expect(account.get(OLD_SCOPE, "automations.rule.nightly")).toBeUndefined();
     expect(account.get(NEW_SCOPE, "automations.rule.nightly")).toBeUndefined();
+
+    // A later home-only update on an old scope must not resurrect a rule deleted on the canonical scope.
+    account.set(OLD_SCOPE, "automations.rule.ghost", rule("ghost", "stale"));
+    await account.sync();
+    expect(account.remove(NEW_SCOPE, "automations.rule.ghost")).toBe(true);
+    await account.sync();
+    account.set(OLD_SCOPE, "automations.home.ghost", { deviceId: "mac-old", name: "Mac Old Renamed", chosenAt: "2026-11-09T12:00:00Z" });
+    await account.sync();
+    expect(store.read()?.rows).toEqual([]);
+    expect(account.get(NEW_SCOPE, "automations.rule.ghost")).toBeUndefined();
   });
 });

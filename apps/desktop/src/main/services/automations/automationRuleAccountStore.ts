@@ -283,12 +283,13 @@ export function createAutomationRuleAccountStore(args: {
     return repositoryKeysOnThisComputer(own, accountUserId());
   };
 
-  const listRows = (where: string | readonly string[]): { fingerprint: string; rows: AutomationAccountRow[] } => {
+  const listRows = (where: string | readonly string[]): { fingerprint: string; rows: AutomationAccountRow[]; ruleVersions: Map<string, string> } => {
     const scopes = typeof where === "string" ? [where] : where;
     const rules = new Map<string, unknown>();
     const homes = new Map<string, unknown>();
     const runs = new Map<string, number>();
     const versions = new Map<string, string>();
+    const ruleVersions = new Map<string, string>();
     const shadowedRules = new Map<string, string>();
     const shadowedHomes = new Map<string, string>();
     const shadowedRuns = new Map<string, string>();
@@ -306,6 +307,7 @@ export function createAutomationRuleAccountStore(args: {
           const suffix = row.key.slice(AUTOMATION_RULE_KEY_PREFIX.length);
           if (!rules.has(suffix) && !isShadowed(shadowedRules, suffix, row.updatedAt)) {
             rules.set(suffix, row.value);
+            ruleVersions.set(suffix, row.updatedAt);
             noteVersion(suffix, row.updatedAt);
           }
         } else if (row.key.startsWith(AUTOMATION_HOME_KEY_PREFIX)) {
@@ -346,7 +348,7 @@ export function createAutomationRuleAccountStore(args: {
       ...(runs.has(suffix) ? { runCount: runs.get(suffix)! } : {}),
       ...(versions.has(suffix) ? { version: versions.get(suffix)! } : {}),
     }));
-    return { fingerprint, rows };
+    return { fingerprint, rows, ruleVersions };
   };
 
   /**
@@ -380,10 +382,10 @@ export function createAutomationRuleAccountStore(args: {
     }
     if (sources.length === 0) return { copied: 0, complete: true };
     let existingAtWrite: AutomationAccountRow[];
-    let old: AutomationAccountRow[];
+    let oldResult: { rows: AutomationAccountRow[]; ruleVersions: Map<string, string> };
     try {
       existingAtWrite = listRows(where).rows;
-      old = listRows(sources).rows;
+      oldResult = listRows(sources);
     } catch (error) {
       args.logger?.warn("automations.account_rules.remote_change_read_failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -402,11 +404,12 @@ export function createAutomationRuleAccountStore(args: {
     }
     let copied = 0;
     let complete = true;
-    for (const row of old) {
+    for (const row of oldResult.rows) {
       const id = idOf(row);
       if (!id || present.has(id)) continue;
       const deletedAt = deleted.get(automationRuleAccountKey(id));
-      if (deletedAt !== undefined && (!row.version || row.version <= deletedAt)) continue;
+      const ruleUpdatedAt = oldResult.ruleVersions.get(keySuffix(id));
+      if (deletedAt !== undefined && (!ruleUpdatedAt || ruleUpdatedAt <= deletedAt)) continue;
       if (row.home !== undefined && args.backend.set(where, automationRuleHomeKey(id), row.home) === false) {
         complete = false;
         continue;
@@ -520,7 +523,7 @@ export function createAutomationRuleAccountStore(args: {
       if (copyComplete && (!copy || copy.fingerprint !== current.fingerprint || copy.accountUserId !== userId || copy.scope !== where)) {
         writeState({ ...readState(), copy: { scope: where, accountUserId: userId, fingerprint: current.fingerprint, rows: current.rows } });
       }
-      return { ...current, signedOut: false };
+      return { fingerprint: current.fingerprint, rows: current.rows, signedOut: false };
     },
 
     /**
