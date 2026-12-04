@@ -133,7 +133,8 @@
 
 
 @container modernpage (max-width: 520px) {
-  .ade-nt-matrix { --nt-col: 44px; }
+  .ade-nt-matrix { --nt-col: 54px; }
+  .ade-nt-mhead .kit-eyebrow:not(:first-child) { letter-spacing: 0; }
   .ade-nt-event-hint { display: none; }
 }
 

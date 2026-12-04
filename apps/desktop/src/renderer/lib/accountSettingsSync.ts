@@ -66,6 +66,8 @@ import { BRAND } from "../../shared/brand";
 
 /** How often a signed-in machine reconciles with the account. */
 export const ACCOUNT_SETTINGS_POLL_MS = 30_000;
+/** A dragged slider writes many values; who shares them is asked for once. */
+const SHARERS_CHECK_MS = 5_000;
 
 /**
  * Where each key's local stamp lives. Separate from the preferences blob so a
@@ -838,6 +840,7 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     return await push(entry, entry.read(options.store.getState()));
   };
 
+  let sharersCheckedAt = 0;
   /** The row of every other computer that shares this setting. False when one is still owed. */
   const writeSharedCopies = async (
     entry: AccountSyncedSetting<State>,
@@ -849,9 +852,19 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     const api = options.getApi();
     if (!group || !api || entry.canShare?.(value) === false) return true;
     const owner = realAccountUserId();
-    const valueOf = (key: string | null) => rows.find((row) => row.scope === ACCOUNT_SCOPE_ALL && row.key === key)?.value;
+    let latest = rows;
+    const valueOf = (key: string | null) => latest.find((row) => row.scope === ACCOUNT_SCOPE_ALL && row.key === key)?.value;
+    const sharers = () => computersSharingWith(valueOf(sharedSettingRowKey(group)), options.getLocalDeviceId?.() ?? null);
+    if (sharers().length > 0 && Date.now() - sharersCheckedAt > SHARERS_CHECK_MS) {
+      // One of them may have stopped sharing since the last pull.
+      sharersCheckedAt = Date.now();
+      await api.sync().catch(() => null);
+      const fresh = await api.list({ scope: ACCOUNT_SCOPE_ALL }).catch(() => null);
+      if (!isCurrent()) return false;
+      if (fresh?.ok) latest = fresh.value;
+    }
     let saved = true;
-    for (const computer of computersSharingWith(valueOf(sharedSettingRowKey(group)), options.getLocalDeviceId?.() ?? null)) {
+    for (const computer of sharers()) {
       const key = accountDeviceSettingKey(computer, entry.key);
       if (!key || sameValue(valueOf(key), value)) continue;
       if (!isCurrent()) return false;

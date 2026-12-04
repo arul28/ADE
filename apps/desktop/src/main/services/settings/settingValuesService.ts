@@ -279,6 +279,10 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     if (/^(this|here|this computer)$/i.test(wanted)) {
       return isAdeCloudComputer() ? cloud() : { id: deps.thisComputer() ?? "", name: "this computer" };
     }
+    // Names a computer left behind when it was removed can still be taken away.
+    if (cloudAllowed && deps.lanes && (await deps.lanes.getNewLaneDefaults()).branchNames?.computers.some((entry) => entry.computer === wanted)) {
+      return { id: wanted, name: wanted };
+    }
     const machine = selectAccountMachine(await deps.listComputers(), wanted);
     if (cloudAllowed && (await deps.cloudMachineKeys()).includes(machine.machineKey)) return cloud();
     const name = accountMachineDisplayName(machine) ?? wanted;
@@ -565,7 +569,7 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     return own.map(({ computer, naming }) => {
       const machine = machines.find((entry) => entry.deviceId === computer);
       const name = computer === DAEX_CLOUD_WHERE_KEY ? `${BRAND.NAME} Cloud` : machine ? accountMachineDisplayName(machine) : null;
-      return { computer: name ?? computer, pattern: naming.branchPattern };
+      return { computer: name ?? (computer === deps.thisComputer() ? "This computer" : computer), pattern: naming.branchPattern };
     });
   };
 
@@ -665,7 +669,8 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     const { home } = entry;
     const perComputer = home.in === "computer";
     const branchNames = home.in === "service" && home.part === "branch-names";
-    const named = (Array.isArray(args.on) ? args.on : [args.on]).filter((on): on is string => typeof on === "string" && on.trim().length > 0);
+    const named = (Array.isArray(args.on) ? args.on : [args.on]).filter((on): on is string => typeof on === "string");
+    if (named.some((on) => !on.trim())) refuse("Name the computer to change, or leave it out.");
     if (named.length && !perComputerChoice(entry)) refuseOneComputer(entry);
     if (args.everywhere === true) {
       if (named.length) refuse("Use either --everywhere or --on, not both.");
@@ -710,17 +715,19 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
 
   return {
     /** Every setting that can be changed by name, narrowed by words. */
-    list: (args: { query?: unknown } = {}): Array<Pick<SettingValueRow, "id" | "label" | "accepts" | "where" | "asksFirst">> => {
+    list: async (args: { query?: unknown } = {}): Promise<Array<Pick<SettingValueRow, "id" | "label" | "accepts" | "where" | "asksFirst">>> => {
       const words = typeof args.query === "string" ? args.query.toLowerCase().split(/\s+/).filter(Boolean) : [];
-      return SETTING_VALUES
+      return await Promise.all(SETTING_VALUES
         .filter((entry) => words.every((word) => `${entry.id} ${entry.label}`.toLowerCase().includes(word)))
-        .map((entry) => ({
+        .map(async (entry) => ({
           id: entry.id,
           label: entry.label,
           accepts: describeSettingValueKind(entry.kind),
-          where: whereOf(entry),
+          where: entry.home.in === "service" && entry.home.service === "lanes"
+            ? await lanesWhere(entry.home.part).catch(() => whereOf(entry))
+            : whereOf(entry),
           ...(entry.ask ? { asksFirst: SETTING_ASK_REASONS[entry.ask] } : {}),
-        }));
+        })));
     },
     get,
     set: (args: { id?: unknown; value?: unknown; on?: unknown; everywhere?: unknown; approval?: SettingChangeApproval } = {}) =>

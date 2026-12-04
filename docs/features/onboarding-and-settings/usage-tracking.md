@@ -210,7 +210,8 @@ Cost is an estimate, but the same estimate everywhere (`usagePricing.ts`).
   history refresh to re-price. Signed in, the list is the account's (row
   `usage.modelPrices`, scope `all`): a save writes it, and every computer's
   brain copies it to its file and re-prices. The list a computer had before
-  stays in the file as `own`. Signed out, the file is the list. A change made
+  stays in the file as `own`, and the models only it had a price for join the
+  account's list when it first signs in (`ownJoined`). Signed out, the file is the list. A change made
   signed out, or before the account answers, waits in the file as `unsent` and
   joins the account's list later.
 - `AdeUsageCostSplit` splits dollars by token type and tier premium on the

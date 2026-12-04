@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Icon as PhosphorIcon } from "@phosphor-icons/react";
 import {
@@ -144,6 +144,12 @@ export function SettingsSidebar({
   const [query, setQuery] = useState("");
   const search = useDeferredValue(query).trim();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const searching = search.length > 0;
+  // A link can open a page whose row is further down the list.
+  useEffect(() => {
+    navRef.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest" });
+  }, [activeTab, searching]);
   // `tabs` changes when what this client can reach does (a project opens,
   // DAEX Cloud turns on), so results follow it.
   const results = useMemo(
@@ -201,7 +207,7 @@ export function SettingsSidebar({
         ) : null}
       </label>
 
-      <nav aria-label="Settings sections" data-ph-unmask="" className="ade-settings-nav-list">
+      <nav ref={navRef} aria-label="Settings sections" data-ph-unmask="" className="ade-settings-nav-list">
         {search ? (
           results.length > 0 ? results.map((entry) => (
             <button

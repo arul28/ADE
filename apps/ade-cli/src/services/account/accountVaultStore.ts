@@ -353,7 +353,7 @@ export function createAccountVaultStore(args: {
     logger,
     defaultSyncIntervalMs: DEFAULT_SYNC_INTERVAL_MS,
     changeMarkKind: "vault",
-    flushOnWrite: true,
+    flushOnWriteAfterMs: 250,
     pullSchema: { schema: ACCOUNT_VAULT_PULL_SCHEMA, resetEvent: "account.vault_cursor_reset" },
     now,
     events: {

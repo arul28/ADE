@@ -2,6 +2,7 @@ import path from "node:path";
 import { credentialKeyNames } from "../../../shared/credentialKeys";
 import type { ProjectConfigFile } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
+import { TOGGLEABLE_PROVIDERS } from "../../../shared/providerEnablement";
 
 /**
  * Which settings of `.ade/local.yaml` follow the ADE account, and how each
@@ -38,6 +39,16 @@ export type MovedKeySpec = {
    * change a person makes writes a row.
    */
   home?: "account" | "computer";
+  /**
+   * For a `computer` list: the row with what a person took off the list here.
+   * The home row then holds only what they added, and a project keeps what its
+   * own file or older row lists, until someone takes it off on this computer.
+   */
+  takenOffRow?: string;
+  /** Everything such a list can hold. */
+  items?: readonly string[];
+  /** A value only this computer's file has, which the account's never replaces: a person changes it here. */
+  staysHere?: (value: unknown) => boolean;
   /** The row's value when it can be used, else undefined (the row is ignored). Default: `coerce`. */
   parseRow?: (value: unknown, coerce: (value: unknown) => unknown) => unknown;
   /** The value a row gets for what the file would hold; undefined clears it. Default: `coerce`. */
@@ -157,6 +168,8 @@ const AI_KEYS: readonly MovedKeySpec[] = [
     label: "Turned-off providers",
     path: ["ai", "disabledProviders"],
     home: "computer",
+    takenOffRow: "ai.enabledProviders",
+    items: TOGGLEABLE_PROVIDERS,
     // An empty list is a value: nothing is off here, whatever an older row says.
     parseRow: (value, coerce) => Array.isArray(value) && value.length === 0 ? [] : coerce(value),
     toRow: (value, coerce) => coerce(value) ?? [],
@@ -195,6 +208,8 @@ const AI_KEYS: readonly MovedKeySpec[] = [
     label,
     path: ["ai", "chat", field],
     ...(ACCOUNT_CHAT_FIELDS.has(field) ? { home: "account" as const } : {}),
+    // Paused work must not start because another computer is not paused.
+    ...(field === "scheduledWorkPaused" ? { staysHere: (value: unknown) => value === true } : {}),
   })),
 ];
 

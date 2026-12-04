@@ -304,7 +304,8 @@
 .ade-amcp-snippet-where { margin: 0; font-size: 12px; color: var(--kit-text-2, var(--color-secondary-fg)); }
 
 /* ── Narrow windows ── */
-@container integrationpage (max-width: 980px) {
+/* Narrower than this, the marks would sit on the tagline. */
+@container integrationpage (max-width: 1190px) {
   .ade-amcp-hero-art { display: none; }
 }
 @container integrationpage (max-width: 700px) {

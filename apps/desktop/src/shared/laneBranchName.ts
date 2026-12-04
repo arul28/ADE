@@ -83,6 +83,8 @@ export function sanitizeBranchName(input: string | null | undefined): string {
       return next;
     })
     .filter(Boolean);
+  // `origin/HEAD` is every clone's own pointer; a branch under that name breaks fetches and new clones.
+  if (/^head$/i.test(segments[0] ?? "")) segments[0] += "_";
   let name = segments.join("/");
   if (name === "@") return "";
   if (name.length > LANE_BRANCH_NAME_MAX_CHARS) {

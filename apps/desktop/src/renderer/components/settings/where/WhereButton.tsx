@@ -4,7 +4,7 @@
  * account's computers (`AccountComputersMenu`). With nothing to choose, such
  * as one computer and no project choice, there is no button.
  */
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CaretDown } from "@phosphor-icons/react";
 import { DAEX_CLOUD_WHERE_KEY } from "../../../../shared/whereScope";
 import { isWebClientMode } from "../../../lib/webClientMode";
@@ -26,9 +26,16 @@ export type WhereComputer = {
   isThis?: boolean;
 };
 
+const RETRY_MS = 15_000;
+
 /** Every computer on the account and DAEX Cloud. Empty until they are known. */
 export function useWhereComputers(): { computers: WhereComputer[]; thisComputerId: string | null } {
-  const { machines } = useIntegrationScopes();
+  const { machines, machinesLoading, machinesError, retryMachines } = useIntegrationScopes();
+  useEffect(() => {
+    if (machinesLoading || !machinesError) return;
+    const timer = setTimeout(retryMachines, RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [machinesLoading, machinesError, retryMachines]);
   return useMemo(() => {
     const seen = new Set<string>();
     const computers: WhereComputer[] = [];
@@ -47,6 +54,8 @@ export function useWhereComputers(): { computers: WhereComputer[]; thisComputerI
         platform: platform === "mac" || platform === "windows" || platform === "linux" ? platform : "unknown",
       });
     }
+    // DAEX Cloud alone is an unread list, not an account with one place to choose.
+    if (computers.every((computer) => computer.cloud)) return { computers: [], thisComputerId: null };
     return { computers, thisComputerId: isWebClientMode() ? null : computers.find((entry) => entry.isThis)?.id ?? null };
   }, [machines]);
 }
@@ -113,7 +122,7 @@ export function WhereButton({
   const label = computersLabel && projectLabel
     ? (project!.all ? computersLabel : `${computersLabel}, ${projectLabel.toLowerCase().replace(project!.name.toLowerCase(), project!.name)}`)
     : computersLabel ?? projectLabel!;
-  const only = on.length === 1 ? computers.find((computer) => computer.id === on[0]) : undefined;
+  const only = pickComputers && on.length === 1 ? computers.find((computer) => computer.id === on[0]) : undefined;
 
   return (
     <>

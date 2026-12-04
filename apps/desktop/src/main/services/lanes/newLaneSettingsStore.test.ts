@@ -1,4 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import type { LaneTemplate } from "../../../shared/types";
+import { createLaneTemplateSecrets } from "./laneTemplateSecrets";
 import { createNewLaneSettingsStore, type NewLaneAccountStore } from "./newLaneSettingsStore";
 
 // Cross-machine contract: the account store is shared with older brains,
@@ -21,6 +26,32 @@ function settings(store: NewLaneAccountStore) {
     legacy: () => ({}),
   });
 }
+
+describe("keys in lane templates", () => {
+  it("another computer keeps a key an older version shared when this one saves the templates, and a new key stays here", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-template-secrets-"));
+    const store = memoryStore();
+    const computer = (name: string) => createNewLaneSettingsStore({
+      projectRoot: "/repo",
+      store,
+      readOriginUrl: () => null,
+      legacy: () => ({}),
+      templateSecrets: createLaneTemplateSecrets(path.join(dir, `${name}.json`)),
+    });
+    const template = (name: string, envVars: Record<string, string>): LaneTemplate => ({ id: "t1", name, envVars });
+    const keys = (lanes: ReturnType<typeof computer>) => lanes.getTemplates()[0]?.envVars;
+    const laptop = computer("laptop");
+    store.set("all", [...(laptop.setTemplates([]), store.rows.keys())].find((key) => key.includes("lanes.templates"))!.slice("all|".length), [template("Web", { API_TOKEN: "old" })]);
+
+    laptop.setTemplates([{ ...laptop.getTemplates()[0]!, name: "Web app" }]);
+    expect(keys(computer("desktop"))).toEqual({ API_TOKEN: "old" });
+
+    laptop.setTemplates([template("Web app", { API_TOKEN: "new" })]);
+    expect([keys(laptop), keys(computer("desktop"))]).toEqual([{ API_TOKEN: "new" }, { API_TOKEN: "old" }]);
+    expect(JSON.stringify([...store.rows.values()])).not.toContain("new");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
 
 const VARS = { version: { source: "agent" as const, agentInstruction: "The release", needsTools: true } };
 

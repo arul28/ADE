@@ -15,7 +15,7 @@ import { FolderSimple } from "@phosphor-icons/react";
 import type { GitHubStatus } from "../../../../shared/types";
 import { BRAND } from "../../../../shared/brand";
 import { isWebClientMode } from "../../../lib/webClientMode";
-import { useAppStore } from "../../../state/appStore";
+import { useCurrentProject } from "../../../lib/useCurrentProject";
 import { withMachineTimeout } from "../../../state/projectMachines";
 import { accountReadStamp } from "../../../state/accountScopedStorage";
 import { isReadStillOwned, useAccountOwnedDropEpoch } from "../../../state/accountOwnedCaches";
@@ -235,7 +235,7 @@ export function UnifiedProjectTrackerPage({
   standalone: boolean;
 }) {
   const label = kind === "linear" ? "Linear" : "Jira";
-  const projectName = useAppStore((s) => s.project?.displayName?.trim() || null);
+  const { name: projectName } = useCurrentProject();
   const copy = useProjectCopyPage(settingsCopyScope("integrations"), !standalone);
 
   if (standalone || !projectName) {

@@ -33,6 +33,8 @@ const CACHE_VERSION = 1;
 
 /** Matches the account-directory heartbeat, so the two converge together. */
 const DEFAULT_SYNC_INTERVAL_MS = 30_000;
+/** Long enough that dragging a slider stays well under the relay's request limit. */
+const FLUSH_ON_WRITE_AFTER_MS = 2_000;
 
 /**
  * The Worker's cap on one setting's JSON (`MAX_SETTING_VALUE_BYTES` in
@@ -186,6 +188,7 @@ export function createAccountSettingsStore(args: {
     logger,
     defaultSyncIntervalMs: DEFAULT_SYNC_INTERVAL_MS,
     changeMarkKind: "settings",
+    flushOnWriteAfterMs: FLUSH_ON_WRITE_AFTER_MS,
     now,
     events: {
       writeFailed: "account.settings_cache_write_failed",

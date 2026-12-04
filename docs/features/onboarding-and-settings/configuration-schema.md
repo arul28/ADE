@@ -80,10 +80,13 @@ writes its row; a file's value is never moved up.
 
 - `account`: one value for every project on every computer (scope `all`). The
   chat's smart switches, prompt suggestions, `sendOnEnter` and
-  `scheduledWorkPaused`. Then the old repository row, then the file.
+  `scheduledWorkPaused`. Then the old repository row, then the file. A pause
+  that only this computer's file has stays on until someone resumes here; any
+  other replaced value gets the notice below.
 - `computer`: `ai.disabledProviders`, under `device.<id>.`, for everything on
-  that computer (personal chats and scouts too). Then the old repository row,
-  then the file.
+  that computer (personal chats and scouts too). The row holds what a person
+  turned off there and `ai.enabledProviders` what they turned back on; a
+  project also keeps off what its own file or old repository row lists.
 
 - **Read**: the account value wins over the file. With no sign-in, no account
   store or no Git remote, the file alone decides.

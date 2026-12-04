@@ -2,17 +2,17 @@
  * "Push this preference now, and tell me whether the brain took it."
  *
  * The account-settings engine is fire-and-forget by design: a settings change
- * lands locally and reaches the account on a 30-second tick. That is right for
+ * lands locally and the brain gets it in the background. That is right for
  * a theme. It is wrong for a value that something else reads out of the
  * brain's own copy seconds later — a Custom provider is written to
  * `account-settings.json`, and the launch resolver in the brain reads that
- * same file, so a launch that beats the tick reads a list the preset is not in
+ * same file, so a launch that beats it reads a list the preset is not in
  * and reports "this harness preset no longer exists on this account".
  *
  * This module is the one place that says "not yet". `useAccountSettingsSync`
  * registers the live engine here on mount; the Custom surfaces call
  * {@link flushAccountSettingKey} before a save reports success and before a
- * launch that names a saved preset. Everything else keeps the tick.
+ * launch that names a saved preset. Everything else stays in the background.
  *
  * A module-level handle rather than a React context because the callers are
  * not all components: the launch guard runs inside a submit handler that has no

@@ -13,14 +13,13 @@ import { BRAND } from "../../../../desktop/src/shared/brand";
 const CHANGE_MARK_FRESH_MS = 90_000;
 /** Even with fresh marks, pull at least this often as a safety net. */
 const CHANGE_MARK_SAFETY_SYNC_MS = 5 * 60_000;
-/**
- * A local write uploads this long after it lands instead of on the next tick.
- * Long enough to fold a burst (an .env import, a settings drag) into one PUT.
- */
-const LOCAL_WRITE_FLUSH_DELAY_MS = 250;
 /** First wait after a failed sync; doubles per consecutive failure. */
 const FAILURE_BACKOFF_BASE_MS = 30_000;
 const FAILURE_BACKOFF_MAX_MS = 10 * 60_000;
+/** This computer is offline, so no relay needs the rest: just under a tick, so it catches up once it is back. */
+const OFFLINE_BACKOFF_MS = 25_000;
+/** No way to the network at all. A timeout or a reset can be the relay in trouble, and backs off. */
+const OFFLINE_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "ENETDOWN", "EHOSTUNREACH"]);
 /** A relay that answered 429 asked to be left alone for at least this long. */
 const RATE_LIMITED_BACKOFF_MIN_MS = 60_000;
 /**
@@ -236,11 +235,10 @@ export type AccountCacheStoreConfig<
    */
   changeMarkKind?: AccountChangeMarkKind;
   /**
-   * Upload a local write right away instead of on the next tick. The vault
-   * sets it: a secret saved on one machine is wanted on the next one now.
-   * Settings keep the tick (see accountSettingsFlush.ts).
+   * Upload a local write this soon instead of on the next tick: a secret or a
+   * setting saved on one machine is wanted on the next one now.
    */
-  flushOnWrite?: boolean;
+  flushOnWriteAfterMs?: number;
   /** Log event names, so each store keeps the telemetry it already emits. */
   events: {
     writeFailed: string;
@@ -453,6 +451,8 @@ export function createAccountCacheStore<
   let backoffAccountUserId: string | null = null;
   /** Whether the current sync attempt failed with a 429 (sets a longer backoff). */
   let lastErrorRateLimited = false;
+  /** Whether it failed because this computer is offline. */
+  let lastErrorOffline = false;
   /** The pending post-write upload, and whether one is owed after the sync in flight. */
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushAfterInFlight = false;
@@ -713,7 +713,7 @@ export function createAccountCacheStore<
       cache = before;
       return false;
     }
-    if (config.flushOnWrite && hasUnparked(current.pending)) scheduleFlush();
+    if (config.flushOnWriteAfterMs !== undefined && hasUnparked(current.pending)) scheduleFlush();
     return true;
   }
 
@@ -732,7 +732,7 @@ export function createAccountCacheStore<
     if (flushTimer) return;
     // Inside a backoff the write waits it out; the tick would retry it then
     // anyway, and a burst of writes must not become a burst of refused PUTs.
-    const delayMs = Math.max(LOCAL_WRITE_FLUSH_DELAY_MS, backoffRemainingMs());
+    const delayMs = Math.max(config.flushOnWriteAfterMs ?? 0, backoffRemainingMs());
     flushTimer = setTimeout(() => {
       flushTimer = null;
       syncAndNotify();
@@ -765,6 +765,10 @@ export function createAccountCacheStore<
     const accountUserId = config.getAccountUserId();
     if (backoffAccountUserId !== accountUserId) consecutiveFailures = 0;
     backoffAccountUserId = accountUserId;
+    if (lastErrorOffline) {
+      backoffUntilMs = Math.max(backoffUntilMs, Date.now() + OFFLINE_BACKOFF_MS);
+      return;
+    }
     consecutiveFailures += 1;
     let waitMs = Math.min(
       FAILURE_BACKOFF_MAX_MS,
@@ -827,10 +831,12 @@ export function createAccountCacheStore<
 
   const noteError = (error: unknown): void => {
     lastErrorRateLimited = isRecord(error) && error.status === 429;
+    lastErrorOffline = isRecord(error) && typeof error.code === "string" && OFFLINE_CODES.has(error.code);
   };
 
   async function runSync(): Promise<AccountCacheSyncStatus> {
     lastErrorRateLimited = false;
+    lastErrorOffline = false;
     if (!config.hasRelay()) return "unavailable";
     const entryAccountUserId = config.getAccountUserId();
     if (!entryAccountUserId) return "unavailable";

@@ -2,11 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { CaretDown, Check, CircleNotch, Folder } from "@phosphor-icons/react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { adeCloudBinding, isAdeCloudBinding } from "../../shared/adeCloud/binding";
-import { projectRecordScope } from "../../shared/projectRecord";
 import { QUICK_PROMPT_COPY, type QuickPromptProjectPick } from "../../shared/quickPrompt";
 import type { OpenProjectBinding, RecentProjectSummary, RemoteRuntimeConnectionSnapshot } from "../../shared/types";
 import { BRAND } from "../../shared/brand";
-import { basenameCrossPlatform } from "../../shared/pathDisplay";
 import { ACCOUNT_MACHINE_TARGET_PREFIX } from "../components/app/projectTabGrouping";
 import { showToast } from "../components/app/toast/toastStore";
 import { homeRowRecordScope, withHomeDisplayNames, type HomeProjectRow } from "../components/projects/homeProjectRows";
@@ -17,28 +15,12 @@ import { SmartTooltip } from "../components/ui/SmartTooltip";
 import { Z_LAYERS } from "../components/ui/zLayers";
 import { plainErrorText } from "../lib/plainError";
 import { getProjectIconFromCache, setProjectIconCache } from "../lib/projectIconCache";
+import { useCurrentProject } from "../lib/useCurrentProject";
 import { useProjectRecords } from "../lib/useProjectRecords";
-import { useAppStore } from "../state/appStore";
 
 const NO_KEYS: ReadonlySet<string> = new Set();
 const NO_ROWS: readonly RecentProjectSummary[] = [];
 const NO_COMPUTERS = new Map<string, never>();
-
-/** The project in the pop-up, named as its project tab is. */
-function useCurrentProject(): { binding: OpenProjectBinding | null; rootPath: string | null; name: string | null } {
-  const binding = useAppStore((s) => s.projectBinding);
-  const project = useAppStore((s) => s.project);
-  const rootPath = project?.rootPath ?? binding?.rootPath ?? null;
-  const scope = projectRecordScope(binding?.gitOriginUrl ?? null);
-  const localRoot = binding?.kind === "remote" ? null : rootPath;
-  const names = useProjectRecords(scope ? [scope] : [], null, localRoot ? [localRoot] : []);
-  const fallback = binding?.displayName ?? project?.displayName ?? null;
-  const name = (scope ? names.byScope.get(scope) : undefined)
-    ?? (scope && names.cleared.has(scope) && rootPath ? basenameCrossPlatform(rootPath) || undefined : undefined)
-    ?? (localRoot ? names.byRoot.get(localRoot) : undefined)
-    ?? fallback;
-  return { binding, rootPath, name };
-}
 
 /** The picks that open a row, best first: its own copy, then (as on Home) the repository on DAEX Cloud. */
 function picksFor(row: HomeProjectRow): QuickPromptProjectPick[] {

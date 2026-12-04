@@ -7,15 +7,19 @@ import type { LaneTemplate } from "../../../shared/types";
  * Keys and passwords inside lane templates (`API_TOKEN` in Env vars) stay on
  * the computer they were typed on, as they do for lane setup. Account settings
  * are plain JSON on the account server, so the account's copy of a template
- * holds an empty value in their place.
+ * holds an empty value in their place. One that older versions already sent
+ * there stays until someone clears it: other computers may have no copy.
  */
 
-/** Template id → where the value sits in the template → the value. */
+/**
+ * Template id → where the value sits in the template → the value. Under
+ * `replaced:<place>`: the account's value that the one here was typed over.
+ */
 type SecretsByTemplate = Record<string, Record<string, string>>;
 
 export type LaneTemplateSecrets = {
-  /** The templates as the account may hold them. Call `keepSecrets` once the account took them. */
-  split(templates: LaneTemplate[]): { clean: LaneTemplate[]; keepSecrets: () => void };
+  /** The templates as the account may hold them; `account` is what it holds now. Call `keepSecrets` once the account took them. */
+  split(templates: LaneTemplate[], account: LaneTemplate[]): { clean: LaneTemplate[]; keepSecrets: () => void };
   /** The account's templates with this computer's secrets put back. */
   join(templates: LaneTemplate[]): LaneTemplate[];
 };
@@ -40,6 +44,17 @@ function mapSecrets(template: LaneTemplate, edit: (place: string, value: string)
   return walk(template, undefined, "") as LaneTemplate;
 }
 
+function secretsOf(template: LaneTemplate | null | undefined): Map<string, string> {
+  const found = new Map<string, string>();
+  if (template) {
+    mapSecrets(template, (place, value) => {
+      found.set(place, value);
+      return value;
+    });
+  }
+  return found;
+}
+
 /** Stands in for a key or password where an agent reads a template. */
 const HIDDEN_TEMPLATE_SECRET = "[hidden]";
 
@@ -50,13 +65,7 @@ export function hideLaneTemplateSecrets(template: LaneTemplate): LaneTemplate {
 
 /** A template saved by a caller that saw hidden values keeps the real ones, each only in its own place. */
 export function restoreHiddenLaneTemplateSecrets(template: LaneTemplate, before: LaneTemplate | null): LaneTemplate {
-  const known = new Map<string, string>();
-  if (before) {
-    mapSecrets(before, (place, value) => {
-      known.set(place, value);
-      return value;
-    });
-  }
+  const known = secretsOf(before);
   return mapSecrets(template, (place, value) => (value === HIDDEN_TEMPLATE_SECRET ? known.get(place) ?? "" : value));
 }
 
@@ -80,12 +89,19 @@ export function createLaneTemplateSecrets(filePath: string): LaneTemplateSecrets
   };
 
   return {
-    split(templates) {
+    split(templates, account) {
       const found: SecretsByTemplate = {};
-      const clean = templates.map((template) => mapSecrets(template, (place, value) => {
-        if (value.trim()) (found[template.id] ??= {})[place] = value;
-        return "";
-      }));
+      const clean = templates.map((template) => {
+        const shared = secretsOf(account.find((entry) => entry.id === template.id));
+        return mapSecrets(template, (place, value) => {
+          if (!value.trim()) return "";
+          const mine = (found[template.id] ??= {});
+          mine[place] = value;
+          const account = shared.get(place) ?? "";
+          if (account.trim() && account !== value) mine[`replaced:${place}`] = account;
+          return account;
+        });
+      });
       // Read first: a damaged file stops the save before the account changes.
       const before = readAll();
       return {
@@ -101,10 +117,13 @@ export function createLaneTemplateSecrets(filePath: string): LaneTemplateSecrets
       const joined = templates.map((template) => mapSecrets(template, (place, value) => {
         here ??= readAll();
         if (!value.trim()) return here[template.id]?.[place] ?? "";
+        const mine = here[template.id];
+        if (mine?.[place] && mine[`replaced:${place}`] === value) return mine[place];
         // Saved by a version that still sent secrets to the account: keep it
         // here, so it is not lost when a newer version saves the list.
-        if (here[template.id]?.[place] !== value) {
+        if (mine?.[place] !== value) {
           (here[template.id] ??= {})[place] = value;
+          delete here[template.id]![`replaced:${place}`];
           learned = true;
         }
         return value;
