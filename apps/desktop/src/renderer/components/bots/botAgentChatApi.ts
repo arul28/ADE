@@ -373,6 +373,13 @@ export function subscribeBotActiveLaunch(listener: (botId: BotId) => void): () =
   return () => { launchListeners.delete(listener); };
 }
 
+/** Drops in-memory pending start bubbles and active launch tracking for one scout (e.g. after Cancel). */
+export function clearBotPendingStarts(botId: BotId): void {
+  shownHeldStarts.delete(botId);
+  webPendingStarts.delete(botId);
+  noteBotActiveLaunchId(botId, null);
+}
+
 let webFlushAttached = false;
 const webFlushingBots = new Set<BotId>();
 

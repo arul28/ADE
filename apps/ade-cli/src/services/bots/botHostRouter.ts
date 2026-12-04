@@ -1298,6 +1298,47 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   /* ── Asks waiting for a new cloud computer (`botDeferredQueue.ts`) ── */
 
   /**
+   * While at least one message or ask is waiting on a booting DAEX Cloud
+   * computer, sync the account registry on a short bounded cadence (2s, max
+   * 3 min) instead of waiting up to 30s for the background periodic sync.
+   * Stops immediately when the deferred queue empties or on dispose.
+   */
+  const DEFERRED_FAST_SYNC_MS = 2_000;
+  const DEFERRED_FAST_SYNC_MAX_MS = 3 * 60_000;
+  let deferredSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredSyncStartedAt = 0;
+
+  const stopDeferredFastSync = (): void => {
+    if (deferredSyncTimer) {
+      clearTimeout(deferredSyncTimer);
+      deferredSyncTimer = null;
+    }
+    deferredSyncStartedAt = 0;
+  };
+
+  const ensureDeferredFastSync = (): void => {
+    if (disposed || deferredSyncTimer || deferred.read().length === 0) return;
+    if (!deferredSyncStartedAt) deferredSyncStartedAt = now();
+    const tick = async () => {
+      deferredSyncTimer = null;
+      if (disposed || deferred.read().length === 0 || now() - deferredSyncStartedAt > DEFERRED_FAST_SYNC_MAX_MS) {
+        stopDeferredFastSync();
+        return;
+      }
+      if (typeof registry.synced === "function") await registry.synced().catch(() => false);
+      await deferred.flush().catch(() => undefined);
+      if (!disposed && deferred.read().length > 0 && now() - deferredSyncStartedAt <= DEFERRED_FAST_SYNC_MAX_MS) {
+        deferredSyncTimer = setTimeout(() => void tick(), DEFERRED_FAST_SYNC_MS);
+        deferredSyncTimer.unref?.();
+      } else {
+        stopDeferredFastSync();
+      }
+    };
+    deferredSyncTimer = setTimeout(() => void tick(), DEFERRED_FAST_SYNC_MS);
+    deferredSyncTimer.unref?.();
+  };
+
+  /**
    * Keeps an ask here for later. Accepted only once it is on disk: an ask
    * that can't be kept is refused, so the asker can ask again. `inQueue`: the
    * queue's own entry, tried again; it stays where it is.
@@ -1306,6 +1347,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     if (!inQueue && !deferred.keep(entry)) {
       return done(refusal("home_offline", `${BRAND.NAME} couldn't keep the ask on this computer, so nothing was sent. Ask again in a moment.`));
     }
+    ensureDeferredFastSync();
     return { result: { accepted: true, requestId: entry.ask.requestId, delivery: "queued_cloud" }, kept: true };
   };
 
@@ -1447,7 +1489,12 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     return { delivery: "queued_cloud", launchId: null };
   };
 
-  /** The person's queued message (no `origin`, no `botAsk`: theirs) into the scout's cloud chat. True when the queue took it. */
+  /**
+   * The person's queued message (no `origin`, no `botAsk`: theirs) into the
+   * scout's cloud chat. When the cloud computer is already online, delivers
+   * directly over `callOnMachine` (skipping the ~7s resting-queue poll); falls
+   * back to the account queue when offline or if the live call fails.
+   */
   const sendPersonStart = async (
     bot: BotSummary,
     home: Extract<BotHome, { kind: "cloud" }>,
@@ -1455,12 +1502,31 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     requestId?: string | null,
   ): Promise<boolean> => {
     const sessionId = bot.status?.sessionId ?? null;
+    if (!home.machineKey || !sessionId) return false;
+    const messageId = personStartMessageId(bot.id, requestId);
+    const trimmed = text.slice(0, BOT_ASK_MAX_TEXT_CHARS);
+    // Fast path: if the newly booted cloud computer is already online in the
+    // account directory, deliver straight to its chat without waiting on the
+    // resting account-queue poller. `clientSendId` deduplicates any fallback.
+    try {
+      const machine = await findAccountMachine(home);
+      if (machine?.online) {
+        await callOnMachine(
+          machine.machineKey,
+          { botId: bot.id, method: "chat.send", args: { sessionId, text: trimmed, clientSendId: messageId } },
+          false,
+        );
+        return true;
+      }
+    } catch (error) {
+      logger.info("bots.person_start_live_failed", { botId: bot.id, error: errorText(error) });
+    }
     const api = await deps.cloudApi();
-    if (!api || !home.machineKey || !sessionId) return false;
+    if (!api) return false;
     try {
       await api.sendChatMessage(home.machineKey, sessionId, {
-        messageId: personStartMessageId(bot.id, requestId),
-        text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS),
+        messageId,
+        text: trimmed,
       });
       return true;
     } catch (error) {
@@ -1972,6 +2038,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     statusRowKey: (botId: BotId) => ({ scope: BOT_SETTING_SCOPE, key: botSettingKey("status", botId) }),
     dispose(): void {
       disposed = true;
+      stopDeferredFastSync();
       brainHosts.clear();
       brainMovesPending.clear();
       stopRegistry();

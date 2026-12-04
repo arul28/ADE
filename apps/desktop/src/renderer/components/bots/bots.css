@@ -262,3 +262,150 @@
     padding-inline: 44px;
   }
 }
+
+/* ── Honest DAEX Cloud launch progress strip (`BotCloudLaunchStrip.tsx`) ── */
+.ade-bot-launch-strip {
+  margin: 0 16px 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--cto-accent, var(--color-accent)) 28%, var(--color-border));
+  background: color-mix(in srgb, var(--cto-accent, var(--color-accent)) 6%, var(--color-bg-elevated, var(--color-bg)));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+}
+.ade-bot-launch-strip--error {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  border-color: color-mix(in srgb, var(--color-danger, #e5484d) 40%, var(--color-border));
+  background: color-mix(in srgb, var(--color-danger, #e5484d) 8%, var(--color-bg-elevated, var(--color-bg)));
+}
+.ade-bot-launch-icon {
+  flex: none;
+  color: var(--color-danger, #e5484d);
+}
+.ade-bot-launch-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ade-bot-launch-lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ade-bot-launch-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--cto-accent, var(--color-accent));
+  background: color-mix(in srgb, var(--cto-accent, var(--color-accent)) 14%, transparent);
+}
+.ade-bot-launch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.ade-bot-launch-headline {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.ade-bot-launch-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--kit-text-3, color-mix(in srgb, var(--color-fg) 55%, transparent));
+}
+.ade-bot-launch-sub {
+  font-size: 11.5px;
+  color: var(--kit-text-2, color-mix(in srgb, var(--color-fg) 65%, transparent));
+  line-height: 1.35;
+}
+.ade-bot-launch-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-fg) 14%, transparent);
+  background: transparent;
+  color: var(--color-fg);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+}
+.ade-bot-launch-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+}
+.ade-bot-launch-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ade-bot-launch-cloud-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--kit-text-3, color-mix(in srgb, var(--color-fg) 55%, transparent));
+  flex: none;
+}
+.ade-bot-launch-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.ade-bot-launch-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--kit-text-3, color-mix(in srgb, var(--color-fg) 45%, transparent));
+}
+.ade-bot-launch-step[data-state="active"] {
+  color: var(--color-fg);
+  font-weight: 600;
+}
+.ade-bot-launch-step[data-state="done"] {
+  color: var(--kit-text-2, color-mix(in srgb, var(--color-fg) 72%, transparent));
+}
+.ade-bot-launch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: color-mix(in srgb, var(--color-fg) 18%, transparent);
+}
+.ade-bot-launch-step[data-state="active"] .ade-bot-launch-dot {
+  background: var(--cto-accent, var(--color-accent));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cto-accent, var(--color-accent)) 22%, transparent);
+}
+.ade-bot-launch-step[data-state="done"] .ade-bot-launch-dot {
+  background: var(--color-success, #30a46c);
+}
+.ade-bot-launch-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .ade-bot-launch-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

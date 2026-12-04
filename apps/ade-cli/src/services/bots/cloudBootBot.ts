@@ -54,7 +54,33 @@ export function startCloudBotHome(deps: {
   const marker = path.join(deps.stateDir, `cloud-home-${botId}.json`);
   let done = fs.existsSync(marker);
   let running = false;
+  let disposed = false;
   let stop: (() => void) | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryCount = 0;
+  const MAX_BOOT_RETRIES = 30;
+
+  const stopRetry = (): void => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  const scheduleRetry = (): void => {
+    if (done || disposed || retryTimer || retryCount >= MAX_BOOT_RETRIES) return;
+    retryCount += 1;
+    // Fast initial pull on a brand-new cloud VM (1s, then 2s) so we claim the
+    // scout immediately instead of waiting for the 30s periodic settings sync.
+    const delayMs = retryCount === 1 ? 1_000 : 2_000;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (done || disposed) return;
+      void (typeof registry.synced === "function" ? registry.synced().catch(() => false) : Promise.resolve(false))
+        .finally(() => void attempt());
+    }, delayMs);
+    retryTimer.unref?.();
+  };
 
   const homeIsThis = (home: BotHome | null): boolean =>
     home?.kind === "cloud"
@@ -73,8 +99,11 @@ export function startCloudBotHome(deps: {
     const bot = registry.get(botId);
     const deviceId = deps.localDeviceId();
     const machineKey = deps.localMachineKey();
-    // Not synced yet, or this computer has no ids yet: the next change tries again.
-    if (!bot || !deviceId || !machineKey) return;
+    // Not synced yet, or this computer has no ids yet: trigger a fast sync and retry.
+    if (!bot || !deviceId || !machineKey) {
+      scheduleRetry();
+      return;
+    }
     // Never steal a scout back if the person already moved it elsewhere (to one
     // of their own computers or another cloud computer) while this computer booted.
     const canClaimHome = !bot.home
@@ -117,6 +146,7 @@ export function startCloudBotHome(deps: {
         fs.mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
         fs.writeFileSync(marker, JSON.stringify({ botId, instanceId: deps.cloudInstanceId, at: new Date().toISOString() }), { mode: 0o600 });
         done = true;
+        stopRetry();
         stop?.();
         stop = null;
       }
@@ -131,8 +161,13 @@ export function startCloudBotHome(deps: {
   if (!done) {
     stop = registry.onChange(() => void attempt());
     void attempt();
+    if (typeof registry.synced === "function") {
+      void registry.synced().catch(() => false).finally(() => void attempt());
+    }
   }
   return () => {
+    disposed = true;
+    stopRetry();
     stop?.();
     stop = null;
   };
