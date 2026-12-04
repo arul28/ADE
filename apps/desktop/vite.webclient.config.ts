@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sceneThreePlugin } from "./vite.sceneThree";
+import { startupReport } from "./vite.startupReport";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -230,7 +231,18 @@ if (posthogProjectToken && !/^phc_[A-Za-z0-9_-]{8,}$/.test(posthogProjectToken))
 export default defineConfig({
   root: "src/renderer",
   base: "/",
-  plugins: [react(), webClientDevEntry(), devTestSession(), cloudflarePagesOutput(), sceneThreePlugin()],
+  plugins: [
+    react(),
+    webClientDevEntry(),
+    devTestSession(),
+    cloudflarePagesOutput(),
+    sceneThreePlugin(),
+    startupReport({
+      entryHtml: path.resolve(__dirname, "src/renderer/webclient.html"),
+      reportFile: path.resolve(__dirname, "dist/web-client-startup.json"),
+      repoRoot: path.resolve(__dirname, "../.."),
+    }),
+  ],
   server: {
     host: true,
     port: 5174,

@@ -24,7 +24,8 @@ function unsupportedMacAppStatus(id: MacAppId): MacAppStatus {
     access: "unsupported",
   };
 }
-import { createAccountNamespace, createAccountSettingsNamespace } from "./account";
+import { createAccountNamespace } from "./account";
+import { createAccountSettingsNamespace } from "./accountSettings";
 import { createWebClientUpdateGate } from "./clientUpdateGate";
 import { createLaneShareGuestDirectory } from "../../../shared/laneShareGuestDirectory";
 import { createAgentChatNamespace } from "./agentChat";

@@ -311,9 +311,14 @@ export function WebClientRoot({
   // state with it, which would put the first load past its size budget
   // (`scripts/check-webclient-entry.mjs`). The list goes with when this effect
   // saw it, so a list another screen read meanwhile isn't replaced. A load that
-  // fails (a dropped connection) is tried again a few times.
+  // fails (a dropped connection) is tried again a few times. An empty list has
+  // nothing to say until one with machines was noted, so a signed-out visitor
+  // never downloads the module.
+  const machinesNotedRef = useRef(false);
   useEffect(() => {
     const machines = account.machines;
+    if (machines.length === 0 && !machinesNotedRef.current) return;
+    machinesNotedRef.current = true;
     const readAtMs = Date.now();
     let current = true;
     let retry: ReturnType<typeof setTimeout> | null = null;
