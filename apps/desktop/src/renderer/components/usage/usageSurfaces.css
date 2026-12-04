@@ -361,18 +361,96 @@
 
 .usage-activity { text-align: left; }
 
-/* ── Limits (top-bar popover, pooled limits) ──────────────────────────── */
+/* ── Limits cockpit (top-bar popover) ─────────────────────────────────── */
 
-/* One `.kit-panel` per provider: logo and name, then its accounts, so a
-   provider reads as one thing rather than a heading over loose rows. */
-.usage-provider { display: flex; flex-direction: column; }
-.usage-provider-head { display: flex; align-items: center; gap: 8px; min-width: 0; height: 36px; padding: 0 8px 0 12px; }
-.usage-provider-name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; color: var(--color-fg); }
-.usage-provider-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--kit-text-3); }
-.usage-provider-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex: none; opacity: 0; transition: opacity 120ms ease; }
-.usage-provider:hover .usage-provider-actions,
-.usage-provider:focus-within .usage-provider-actions { opacity: 1; }
-.usage-provider-actions > button {
+.usage-cockpit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+}
+
+.usage-cockpit-rail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  padding: 0 2px;
+}
+
+.usage-cockpit-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--color-fg);
+}
+
+.usage-cockpit-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.usage-cockpit-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 4px;
+  color: var(--kit-text-3);
+}
+
+.usage-cockpit-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+
+.usage-cockpit-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--kit-text-3);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.usage-cockpit-icon-btn:hover {
+  background: var(--kit-hover);
+  color: var(--color-fg);
+}
+
+.usage-cockpit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Signature DAEX Cloud dusk-tinted hero strip at the top of the cockpit. */
+.usage-cloud-deck {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--adec-400, #a78bfa) 28%, var(--kit-panel-edge));
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--adec-500, #8b5cf6) 18%, transparent), transparent 60%),
+    radial-gradient(100% 120% at 100% 100%, color-mix(in srgb, var(--adec-rose, #f472b6) 14%, transparent), transparent 58%),
+    var(--kit-panel-bg);
+}
+
+.usage-cloud-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.usage-cloud-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex: none; opacity: 0.72; transition: opacity 120ms ease; }
+.usage-cloud-deck:hover .usage-cloud-actions,
+.usage-cloud-deck:focus-within .usage-cloud-actions { opacity: 1; }
+.usage-cloud-actions > button {
   display: inline-grid;
   place-items: center;
   width: 24px;
@@ -380,25 +458,305 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--kit-text-3);
+  color: var(--kit-text-2);
+  cursor: pointer;
+}
+.usage-cloud-actions > button:hover { background: var(--kit-hover); color: var(--color-fg); }
+.usage-cloud-metric { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.usage-cloud-hero-num { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; color: var(--color-fg); }
+.usage-cloud-hero-total { font-size: 11px; font-weight: 400; color: var(--kit-text-3); }
+.usage-cloud-meter { height: 5px; }
+
+/* 2-column color-coded Provider Bento Grid. */
+.usage-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.usage-bento-tile {
+  --tile-brand: var(--color-accent);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--tile-brand) 16%, var(--kit-panel-edge));
+  background:
+    radial-gradient(125% 110% at 0% 0%, color-mix(in srgb, var(--tile-brand) 14%, transparent), transparent 64%),
+    var(--kit-panel-bg);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.usage-bento-tile[data-wide="true"] {
+  grid-column: 1 / -1;
+}
+
+.usage-bento-tile[data-wide="true"] .usage-bento-hit {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 10px 9px;
+}
+
+.usage-bento-tile[data-wide="true"] .usage-bento-hero {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 14px;
+}
+
+.usage-bento-tile[data-wide="true"] .usage-bento-ring {
+  order: -1;
+}
+
+.usage-bento-tile[data-wide="true"] .usage-bento-foot {
+  border-top: 0;
+  padding-top: 0;
+  flex: none;
+}
+
+.usage-bento-tile:hover {
+  border-color: color-mix(in srgb, var(--tile-brand) 38%, var(--kit-panel-edge));
+}
+
+.usage-bento-tile[data-expanded="true"] {
+  border-color: color-mix(in srgb, var(--tile-brand) 62%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tile-brand) 24%, transparent);
+}
+
+.usage-bento-tile[data-level="warn"],
+.usage-bento-tile[data-alert="true"] {
+  border-color: color-mix(in srgb, var(--kit-warn) 36%, var(--kit-panel-edge));
+  background:
+    radial-gradient(125% 110% at 0% 0%, color-mix(in srgb, var(--kit-warn) 14%, transparent), transparent 64%),
+    var(--kit-panel-bg);
+}
+
+.usage-bento-tile[data-level="crit"] {
+  border-color: color-mix(in srgb, var(--kit-crit) 42%, var(--kit-panel-edge));
+  background:
+    radial-gradient(125% 110% at 0% 0%, color-mix(in srgb, var(--kit-crit) 16%, transparent), transparent 64%),
+    var(--kit-panel-bg);
+}
+
+.usage-bento-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 6px 2px 10px;
+}
+
+.usage-bento-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.usage-bento-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--color-fg);
+}
+
+.usage-provider-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--kit-text-3); }
+.usage-provider-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 1px; flex: none; opacity: 0.42; transition: opacity 120ms ease; }
+.usage-bento-tile:hover .usage-provider-actions,
+.usage-bento-tile:focus-within .usage-provider-actions,
+.usage-bento-tile[data-expanded="true"] .usage-provider-actions { opacity: 1; }
+.usage-provider-actions > button {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--kit-text-2);
   cursor: pointer;
 }
 .usage-provider-actions > button:hover { background: var(--kit-hover); color: var(--color-fg); }
-.usage-provider-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 0 6px 6px; }
+
+.usage-bento-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 10px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.usage-bento-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.usage-bento-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.usage-bento-pct {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: 22px;
+  line-height: 1.05;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: var(--color-fg);
+}
+
+.usage-bento-pct[data-level="warn"] { color: var(--kit-warn); }
+.usage-bento-pct[data-level="crit"] { color: var(--kit-crit); }
+
+.usage-bento-pct > small {
+  font-size: 11px;
+  font-weight: 450;
+  letter-spacing: 0;
+  color: var(--kit-text-3);
+}
+
+.usage-bento-win {
+  font-size: 10.5px;
+  color: var(--kit-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-bento-empty {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--kit-text-3);
+}
+
+.usage-bento-empty[data-tone="warn"] {
+  color: var(--kit-warn);
+}
+
+.usage-bento-ring {
+  flex: none;
+}
+
+.usage-bento-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--color-fg) 6%, transparent);
+  font-size: 10.5px;
+  color: var(--kit-text-3);
+}
+
+.usage-bento-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.usage-bento-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.usage-bento-pill[data-tone="hot"] { color: var(--kit-crit); }
+.usage-bento-pill[data-tone="hot"] > i {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.usage-bento-pill[data-tone="ok"] { color: var(--kit-ok); }
+
+.usage-bento-caret {
+  flex: none;
+  color: var(--kit-text-3);
+  transition: transform 140ms ease;
+}
+
+.usage-bento-caret[data-open="true"] {
+  transform: rotate(180deg);
+  color: var(--color-fg);
+}
+
+/* Full-width inline Inspector Tray directly below the expanded tile's row. */
+.usage-bento-tray {
+  --tile-brand: var(--color-accent);
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--tile-brand) 32%, var(--kit-panel-edge));
+  border-top: 2px solid color-mix(in srgb, var(--tile-brand) 65%, transparent);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--tile-brand) 8%, transparent) 0%, transparent 48px),
+    color-mix(in srgb, var(--color-fg) 3%, var(--kit-panel-bg));
+  overflow: hidden;
+}
+
+.usage-bento-tray-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 3px;
+}
+
+.usage-bento-tray-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.usage-provider-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 2px 4px 8px; }
 
 /* One account: its email, then its windows. Accounts in one provider are split
    by a hairline rather than by empty space. */
-.usage-account { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.usage-provider-body > .usage-account + .usage-account { border-top: 1px solid var(--kit-rule); padding-top: 8px; }
+.usage-account { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.usage-provider-body > .usage-account + .usage-account { border-top: 1px solid var(--kit-rule); padding-top: 6px; margin-top: 2px; }
 /* The identity and the marks share one line when they fit. When they do not,
    the marks wrap to a second line, right-aligned, instead of being cut at the
    card's edge. */
-.usage-account-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 4px; min-width: 0; padding: 0 6px; min-height: 24px; }
-.usage-account-id { display: flex; align-items: baseline; gap: 8px; flex: 1 1 auto; min-width: 0; max-width: 100%; }
+.usage-account-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 3px; min-width: 0; padding: 0 6px; min-height: 20px; }
+.usage-account-id { display: flex; align-items: baseline; gap: 6px; flex: 1 1 auto; min-width: 0; max-width: 100%; }
 /* The email gives way first and keeps its full text on the hover; the plan is
    one or two words and keeps them until it reaches 45% of the line. */
-.usage-account-email { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; color: var(--color-fg); }
-.usage-account-plan { flex: 0 0 auto; max-width: 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--kit-text-3); white-space: nowrap; }
+.usage-account-email { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: var(--color-fg); }
+.usage-account-plan { flex: 0 0 auto; max-width: 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; color: var(--kit-text-3); white-space: nowrap; }
 .usage-account-marks { margin-left: auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .usage-account-marks > .kit-tag { max-width: 100%; min-width: 0; }
 .usage-account .usage-footnote { padding: 0 6px; color: var(--kit-text-3); }
@@ -481,10 +839,10 @@
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "label value" "meter meter";
   align-items: baseline;
-  row-gap: 5px;
-  column-gap: 12px;
+  row-gap: 4px;
+  column-gap: 10px;
   width: 100%;
-  padding: 6px 6px 7px;
+  padding: 4px 6px 5px;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;

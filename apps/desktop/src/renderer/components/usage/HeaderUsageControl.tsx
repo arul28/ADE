@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowClockwise as RefreshCw, Gauge } from "@phosphor-icons/react";
+import { Gauge } from "@phosphor-icons/react";
 import type {
   AiProviderConnections,
   UsageProvider,
@@ -10,7 +10,6 @@ import { cn } from "../ui/cn";
 import { HeaderSheet } from "../app/HeaderSheet";
 import { headerUsageProviders } from "./usageLimitModel";
 import {
-  USAGE_DIVIDER_COLOR_CLASS,
   USAGE_HAIRLINE_CLASS,
   USAGE_NUMERIC_CLASS,
   USAGE_OVERLAY_BG_CLASS,
@@ -425,56 +424,17 @@ export function HeaderUsageControl({
       <HeaderSheet
         open={open}
         panelRef={panelRef}
-        icon={<Gauge size={16} weight="regular" className="shrink-0 text-muted-fg" />}
+        bare
         title="Usage"
-        ariaLabelledBy="header-usage-title"
-        closeTitle="Close usage"
-        width="w-[min(420px,calc(100vw_/_var(--ade-web-zoom-factor,1)_-_24px))]"
-        // The shell surface, the same hook every other top-bar popover reads,
-        // with the theme's raised token as the fallback rather than the
-        // shell's literal `#121019`: everything inside is drawn in `text-fg`,
-        // and a fixed dark plate would be dark-on-dark under the light theme.
-        // `USAGE_OVERLAY_BG_CLASS` keeps this identical to the chart and
-        // heatmap readouts.
-        surfaceClassName={cn("rounded-xl border shadow-2xl shadow-black/45", USAGE_HAIRLINE_CLASS, USAGE_OVERLAY_BG_CLASS)}
-        headerClassName={cn(USAGE_DIVIDER_COLOR_CLASS, USAGE_OVERLAY_BG_CLASS)}
-        titleClassName={cn("font-semibold text-fg", USAGE_TEXT.body)}
-        headerActions={
-          <>
-            {updatedAgo ? (
-              <span
-                className={cn(
-                  "flex items-center gap-1.5 text-muted-fg",
-                  USAGE_TEXT.micro,
-                  USAGE_NUMERIC_CLASS,
-                )}
-              >
-                <span>{updatedAgo}</span>
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{
-                    background: warning.warn
-                      ? WARNING_COLOR
-                      : "var(--color-success)",
-                  }}
-                  title={warning.warn ? warning.detail ?? "Some usage couldn't be refreshed" : "Usage is up to date"}
-                  aria-label={warning.warn ? warning.detail ?? "Some usage couldn't be refreshed" : undefined}
-                  aria-hidden={warning.warn ? undefined : true}
-                />
-              </span>
-            ) : null}
-            <button
-              type="button"
-              className="ade-shell-control inline-flex h-7 w-7 items-center justify-center rounded-md"
-              data-variant="ghost"
-              onClick={() => void refreshNow()}
-              disabled={refreshing}
-              title="Refresh usage"
-            >
-              <RefreshCw size={13} weight="regular" className={cn(refreshing && "animate-spin")} />
-            </button>
-          </>
-        }
+        width="w-[min(452px,calc(100vw_/_var(--ade-web-zoom-factor,1)_-_24px))]"
+        // Bare shell: the cockpit draws its own lightweight integrated rail
+        // instead of a heavy modal title bar. Still reads the shell surface
+        // token with theme-safe raised fallback for dark and light themes.
+        surfaceClassName={cn(
+          "overflow-y-auto rounded-2xl border shadow-2xl shadow-black/50",
+          USAGE_HAIRLINE_CLASS,
+          USAGE_OVERLAY_BG_CLASS,
+        )}
         onClose={() => setOpen(false)}
       >
         {open ? (
@@ -483,6 +443,10 @@ export function HeaderUsageControl({
               cloudAccount={cloudAccount}
               nowMs={nowMs}
               usage={usage}
+              updatedAgo={updatedAgo}
+              warning={warning}
+              refreshing={refreshing}
+              onRefresh={() => void refreshNow()}
               onClose={() => setOpen(false)}
             />
           </Suspense>

@@ -26,8 +26,10 @@ import { ArrowSquareOut } from "@phosphor-icons/react";
 import type { UsageProvider } from "../../../shared/types";
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import { openExternalUrl } from "../../lib/openExternal";
+import { useAppStore } from "../../state/appStore";
 import { cn } from "../ui/cn";
 import { usageProviderLogo } from "../terminals/ToolLogos";
+import { providerColor } from "./providerColors";
 import { PacePill } from "./UsagePaceBar";
 import { ResetCreditsPanel, ResetCreditsRow, ResetOutcomeLine, resetGroupsOf, useResetSpend } from "./UsageResetCredits";
 import type { AccountLimitRow, AccountWindowCell } from "./usageLimitModel";
@@ -168,6 +170,8 @@ export function UsageAccountRow({
   /** The surrounding card already names the account (Settings → Accounts). */
   hideIdentity?: boolean;
 }) {
+  const theme = useAppStore((state) => state.theme);
+  const brandColor = providerColor(row.provider, theme);
   const account = row.account;
   const [openCell, setOpenCell] = useState<string | null>(null);
   const [resetsOpen, setResetsOpen] = useState(false);
@@ -227,11 +231,20 @@ export function UsageAccountRow({
         )}
         <span className="usage-account-marks">
         {/* Only a login that needs attention gets a tag. "Signed in" is the
-            normal state of nearly every row, and a tag on each one was noise. */}
+            normal state of nearly every row, and a tag on each one was noise.
+            When the bars came from another machine (`notSignedInHere` with
+            live cells), say which machine rather than a warning "Not signed in"
+            tag that contradicts the live bars right underneath it. */}
         {signIn === "not-signed-in" ? (
-          <span className="kit-tag" data-tone="warn" title={notSignedInTitle}>
-            Not signed in
-          </span>
+          account?.notSignedInHere && row.cells.length > 0 ? (
+            <span className="kit-tag" title={notSignedInTitle}>
+              {readingFromName ? `On ${readingFromName}` : "Other machine"}
+            </span>
+          ) : (
+            <span className="kit-tag" data-tone="warn" title={notSignedInTitle}>
+              Not signed in
+            </span>
+          )
         ) : signIn === "unknown" ? (
           <span className="kit-tag" title="This computer has not read this account's login yet.">
             Unknown
@@ -262,6 +275,7 @@ export function UsageAccountRow({
             <WindowMeter
               key={cell.card.key}
               cell={cell}
+              brandColor={brandColor}
               accountLabel={email ?? "this machine"}
               accountUrl={account?.url ?? fallbackAccountUrl}
               nowMs={nowMs}
@@ -317,6 +331,7 @@ export function UsageAccountRow({
 
 function WindowMeter({
   cell,
+  brandColor,
   accountLabel,
   accountUrl,
   nowMs,
@@ -325,6 +340,7 @@ function WindowMeter({
   onOpenChange,
 }: {
   cell: AccountWindowCell;
+  brandColor: string;
   accountLabel: string;
   accountUrl?: string;
   nowMs: number;
@@ -337,8 +353,9 @@ function WindowMeter({
   const { segment, card } = cell;
   const left = Math.round(segment.percentLeft);
   const level = usageLeftLevel(segment.percentLeft);
-  // The popover header and the row meter read the same level.
-  const fill = usageLeftLevelColor(level, "var(--kit-fill)");
+  // Bars wear the provider's brand color while there is room, and shift to
+  // amber at 20% left and red at 5% (`usageLeftLevel`).
+  const fill = usageLeftLevelColor(level, brandColor);
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
   const closeTimerRef = useRef<number | null>(null);
@@ -451,13 +468,14 @@ function WindowMeter({
             </>
           ) : null}
         </span>
-        {/* A thin neutral meter whose fill is the HEADROOM — the same quantity
-            the number names, so "85% left" is a bar 85% full. It only takes a
-            colour once it means something: warn at 20% left, critical at 5%. */}
+        {/* A thin meter whose fill is the HEADROOM — wearing the provider's
+            brand color while there is room, shifting to amber at 20% left and
+            red at 5%. */}
         <span className="kit-meter" data-level={level ?? undefined} aria-hidden>
           <span
             style={{
               width: `${segment.percentLeft}%`,
+              background: level == null ? fill : undefined,
               transition: reducedMotion ? "none" : undefined,
             }}
           />

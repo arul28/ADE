@@ -1,4 +1,4 @@
-import { ArrowSquareOut, Gift } from "@phosphor-icons/react";
+import { GearSix, Gift } from "@phosphor-icons/react";
 import {
   cloudAccountComputers,
   cloudCatalogOf,
@@ -99,7 +99,7 @@ export function HeaderCloudRing({ state }: { state: CloudAccountState }) {
   );
 }
 
-/** The popover's first panel: credits left, when they reset, computers, extra and earned credits, and the way to the dashboard. */
+/** The popover's signature top strip: dusk-tinted credits headroom, reset date, computers, and quick actions. */
 export function HeaderCloudPanel({ state, onNavigate }: { state: CloudAccountState; onNavigate: () => void }) {
   const pct = hoursLeftPct(state);
   const hours = hoursOf(state);
@@ -107,40 +107,61 @@ export function HeaderCloudPanel({ state, onNavigate }: { state: CloudAccountSta
   const computers = cloudAccountComputers(state);
   // Free with sponsored cards off (the server's rule on): Small uses credits too.
   const smallUsesHours = cloudSmallUsesHours(cloudCatalogOf(state));
-  // The invite card shows only with a referral; with no rewards left there is nothing to invite to.
+  // The invite action shows only with a referral; with no rewards left there is nothing to invite to.
   const canInvite = (cloudReferralOf(state)?.rewardsLeft ?? 0) > 0;
   const open = (anchor?: string) => {
     onNavigate();
     navigateToAppTarget({ kind: "settings", tab: "ade-cloud", ...(anchor ? { anchor } : {}) });
   };
+  const metaParts = [
+    `${computers.total}/${computers.limit} computers`,
+    `${state.computers.awake} awake`,
+    smallUsesHours ? `Small uses ${words.noun}` : "Small unlimited",
+    ...(hours.earnedMilli > 0 ? [`+${words.short(hours.earnedMilli)} earned`] : []),
+    ...(state.extraHours.available ? [`${words.extra} ${state.extraHours.enabled ? "on" : "off"}`] : []),
+  ];
+  const level = usageLeftLevel(pct);
   return (
-    <section className="kit-panel flex flex-col gap-2 px-3 py-2.5" aria-label={PRODUCT.CLOUD_NAME}>
-      <div className="flex items-center gap-2">
-        <CloudMark size={14} brand bold />
+    <section className="usage-cloud-deck" aria-label={PRODUCT.CLOUD_NAME}>
+      <div className="usage-cloud-head">
+        <CloudMark size={15} brand bold />
         <span className={cn("font-semibold text-fg", USAGE_TEXT.body)}>{PRODUCT.CLOUD_NAME}</span>
         <span className="adec-plan-word">{cloudPlanLabelOf(state, cloudCatalogOf(state))}</span>
-        <span className={cn("ml-auto text-muted-fg", USAGE_TEXT.micro)}>{state.billing.cancelAtPeriodEnd ? "Plan ends" : "Resets"} {formatCloudDate(state.billing.periodEnd)}</span>
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <span className={cn("text-[20px] font-medium leading-6 text-fg", USAGE_NUMERIC_CLASS)}>{words.num(hours.leftMilli)}</span>
-        <span className={cn("text-muted-fg", USAGE_TEXT.micro)}>{`of ${words.num(hours.totalMilli)} credits left`}</span>
-      </div>
-      <div className="kit-meter" data-level={usageLeftLevel(pct)}><span style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: usageLeftLevel(pct) == null ? BRAND_FILL : undefined }} /></div>
-      <div className={cn("flex flex-wrap gap-x-3 gap-y-1 text-muted-fg", USAGE_TEXT.micro)}>
-        <span>{`${computers.total} of ${computers.limit} computers`}, {state.computers.awake} awake</span>
-        <span>{smallUsesHours ? `Small computers use ${words.noun}` : "Small computers unlimited"}</span>
-        {hours.earnedMilli > 0 ? <span>Includes {words.short(hours.earnedMilli)} earned</span> : null}
-        {state.extraHours.available ? <span>{words.extra} {state.extraHours.enabled ? "on" : "off"}</span> : null}
-      </div>
-      <div className="flex items-center gap-1.5 pt-0.5">
-        <button type="button" className="kit-btn" data-size="sm" onClick={() => open()}>
-          Open {PRODUCT.CLOUD_NAME} <ArrowSquareOut size={11} />
-        </button>
-        {canInvite ? (
-          <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={() => open("cloud-invite")}>
-            <Gift size={12} /> Invite friends, get {words.noun}
+        <span className="usage-cloud-actions">
+          {canInvite ? (
+            <button
+              type="button"
+              onClick={() => open("cloud-invite")}
+              aria-label={`Invite friends, get ${words.noun}`}
+              title={`Invite friends, get ${words.noun}`}
+            >
+              <Gift size={13} weight="regular" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => open()}
+            aria-label={`Open ${PRODUCT.CLOUD_NAME} settings`}
+            title={`Open ${PRODUCT.CLOUD_NAME}`}
+          >
+            <GearSix size={13} weight="regular" />
           </button>
-        ) : null}
+        </span>
+      </div>
+      <div className="usage-cloud-metric">
+        <span className={cn("usage-cloud-hero-num", USAGE_NUMERIC_CLASS)}>
+          {words.num(hours.leftMilli)}
+          <span className="usage-cloud-hero-total">{` / ${words.num(hours.totalMilli)} ${words.noun} left`}</span>
+        </span>
+        <span className={cn("text-muted-fg", USAGE_TEXT.micro)}>
+          {state.billing.cancelAtPeriodEnd ? "Ends" : "Resets"} {formatCloudDate(state.billing.periodEnd)}
+        </span>
+      </div>
+      <div className="kit-meter usage-cloud-meter" data-level={level}>
+        <span style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: level == null ? BRAND_FILL : undefined }} />
+      </div>
+      <div className={cn("truncate text-muted-fg", USAGE_TEXT.micro)} title={metaParts.join(" · ")}>
+        {metaParts.join(" · ")}
       </div>
     </section>
   );

@@ -361,7 +361,10 @@ function extraQuotaVisible(provider: UsageProvider, input: LiveQuotaVisibility):
   // With no reading, a provider with a fallback line shows that line
   // (`USAGE_READ_ELSEWHERE`), never an empty row or a status.
   if (USAGE_READ_ELSEWHERE[provider]) return false;
-  if (input.statuses?.[provider]) return true;
+  // Don't keep a stale unauthed extra provider (e.g. Cursor signed out weeks ago)
+  // lingering with zero readings; Copilot/Grok still appear below when authed.
+  const status = input.statuses?.[provider];
+  if (status && status.state !== "unauthed") return true;
   // Copilot and Grok sign-in is the settings connection. Cursor's connection
   // flag is an API key, not the IDE plan session, and OpenCode is not on that
   // map — those two appear once a quota reading exists.

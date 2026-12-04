@@ -1,19 +1,15 @@
 /**
- * Live Limits — the body of the top-bar usage popover, and its only caller.
+ * Live Limits — the provider bento deck inside the top-bar usage popover.
  *
- * Quota used to appear twice: here and again on the Usage page. The page is
- * about spend and history, the popover is on screen in every tab and updates
- * continuously, so the second copy was the least relevant thing on a page it
- * sat at the top of. It was removed, and with it this component's reasons to
- * be configurable — the layout, the card chrome, and the cross-panel highlight
- * plumbing all had exactly one caller passing exactly one set of values.
- *
- * What is left is a stack of one compact row per provider. Formatting, the pace
- * bar, and the type/colour vocabulary come from the shared modules
- * (`usageWindowFormat`, `UsagePaceBar`, `usageDesign`).
+ * Each connected provider renders as a compact, brand-tinted instrument tile in
+ * a 2-column grid: logo, quick actions (header visibility, settings cog, real
+ * limits link), bold tabular headroom paired with a brand-colored radial ring,
+ * and a single high-signal footer line. Clicking any tile opens an inline
+ * full-width inspector tray right below its row with every account, window bar,
+ * hover breakdown, and banked reset credit.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowClockwise, ArrowSquareOut, Eye, EyeSlash, Gauge } from "@phosphor-icons/react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { ArrowClockwise, ArrowSquareOut, CaretDown, Eye, EyeSlash, Gauge, GearSix } from "@phosphor-icons/react";
 import type {
   AiProviderConnectionStatus,
   AiProviderConnections,
@@ -26,7 +22,7 @@ import type {
 import { USAGE_READ_ELSEWHERE, usageProviderAccountUrl } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
 import { formatCost } from "../../lib/format";
-import { openExternalUrl } from "../../lib/openExternal";
+import { navigateToAppTarget, openExternalUrl } from "../../lib/openExternal";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
 import { type ThemeId, useAppStore } from "../../state/appStore";
 import { cn } from "../ui/cn";
@@ -38,14 +34,21 @@ import {
   USAGE_CARD_CLASS,
   USAGE_NUMERIC_CLASS,
   USAGE_TEXT,
+  usageLeftLevel,
+  usageLeftLevelColor,
   usagePressureColor,
 } from "./usageDesign";
-import { formatUpdatedAge } from "./usageWindowFormat";
+import { formatCountdown, formatUpdatedAge, paceVisual } from "./usageWindowFormat";
+import { resetGroupsOf } from "./UsageResetCredits";
+import { useUsageMachineName } from "./usageMachineNames";
 import "./usageSurfaces.css";
 import {
   type AccountLimitRow,
+  type LimitCard,
   type UsageAccountView,
   buildAccountRows,
+  buildLimitCards,
+  orderLimitCards,
   poolAccounts,
   quotaPopoverProviders,
 } from "./usageLimitModel";
@@ -53,11 +56,16 @@ import type { UsageRefreshOutcome, UsageSnapshotSource } from "./useUsageSnapsho
 import { setUsageProviderVisible, useUsageHeaderPreferences } from "./usageHeaderPreferences";
 import { humanizeProvider } from "./usageProviderNames";
 
-// Display names only. The limits URL is NOT re-listed here: it comes from
-// `usageProviderAccountUrl`, which is also what the host stamps onto
-// `UsageProviderStatus.accountUrl` for iOS and the web client. A second map of
-// the same thing is one edit away from the popover and the heading opening
-// different pages.
+function openProviderSettings(provider: UsageProvider, onNavigate?: () => void): void {
+  onNavigate?.();
+  navigateToAppTarget({
+    kind: "settings",
+    entryId: `agents.provider.${provider}`,
+    tab: "agents",
+    anchor: `ai-provider-${provider}`,
+  });
+}
+
 function providerConnection(
   connections: AiProviderConnections | null,
   provider: UsageProvider,
@@ -65,7 +73,6 @@ function providerConnection(
   if (!connections || provider === "opencode") return null;
   return connections[provider] ?? null;
 }
-
 
 function providerSourceLabel(status: UsageProviderStatus | null): string {
   if (status?.source === "oauth") return "OAuth";
@@ -82,21 +89,12 @@ function providerSourceLine(status: UsageProviderStatus | null, nowMs: number): 
 /** A reading older than this says its age beside the provider's name. */
 const STALE_READING_MS = 10 * 60_000;
 
-/**
- * What the provider's heading says about its reading: nothing while it is
- * fresh, its age once it is old. "OAuth · just now" on every provider was
- * transport detail the reader cannot act on, and "Waiting · not updated" sat
- * above bars that plainly had numbers.
- */
 function providerFreshness(
   status: UsageProviderStatus | null,
   accounts: readonly UsageAccountView[],
   provider: UsageProvider,
   nowMs: number,
 ): string | null {
-  // A fresher reading from another machine is the provider's age too: this
-  // machine's own poll can be hours old while every bar came from a peer a
-  // minute ago.
   let at = Date.parse(status?.updatedAt ?? status?.lastSuccessAt ?? "");
   for (const account of accounts) {
     if (account.provider !== provider) continue;
@@ -109,16 +107,6 @@ function providerFreshness(
   return `Updated ${formatUpdatedAge(new Date(at).toISOString(), nowMs)}`;
 }
 
-/**
- * How long a provider is still under service-side backoff.
- *
- * `usageTrackingService` honours its per-provider backoff for a *user* refresh
- * when the last failure was `rate_limited` — the provider is skipped and the
- * previous status is carried forward verbatim. A Retry in that state produces a
- * byte-identical snapshot, which is exactly the "Retry does nothing" report.
- * Rather than offer a button that cannot work, the notice says when the next
- * attempt happens and disables it until then.
- */
 function retryBlockedForMs(status: UsageProviderStatus, nowMs: number): number {
   if (status.errorKind !== "rate_limited") return 0;
   if (!status.nextRetryAt) return 0;
@@ -135,33 +123,19 @@ function formatWaitShort(ms: number): string {
   return `${hours}h`;
 }
 
-/**
- * A provider problem, said plainly.
- *
- * Three things were wrong with the version this replaces. It showed a
- * three-word summary and buried the provider's own sentence in a `title`
- * tooltip, so the only legible text was "Couldn't refresh". Its Retry could not
- * be told apart from a no-op — no pending state, no outcome, and in the
- * rate-limited case the service genuinely skipped the poll. And it could not be
- * dismissed, so a provider that stays unhappy left a warn dot on the row
- * forever even though the numbers below it were fine.
- *
- * Now: the real message, a retry that reports what happened, and a dismiss that
- * lasts until the surface is next opened. Dismissal is component state, not
- * storage — closing the popover or leaving the page brings it back, which is
- * the right half-life for "I've seen this, stop shouting".
- */
 function ProviderStatusNotice({
   status,
   hasReadings,
   nowMs,
   onRetry,
+  onReconnect,
   onDismiss,
 }: {
   status: UsageProviderStatus;
   hasReadings: boolean;
   nowMs: number;
   onRetry: () => Promise<UsageRefreshOutcome>;
+  onReconnect: () => void;
   onDismiss: () => void;
 }) {
   const [phase, setPhase] = useState<"idle" | "pending" | "failed" | "succeeded">("idle");
@@ -174,9 +148,6 @@ function ProviderStatusNotice({
     };
   }, []);
 
-  // The outcome is a moment, not a state: it says something happened and then
-  // gets out of the way. The notice itself disappears on success because the
-  // status it is derived from turns "ok".
   useEffect(() => {
     if (phase !== "failed" && phase !== "succeeded") return;
     const timer = window.setTimeout(() => {
@@ -187,7 +158,7 @@ function ProviderStatusNotice({
 
   const unauthed = status.state === "unauthed";
   const blockedForMs = retryBlockedForMs(status, nowMs);
-  const blocked = blockedForMs > 0;
+  const blocked = !unauthed && blockedForMs > 0;
 
   const message = status.message
     ?? (unauthed
@@ -207,15 +178,13 @@ function ProviderStatusNotice({
     }
   }, [onRetry]);
 
-  const actionLabel = phase === "pending"
-    ? (unauthed ? "Reconnecting" : "Retrying")
-    : unauthed
-      ? "Reconnect"
+  const actionLabel = unauthed
+    ? "Reconnect"
+    : phase === "pending"
+      ? "Retrying"
       : "Retry";
 
-  // The provider's sentence is already the first line of this notice;
-  // repeating it here just says it twice.
-  const failureLine = !blocked && phase === "failed"
+  const failureLine = !unauthed && !blocked && phase === "failed"
     ? (failureDetail && failureDetail !== message
       ? `Still failing: ${failureDetail}`
       : "Tried again just now — still failing.")
@@ -236,8 +205,6 @@ function ProviderStatusNotice({
         id: `usage-provider-status:${status.state}`,
         tone: "warning",
         title: message,
-        // The bars below are still real. Say so, so "couldn't refresh" is never
-        // read as "the numbers are gone".
         detail: hasReadings ? (
           <>
             Figures below are the last good reading, from{" "}
@@ -245,14 +212,20 @@ function ProviderStatusNotice({
           </>
         ) : undefined,
         actions: [
-          {
-            label: actionLabel,
-            icon: <ArrowClockwise size={11} />,
-            onClick: () => void handleRetry(),
-            busy: phase === "pending",
-            disabled: blocked,
-            title: blocked ? "Rate-limited — the next attempt runs on its own" : undefined,
-          },
+          unauthed
+            ? {
+                label: actionLabel,
+                icon: <GearSix size={11} />,
+                onClick: onReconnect,
+              }
+            : {
+                label: actionLabel,
+                icon: <ArrowClockwise size={11} />,
+                onClick: () => void handleRetry(),
+                busy: phase === "pending",
+                disabled: blocked,
+                title: blocked ? "Rate-limited — the next attempt runs on its own" : undefined,
+              },
         ],
         dismiss: { onDismiss, title: "Dismiss until you open usage again", label: "Dismiss this warning" },
         extra: outcomeLine,
@@ -267,12 +240,10 @@ function NoticeRow({
   message,
   actionLabel,
   onAction,
-  actionDisabled,
 }: {
   message: string;
   actionLabel?: string;
   onAction?: () => void;
-  actionDisabled?: boolean;
 }) {
   return (
     <Banner
@@ -282,10 +253,64 @@ function NoticeRow({
         tone: "neutral",
         title: message,
         actions: actionLabel && onAction
-          ? [{ label: actionLabel, onClick: onAction, disabled: actionDisabled }]
+          ? [{ label: actionLabel, onClick: onAction }]
           : undefined,
       }}
     />
+  );
+}
+
+// ── tile ring ────────────────────────────────────────────────────
+
+const TILE_RING_SIZE = 38;
+const TILE_RING_STROKE = 3.5;
+
+function TileHeadroomRing({
+  percentLeft,
+  brandColor,
+}: {
+  percentLeft: number | null;
+  brandColor: string;
+}) {
+  const level = percentLeft == null ? undefined : usageLeftLevel(percentLeft);
+  const stroke = percentLeft == null
+    ? "var(--kit-track)"
+    : usageLeftLevelColor(level, brandColor);
+  const clamped = percentLeft == null ? 0 : Math.max(0, Math.min(100, percentLeft));
+  const c = TILE_RING_SIZE / 2;
+  const r = (TILE_RING_SIZE - TILE_RING_STROKE) / 2;
+  const circ = 2 * Math.PI * r;
+  const dash = (clamped / 100) * circ;
+  return (
+    <svg
+      className="usage-bento-ring"
+      width={TILE_RING_SIZE}
+      height={TILE_RING_SIZE}
+      viewBox={`0 0 ${TILE_RING_SIZE} ${TILE_RING_SIZE}`}
+      aria-hidden="true"
+    >
+      <circle
+        cx={c}
+        cy={c}
+        r={r}
+        fill="none"
+        stroke="var(--kit-track)"
+        strokeWidth={TILE_RING_STROKE}
+      />
+      {percentLeft != null && clamped > 0 ? (
+        <circle
+          cx={c}
+          cy={c}
+          r={r}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={TILE_RING_STROKE}
+          strokeLinecap="round"
+          strokeDasharray={`${dash} ${circ}`}
+          transform={`rotate(-90 ${c} ${c})`}
+        />
+      ) : null}
+    </svg>
   );
 }
 
@@ -293,29 +318,25 @@ function NoticeRow({
 
 /**
  * @param nowMs The popover's clock, which ticks only while it is open.
- * @param usage The popover's snapshot subscription. Passed in rather than owned
- *   so there is one subscription, one ordering guard, and one refresh path
- *   behind this surface — see `useUsageSnapshot`.
+ * @param usage The popover's snapshot subscription.
+ * @param onNavigate Called before navigating into Settings (closes the popover).
  */
 export function UsageLimitsBand({
   nowMs,
   usage,
+  onNavigate,
 }: {
   nowMs: number;
   usage: UsageSnapshotSource;
+  onNavigate?: () => void;
 }) {
-  const { snapshot, bridgeMissing, refreshing, bindingRevision, refreshNow } = usage;
+  const { snapshot, bridgeMissing, bindingRevision, refreshNow } = usage;
   const [providerConnections, setProviderConnections] = useState<AiProviderConnections | null>(null);
+  const [expandedProvider, setExpandedProvider] = useState<UsageProvider | null>(null);
+  const [dismissedStatuses, setDismissedStatuses] = useState<Partial<Record<UsageProvider, boolean>>>({});
   const theme = useAppStore((state) => state.theme);
   const reducedMotion = usePrefersReducedMotion();
 
-  // Re-read on rebind: which provider CLIs are configured is answered by the
-  // runtime the project is bound to.
-  //
-  // Deliberately not cleared first, unlike the header's chips. Null here means
-  // "not answered yet", and this component renders that as the full provider
-  // order — so clearing would flash every provider on screen for as long as the
-  // new answer takes, which is louder than briefly keeping the old rows.
   useEffect(() => {
     let cancelled = false;
     if (!window.ade?.ai?.getStatus) return;
@@ -337,9 +358,7 @@ export function UsageLimitsBand({
     windows: snapshot?.windows,
     statuses: snapshot?.providerStatus,
   }), [providerConnections, snapshot?.windows, snapshot?.providerStatus]);
-  // Signed-in providers with no reading that DAEX reads only some of the time
-  // (Antigravity: agy failed, is not downloaded, or has no account quota): a
-  // line and a link to where the provider shows them, never an error.
+
   const elsewhereProviders = useMemo(
     () => (Object.keys(USAGE_READ_ELSEWHERE) as UsageProvider[])
       .filter((provider) => !visibleProviders.includes(provider)
@@ -360,9 +379,21 @@ export function UsageLimitsBand({
     [snapshot?.extraUsage],
   );
 
-  // Accounts are pooled once for the whole band: the same login reported by two
-  // machines is one account everywhere it appears, not once per provider row.
   const accounts = useMemo(() => poolAccounts(snapshot?.accounts), [snapshot?.accounts]);
+
+  // Pair visible providers into 2-column rows so an expanded inspector tray
+  // opens directly beneath the row of the clicked tile.
+  const providerRows = useMemo(() => {
+    const rows: UsageProvider[][] = [];
+    for (let i = 0; i < visibleProviders.length; i += 2) {
+      rows.push(visibleProviders.slice(i, i + 2));
+    }
+    return rows;
+  }, [visibleProviders]);
+
+  const dismissStatus = useCallback((provider: UsageProvider) => {
+    setDismissedStatuses((prev) => ({ ...prev, [provider]: true }));
+  }, []);
 
   if (bridgeMissing) {
     return (
@@ -372,8 +403,6 @@ export function UsageLimitsBand({
     );
   }
 
-  // The web client with no computer connected: only the account answers, so
-  // provider limits have no source. Desktop has no such check (undefined).
   const liveReadings = (window.ade?.usage as { liveReadings?: () => boolean } | undefined)?.liveReadings?.();
   if (liveReadings === false && !snapshot) {
     return (
@@ -389,7 +418,7 @@ export function UsageLimitsBand({
   }
 
   return (
-    <section className="flex flex-col gap-3" data-usage-detail-host>
+    <section className="flex flex-col gap-2.5" data-usage-detail-host>
       {visibleProviders.length === 0 && elsewhereProviders.length === 0 ? (
         <div className={cn(USAGE_CARD_CLASS, "flex flex-col items-center justify-center py-9 text-center")}>
           <Gauge size={30} weight="regular" className="mb-3 text-muted-fg" />
@@ -399,35 +428,74 @@ export function UsageLimitsBand({
           </div>
         </div>
       ) : (
-        // One quiet panel per provider (`.kit-panel`), not a frosted card: a
-        // card per provider stacked blur on the popover's own card.
-        <div className="flex flex-col gap-2.5">
-          {visibleProviders.map((provider) => (
-            <ProviderLimitsRow
-              key={provider}
-              provider={provider}
-              windows={windowsByProvider[provider] ?? []}
-              accounts={accounts}
-              connection={providerConnection(providerConnections, provider)}
-              status={snapshot?.providerStatus?.[provider] ?? null}
-              messages={(snapshot?.providerMessages ?? []).filter((message) => message.provider === provider)}
-              spendControlReached={provider === "codex" && snapshot?.spendControlReached === true}
-              nowMs={nowMs}
-              reducedMotion={reducedMotion}
-              refreshing={refreshing}
-              onRefresh={refreshNow}
-            />
-          ))}
+        <div className="usage-bento-grid">
+          {providerRows.map((pair) => {
+            // Auto-expand any provider in this row that has an undismissed error/unauthed
+            // status, or the provider the user explicitly clicked.
+            const autoAlertProviders = pair.filter((p) => {
+              const st = snapshot?.providerStatus?.[p];
+              return st && st.state !== "ok" && !dismissedStatuses[p];
+            });
+            const traysToShow: UsageProvider[] = [];
+            for (const p of pair) {
+              if (expandedProvider === p || autoAlertProviders.includes(p)) {
+                traysToShow.push(p);
+              }
+            }
+            const soloWide = pair.length === 1;
+            return (
+              <Fragment key={pair.join(":")}>
+                {pair.map((provider) => {
+                  const status = snapshot?.providerStatus?.[provider] ?? null;
+                  const isExpanded = expandedProvider === provider;
+                  return (
+                    <ProviderBentoTile
+                      key={provider}
+                      provider={provider}
+                      windows={windowsByProvider[provider] ?? []}
+                      accounts={accounts}
+                      connection={providerConnection(providerConnections, provider)}
+                      status={status}
+                      hasAlert={Boolean(status && status.state !== "ok" && !dismissedStatuses[provider])}
+                      expanded={isExpanded}
+                      wide={soloWide}
+                      theme={theme}
+                      nowMs={nowMs}
+                      onToggle={() => setExpandedProvider((cur) => (cur === provider ? null : provider))}
+                      onNavigate={onNavigate}
+                    />
+                  );
+                })}
+                {traysToShow.map((provider) => (
+                  <ProviderDetailTray
+                    key={`${provider}:tray`}
+                    provider={provider}
+                    windows={windowsByProvider[provider] ?? []}
+                    accounts={accounts}
+                    connection={providerConnection(providerConnections, provider)}
+                    status={snapshot?.providerStatus?.[provider] ?? null}
+                    dismissed={Boolean(dismissedStatuses[provider])}
+                    messages={(snapshot?.providerMessages ?? []).filter((m) => m.provider === provider)}
+                    spendControlReached={provider === "codex" && snapshot?.spendControlReached === true}
+                    theme={theme}
+                    nowMs={nowMs}
+                    reducedMotion={reducedMotion}
+                    onDismissStatus={() => dismissStatus(provider)}
+                    onRefresh={refreshNow}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </Fragment>
+            );
+          })}
           {elsewhereProviders.map((provider) => (
-            <ReadElsewhereRow key={provider} provider={provider} />
+            <ReadElsewhereRow key={provider} provider={provider} theme={theme} onNavigate={onNavigate} />
           ))}
         </div>
       )}
 
       {extraUsage.length > 0 ? (
-        // No inset: `ExtraUsageCard` is already a padded card, and the section
-        // it sits in is inside the popover's own padding.
-        <div className="grid grid-cols-1 gap-3">
+        <div className="grid grid-cols-1 gap-2.5">
           {extraUsage.map((extra) => (
             <ExtraUsageCard
               key={extra.provider}
@@ -442,52 +510,297 @@ export function UsageLimitsBand({
   );
 }
 
-// ── supporting reads ─────────────────────────────────────────────
+// ── provider bento tile ──────────────────────────────────────────
 
-// ── provider row ─────────────────────────────────────────────────
+function selectPrimaryAndSecondaryCards(cards: readonly LimitCard[]): {
+  primary: LimitCard | null;
+  secondary: LimitCard | null;
+} {
+  if (cards.length === 0) return { primary: null, secondary: null };
+  const plan = cards.find((c) => c.label === "Weekly")
+    ?? cards.find((c) => c.label === "Monthly")
+    ?? cards[0]!;
+  const secondary = cards.find((c) => c !== plan) ?? null;
+  return { primary: plan, secondary };
+}
 
-function ProviderLimitsRow({
+function shortWindowTag(label: string): string {
+  if (label === "5-hour") return "5h";
+  if (label === "Weekly") return "Wk";
+  if (label === "Monthly") return "Mo";
+  return label;
+}
+
+function ProviderBentoTile({
   provider,
   windows,
   accounts,
   connection,
   status,
-  messages,
-  spendControlReached,
+  hasAlert,
+  expanded,
+  wide,
+  theme,
   nowMs,
-  reducedMotion,
-  refreshing,
-  onRefresh,
+  onToggle,
+  onNavigate,
 }: {
   provider: UsageProvider;
   windows: UsageWindow[];
   accounts: UsageAccountView[];
   connection: AiProviderConnectionStatus | null;
   status: UsageProviderStatus | null;
-  messages: NonNullable<UsageSnapshot["providerMessages"]>;
-  spendControlReached: boolean;
+  hasAlert: boolean;
+  expanded: boolean;
+  wide: boolean;
+  theme: ThemeId;
   nowMs: number;
-  reducedMotion: boolean;
-  refreshing: boolean;
-  onRefresh: () => Promise<UsageRefreshOutcome>;
+  onToggle: () => void;
+  onNavigate?: () => void;
 }) {
   const providerLabel = humanizeProvider(provider);
+  const brandColor = providerColor(provider, theme);
   const headerPreferences = useUsageHeaderPreferences();
   const shownInHeader = headerPreferences.providers[provider];
+  const machineName = useUsageMachineName();
+
   const isAuthed = connection?.authAvailable !== false;
   const isUsageUnauthed = status?.state === "unauthed";
+  const dim = windows.length === 0 && (!isAuthed || isUsageUnauthed);
+  const usageUrl = status?.accountUrl ?? usageProviderAccountUrl(provider);
+  const sourceLine = providerSourceLine(status, nowMs);
 
-  // Dismissal is per mount, so it survives re-renders and provider polls but
-  // not closing the popover or leaving the page.
-  const [dismissed, setDismissed] = useState(false);
-  const dismiss = useCallback(() => setDismissed(true), []);
+  const cards = useMemo(
+    () => orderLimitCards(buildLimitCards(provider, windows, accounts, nowMs)),
+    [provider, windows, accounts, nowMs],
+  );
+  const rows = useMemo(
+    () => buildAccountRows(provider, windows, accounts, nowMs),
+    [provider, windows, accounts, nowMs],
+  );
 
-  /**
-   * A retry for *this* provider. Success means this provider's own status came
-   * back `ok` — a snapshot that refreshed the other provider and left this one
-   * failing is not a success here, and reporting it as one is how the old
-   * button managed to look like it worked while nothing changed.
-   */
+  const { primary, secondary } = selectPrimaryAndSecondaryCards(cards);
+  const left = primary ? Math.round(primary.percentLeft) : null;
+  const level = primary ? usageLeftLevel(primary.percentLeft) : undefined;
+  const soonestResetMs = primary
+    ? primary.segments.reduce(
+        (min, s) => (s.resetsInMs > 0 && s.resetsInMs < min ? s.resetsInMs : min),
+        Number.POSITIVE_INFINITY,
+      )
+    : Number.POSITIVE_INFINITY;
+
+  // Summarize the highest-signal secondary fact for the tile's 1-line footer.
+  const accountCount = rows.length;
+  let totalResets = 0;
+  let readyResets = 0;
+  let hotPaceLabel: string | null = null;
+  let remoteMachineLabel: string | null = null;
+
+  for (const row of rows) {
+    const groups = resetGroupsOf(row.account?.resetCredits);
+    const rowResets = groups.reduce((s, g) => s + g.count, 0);
+    totalResets += rowResets;
+    const tightest = row.cells.reduce<AccountLimitRow["cells"][number] | null>(
+      (worst, cell) => (!worst || cell.segment.percentLeft < worst.segment.percentLeft ? cell : worst),
+      null,
+    );
+    const atLimit = tightest != null && tightest.segment.percentLeft <= 0;
+    if (atLimit && groups.some((g) => g.next && !g.blocked)) {
+      readyResets += 1;
+    }
+    if (atLimit) {
+      hotPaceLabel = "Limit hit";
+    } else if (!hotPaceLabel) {
+      const p = paceVisual(tightest?.segment.window.pacing);
+      if (p?.tone === "hot") hotPaceLabel = p.label;
+    }
+    if (!remoteMachineLabel && row.account?.notSignedInHere && row.cells.length > 0 && row.account.readingFrom) {
+      remoteMachineLabel = `On ${machineName(row.account.readingFrom.machineKey, row.account.readingFrom.label)}`;
+    }
+  }
+
+  const footerBits: string[] = [];
+  if (accountCount > 1) {
+    footerBits.push(`${accountCount} accts`);
+  } else if (remoteMachineLabel) {
+    footerBits.push(remoteMachineLabel);
+  } else if (totalResets > 0 && readyResets === 0) {
+    footerBits.push(`${totalResets} ${totalResets === 1 ? "reset" : "resets"}`);
+  }
+  // Show secondary window on the tile when there's breathing room (no hot pace
+  // pill crowding the narrow 2-column footer, or when the tile spans full width).
+  if (secondary && (!hotPaceLabel || wide)) {
+    footerBits.unshift(`${shortWindowTag(secondary.label)} ${Math.round(secondary.percentLeft)}%`);
+  }
+
+  const handleOpenSettings = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      openProviderSettings(provider, onNavigate);
+    },
+    [onNavigate, provider],
+  );
+
+  return (
+    <section
+      data-provider-limits={provider}
+      data-expanded={expanded || undefined}
+      data-wide={wide || undefined}
+      data-level={level}
+      data-alert={hasAlert || undefined}
+      className="usage-bento-tile"
+      style={{ "--tile-brand": brandColor } as CSSProperties}
+    >
+      <div className="usage-bento-head" title={sourceLine}>
+        <button
+          type="button"
+          className="usage-bento-title-btn"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-label={`${expanded ? "Collapse" : "Expand"} ${providerLabel} details`}
+        >
+          <ProviderMark provider={provider} size={15} dim={dim} />
+          <span className="usage-bento-name">{providerLabel}</span>
+        </button>
+        <span className="usage-provider-actions">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setUsageProviderVisible(provider, !shownInHeader);
+            }}
+            aria-label={`${shownInHeader ? "Hide" : "Show"} ${providerLabel} in usage bar`}
+            aria-pressed={shownInHeader}
+            title={`${shownInHeader ? "Hide" : "Show"} ${providerLabel} in usage bar`}
+          >
+            {shownInHeader ? <Eye size={12} weight="regular" /> : <EyeSlash size={12} weight="regular" />}
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenSettings}
+            aria-label={`Open ${providerLabel} settings`}
+            title={`${providerLabel} settings`}
+          >
+            <GearSix size={12} weight="regular" />
+          </button>
+          {usageUrl ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openExternalUrl(usageUrl);
+              }}
+              aria-label={`Open ${providerLabel} limits in browser`}
+              title={`Open ${providerLabel} limits in browser`}
+            >
+              <ArrowSquareOut size={12} weight="regular" />
+            </button>
+          ) : null}
+        </span>
+      </div>
+
+      <button
+        type="button"
+        className="usage-bento-hit"
+        onClick={onToggle}
+        aria-expanded={expanded}
+      >
+        <div className="usage-bento-hero">
+          <div className="usage-bento-stat">
+            {left != null ? (
+              <>
+                <div className={cn("usage-bento-pct", USAGE_NUMERIC_CLASS)} data-level={level}>
+                  <span>{left}%</span>
+                  <small>left</small>
+                </div>
+                <div className={cn("usage-bento-win", USAGE_NUMERIC_CLASS)}>
+                  {primary?.label}
+                  {Number.isFinite(soonestResetMs) ? ` · ${formatCountdown(soonestResetMs)}` : ""}
+                </div>
+              </>
+            ) : dim ? (
+              <div className="usage-bento-empty" data-tone="warn">Sign-in needed</div>
+            ) : status?.state === "error" ? (
+              <div className="usage-bento-empty" data-tone="warn">Couldn't refresh</div>
+            ) : (
+              <div className="usage-bento-empty">Waiting…</div>
+            )}
+          </div>
+          <TileHeadroomRing percentLeft={left} brandColor={brandColor} />
+        </div>
+
+        <div className="usage-bento-foot">
+          <span className="usage-bento-meta">
+            {readyResets > 0 ? (
+              <span className="usage-bento-pill" data-tone="ok">Reset ready</span>
+            ) : hotPaceLabel ? (
+              <span className="usage-bento-pill" data-tone="hot">
+                <i aria-hidden="true" />
+                {hotPaceLabel}
+              </span>
+            ) : null}
+            {footerBits.length > 0 ? (
+              <span className={cn("truncate", USAGE_NUMERIC_CLASS)}>{footerBits.join(" · ")}</span>
+            ) : left != null && !hotPaceLabel && readyResets === 0 ? (
+              <span className="truncate">
+                {rows[0]?.account?.email ?? status?.accountEmail ?? "This machine"}
+              </span>
+            ) : null}
+          </span>
+          <CaretDown
+            size={11}
+            weight="bold"
+            className="usage-bento-caret"
+            data-open={expanded || undefined}
+            aria-hidden="true"
+          />
+        </div>
+      </button>
+    </section>
+  );
+}
+
+// ── inline expanded detail tray ──────────────────────────────────
+
+function ProviderDetailTray({
+  provider,
+  windows,
+  accounts,
+  connection,
+  status,
+  dismissed,
+  messages,
+  spendControlReached,
+  theme,
+  nowMs,
+  reducedMotion,
+  onDismissStatus,
+  onRefresh,
+  onNavigate,
+}: {
+  provider: UsageProvider;
+  windows: UsageWindow[];
+  accounts: UsageAccountView[];
+  connection: AiProviderConnectionStatus | null;
+  status: UsageProviderStatus | null;
+  dismissed: boolean;
+  messages: NonNullable<UsageSnapshot["providerMessages"]>;
+  spendControlReached: boolean;
+  theme: ThemeId;
+  nowMs: number;
+  reducedMotion: boolean;
+  onDismissStatus: () => void;
+  onRefresh: () => Promise<UsageRefreshOutcome>;
+  onNavigate?: () => void;
+}) {
+  const providerLabel = humanizeProvider(provider);
+  const brandColor = providerColor(provider, theme);
+  const isAuthed = connection?.authAvailable !== false;
+  const isUsageUnauthed = status?.state === "unauthed";
+  const usageUrl = status?.accountUrl ?? usageProviderAccountUrl(provider);
+  const sourceLine = providerSourceLine(status, nowMs);
+  const freshness = providerFreshness(status, accounts, provider, nowMs);
+
   const retryProvider = useCallback(async (): Promise<UsageRefreshOutcome> => {
     const outcome = await onRefresh();
     if (!outcome.ok) return outcome;
@@ -498,6 +811,10 @@ function ProviderLimitsRow({
     return outcome;
   }, [onRefresh, provider]);
 
+  const handleOpenSettings = useCallback(() => {
+    openProviderSettings(provider, onNavigate);
+  }, [onNavigate, provider]);
+
   const statusNotice = status && status.state !== "ok" && !dismissed
     ? (
       <ProviderStatusNotice
@@ -505,142 +822,120 @@ function ProviderLimitsRow({
         hasReadings={windows.length > 0}
         nowMs={nowMs}
         onRetry={retryProvider}
-        onDismiss={dismiss}
+        onReconnect={handleOpenSettings}
+        onDismiss={onDismissStatus}
       />
     )
     : null;
 
-  const usageUrl = status?.accountUrl ?? usageProviderAccountUrl(provider);
-  const moreLink = USAGE_READ_ELSEWHERE[provider]?.more ?? null;
-  const sourceLine = providerSourceLine(status, nowMs);
-  const freshness = providerFreshness(status, accounts, provider, nowMs);
-  // One row per account, each with that account's own windows stacked.
   const rows = buildAccountRows(provider, windows, accounts, nowMs);
   const dim = windows.length === 0 && (!isAuthed || isUsageUnauthed);
-
-  /**
-   * The row a provider shows before it has any readings.
-   *
-   * Its key is the one `buildAccountRows` gives an account-less row, so the
-   * first real reading REPLACES this row rather than remounting beside it. A
-   * different key here made React tear the row down and build a new one the
-   * moment the snapshot landed, which threw away hover and popover state.
-   */
   const identityRows: AccountLimitRow[] = rows.length > 0
     ? rows
-    : [{ key: `${provider}:this-machine`, provider, account: null, cells: [] }];
+    : statusNotice || dim
+      ? []
+      : [{ key: `${provider}:this-machine`, provider, account: null, cells: [] }];
 
   return (
-    <section data-provider-limits={provider} className="kit-panel usage-provider">
-      {/* Logo · name · its age when old ……… actions on hover, then the accounts. */}
-      <div className="usage-provider-head" title={sourceLine}>
-        <ProviderMark provider={provider} size={16} dim={dim} />
-        <span className="usage-provider-name">{providerLabel}</span>
-        {freshness ? <span className="usage-provider-source">{freshness}</span> : null}
-        <span className="usage-provider-actions">
-          <button
-            type="button"
-            onClick={() => setUsageProviderVisible(provider, !shownInHeader)}
-            aria-label={`${shownInHeader ? "Hide" : "Show"} ${providerLabel} in usage bar`}
-            aria-pressed={shownInHeader}
-            title={`${shownInHeader ? "Hide" : "Show"} ${providerLabel} in usage bar`}
-          >
-            {shownInHeader ? <Eye size={12} weight="regular" /> : <EyeSlash size={12} weight="regular" />}
-          </button>
-          {usageUrl ? (
-            <button
-              type="button"
-              onClick={() => openExternalUrl(usageUrl)}
-              aria-label={`Open ${providerLabel} limits in browser`}
-              title={`Open ${providerLabel} limits in browser`}
-            >
-              <ArrowSquareOut size={12} weight="regular" />
-            </button>
-          ) : null}
-        </span>
+    <div
+      className="usage-bento-tray"
+      data-provider-tray={provider}
+      style={{ "--tile-brand": brandColor } as CSSProperties}
+    >
+      <div className="usage-bento-tray-head">
+        <ProviderMark provider={provider} size={13} dim={dim} />
+        <span className="usage-bento-tray-title">{providerLabel}</span>
+        {rows.length > 1 ? (
+          <span className="usage-provider-source">{rows.length} accounts</span>
+        ) : freshness ? (
+          <span className="usage-provider-source">{freshness}</span>
+        ) : null}
       </div>
+
       <div className="usage-provider-body">
-      {spendControlReached ? <NoticeRow message="Spending cap reached" /> : null}
-
-      {/* A failed refresh sits above the readings it could not update — with
-          the provider's own words, an honest retry, and a dismiss (see
-          `ProviderStatusNotice`). It never claims the bars are gone. */}
-      {statusNotice}
-
-      {messages.slice(0, 1).map((message) => (
-        <Banner
-          key={message.id}
-          layout="inline"
-          model={{
-            id: `usage-message:${message.id}`,
-            tone: "info",
-            title: message.kind === "headline" ? "Notice" : "Update",
-            detail: message.message,
-          }}
-        />
-      ))}
-
-      {identityRows.map((row) => (
-        <UsageAccountRow
-          key={row.key}
-          row={row}
-          // The popover reads the tab's own machine, so a spend goes there too.
-          pin={null}
-          providerTitle={sourceLine}
-          fallbackAccountUrl={usageUrl}
-          fallbackEmail={status?.accountEmail ?? null}
-          nowMs={nowMs}
-          reducedMotion={reducedMotion}
-          dim={dim}
-        />
-      ))}
-
-      {rows.length > 0 ? null : dim ? (
-        statusNotice ? null : (
-          <NoticeRow
-            message={status?.message ?? "Not signed in"}
-            actionLabel="Reconnect"
-            onAction={() => void onRefresh()}
-            actionDisabled={refreshing}
+        {spendControlReached ? <NoticeRow message="Spending cap reached" /> : null}
+        {statusNotice}
+        {messages.slice(0, 1).map((message) => (
+          <Banner
+            key={message.id}
+            layout="inline"
+            model={{
+              id: `usage-message:${message.id}`,
+              tone: "info",
+              title: message.kind === "headline" ? "Notice" : "Update",
+              detail: message.message,
+            }}
           />
-        )
-      ) : status?.state === "error" ? (
-        <div className="usage-footnote px-1.5">
-          {status.message ?? "Couldn't reach this provider — retrying"}
-        </div>
-      ) : (
-        // Words, not grey skeleton bars: a provider that has not answered yet
-        // looked identical to one that never would.
-        <div className="usage-footnote px-1.5">Waiting for the first reading</div>
-      )}
-      {moreLink && rows.length > 0 ? (
-        <div className="usage-footnote px-1.5">
-          <button
-            type="button"
-            onClick={() => openExternalUrl(moreLink.url)}
-            className="underline underline-offset-2 hover:text-fg"
-          >
-            {moreLink.label}
-          </button>
-        </div>
-      ) : null}
+        ))}
+        {identityRows.map((row) => (
+          <UsageAccountRow
+            key={row.key}
+            row={row}
+            pin={null}
+            providerTitle={sourceLine}
+            fallbackAccountUrl={usageUrl}
+            fallbackEmail={status?.accountEmail ?? null}
+            nowMs={nowMs}
+            reducedMotion={reducedMotion}
+            dim={dim}
+          />
+        ))}
+        {rows.length > 0 ? null : dim ? (
+          statusNotice ? null : (
+            <NoticeRow
+              message={status?.message ?? "Not signed in"}
+              actionLabel="Reconnect"
+              onAction={handleOpenSettings}
+            />
+          )
+        ) : status?.state === "error" ? (
+          <div className="usage-footnote px-1.5">
+            {status.message ?? "Couldn't reach this provider — retrying"}
+          </div>
+        ) : (
+          <div className="usage-footnote px-1.5">Waiting for the first reading</div>
+        )}
       </div>
-    </section>
+    </div>
   );
 }
 
 /** A provider with no reading here (`USAGE_READ_ELSEWHERE`): its logo, one line, and the provider's page. */
-function ReadElsewhereRow({ provider }: { provider: UsageProvider }) {
+function ReadElsewhereRow({
+  provider,
+  theme,
+  onNavigate,
+}: {
+  provider: UsageProvider;
+  theme: ThemeId;
+  onNavigate?: () => void;
+}) {
   const providerLabel = humanizeProvider(provider);
+  const brandColor = providerColor(provider, theme);
   const url = usageProviderAccountUrl(provider);
   const elsewhere = USAGE_READ_ELSEWHERE[provider];
   return (
-    <section data-provider-limits={provider} className="kit-panel usage-provider">
-      <div className="usage-provider-head">
-        <ProviderMark provider={provider} size={16} />
-        <span className="usage-provider-name">{providerLabel}</span>
-        {url ? (
-          <span className="usage-provider-actions">
+    <section
+      data-provider-limits={provider}
+      data-wide="true"
+      className="usage-bento-tile usage-bento-elsewhere"
+      style={{ "--tile-brand": brandColor } as CSSProperties}
+    >
+      <div className="usage-bento-head">
+        <span className="usage-bento-title-btn">
+          <ProviderMark provider={provider} size={15} />
+          <span className="usage-bento-name">{providerLabel}</span>
+        </span>
+        <span className="usage-provider-actions">
+          <button
+            type="button"
+            onClick={() => openProviderSettings(provider, onNavigate)}
+            aria-label={`Open ${providerLabel} settings`}
+            title={`${providerLabel} settings`}
+          >
+            <GearSix size={12} weight="regular" />
+          </button>
+          {url ? (
             <button
               type="button"
               onClick={() => openExternalUrl(url)}
@@ -649,25 +944,23 @@ function ReadElsewhereRow({ provider }: { provider: UsageProvider }) {
             >
               <ArrowSquareOut size={12} weight="regular" />
             </button>
-          </span>
-        ) : null}
+          ) : null}
+        </span>
       </div>
-      <div className="usage-provider-body">
-        <div className="usage-footnote px-1.5">
-          {`${BRAND.NAME} has no ${providerLabel} reading on this machine. ${elsewhere?.where ?? ""}`}
-          {(elsewhere?.links ?? []).map((link) => (
-            <span key={link.url}>
-              {" "}
-              <button
-                type="button"
-                onClick={() => openExternalUrl(link.url)}
-                className="underline underline-offset-2 hover:text-fg"
-              >
-                {link.label}
-              </button>
-            </span>
-          ))}
-        </div>
+      <div className="usage-footnote px-2.5 pb-2.5">
+        {`${BRAND.NAME} has no ${providerLabel} reading on this machine. ${elsewhere?.where ?? ""}`}
+        {(elsewhere?.links ?? []).map((link) => (
+          <span key={link.url}>
+            {" "}
+            <button
+              type="button"
+              onClick={() => openExternalUrl(link.url)}
+              className="underline underline-offset-2 hover:text-fg"
+            >
+              {link.label}
+            </button>
+          </span>
+        ))}
       </div>
     </section>
   );
@@ -703,7 +996,6 @@ function ProviderHeading({
 
 // ── extra usage (monthly spend) ──────────────────────────────────
 
-/** ISO 4217 alphabetic code shape — the only thing `Intl` accepts as a currency. */
 const ISO_4217 = /^[A-Za-z]{3}$/;
 
 function ExtraUsageCard({
@@ -722,22 +1014,13 @@ function ExtraUsageCard({
   const tone = providerColor(extra.provider, theme);
   const usedUsd = extra.usedCreditsUsd;
   const limitUsd = extra.monthlyLimitUsd;
-  // Clamped at both ends. The provider payload supplies `usedCreditsUsd`
-  // unvalidated, and a negative drove both the pressure colour and a negative
-  // CSS bar width.
   const percent = limitUsd > 0 ? Math.max(0, Math.min(100, (usedUsd / limitUsd) * 100)) : 0;
   const fillColor = usagePressureColor(percent, tone);
-  // `Intl` throws a RangeError — during render, taking the whole band down — on
-  // anything that is not a well-formed ISO 4217 code, and the currency arrives
-  // from a provider payload. Anything else falls back to USD.
-  // `currency` is a required string on `ExtraUsage`, so the guard is about its
-  // *value*, not its presence: `Intl` throws a RangeError — during render,
-  // taking the whole band down — on anything that is not well-formed ISO 4217.
   const currency = ISO_4217.test(extra.currency) ? extra.currency.toUpperCase() : "USD";
   const formatUsd = (v: number) => formatCost(v, currency);
 
   return (
-    <div className={cn(USAGE_CARD_CLASS, "px-4 py-3.5")}>
+    <div className={cn(USAGE_CARD_CLASS, "px-3.5 py-3")}>
       <div className="flex items-center justify-between gap-3">
         <ProviderHeading
           provider={extra.provider}
@@ -751,7 +1034,7 @@ function ExtraUsageCard({
       </div>
 
       {limitUsd > 0 ? (
-        <div className={cn("mt-2.5 h-2.5 w-full", USAGE_BAR_TRACK_CLASS)}>
+        <div className={cn("mt-2 h-2 w-full", USAGE_BAR_TRACK_CLASS)}>
           <div
             className="h-full rounded-full"
             style={{
@@ -762,7 +1045,7 @@ function ExtraUsageCard({
           />
         </div>
       ) : (
-        <div className={cn(USAGE_TEXT.micro, "mt-2 text-muted-fg")}>No monthly limit configured</div>
+        <div className={cn(USAGE_TEXT.micro, "mt-1.5 text-muted-fg")}>No monthly limit configured</div>
       )}
     </div>
   );
