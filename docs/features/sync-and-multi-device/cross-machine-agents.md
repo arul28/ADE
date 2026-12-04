@@ -212,7 +212,9 @@ actions and anything machine-wide. The account pairing is the trust boundary.
 
 ## Limits
 
-- An agent's `daex machines list` is the agent-safe roster.
+- An agent's `daex machines list` is the agent-safe roster. It and `daex
+  devices` end with what the account can run on DAEX Cloud when no machine fits
+  (`cloudCanRun` in the JSON, from the account's own cloud list).
 - A person's terminal with no chat starts remote children at `ask`.
 - `--personal` children on another machine do not report back.
 - A remote `chat create` that lost its answer leaves a child whose reports are

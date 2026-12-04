@@ -186,7 +186,8 @@ session, a lane, a terminal, a sign-in) has to be sent to **that** machine:
 You can use those machines too. When a check needs another operating system
 or real hardware, list them (`daex machines list --projects --text`, `daex
 devices --text`) and ask once with `daex chat ask` for that machine. Wait for a yes, then
-run the check there with `--machine` before you call it unverified.
+run the check there with `--machine` before you call it unverified. When none
+fits, DAEX Cloud may run it (Windows too): read the `daex-cloud` skill, then ask.
 
 ## Account-wide features live on the account server
 
