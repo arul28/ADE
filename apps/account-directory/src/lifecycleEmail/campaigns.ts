@@ -380,7 +380,7 @@ const firstSuccessNextStep: LifecycleCampaign = {
 export const WHATS_NEW: ReadonlyArray<{ day: string; text: string }> = [
   { day: "2026-11-29", text: "Cloud Macs with Xcode for Apple builds, by the minute on your monthly credits." },
   { day: "2026-11-26", text: "A DAEX Cloud iPhone: run an iPhone Simulator in the cloud, by the minute on your monthly credits." },
-  { day: "2026-11-30",text: "The cloud computer size you picked last is the default for the next one." },
+  { day: "2026-11-30", text: "The cloud computer size you picked last is the default for the next one." },
   { day: "2026-11-29", text: "Rename a project, rename its folder or move it, from the project menu." },
   { day: "2026-11-29", text: "DAEX Free Models: models you can use at no cost on any plan in the United States and Canada, paid for by ads, once you turn them on." },
   { day: "2026-11-28", text: "When a provider ships a newer version of your model, the chat suggests it." },
