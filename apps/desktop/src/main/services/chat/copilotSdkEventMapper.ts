@@ -67,8 +67,17 @@ export type CopilotSdkEventMapperState = {
   /** The last draft a pass wrote, shown at the end only if nothing was committed. */
   fusionHeldReply: { text: string; itemId?: string } | null;
   fusionReplyShown: boolean;
-  /** The finished multi-pass turn's summary, said after the turn with its premium requests (`takeCopilotFusionTurnNotice`). */
+  /** The finished multi-pass turn's summary, said after the turn with what it cost (`takeCopilotFusionTurnNotice`). */
   fusionTurnSummary: string | null;
+  /** The finished Fusion turn's cost in GitHub AI credits (`session.fusion_completed` `totalNanoAiu` / 1e9). */
+  fusionTurnCredits: number | null;
+  /**
+   * What this turn wrote, for its files-changed row (`copilotTurnOwnPaths`):
+   * the files Copilot's edit tools changed, and whether any tool ran that can
+   * write where DAEX cannot see (a shell, an MCP or other non-read tool).
+   */
+  turnEditedPaths: Set<string>;
+  turnUnseenWrites: boolean;
 };
 export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
   return {
@@ -98,6 +107,9 @@ export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
     fusionHeldReply: null,
     fusionReplyShown: false,
     fusionTurnSummary: null,
+    fusionTurnCredits: null,
+    turnEditedPaths: new Set(),
+    turnUnseenWrites: false,
   };
 }
 
@@ -227,6 +239,9 @@ function fusionCompleted(state: CopilotSdkEventMapperState, data: Record<string,
   const requests = requestCount != null && requestCount > phaseCount ? `, ${requestCount} model requests` : "";
   const on = models.length ? ` on ${models.join(", ")}` : "";
   state.fusionTurnSummary = `Copilot Fusion ran ${phaseCount} passes${phases}${requests}${on}`;
+  // Copilot bills in AI credits (1 credit = US$0.01); the turn's own total is exact.
+  const nano = number(data.totalNanoAiu);
+  state.fusionTurnCredits = nano != null && nano > 0 ? nano / 1e9 : null;
 }
 
 /**
@@ -235,11 +250,15 @@ function fusionCompleted(state: CopilotSdkEventMapperState, data: Record<string,
  */
 export function takeCopilotFusionTurnNotice(state: CopilotSdkEventMapperState, premiumRequests: number | null, turnId: string): AgentChatEvent[] {
   const summary = state.fusionTurnSummary;
+  const credits = state.fusionTurnCredits;
   state.fusionTurnSummary = null;
+  state.fusionTurnCredits = null;
   if (!summary) return [];
-  const cost = premiumRequests != null && premiumRequests > 0
-    ? `; this message used ${Number.isInteger(premiumRequests) ? premiumRequests : premiumRequests.toFixed(1)} premium requests.`
-    : ". Each pass counts toward your Copilot usage.";
+  const cost = credits != null
+    ? `; this message used ${credits >= 10 ? Math.round(credits) : credits.toFixed(1)} AI credits (US$${(credits / 100).toFixed(2)}).`
+    : premiumRequests != null && premiumRequests > 0
+      ? `; this message used ${Number.isInteger(premiumRequests) ? premiumRequests : premiumRequests.toFixed(1)} premium requests.`
+      : ". Each pass counts toward your Copilot usage.";
   return [{ type: "system_notice", noticeKind: "info", message: `${summary}${cost}`, turnId }];
 }
 
@@ -519,7 +538,42 @@ function copilotShellReadEvents(
   return [row];
 }
 
+/**
+ * Copilot tools that only read (or talk), so they change no file, and its
+ * edit tools, whose completion lists every file they changed (`fileEdits`,
+ * seen live for `apply_patch` on runtime 1.0.120).
+ */
+const COPILOT_SEEN_WRITE_TOOLS = new Set([
+  "apply_patch", "create", "edit", "str_replace", "str_replace_editor", "insert", "write",
+  "Read", "view", "glob", "rg", "grep", "web_fetch", "web_search", "report_intent", "task_complete",
+  "think", "ask_user", "read_agent", "list_agents", "read_bash", "read_powershell", "list_bash", "list_powershell",
+  "skill", "fetch_copilot_cli_documentation", "update_todo", "sql",
+]);
+
+/**
+ * The paths a files-changed row may list for this Copilot turn: the files its
+ * edit tools changed, or null when a shell or another tool that can write ran
+ * (any lane change may then be its), and the whole lane diff stands.
+ */
+export function copilotTurnOwnPaths(state: CopilotSdkEventMapperState): ReadonlySet<string> | null {
+  return state.turnUnseenWrites ? null : state.turnEditedPaths;
+}
+
+/** Notes what a mapped event says about this turn's writes. */
+function noteCopilotTurnWrites(state: CopilotSdkEventMapperState, events: AgentChatEvent[]): AgentChatEvent[] {
+  for (const event of events) {
+    if (event.type === "file_change") state.turnEditedPaths.add(event.path);
+    else if (event.type === "command") state.turnUnseenWrites = true;
+    else if (event.type === "tool_call" && (event.mcp || !COPILOT_SEEN_WRITE_TOOLS.has(event.tool))) state.turnUnseenWrites = true;
+  }
+  return events;
+}
+
 export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state: CopilotSdkEventMapperState }): AgentChatEvent[] {
+  return noteCopilotTurnWrites(args.state, mapCopilotSdkEventRows(event, args));
+}
+
+function mapCopilotSdkEventRows(event: unknown, args: { turnId: string; state: CopilotSdkEventMapperState }): AgentChatEvent[] {
   const root = record(event);
   const data = record(root?.data) ?? {};
   if (!root) return [];

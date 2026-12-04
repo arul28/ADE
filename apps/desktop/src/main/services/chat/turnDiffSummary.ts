@@ -210,6 +210,26 @@ async function untrackedFiles(cwd: string, statusStdout: string, only?: Readonly
  * again", the second is "the turn changed nothing" — so callers that only
  * render on content should check `files.length`, not truthiness.
  */
+/**
+ * The summary narrowed to the files an agent reported writing (`paths`,
+ * absolute or relative to `cwd`), with totals recounted. A file the agent
+ * wrote that git does not list (ignored) stays out: the row shows git's view.
+ */
+export function turnDiffSummaryForPaths(summary: TurnDiffSummary, paths: ReadonlySet<string>, cwd: string): TurnDiffSummary {
+  const wanted = new Set<string>();
+  for (const raw of paths) {
+    const relative = path.isAbsolute(raw) ? path.relative(cwd, raw) : raw;
+    if (relative && !relative.startsWith("..")) wanted.add(relative.split(path.sep).join("/"));
+  }
+  const files = summary.files.filter((file) => wanted.has(file.path));
+  return {
+    ...summary,
+    files,
+    totalAdditions: files.reduce((sum, file) => sum + file.additions, 0),
+    totalDeletions: files.reduce((sum, file) => sum + file.deletions, 0),
+  };
+}
+
 export async function collectTurnDiffSummary(args: {
   cwd: string;
   beforeSha: string;

@@ -366,7 +366,10 @@ function sessionRouting(config: CopilotSdkSessionConfig, resume: boolean): Pick<
   // Auto with a tier: a Fusion tier is `model: "fusion"` plus `fusionTier`
   // (the CLI's `--model fusion --fusion-tier`; the stored model id stays
   // `auto`); Intelligence is an Auto preference, `autoTier`. The two options
-  // cannot be combined. Auto without a tier keeps Copilot's default routing.
+  // cannot be combined. Auto without a tier is still `model: "auto"`: no
+  // model at all is the account's default model (Claude Sonnet 5.5 on a live
+  // Enterprise seat, runtime 1.0.120), not Auto, and a later tier switch
+  // then fails ("requires the selected model to be `auto`").
   const auto = !selected;
   const fusionTier = auto ? copilotFusionTierOf(config.autoTier) : null;
   const capi: CopilotSdk.CapiSessionOptions = {
@@ -374,7 +377,7 @@ function sessionRouting(config: CopilotSdkSessionConfig, resume: boolean): Pick<
     ...(fusionTier ? { fusionTier } : auto && config.autoTier ? { autoTier: config.autoTier } : {}),
   };
   return {
-    model: fusionTier ? "fusion" : auto && config.autoTier ? "auto" : selected,
+    model: fusionTier ? "fusion" : auto ? "auto" : selected,
     ...(resume ? { inference: { defaultProvider: null } } : {}),
     ...(Object.keys(capi).length ? { github: { capi } } : {}),
   };

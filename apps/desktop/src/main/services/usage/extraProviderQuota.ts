@@ -637,8 +637,11 @@ async function pollCopilotQuotaFromRuntime(
   if (!authInfo) return signedOut("copilot");
   const user = asRecord(authInfo.copilotUser);
   if (!user) return null;
-  const parsed = parseCopilotQuota(user, resolved.nowMs, null);
-  return freshResult("copilot", parsed.windows, { plan: parsed.plan }, "Copilot's account record had no premium quota");
+  // The GitHub login Copilot signs in as names the account on the card (the
+  // runtime's record carries no email).
+  const login = toOptionalString(authInfo.login) ?? toOptionalString(user.login) ?? null;
+  const parsed = parseCopilotQuota(user, resolved.nowMs, login);
+  return freshResult("copilot", parsed.windows, { email: login, plan: parsed.plan }, "Copilot's account record had no premium quota");
 }
 
 export async function pollCopilotQuota(

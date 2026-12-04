@@ -571,6 +571,7 @@ import {
   collectTurnDiffSummary,
   countAddedLines,
   parseNumstatZ,
+  turnDiffSummaryForPaths,
   type WorkingTreeFingerprint,
 } from "./turnDiffSummary";
 import {
@@ -1894,7 +1895,7 @@ import type { CopilotRewindListing, CopilotRewindPreview, CopilotRewindResult } 
 import type { CopilotSdkQueueRequest, CopilotSdkQueueResult, CopilotSdkTaskControl, CopilotSdkTaskControlResult } from "./copilotSdkProtocol";
 import { copilotPersonAnswer } from "./copilotSdkProtocol";
 import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
-import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
+import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, copilotTurnOwnPaths, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
 import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel } from "./copilotSdkPermissions";
 import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -24143,11 +24144,17 @@ export function createAgentChatService(args: {
    */
   const turnDiffSummariesInFlight = new Map<string, number>();
 
-  const emitTurnDiffSummaryIfChanged = async (managed: ManagedChatSession, turnId: string): Promise<void> => {
+  /**
+   * `onlyPaths`: the files this turn's agent is known to have written (a
+   * provider that reports every write, Copilot so far); other lane changes
+   * made during the turn (the person's, another agent's) are not its. Null
+   * keeps the whole lane diff.
+   */
+  const emitTurnDiffSummaryIfChanged = async (managed: ManagedChatSession, turnId: string, onlyPaths?: ReadonlySet<string> | null): Promise<void> => {
     const sessionId = managed.session.id;
     turnDiffSummariesInFlight.set(sessionId, (turnDiffSummariesInFlight.get(sessionId) ?? 0) + 1);
     try {
-      await emitTurnDiffSummary(managed, turnId);
+      await emitTurnDiffSummary(managed, turnId, onlyPaths ?? null);
     } finally {
       const left = (turnDiffSummariesInFlight.get(sessionId) ?? 1) - 1;
       if (left > 0) turnDiffSummariesInFlight.set(sessionId, left);
@@ -24155,7 +24162,7 @@ export function createAgentChatService(args: {
     }
   };
 
-  const emitTurnDiffSummary = async (managed: ManagedChatSession, turnId: string): Promise<void> => {
+  const emitTurnDiffSummary = async (managed: ManagedChatSession, turnId: string, onlyPaths: ReadonlySet<string> | null): Promise<void> => {
     const beforeSha = managed.turnBeforeSha;
     const beforeTreePromise = managed.turnBeforeTree;
     managed.turnBeforeSha = null;
@@ -24177,12 +24184,13 @@ export function createAgentChatService(args: {
       // as "nothing happened" and return on — so the most common shape of agent
       // turn, edit-and-wait-for-review, showed no files-changed row at all.
       // `collectTurnDiffSummary` compares against the working tree in that case.
-      const summary = await collectTurnDiffSummary({
+      const collected = await collectTurnDiffSummary({
         cwd: managed.laneWorktreePath,
         beforeSha,
         afterSha,
         beforeTree,
       });
+      const summary = collected && onlyPaths ? turnDiffSummaryForPaths(collected, onlyPaths, managed.laneWorktreePath) : collected;
       if (!summary || summary.files.length === 0) return;
 
       emitChatEvent(managed, {
@@ -72452,7 +72460,7 @@ export function createAgentChatService(args: {
         if (runtime.activeTurnId !== turnId) return;
         runtime.busy = false;
         runtime.activeTurnId = null;
-        void emitTurnDiffSummaryIfChanged(managed, turnId);
+        void emitTurnDiffSummaryIfChanged(managed, turnId, copilotTurnOwnPaths(runtime.eventMapperState));
         markSessionIdleWithFreshCache(managed);
         const held = runtime.eventMapperState.heldRateLimitError;
         runtime.eventMapperState.heldRateLimitError = null;
@@ -73474,7 +73482,7 @@ export function createAgentChatService(args: {
       runtime.turnSettled = undefined;
       // The turn's files from Git, with the start state a file rewind (Undo)
       // needs; Copilot's own edit events alone carry neither.
-      void emitTurnDiffSummaryIfChanged(managed, turnId);
+      void emitTurnDiffSummaryIfChanged(managed, turnId, copilotTurnOwnPaths(runtime.eventMapperState));
       markSessionIdleWithFreshCache(managed);
       // A rate-limit error held for the Auto-switch question that nothing
       // answered with "yes" is still this turn's error.
@@ -73504,7 +73512,7 @@ export function createAgentChatService(args: {
       runtime.activeTurnId = null;
       runtime.turnSettled?.(runtime.interrupted);
       runtime.turnSettled = undefined;
-      void emitTurnDiffSummaryIfChanged(managed, turnId);
+      void emitTurnDiffSummaryIfChanged(managed, turnId, copilotTurnOwnPaths(runtime.eventMapperState));
       markSessionIdleWithFreshCache(managed);
       const message = error instanceof Error ? error.message : String(error);
       // An interrupt (the user's, or the worker dying, which reports itself)
@@ -91316,8 +91324,9 @@ export function createAgentChatService(args: {
           }
         } catch (error) {
           if (managed.runtime === runtime && managed.session.copilotAutoTier === tier) {
-            managed.session.copilotAutoTier = runtime.autoTier;
-            runtime.pendingAutoTier = null;
+            // A refused switch leaves Copilot's earlier pick in place, a
+            // pending one too (accepted, applying from the next message).
+            managed.session.copilotAutoTier = runtime.pendingAutoTier ?? runtime.autoTier;
             // A tier the plan does not include (Fusion High or Max on most
             // plans) is refused by name; say so rather than the raw RPC text.
             const refused = tier ? copilotAutoTierRefusalMessage(error, tier) : null;
