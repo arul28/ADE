@@ -18,6 +18,7 @@ struct NewBotSheet: View {
   let onMade: (String) -> Void
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @State private var name = ""
   @State private var pickedLook: BotLook?
   @State private var lookOpen = false
@@ -122,6 +123,25 @@ struct NewBotSheet: View {
             .padding(.top, 14)
             .disabled(busy)
           }
+          if let selectedHome {
+            Text(selectedHome.isCloud
+              ? "Starts its \(Brand.cloudName) computer on your first message. Move it anytime."
+              : "Ready on \(selectedHome.name) right away. Move it to \(Brand.cloudName) or another computer anytime.")
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textSecondary)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 10)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  .fill(look.tintColor.opacity(0.06))
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                      .strokeBorder(look.tintColor.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                  )
+              )
+              .padding(.top, 14)
+          }
           if full {
             ADESettingsNotice(message: "An account can have \(BotRegistry.maxPerAccount) \(Brand.botsNoun). Delete one to make another.", tone: .warn)
               .padding(.top, 16)
@@ -133,6 +153,8 @@ struct NewBotSheet: View {
           Color.clear.frame(height: 24)
         }
         .padding(.horizontal, 20)
+        .frame(maxWidth: horizontalSizeClass == .regular ? 580 : .infinity)
+        .frame(maxWidth: .infinity)
       }
       .scrollDismissesKeyboard(.interactively)
       .background(ADEColor.pageBackground.ignoresSafeArea())
@@ -193,59 +215,152 @@ struct NewBotSheet: View {
   }
 
   private var header: some View {
-    HStack(spacing: 16) {
-      Button {
-        lookOpen = true
-      } label: {
-        BotAvatarView(look: look, size: 72, state: .still, label: "\(cleanName ?? Brand.botNoun)'s look")
-          .overlay(alignment: .bottomTrailing) {
-            Image(systemName: "paintpalette.fill")
-              .font(.system(size: 11, weight: .semibold))
-              .foregroundStyle(ADEColor.textPrimary)
-              .frame(width: 24, height: 24)
-              .background(ADEColor.surfaceBackground, in: Circle())
-              .overlay(Circle().stroke(ADEKit.rule, lineWidth: 0.75))
+    let tint = look.tintColor
+    return VStack(spacing: 14) {
+      VStack(spacing: 8) {
+        Button {
+          lookOpen = true
+        } label: {
+          ZStack {
+            Circle()
+              .fill(RadialGradient(colors: [tint.opacity(0.26), tint.opacity(0)], center: .center, startRadius: 0, endRadius: 56))
+              .frame(width: 112, height: 112)
+            BotAvatarView(look: look, size: 80, state: .still, label: "\(cleanName ?? Brand.botNoun)'s look")
           }
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Change its look")
-      .accessibilityValue(look.animal.label)
-      VStack(alignment: .leading, spacing: 6) {
-        Text("Name")
-          .font(.footnote.weight(.medium))
-          .foregroundStyle(ADEColor.textSecondary)
-        TextField("Release Scout", text: $name)
-          .font(.body)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Change its look")
+        .accessibilityValue(look.animal.label)
+
+        TextField("Name it", text: $name)
+          .font(.title3.weight(.semibold))
+          .multilineTextAlignment(.center)
           .textInputAutocapitalization(.words)
           .submitLabel(.done)
           .focused($nameFocused)
           .onSubmit { Task { await make() } }
-          .padding(.horizontal, 14)
-          .frame(minHeight: 46)
-          .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          .background(ADEKit.track.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .frame(maxWidth: 260)
           .accessibilityLabel("Name")
+
+        Text("\(look.animal.label) · \(look.animal.trait)")
+          .font(.caption)
+          .foregroundStyle(ADEColor.textMuted)
+      }
+
+      // Quick inline Animal strip so the scout's character is alive on the first screen.
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(BotAnimal.allCases) { animal in
+            let selected = look.animal == animal
+            Button {
+              ADEHaptics.light()
+              pickedLook = BotLook(animal: animal, color: look.color, skin: look.skin)
+            } label: {
+              ZStack {
+                if selected {
+                  Circle()
+                    .fill(tint.opacity(0.18))
+                    .overlay(Circle().strokeBorder(tint.opacity(0.55), lineWidth: 1.5))
+                    .frame(width: 44, height: 44)
+                }
+                BotAvatarView(look: BotLook(animal: animal, color: look.color), size: 32, state: .still)
+                  .scaleEffect(selected ? 1.08 : 0.94)
+              }
+              .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(animal.label)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+          }
+        }
+        .padding(.horizontal, 4)
+      }
+
+      // 6 Colour swatches inline.
+      HStack(spacing: 10) {
+        ForEach(BotSkinID.allCases) { skin in
+          let selected = look.skin == skin
+          Button {
+            ADEHaptics.light()
+            pickedLook = BotLook(animal: look.animal, color: look.color, skin: skin)
+          } label: {
+            ZStack {
+              Circle()
+                .fill(ADEKit.track.opacity(0.6))
+                .frame(width: 34, height: 34)
+              BotAvatarView(look: BotLook(animal: look.animal, color: look.color, skin: skin), size: 28, state: .still)
+              if selected {
+                Circle()
+                  .strokeBorder(tint, lineWidth: 2)
+                  .frame(width: 40, height: 40)
+              }
+            }
+            .frame(width: 40, height: 40)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(skin.label)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+        }
       }
     }
-    .padding(.top, 16)
+    .padding(.vertical, 16)
+    .padding(.horizontal, 14)
+    .frame(maxWidth: .infinity)
+    .background(
+      RoundedRectangle(cornerRadius: 18, style: .continuous)
+        .fill(ADEColor.surfaceBackground)
+        .overlay(
+          RadialGradient(
+            colors: [tint.opacity(0.14), tint.opacity(0)],
+            center: UnitPoint(x: 0.5, y: 0.2),
+            startRadius: 8,
+            endRadius: 170
+          )
+          .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(tint.opacity(0.24), lineWidth: 1)
+        )
+    )
+    .padding(.top, 12)
   }
 
   private func homeRow(_ choice: BotHomeChoice) -> some View {
     let selected = selectedHome?.id == choice.id
     let blocked = choice.refusal != nil
+    let tint = look.tintColor
     return Button {
       whereId = choice.id
       ADEHaptics.light()
     } label: {
       HStack(spacing: 12) {
-        Image(systemName: choice.symbol)
-          .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textSecondary)
-          .frame(width: 24)
+        ZStack {
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(selected ? tint.opacity(0.16) : ADEKit.track.opacity(0.7))
+            .frame(width: 30, height: 30)
+          Image(systemName: choice.symbol)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(selected ? tint : ADEColor.textSecondary)
+        }
         VStack(alignment: .leading, spacing: 2) {
-          Text(choice.name)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(ADEColor.textPrimary)
-            .lineLimit(1)
+          HStack(spacing: 6) {
+            Text(choice.name)
+              .font(.system(size: 15, weight: .medium))
+              .foregroundStyle(ADEColor.textPrimary)
+              .lineLimit(1)
+            if choice.isCloud {
+              Text("Always on")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(selected ? tint : ADEColor.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background((selected ? tint.opacity(0.14) : ADEKit.track), in: Capsule())
+            }
+          }
           if let detail = choice.refusal ?? (choice.isCloud ? "Works while your computers are off" : nil) {
             Text(detail)
               .font(.system(size: 12.5))
@@ -256,11 +371,12 @@ struct NewBotSheet: View {
         Spacer(minLength: 8)
         Image(systemName: selected ? "largecircle.fill.circle" : "circle")
           .font(.system(size: 18))
-          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textMuted)
+          .foregroundStyle(selected ? tint : ADEColor.textMuted)
       }
       .padding(.horizontal, ADEKit.inset)
       .padding(.vertical, 11)
-      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+      .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+      .background(selected ? tint.opacity(0.06) : Color.clear)
       .contentShape(Rectangle())
       .opacity(blocked ? 0.55 : 1)
     }
@@ -518,10 +634,10 @@ struct BotLookPicker: View {
             if selected {
               ZStack {
                 Circle()
-                  .fill(RadialGradient(colors: [ADEColor.accent.opacity(0.30), ADEColor.accent.opacity(0)], center: .center, startRadius: 0, endRadius: 44))
+                  .fill(RadialGradient(colors: [look.tintColor.opacity(0.30), look.tintColor.opacity(0)], center: .center, startRadius: 0, endRadius: 44))
                   .frame(width: 88, height: 88)
                 Circle()
-                  .strokeBorder(ADEColor.accent.opacity(0.55), lineWidth: 1.5)
+                  .strokeBorder(look.tintColor.opacity(0.55), lineWidth: 1.5)
                   .frame(width: 72, height: 72)
               }
               .matchedGeometryEffect(id: "animal", in: selection)
@@ -554,7 +670,7 @@ struct BotLookPicker: View {
             BotAvatarView(look: BotLook(animal: look.animal, color: look.color, skin: skin), size: 40, state: .still)
             if selected {
               Circle()
-                .strokeBorder(ADEColor.accent, lineWidth: 2)
+                .strokeBorder(look.tintColor, lineWidth: 2)
                 .frame(width: 54, height: 54)
                 .matchedGeometryEffect(id: "skin", in: selection)
             }

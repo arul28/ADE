@@ -556,7 +556,7 @@ struct BotScreen: View {
               .padding(.horizontal, 12)
               .padding(.vertical, 8)
               .frame(maxWidth: .infinity, alignment: .leading)
-              .background(ADEColor.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+              .background(ADEColor.surfaceBackground.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
               ForEach(carriedTailTurns) { turn in
                 HStack {
                   if turn.isUser { Spacer(minLength: 40) }
@@ -566,7 +566,7 @@ struct BotScreen: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(
-                      turn.isUser ? ADEColor.accent : ADEColor.surface,
+                      turn.isUser ? ADEColor.accent : ADEColor.surfaceBackground,
                       in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                     )
                   if !turn.isUser { Spacer(minLength: 40) }
