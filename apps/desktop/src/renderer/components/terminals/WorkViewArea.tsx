@@ -1505,7 +1505,7 @@ export function WorkViewArea({
         <WorkToolPickerBackdrop theme={theme} playing={pageActive} field="window" />
         <div className="relative z-10 flex shrink-0 items-center justify-center pb-8 pt-6">
           {/* Flies up off screen when a sent chat opens (`chatLaunchDock`). */}
-          <div data-draft-depart="rise">
+          <div className="min-w-0 max-w-full" data-draft-depart="rise">
             <StartModeSwitch
               mode={draftKind}
               visible={pageActive}
