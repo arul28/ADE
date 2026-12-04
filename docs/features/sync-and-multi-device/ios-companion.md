@@ -504,8 +504,24 @@ A screen hides the tab bar with `.adeRootTabBarHidden()`.
   chats by lane from the roster.
 - **Fleet.** The focused machine has the full connection; up to seven more keep
   light roster connections (`MachineFleet.liveMachineLimit` = 8). Opening a
-  project connects every machine with a copy. A machine the user disconnected
-  stays off (`ade.fleet.userDisconnectedMachineKeys.v1`).
+  project connects every machine with a copy, including awake DAEX Cloud lane
+  computers for the repository's `owner/name` on the same Git host (the account
+  project's host, else the open checkout's origin host, so the same names on
+  another host never match; this works even before the repo is added to the
+  account project list). Sleeping or deleted cloud computers stay listed
+  from their saved copies and do not consume live fleet slots. Pulling to
+  refresh on Work or Lanes refreshes machines, cloud instances, and account
+  project copies together. A machine the user disconnected stays off
+  (`ade.fleet.userDisconnectedMachineKeys.v1`).
+- **Slow writes.** The host advertises `policy.readOnly` on command descriptors
+  (older hosts fall back to the prefix + allowlist rule). When a non-queueable
+  write (other than `chat.send`) hits the phone's client timeout while the link
+  stays open on either `SyncService` or `MachineConnection`, the phone keeps a
+  late-result waiter on that request id, surfaces `"Still running on <machine>…"`
+  instead of `"Try again"`, and refreshes the affected domain when the real
+  `command_result` arrives (a fleet link refreshes that machine's roster; the
+  focused link refreshes the affected tabs) or drops the waiter on socket
+  teardown. A `bots.call` decides from its inner `method`.
 - **One list.** Lanes and Work list every machine's rows together; a dropped
   machine's rows stay 20 s. DAEX Cloud rows always list and never wake.
 - **Safety.** Chat commands go to the chat's machine and fail while it is

@@ -113,6 +113,57 @@ func syncAutoPairRetryDue(lastSeenAt: Double?, failedAt: (seen: Double, failures
   let waitMs = min(15, Double(1 << min(max(failedAt.failures - 1, 0), 4))) * 60_000
   return (lastSeenAt ?? 0) >= failedAt.seen + waitMs
 }
+
+/// Account machine keys of awake (or coming-up) DAEX Cloud computers whose
+/// lane belongs to the active repository. Keeps order and deduplicates.
+func syncActiveProjectAwakeCloudMachineKeys(
+  instances: [CloudServerInstance],
+  identity: String?,
+  accountHost: String? = nil
+) -> [String] {
+  guard let identity = nonEmptyTrimmed(identity)?.lowercased() else { return [] }
+  let normalizedHost = nonEmptyTrimmed(accountHost)?.lowercased()
+  var seen = Set<String>()
+  var keys: [String] = []
+  for box in instances {
+    guard !box.isResting, !box.isGone,
+          let machineKey = box.machineKey,
+          let origin = box.projectOrigin,
+          workRepoIdentity(originUrl: origin) == identity
+    else { continue }
+    if let normalizedHost, let originHost = workRepoHost(originUrl: origin), originHost != normalizedHost {
+      continue
+    }
+    if seen.insert(machineKey.lowercased()).inserted {
+      keys.append(machineKey)
+    }
+  }
+  return keys
+}
+
+/// Whether a paired machine of the active project should occupy one of the
+/// fleet's live connection slots (`projectMachineKeys` / `projectMachineRoom`).
+/// Sleeping or deleted DAEX Cloud computers stay listed from their saved copies
+/// and must not starve live machines of the 7-slot limit.
+func syncCloudMachineConsumesProjectLiveSlot(
+  isCloud: Bool,
+  instance: CloudServerInstance?,
+  isWaking: Bool
+) -> Bool {
+  guard isCloud else { return true }
+  if isWaking { return true }
+  if let instance, instance.isResting || instance.isGone { return false }
+  return true
+}
+
+/// The host whose repository the open project is: the account project's host
+/// when the account lists it, else the host of the open checkout's own origin
+/// (a repository not yet added to the account project list still has one).
+/// `owner/name` alone matches the same names on every Git host, so a nil host
+/// must not reach the cloud-lane match.
+func syncActiveProjectRepoHost(accountHost: String?, rosterOriginUrl: String?) -> String? {
+  nonEmptyTrimmed(accountHost)?.lowercased() ?? workRepoHost(originUrl: rosterOriginUrl)
+}
 @MainActor private var syncAutoPairRunning = false
 private let syncFleetAutoPairLog = Logger(subsystem: "com.ade.ios", category: "fleet")
 
@@ -146,13 +197,21 @@ extension SyncService {
 
   private func remoteReposForActiveProject(machines: [MachineFleet.Machine]) -> [WorkRemoteMachineRepo] {
     guard !machines.isEmpty, let activeProject else { return [] }
+    let rosterOrigin = rosterProject(for: activeProject)?.repoOriginUrl
     let identity = workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName)
-      ?? workRepoIdentity(originUrl: rosterProject(for: activeProject)?.repoOriginUrl)
+      ?? workRepoIdentity(originUrl: rosterOrigin)
+    // A repository the account does not list yet still has a host: the open
+    // checkout's own origin. Without it `owner/name` would match the same
+    // names on another Git host.
+    let account = accountCopiesOfActiveProject()
+      ?? syncActiveProjectRepoHost(accountHost: nil, rosterOriginUrl: rosterOrigin).map { host in
+        WorkAccountCopies(host: host) { _ in (ids: [], main: nil) }
+      }
     return workRemoteMachineRepos(
       machines: machines,
       identity: identity,
       folderKey: hubProjectFolderKey(activeProject.rootPath, displayName: activeProject.displayName),
-      account: accountCopiesOfActiveProject()
+      account: account
     )
   }
 
@@ -218,47 +277,88 @@ extension SyncService {
     )
   }
 
+  private func activeProjectRepoIdentity() -> String? {
+    guard let activeProject else { return nil }
+    return workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName)
+      ?? workRepoIdentity(originUrl: rosterProject(for: activeProject)?.repoOriginUrl)
+  }
+
+  /// Account machine keys that belong to the open project: its account copies
+  /// (main copy first) plus any awake/starting DAEX Cloud lane computers for
+  /// this repository (which may not be in `project.copies` yet, or may belong
+  /// to a newly created repository not yet added to the account project list).
+  private func activeProjectCandidateAccountMachineKeys() -> [String] {
+    guard activeProject != nil else { return [] }
+    let accountProject = accountProjectForActiveProject()
+    var keys: [String] = []
+    var seen = Set<String>()
+    if let project = accountProject {
+      let copies = project.copies.filter(\.isMain) + project.copies.filter { !$0.isMain }
+      for copy in copies where seen.insert(copy.machineKey.lowercased()).inserted {
+        keys.append(copy.machineKey)
+      }
+    }
+    let cloudKeys = syncActiveProjectAwakeCloudMachineKeys(
+      instances: cloudServerInstances,
+      identity: activeProjectRepoIdentity(),
+      accountHost: syncActiveProjectRepoHost(
+        accountHost: accountProject?.host,
+        rosterOriginUrl: activeProject.flatMap { rosterProject(for: $0)?.repoOriginUrl }
+      )
+    )
+    for key in cloudKeys where seen.insert(key.lowercased()).inserted {
+      keys.append(key)
+    }
+    return keys
+  }
+
   /// The paired machines (fleet keys) with a copy of the open project: the
-  /// account's copies first (the main copy first), then every machine whose
-  /// roster lists the repository. The focused machine is left out; it has its
-  /// own connection. Empty while no project is open. The fleet keeps these
-  /// live, so opening a project shows every machine's lanes and chats with no
-  /// pick.
+  /// account's copies first (the main copy first), awake DAEX Cloud lane
+  /// computers for this repository, then every machine whose roster lists the
+  /// repository. The focused machine and sleeping/deleted cloud computers are
+  /// left out so resting cloud lanes never starve live machines of fleet slots.
   func activeProjectCopyMachineKeys() -> [String] {
     // An account project open with no computer's copy counts too: its
     // online copies on other computers still serve its lanes.
     guard activeProject != nil, machineFleet != nil else { return [] }
     let focused = focusedMachineKey
+    let machines = AccountService.shared.machines
+    let waking = wakingCloudMachineKeys
     var keys: [String] = []
-    if let project = accountProjectForActiveProject() {
-      let machines = AccountService.shared.machines
-      let copies = project.copies.filter(\.isMain) + project.copies.filter { !$0.isMain }
-      for copy in copies {
-        guard let machine = machines.first(where: { $0.machineKey == copy.machineKey }),
-              let key = startOnPhoneKey(for: machine), key != focused else { continue }
-        keys.append(key)
-      }
+    for machineKey in activeProjectCandidateAccountMachineKeys() {
+      guard let machine = machines.first(where: { $0.machineKey.lowercased() == machineKey.lowercased() }),
+            let key = startOnPhoneKey(for: machine), key != focused else { continue }
+      keys.append(key)
     }
     keys += remoteReposForActiveProject().map(\.machineKey).filter { $0 != focused }
     var seen = Set<String>()
-    return keys.filter { seen.insert($0).inserted }
+    return keys.filter { key in
+      guard seen.insert(key).inserted else { return false }
+      return syncCloudMachineConsumesProjectLiveSlot(
+        isCloud: isCloudFleetKey(key),
+        instance: cloudServerInstance(fleetKey: key),
+        isWaking: waking.contains(key)
+      )
+    }
   }
 
   /// Pairs, next to the primary, each online account computer that holds a
-  /// copy of the open project and that this phone never paired: the same
-  /// silent account pairing Start on uses. Once per computer per app run,
-  /// one at a time, and only while the live limit has room. The fleet then
-  /// keeps it live with the other copies while the project is open; it does
-  /// not join the user's connected set. A failure stays quiet: the
-  /// computer is listed in Settings with its state.
+  /// copy of the open project (or an awake DAEX Cloud lane for it) and that
+  /// this phone never paired: the same silent account pairing Start on uses.
+  /// Once per computer per app run, one at a time, and only while the live
+  /// limit has room. The fleet then keeps it live with the other copies while
+  /// the project is open; it does not join the user's connected set. A failure
+  /// stays quiet: the computer is listed in Settings with its state.
   /// The open project has a copy on an account computer this phone has no
   /// pairing for yet: the account list tells when it can be paired.
   var activeProjectHasUnpairedCopies: Bool {
-    guard let project = accountProjectForActiveProject() else { return false }
+    let candidateKeys = activeProjectCandidateAccountMachineKeys()
+    guard !candidateKeys.isEmpty else { return false }
     let machines = AccountService.shared.machines
-    return project.copies.contains { copy in
-      guard let machine = machines.first(where: { $0.machineKey == copy.machineKey }),
-            syncNonEmpty(machine.deviceId) != nil else { return false }
+    return candidateKeys.contains { machineKey in
+      guard let machine = machines.first(where: { $0.machineKey.lowercased() == machineKey.lowercased() }),
+            let deviceId = syncNonEmpty(machine.deviceId),
+            !HiddenMachineStore.shared.isHidden(identity: deviceId.lowercased()) else { return false }
       return startOnPhoneKey(for: machine) == nil
     }
   }
@@ -273,16 +373,20 @@ extension SyncService {
 
   func connectActiveProjectAccountCopies() {
     guard !syncAutoPairRunning,
-          let project = accountProjectForActiveProject(),
+          activeProject != nil,
           let fleet = machineFleet,
           let authorization = AccountService.shared.currentPairingAuthorization
     else { return }
+    let candidateKeys = activeProjectCandidateAccountMachineKeys()
+    guard !candidateKeys.isEmpty else { return }
     let machines = AccountService.shared.machines
     var seen = Set<String>()
-    let candidates = project.copies.compactMap { copy -> AccountMachine? in
-      guard let machine = machines.first(where: { $0.machineKey == copy.machineKey }),
+    let candidates = candidateKeys.compactMap { machineKey -> AccountMachine? in
+      guard let machine = machines.first(where: { $0.machineKey.lowercased() == machineKey.lowercased() }),
             machine.online,
-            syncNonEmpty(machine.deviceId) != nil,
+            let deviceId = syncNonEmpty(machine.deviceId),
+            !HiddenMachineStore.shared.isHidden(identity: deviceId.lowercased()),
+            !fleet.isDisconnectedByUser(HiddenMachineStore.fleetKey(deviceId: deviceId)),
             startOnPhoneKey(for: machine) == nil,
             !syncAutoPairedAccountMachines.contains(machine.machineKey),
             syncAutoPairRetryDue(lastSeenAt: machine.lastSeenAt, failedAt: syncAutoPairFailedHeartbeat[machine.machineKey]),

@@ -897,6 +897,24 @@ const CONCURRENT_READ_COMMAND_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Commands whose method name starts with a read prefix (`get*`, `list*`, etc.)
+ * but that mutate state or record billed usage and therefore must be treated as
+ * writes by clients (e.g. never auto-retried after a timeout).
+ */
+const NON_READ_ONLY_COMMAND_ACTIONS: ReadonlySet<string> = new Set([
+  "ai.getCursorAgentUsage",
+]);
+
+/**
+ * Whether a remote sync command is read-only for client timeout/retry policy.
+ * Advertised on each command descriptor's `policy.readOnly` in `hello_ok`.
+ */
+export function isSyncCommandReadOnly(action: string): boolean {
+  if (NON_READ_ONLY_COMMAND_ACTIONS.has(action)) return false;
+  return isConcurrentReadCommandAction(action) || CONCURRENT_READ_COMMAND_ACTIONS.has(action);
+}
+
+/**
  * Commands that run longer than the message timeout and answer after their
  * envelope returns: `machine.updateAndRestart` waits on a download, an install
  * and the app's answer, for up to fifteen minutes.
@@ -1871,7 +1889,11 @@ export function buildSyncHostHelloOkPayload(args: {
   const actions = [
     ...args.remoteCommandDescriptors,
     ...args.localCommandDescriptors,
-  ];
+  ].map((entry) =>
+    typeof entry.policy.readOnly === "boolean"
+      ? entry
+      : { ...entry, policy: { ...entry.policy, readOnly: isSyncCommandReadOnly(entry.action) } }
+  );
   const supportedActions = [
     ...args.remoteCommandSupportedActions,
     ...args.localCommandDescriptors.map((entry) => entry.action),

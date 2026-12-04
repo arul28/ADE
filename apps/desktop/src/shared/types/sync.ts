@@ -3805,6 +3805,13 @@ export type SyncRemoteCommandPolicy = {
   requiresApproval?: boolean;
   localOnly?: boolean;
   queueable?: boolean;
+  /**
+   * True when the action only reads (or refreshes host caches) and may safely
+   * be retried after a client timeout; false when it mutates state and a
+   * timed-out client must wait for a late result rather than offering "Try
+   * again". Omitted by older hosts.
+   */
+  readOnly?: boolean;
 };
 
 export type SyncRemoteCommandDescriptor = {
