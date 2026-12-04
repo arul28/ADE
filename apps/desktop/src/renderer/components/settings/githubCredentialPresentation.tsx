@@ -143,9 +143,11 @@ export function accountLine(
           updateNotice: !isCloud && !supportsOptOut && !isThisMachine ? updateNotice : null,
         };
       }
-      if (!patTokenStored && account.patOffHere && account.patAvailableInAccount && !isCloud) {
+      if (!account.patFromAccount && account.patOffHere && account.patAvailableInAccount && !isCloud) {
         return {
-          note: `${BRAND.NAME} doesn't use your account's token on ${where}.`,
+          note: patTokenStored
+            ? `Using your token on ${where}; your account's shared token is turned off here.`
+            : `${BRAND.NAME} doesn't use your account's token on ${where}.`,
           action: null,
           computerAction: { kind: "pat", enabled: true, label: onLabel },
         };

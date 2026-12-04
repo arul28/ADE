@@ -31,6 +31,7 @@ struct SettingsIntegrationsPage: View {
   @State private var repoDiagnostics: GitHubDirectRepositoriesDiagnosis?
   @State private var repoDiagnosticsError: GitHubDirectError?
   @State private var repoDiagnosticsLoading = false
+  @State private var repoDiagnosticsRequestSeq = 0
   @State private var jira: IntegrationSummary = .checking
   /// Linear's own status lives on `SyncService` (the Work pane reads it too),
   /// so a connect or disconnect on the pushed screen shows here on return.
@@ -293,14 +294,17 @@ struct SettingsIntegrationsPage: View {
             let ref = GitHubDirectRepoRef(owner: cleanOwner, name: cleanName) else { return }
       if seen.insert(ref.key).inserted { out.append(ref) }
     }
-    for project in accountProjects.liveProjects where project.host.lowercased() == "github.com" {
-      push(owner: project.owner, name: project.name)
-    }
     if let githubRepo {
       let parts = githubRepo.split(separator: "/", maxSplits: 1)
       if parts.count == 2 { push(owner: String(parts[0]), name: String(parts[1])) }
     }
-    return out.sorted { $0.fullName.localizedCaseInsensitiveCompare($1.fullName) == .orderedAscending }
+    let rest = accountProjects.liveProjects
+      .filter { $0.host.lowercased() == "github.com" }
+      .sorted { "\($0.owner)/\($0.name)".localizedCaseInsensitiveCompare("\($1.owner)/\($1.name)") == .orderedAscending }
+    for project in rest {
+      push(owner: project.owner, name: project.name)
+    }
+    return out
   }
 
   private var isAccountGitHubConnected: Bool {
@@ -398,6 +402,22 @@ struct SettingsIntegrationsPage: View {
           .disabled(repoDiagnosticsLoading)
         }
       } else if let diagnosis = repoDiagnostics, !diagnosis.issues.isEmpty || diagnosis.incomplete {
+        ADESettingsRow(
+          title: "Repository permissions",
+          hint: diagnosis.issues.count == 1
+            ? "1 \(Brand.name) repository needs a GitHub permission change."
+            : diagnosis.issues.count > 1
+              ? "\(diagnosis.issues.count) \(Brand.name) repositories need a GitHub permission change."
+              : "Some repositories couldn't be verified because GitHub returned more items than one check reads.",
+          symbol: "exclamationmark.shield",
+          tint: .amber
+        ) {
+          Button(repoDiagnosticsLoading ? "Checking…" : "Check again") {
+            Task { await loadRepoDiagnostics(force: true) }
+          }
+          .buttonStyle(ADEKitButtonStyle(prominent: false))
+          .disabled(repoDiagnosticsLoading)
+        }
         ForEach(diagnosis.issues) { issue in
           ADESettingsRow(
             title: issue.fullName,
@@ -416,7 +436,7 @@ struct SettingsIntegrationsPage: View {
         if diagnosis.incomplete {
           ADESettingsRow(
             title: "Some repositories couldn't be checked",
-            hint: "A selected-repositories installation lists more than 500 repositories.",
+            hint: "GitHub returned more installations or selected repositories than one check reads.",
             symbol: "info.circle",
             tint: .slate
           ) {
@@ -458,10 +478,10 @@ struct SettingsIntegrationsPage: View {
     }
     if connected, let source = githubAuthSource {
       if source == "gh" || source == "account_gh" {
-        return "\(base) Your GitHub CLI sign-in still covers this repository."
+        return "\(base) Your GitHub CLI sign-in may still cover this repository."
       }
       if source == "pat" || source == "environment" {
-        return "\(base) Your personal access token still covers this repository."
+        return "\(base) Your personal access token may still cover this repository."
       }
     }
     return base
@@ -612,7 +632,10 @@ struct SettingsIntegrationsPage: View {
   }
 
   private func loadRepoDiagnostics(force: Bool) async {
+    repoDiagnosticsRequestSeq &+= 1
+    let seq = repoDiagnosticsRequestSeq
     guard isAccountGitHubConnected else {
+      repoDiagnosticsLoading = false
       repoDiagnostics = nil
       repoDiagnosticsError = nil
       return
@@ -622,8 +645,10 @@ struct SettingsIntegrationsPage: View {
       #if DEBUG
       if GitHubDirectClient.shared.repoDiagnosticsPreview != nil {
         repoDiagnosticsLoading = true
-        defer { repoDiagnosticsLoading = false }
-        switch await GitHubDirectClient.shared.diagnoseRepositories([], force: force) {
+        let result = await GitHubDirectClient.shared.diagnoseRepositories([], force: force)
+        guard repoDiagnosticsRequestSeq == seq else { return }
+        repoDiagnosticsLoading = false
+        switch result {
         case .success(let diagnosis):
           repoDiagnostics = diagnosis
           repoDiagnosticsError = nil
@@ -634,13 +659,16 @@ struct SettingsIntegrationsPage: View {
         return
       }
       #endif
+      repoDiagnosticsLoading = false
       repoDiagnostics = nil
       repoDiagnosticsError = nil
       return
     }
     repoDiagnosticsLoading = true
-    defer { repoDiagnosticsLoading = false }
-    switch await GitHubDirectClient.shared.diagnoseRepositories(repos, force: force) {
+    let result = await GitHubDirectClient.shared.diagnoseRepositories(repos, force: force)
+    guard repoDiagnosticsRequestSeq == seq else { return }
+    repoDiagnosticsLoading = false
+    switch result {
     case .success(let diagnosis):
       repoDiagnostics = diagnosis
       repoDiagnosticsError = nil

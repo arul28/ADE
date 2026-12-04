@@ -279,6 +279,8 @@ describe("githubGhAccountSync", () => {
     // Simulate restart + new gh login published from another computer: stays opted out here.
     vault.putAsOtherMachine({ v: 1, token: TOKEN_C });
     const syncAfterRestart = makeSync(false);
+    // Before first vault sync on restart, opted-out state stays visible so it is never a one-way door.
+    expect(syncAfterRestart.state()).toMatchObject({ ghFromAccount: false, ghOffHere: true, ghAvailableInAccount: true });
     await syncAfterRestart.hydrate();
     expect(syncAfterRestart.readAccountToken()).toBeNull();
     expect(syncAfterRestart.state()).toMatchObject({ ghFromAccount: false, ghOffHere: true, ghAvailableInAccount: true });
@@ -340,6 +342,8 @@ describe("githubGhAccountSync", () => {
     expect(pat.state()).toMatchObject({ patFromAccount: false, patOffHere: true, patAvailableInAccount: true });
     patVaultValue = JSON.stringify({ v: 1, token: "ghp_account_shared_2" });
     const patRestarted = makePat(false);
+    // Before first vault sync on restart, opted-out PAT stays visible so it is never a one-way door.
+    expect(patRestarted.state()).toMatchObject({ patFromAccount: false, patOffHere: true, patAvailableInAccount: true });
     await patRestarted.hydrate();
     expect(values.get("github.token.v1")).toBeUndefined();
 

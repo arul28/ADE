@@ -177,6 +177,27 @@ describe("diagnoseRepositoriesAccess and diagnoseRepositories", () => {
     });
     expect(truncated.issues).toEqual([]);
     expect(truncated.incomplete).toBe(true);
+
+    // Truncated /user/installations list marks incomplete instead of falsely reporting app_not_installed.
+    const truncatedInst = diagnoseRepositoriesAccess({
+      repos: [{ owner: "later-org", name: "repo" }],
+      installations,
+      selectedReposByInstallation: new Map(),
+      installationsTruncated: true,
+    });
+    expect(truncatedInst.issues).toEqual([]);
+    expect(truncatedInst.incomplete).toBe(true);
+
+    // Passing >500 unique repos sets reposTruncated so incomplete is surfaced honestly.
+    const overCap = buildGithubDirectRequest({
+      op: "diagnoseRepositories",
+      params: { repos: Array.from({ length: 505 }, (_, i) => ({ owner: "org", name: `repo-${i}` })) },
+    });
+    expect(overCap.ok).toBe(true);
+    if (overCap.ok) {
+      expect(overCap.repos).toHaveLength(500);
+      expect(overCap.reposTruncated).toBe(true);
+    }
   });
 
   it("diagnoseRepositories fetches /user/installations once, checks selected installations once, caches within TTL, and surfaces rate-limit failures", async () => {

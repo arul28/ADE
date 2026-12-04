@@ -911,13 +911,17 @@ export function GitHubSection() {
           appConnected={accountAppUi.connected}
           activeRepo={githubStatus?.repo ?? null}
           activeRepoProbeFailed={repoProbeFailed}
-          fallbackSignIn={
-            effectiveWriteAuthSource === "gh" || effectiveWriteAuthSource === "account_gh"
-              ? "gh"
-              : effectiveWriteAuthSource === "pat" || effectiveWriteAuthSource === "environment"
-                ? "token"
-                : null
-          }
+          fallbackSignIn={(() => {
+            const healthy = (source: "gh" | "account_gh" | "pat" | "environment") =>
+              (githubStatus?.credentialStates ?? []).some((c) => c.source === source && c.available && c.state !== "cooldown");
+            if (effectiveWriteAuthSource === "gh" || effectiveWriteAuthSource === "account_gh" || healthy("gh") || healthy("account_gh")) {
+              return "gh";
+            }
+            if (effectiveWriteAuthSource === "pat" || effectiveWriteAuthSource === "environment" || healthy("pat") || healthy("environment")) {
+              return "token";
+            }
+            return null;
+          })()}
           refreshNonce={diagnosticsRefreshNonce}
         />
       ) : null}

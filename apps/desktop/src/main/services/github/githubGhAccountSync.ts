@@ -44,7 +44,13 @@ import type { GitHubAccountCredentialState } from "../../../shared/types/git";
 import type { AccountVaultBridge } from "../account/accountVaultBridge";
 import { readAccountVaultItem, safeVault } from "../account/accountVaultRead";
 import { describeVaultFailure } from "../account/vaultWrite";
-import { ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY } from "./accountGithubTokenItem";
+import {
+  ACCOUNT_GITHUB_VAULT_KIND,
+  GITHUB_CLI_VAULT_KEY,
+  decodeOffHereUserIds,
+  encodeUpdatedOffHereUserIds,
+  isCloudComputerRuntime,
+} from "./accountGithubTokenItem";
 import { BRAND } from "../../../shared/brand";
 
 /** The account's copy of a `gh` login, adopted on this machine. Holds nothing else. */
@@ -55,30 +61,8 @@ const GITHUB_GH_ACCOUNT_OWNER_KEY = "github.ghAccountToken.owner.v1";
 const GITHUB_GH_ACCOUNT_PUBLISHED_KEY = "github.ghAccountToken.published.v1";
 /** JSON list of account user ids whose shared `gh` login this computer opted out of using. */
 const GITHUB_GH_ACCOUNT_OFF_HERE_KEY = "github.ghAccountToken.offHere.v1";
-const OFF_HERE_MAX_ACCOUNTS = 32;
 export const GITHUB_GH_VAULT_KIND = ACCOUNT_GITHUB_VAULT_KIND;
 export const GITHUB_GH_VAULT_KEY = GITHUB_CLI_VAULT_KEY;
-
-function defaultIsCloudComputer(): boolean {
-  return Boolean((process.env.DAEX_CLOUD_INSTANCE_ID || process.env.ADE_CLOUD_INSTANCE_ID)?.trim());
-}
-
-function decodeOffHereUserIds(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    const out: string[] = [];
-    for (const entry of parsed) {
-      if (typeof entry === "string" && entry.trim() && !out.includes(entry.trim())) {
-        out.push(entry.trim());
-      }
-    }
-    return out.slice(-OFF_HERE_MAX_ACCOUNTS);
-  } catch {
-    return [];
-  }
-}
 
 const VAULT_UNAVAILABLE_MESSAGE =
   `${BRAND.NAME}'s background service isn't running on this computer, so the account can't be changed right now.`;
@@ -205,7 +189,7 @@ export type GithubGhAccountState = {
 export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
   const store = args.credentialStore ?? null;
   const accountUserId = (): string | null => args.getAccountUserId?.()?.trim() || null;
-  const cloudComputer = (): boolean => (args.isCloudComputer ?? defaultIsCloudComputer)();
+  const cloudComputer = (): boolean => (args.isCloudComputer ?? isCloudComputerRuntime)();
   const logFailure = (operation: string, detail: unknown): void => {
     args.logger?.warn?.("github.gh_account_vault_sync_failed", { operation, error: describeVaultFailure(detail) });
   };
@@ -248,6 +232,7 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
   // What this process last saw. `undefined` = never looked.
   let observedSignature: string | null = null;
   let observedToken: string | null | undefined;
+  let lastAccountStateUserId: string | null = null;
   let lastAccountState: "unknown" | "absent" | "active" | "removed" = "unknown";
   let lastAccountDigest: string | null = null;
   let collisionLogged = false;
@@ -300,10 +285,8 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
   };
   const writeOffHere = (userId: string, off: boolean): void => {
     if (!store) return;
-    const current = decodeOffHereUserIds(safeGet(GITHUB_GH_ACCOUNT_OFF_HERE_KEY)).filter((entry) => entry !== userId);
-    if (off) current.push(userId);
-    const next = current.slice(-OFF_HERE_MAX_ACCOUNTS);
-    if (next.length > 0) store.setSync(GITHUB_GH_ACCOUNT_OFF_HERE_KEY, JSON.stringify(next));
+    const encoded = encodeUpdatedOffHereUserIds(safeGet(GITHUB_GH_ACCOUNT_OFF_HERE_KEY), userId, off);
+    if (encoded) store.setSync(GITHUB_GH_ACCOUNT_OFF_HERE_KEY, encoded);
     else store.deleteSync(GITHUB_GH_ACCOUNT_OFF_HERE_KEY);
   };
 
@@ -455,6 +438,7 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
     }
     if (accountUserId() !== userId) return;
 
+    lastAccountStateUserId = userId;
     lastAccountState = remote?.kind === "removed" ? "removed" : accountToken ? "active" : "absent";
     lastAccountDigest = accountToken ? tokenDigest(accountToken) : null;
     // Keep the account's copy only when it is not this machine's own login,
@@ -478,17 +462,25 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
     const userId = accountUserId();
     const published = userId ? readPublishedDigest(userId) : null;
     const isCloud = cloudComputer();
-    const ghSharedFromHere = Boolean(published && lastAccountState === "active" && lastAccountDigest === published);
+    const sameUserState = Boolean(userId && lastAccountStateUserId === userId);
+    const accountState = sameUserState ? lastAccountState : "unknown";
+    const accountDigest = sameUserState ? lastAccountDigest : null;
+    const ghSharedFromHere = Boolean(published && accountState === "active" && accountDigest === published);
     const ghFromAccount = Boolean(userId && readCopy());
     const ghOffHere = isOffHere(userId);
+    // When opted out and vault sync has not yet confirmed the shared login was
+    // removed/absent, keep the opted-out row visible so restarting offline never
+    // creates a one-way door.
     const ghAvailableInAccount = Boolean(
       userId
-      && (ghFromAccount || (lastAccountState === "active" && !ghSharedFromHere)),
+      && (ghFromAccount
+        || (accountState === "active" && !ghSharedFromHere)
+        || (ghOffHere && accountState === "unknown")),
     );
     return {
       ghFromAccount,
       ghSharedFromHere,
-      ghRemovedFromAccount: Boolean(userId && lastAccountState === "removed"),
+      ghRemovedFromAccount: Boolean(userId && accountState === "removed"),
       ghOffHere,
       ghAvailableInAccount,
       isCloudComputer: isCloud,
@@ -610,6 +602,7 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
         if (accountUserId() !== userId) return;
         // The published digest stays (see reconcile): a later share from another
         // machine must not read this machine's unchanged login as a new one.
+        lastAccountStateUserId = userId;
         lastAccountState = "removed";
         lastAccountDigest = null;
         dropCopy();
@@ -639,6 +632,7 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
         const digest = tokenDigest(local.token);
         writePublishedDigest(userId, digest);
         if (accountUserId() !== userId) return;
+        lastAccountStateUserId = userId;
         lastAccountState = "active";
         lastAccountDigest = digest;
         dropCopy();
@@ -675,6 +669,7 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
     purgeAccountCredentials(): void {
       const before = changeKey();
       dropCopy();
+      lastAccountStateUserId = null;
       lastAccountState = "unknown";
       lastAccountDigest = null;
       notifyIfChanged(before);

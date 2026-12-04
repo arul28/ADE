@@ -59,5 +59,14 @@ final class GitHubDirectClientTests: XCTestCase {
       .orgApprovalPending,
       .installationSuspended,
     ])
+
+    let truncated = githubDiagnoseRepositoriesAccess(
+      repos: [GitHubDirectRepoRef(owner: "later-org", name: "repo")!],
+      installations: installations,
+      selectedReposByInstallation: [:],
+      installationsTruncated: true
+    )
+    XCTAssertTrue(truncated.issues.isEmpty)
+    XCTAssertTrue(truncated.incomplete)
   }
 }

@@ -84,11 +84,11 @@ export type GithubDirectHttpStep = {
   maxPages: number;
 };
 
-const DIAGNOSE_REPOS_MAX = 100;
+const DIAGNOSE_REPOS_MAX = 500;
 const GITHUB_INSTALLATIONS_SETTINGS_URL = "https://github.com/settings/installations";
 
 export type GithubDirectBuiltRequest =
-  | { ok: true; op: GithubDirectOp; repo: GithubDirectRepoRef | null; repos?: GithubDirectRepoRef[]; steps: GithubDirectHttpStep[] }
+  | { ok: true; op: GithubDirectOp; repo: GithubDirectRepoRef | null; repos?: GithubDirectRepoRef[]; reposTruncated?: boolean; steps: GithubDirectHttpStep[] }
   | { ok: false; error: GithubDirectError };
 
 const invalid = (message: string): { ok: false; error: GithubDirectError } => ({
@@ -294,12 +294,16 @@ export function buildGithubDirectRequest(request: unknown): GithubDirectBuiltReq
       if (!Array.isArray(record.repos)) return invalid("repos must be an array");
       const seen = new Set<string>();
       const repos: GithubDirectRepoRef[] = [];
+      let reposTruncated = false;
       for (const entry of record.repos) {
-        if (repos.length >= DIAGNOSE_REPOS_MAX) break;
         const checked = checkRepo(entry);
         if (typeof checked === "string") return invalid(checked);
         const key = `${checked.owner.toLowerCase()}/${checked.name.toLowerCase()}`;
         if (seen.has(key)) continue;
+        if (repos.length >= DIAGNOSE_REPOS_MAX) {
+          reposTruncated = true;
+          continue;
+        }
         seen.add(key);
         repos.push(checked);
       }
@@ -308,6 +312,7 @@ export function buildGithubDirectRequest(request: unknown): GithubDirectBuiltReq
         op: "diagnoseRepositories",
         repo: null,
         repos,
+        reposTruncated,
         steps: [{ path: "/user/installations", query: { per_page: "100" }, maxPages: 3 }],
       };
     }
@@ -443,6 +448,7 @@ export function diagnoseRepositoriesAccess(input: {
   repos: readonly GithubDirectRepoRef[];
   installations: unknown;
   selectedReposByInstallation: ReadonlyMap<number, { fullNames: ReadonlySet<string>; truncated: boolean }>;
+  installationsTruncated?: boolean;
   installUrl?: string;
   manageFallbackUrl?: string;
 }): GithubDirectRepositoriesDiagnosis {
@@ -455,6 +461,12 @@ export function diagnoseRepositoriesAccess(input: {
     const fullName = `${repo.owner}/${repo.name}`;
     const grant = appInstallationGrantForOwner(input.installations, repo.owner);
     if (!grant.installed) {
+      if (input.installationsTruncated) {
+        // The installations list was truncated before reaching this owner;
+        // do not falsely accuse the owner of not having the App installed.
+        incomplete = true;
+        continue;
+      }
       issues.push({
         owner: repo.owner,
         name: repo.name,
@@ -823,11 +835,12 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
     token: string,
     scope: string,
     force = false,
+    reposTruncated = false,
   ): Promise<{ diagnosis: GithubDirectRepositoriesDiagnosis; pagesRead: number; notModified: number; truncated: boolean } | GithubDirectError> => {
     if (repos.length === 0) {
-      return { diagnosis: { checkedCount: 0, issues: [], incomplete: false }, pagesRead: 0, notModified: 0, truncated: false };
+      return { diagnosis: { checkedCount: 0, issues: [], incomplete: reposTruncated }, pagesRead: 0, notModified: 0, truncated: reposTruncated };
     }
-    const cacheKey = `${scope}\n${repos.map((r) => `${r.owner.toLowerCase()}/${r.name.toLowerCase()}`).sort().join("\n")}`;
+    const cacheKey = `${scope}\n${reposTruncated ? "1" : "0"}\n${repos.map((r) => `${r.owner.toLowerCase()}/${r.name.toLowerCase()}`).sort().join("\n")}`;
     const cached = batchDiagnoses.get(cacheKey);
     if (!force && cached && now() - cached.at < DIAGNOSIS_TTL_MS) {
       return { diagnosis: cached.diagnosis, pagesRead: 0, notModified: 0, truncated: cached.truncated };
@@ -875,9 +888,11 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
       repos,
       installations: installationsPayload,
       selectedReposByInstallation,
+      installationsTruncated: installations.truncated,
     });
-    if (installations.truncated && diagnosis.issues.some((issue) => issue.cause === "app_not_installed")) {
+    if (reposTruncated) {
       diagnosis.incomplete = true;
+      truncated = true;
     }
     batchDiagnoses.set(cacheKey, { at: now(), diagnosis, pagesRead, notModified, truncated });
     return { diagnosis, pagesRead, notModified, truncated };
@@ -975,7 +990,7 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
         return { ok: true, data: diagnosis as GithubDirectData[O], meta: { pagesRead: 2, notModified: 0, truncated: false, fetchedAt: now(), scope } };
       }
       if (built.op === "diagnoseRepositories") {
-        const result = await diagnoseMany(built.repos ?? [], token, scope, requestOptions.force === true);
+        const result = await diagnoseMany(built.repos ?? [], token, scope, requestOptions.force === true, built.reposTruncated === true);
         if ("kind" in result) return fail(result);
         return {
           ok: true,

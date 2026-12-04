@@ -35,9 +35,9 @@ export function describeRepoPermissionIssue(
   fallbackSignIn: "gh" | "token" | null = null,
 ): RepoPermissionIssuePresentation {
   const fallbackNote = fallbackSignIn === "gh"
-    ? "Your GitHub CLI sign-in still covers this repository."
+    ? "Your GitHub CLI sign-in may still cover this repository."
     : fallbackSignIn === "token"
-      ? "Your personal access token still covers this repository."
+      ? "Your personal access token may still cover this repository."
       : null;
 
   switch (issue.cause) {

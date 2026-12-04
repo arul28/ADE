@@ -18,7 +18,14 @@ import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import type { AccountVaultBridge } from "../account/accountVaultBridge";
 import { readAccountVaultItem, safeVault } from "../account/accountVaultRead";
 import { describeVaultFailure, fireAndForgetVaultWrite } from "../account/vaultWrite";
-import { ACCOUNT_GITHUB_VAULT_KIND, GITHUB_PAT_VAULT_KEY, decodeAccountGithubToken } from "./accountGithubTokenItem";
+import {
+  ACCOUNT_GITHUB_VAULT_KIND,
+  GITHUB_PAT_VAULT_KEY,
+  decodeAccountGithubToken,
+  decodeOffHereUserIds,
+  encodeUpdatedOffHereUserIds,
+  isCloudComputerRuntime,
+} from "./accountGithubTokenItem";
 import {
   describeIntegrationCredentialStorage,
   type IntegrationCredentialStorage,
@@ -32,28 +39,6 @@ const GITHUB_PAT_SOURCE_KEY = "github.token.source.v1";
 const GITHUB_PAT_OWNER_KEY = "github.token.owner.v1";
 /** JSON list of account user ids whose shared PAT this computer opted out of using. */
 const GITHUB_PAT_OFF_HERE_KEY = "github.token.offHere.v1";
-const OFF_HERE_MAX_ACCOUNTS = 32;
-
-function defaultIsCloudComputer(): boolean {
-  return Boolean((process.env.DAEX_CLOUD_INSTANCE_ID || process.env.ADE_CLOUD_INSTANCE_ID)?.trim());
-}
-
-function decodeOffHereUserIds(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    const out: string[] = [];
-    for (const entry of parsed) {
-      if (typeof entry === "string" && entry.trim() && !out.includes(entry.trim())) {
-        out.push(entry.trim());
-      }
-    }
-    return out.slice(-OFF_HERE_MAX_ACCOUNTS);
-  } catch {
-    return [];
-  }
-}
 
 type Logger = {
   info?(event: string, meta?: Record<string, unknown>): void;
@@ -73,18 +58,19 @@ export type GithubPatAccountSyncArgs = {
 
 export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
   const accountUserId = (): string | null => args.getAccountUserId?.()?.trim() || null;
-  const cloudComputer = (): boolean => (args.isCloudComputer ?? defaultIsCloudComputer)();
+  const cloudComputer = (): boolean => (args.isCloudComputer ?? isCloudComputerRuntime)();
   const logFailure = (operation: string, detail: unknown): void => {
     args.logger?.warn?.("github.account_vault_sync_failed", { operation, error: describeVaultFailure(detail) });
   };
   const resolveVault = (): AccountVaultBridge | null =>
     safeVault(args.getAccountVault, (error) => logFailure("resolve_vault", error));
   const store = args.credentialStore ?? null;
-  let lastAccountPatPresent = false;
+  let lastAccountPatState: { userId: string; present: boolean } | null = null;
   const safeGet = (key: string): string | null => {
     try {
       return store?.getSync(key)?.trim() || null;
-    } catch {
+    } catch (error) {
+      logFailure("read_store", error);
       return null;
     }
   };
@@ -96,10 +82,8 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
   };
   const writeOffHere = (userId: string, off: boolean): void => {
     if (!store) return;
-    const current = decodeOffHereUserIds(safeGet(GITHUB_PAT_OFF_HERE_KEY)).filter((entry) => entry !== userId);
-    if (off) current.push(userId);
-    const next = current.slice(-OFF_HERE_MAX_ACCOUNTS);
-    if (next.length > 0) store.setSync(GITHUB_PAT_OFF_HERE_KEY, JSON.stringify(next));
+    const encoded = encodeUpdatedOffHereUserIds(safeGet(GITHUB_PAT_OFF_HERE_KEY), userId, off);
+    if (encoded) store.setSync(GITHUB_PAT_OFF_HERE_KEY, encoded);
     else store.deleteSync(GITHUB_PAT_OFF_HERE_KEY);
   };
   const notifyChanged = (): void => {
@@ -206,9 +190,10 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
     const present = Boolean(read.item) && !deleted;
     const remoteRaw = read.raw;
     const remote = read.value;
-    const prevAvailable = lastAccountPatPresent;
-    lastAccountPatPresent = Boolean(!deleted && remote);
-    if (prevAvailable !== lastAccountPatPresent) notifyChanged();
+    const prevForUser = lastAccountPatState?.userId === userId ? lastAccountPatState.present : null;
+    const nextPresent = Boolean(!deleted && remote);
+    lastAccountPatState = { userId, present: nextPresent };
+    if (prevForUser !== nextPresent) notifyChanged();
     try {
       const local = readLocal();
       const fromAccount = local ? localIsFromAccount() : false;
@@ -247,6 +232,15 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
     }
   };
 
+  const isFromAccount = (): boolean => {
+    try {
+      return Boolean(readLocal()) && localIsFromAccount();
+    } catch (error) {
+      args.logger?.warn?.("github.pat_account_read_failed", { error: (error as NodeJS.ErrnoException | null)?.code ?? "unknown" });
+      return false;
+    }
+  };
+
   return {
     /** Mark a token pasted here as this machine's own; the caller stored it. */
     markLocal(): void {
@@ -262,30 +256,24 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
     unpublish,
 
     /** Whether the machine's stored token is the account's copy, not one pasted here. */
-    isFromAccount(): boolean {
-      try {
-        return Boolean(readLocal()) && localIsFromAccount();
-      } catch (error) {
-        args.logger?.warn?.("github.pat_account_read_failed", { error: (error as NodeJS.ErrnoException | null)?.code ?? "unknown" });
-        return false;
-      }
-    },
+    isFromAccount,
 
     /** Per-computer opt-out and account availability state for the PAT slot. */
     state() {
       const userId = accountUserId();
-      let patFromAccount = false;
-      try {
-        patFromAccount = Boolean(readLocal()) && localIsFromAccount();
-      } catch {
-        patFromAccount = false;
-      }
+      const patFromAccount = isFromAccount();
       const patOffHere = isOffHere(userId);
       const isCloud = cloudComputer();
+      const knownForUser = userId && lastAccountPatState?.userId === userId ? lastAccountPatState.present : null;
+      // When opted out and vault sync has not yet confirmed the PAT was removed,
+      // keep the opted-out row visible so restarting offline never creates a one-way door.
+      const patAvailableInAccount = Boolean(
+        userId && (patFromAccount || knownForUser === true || (patOffHere && knownForUser === null)),
+      );
       return {
         patFromAccount,
         patOffHere,
-        patAvailableInAccount: Boolean(userId && (patFromAccount || lastAccountPatPresent)),
+        patAvailableInAccount,
         isCloudComputer: isCloud,
       };
     },
@@ -327,7 +315,7 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
 
     /** At sign-out: drop a token copied from the account, keep one pasted here. */
     purgeAccountCredentials(): void {
-      lastAccountPatPresent = false;
+      lastAccountPatState = null;
       if (readLocal() && localIsFromAccount()) writeLocal(null, false);
     },
 

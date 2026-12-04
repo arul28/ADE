@@ -269,6 +269,7 @@ func githubDiagnoseRepositoriesAccess(
   repos: [GitHubDirectRepoRef],
   installations: Any?,
   selectedReposByInstallation: [Int: (fullNames: Set<String>, truncated: Bool)],
+  installationsTruncated: Bool = false,
   installUrl: String = githubAppInstallURLString,
   manageFallbackUrl: String = githubInstallationsSettingsURLString
 ) -> GitHubDirectRepositoriesDiagnosis {
@@ -279,6 +280,10 @@ func githubDiagnoseRepositoriesAccess(
     let fullName = "\(repo.owner)/\(repo.name)"
     let grant = GitHubAppInstallationGrant.forOwner(installations, owner: repo.owner)
     if !grant.installed {
+      if installationsTruncated {
+        incomplete = true
+        continue
+      }
       issues.append(GitHubAppRepoPermissionIssue(
         owner: repo.owner,
         name: repo.name,
@@ -625,15 +630,21 @@ final class GitHubDirectClient {
     #endif
     var seen: Set<String> = []
     var unique: [GitHubDirectRepoRef] = []
+    var reposTruncated = false
     for repo in repos {
-      if unique.count >= 100 { break }
-      if seen.insert(repo.key).inserted { unique.append(repo) }
+      if seen.contains(repo.key) { continue }
+      if unique.count >= 500 {
+        reposTruncated = true
+        continue
+      }
+      seen.insert(repo.key)
+      unique.append(repo)
     }
     guard !unique.isEmpty else {
-      return .success(GitHubDirectRepositoriesDiagnosis(checkedCount: 0, issues: [], incomplete: false))
+      return .success(GitHubDirectRepositoriesDiagnosis(checkedCount: 0, issues: [], incomplete: reposTruncated))
     }
     return await read(repo: nil, background: false) { token, scope in
-      let cacheKey = "\(scope)\n" + unique.map(\.key).sorted().joined(separator: "\n")
+      let cacheKey = "\(scope)\n\(reposTruncated ? "1" : "0")\n" + unique.map(\.key).sorted().joined(separator: "\n")
       if !force, let cached = self.batchDiagnoses[cacheKey], Date().timeIntervalSince(cached.at) < Self.diagnosisTTL {
         return .success(cached.diagnosis)
       }
@@ -664,14 +675,15 @@ final class GitHubDirectClient {
         }
         selectedByInstallation[installationId] = (names, reposResult.truncated)
       }
-      var diagnosis = githubDiagnoseRepositoriesAccess(
+      let baseDiagnosis = githubDiagnoseRepositoriesAccess(
         repos: unique,
         installations: installationsPayload,
-        selectedReposByInstallation: selectedByInstallation
+        selectedReposByInstallation: selectedByInstallation,
+        installationsTruncated: installationsResult.truncated
       )
-      if installationsResult.truncated && diagnosis.issues.contains(where: { $0.cause == .appNotInstalled }) {
-        diagnosis = GitHubDirectRepositoriesDiagnosis(checkedCount: diagnosis.checkedCount, issues: diagnosis.issues, incomplete: true)
-      }
+      let diagnosis = reposTruncated && !baseDiagnosis.incomplete
+        ? GitHubDirectRepositoriesDiagnosis(checkedCount: baseDiagnosis.checkedCount, issues: baseDiagnosis.issues, incomplete: true)
+        : baseDiagnosis
       self.batchDiagnoses[cacheKey] = (Date(), diagnosis)
       return .success(diagnosis)
     }

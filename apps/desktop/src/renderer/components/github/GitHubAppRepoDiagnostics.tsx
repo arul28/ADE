@@ -7,6 +7,7 @@ import type {
 } from "../../../shared/types";
 import { describeRepoDiagnosticsFailure, describeRepoPermissionIssue } from "../../../shared/github/githubAppRepoDiagnosticsCopy";
 import { BRAND } from "../../../shared/brand";
+import { captureError } from "../../../shared/sentry/capture";
 import { openExternalUrl } from "../../lib/openExternal";
 import { formatGithubShortTime } from "../../lib/githubIntegrationStatus";
 import { useAccountProjectList } from "../../state/accountProjectListStore";
@@ -51,6 +52,7 @@ export function GitHubAppRepoDiagnostics({
 }: GitHubAppRepoDiagnosticsProps) {
   const accountProjects = useAccountProjectList();
   const [state, setState] = useState<DiagnosticsState>({ kind: "idle" });
+  const [checking, setChecking] = useState(false);
   const requestSeqRef = useRef(0);
   const lastRefreshNonceRef = useRef(refreshNonce);
 
@@ -66,14 +68,23 @@ export function GitHubAppRepoDiagnostics({
       seen.add(key);
       out.push({ owner: cleanOwner, name: cleanName });
     };
+    const activeKey = activeRepo ? `${activeRepo.owner.trim().toLowerCase()}/${activeRepo.name.trim().toLowerCase()}` : null;
+    if (activeRepo) push(activeRepo.owner, activeRepo.name);
     if (accountProjects.state === "ready") {
+      const rest: GithubDirectRepoRef[] = [];
       for (const project of accountProjects.projects) {
         if (project.host.toLowerCase() !== "github.com") continue;
-        push(project.owner, project.name);
+        const cleanOwner = project.owner?.trim() ?? "";
+        const cleanName = project.name?.trim() ?? "";
+        if (!cleanOwner || !cleanName) continue;
+        rest.push({ owner: cleanOwner, name: cleanName });
+      }
+      rest.sort((a, b) => `${a.owner}/${a.name}`.localeCompare(`${b.owner}/${b.name}`));
+      for (const repo of rest) {
+        if (`${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}` === activeKey) continue;
+        push(repo.owner, repo.name);
       }
     }
-    if (activeRepo) push(activeRepo.owner, activeRepo.name);
-    out.sort((a, b) => `${a.owner}/${a.name}`.localeCompare(`${b.owner}/${b.name}`));
     return out;
   }, [accountProjects, activeRepo]);
 
@@ -85,22 +96,31 @@ export function GitHubAppRepoDiagnostics({
   const runCheck = useCallback((force: boolean) => {
     const api = window.ade?.githubDirect;
     if (!appConnected || !api || repos.length === 0) {
+      setChecking(false);
       setState({ kind: "idle" });
       return;
     }
     const seq = ++requestSeqRef.current;
+    setChecking(true);
     setState((current) => (current.kind === "ready" ? current : { kind: "loading" }));
     void api.request({ op: "diagnoseRepositories", params: { repos } }, { force })
       .then((result) => {
         if (requestSeqRef.current !== seq) return;
+        setChecking(false);
         if (result.ok) {
           setState({ kind: "ready", diagnosis: result.data });
         } else {
           setState({ kind: "failed", error: result.error });
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (requestSeqRef.current !== seq) return;
+        setChecking(false);
+        captureError(err, {
+          tags: { area: "github", feature: "repo_diagnostics" },
+          fingerprint: ["github-app-repo-diagnostics-ipc"],
+          handled: true,
+        });
         setState({
           kind: "failed",
           error: { kind: "github_unavailable", message: "The GitHub permission check failed." },
@@ -111,6 +131,7 @@ export function GitHubAppRepoDiagnostics({
   useEffect(() => {
     if (!appConnected || !reposKey) {
       requestSeqRef.current += 1;
+      setChecking(false);
       setState({ kind: "idle" });
       return;
     }
@@ -131,7 +152,7 @@ export function GitHubAppRepoDiagnostics({
           tone: "warning",
           title: failure.title,
           detail: failure.detail,
-          actions: [{ label: "Retry", onClick: () => runCheck(true) }],
+          actions: [{ label: checking ? "Checking…" : "Retry", disabled: checking, onClick: () => runCheck(true) }],
         }}
       />
     );
@@ -153,10 +174,10 @@ export function GitHubAppRepoDiagnostics({
         ? `1 of your ${BRAND.NAME} repositories needs a GitHub permission change before the App can work with it.`
         : issues.length > 1
           ? `${issues.length} of your ${BRAND.NAME} repositories need a GitHub permission change before the App can work with them.`
-          : `Some selected repositories couldn't be verified because the installation lists more than 500 repositories.`}
+          : "Some repositories couldn't be verified because GitHub returned more items than one check reads."}
       actions={(
-        <button type="button" className="ade-modern-btn" data-size="sm" onClick={() => runCheck(true)}>
-          <ArrowClockwise size={12} /> Check again
+        <button type="button" className="ade-modern-btn" data-size="sm" disabled={checking} onClick={() => runCheck(true)}>
+          <ArrowClockwise size={12} /> {checking ? "Checking…" : "Check again"}
         </button>
       )}
     >
@@ -194,7 +215,7 @@ export function GitHubAppRepoDiagnostics({
       ) : null}
       {incomplete ? (
         <p className="ade-ig-note" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: issues.length > 0 ? 12 : 0 }}>
-          <span>Some repositories in a large selected-repositories installation couldn&rsquo;t be checked.</span>
+          <span>Some repositories couldn&rsquo;t be verified because GitHub returned more items than one check reads.</span>
           <button type="button" className="ade-modern-btn" data-variant="ghost" data-size="sm" onClick={() => openExternalUrl(GITHUB_INSTALLATIONS_URL)}>
             Open GitHub <ArrowSquareOut size={12} />
           </button>

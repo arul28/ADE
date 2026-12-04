@@ -1733,7 +1733,7 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   installation including public repos, read-only/missing write permissions,
   pending organization approval, and suspended installations). Each problem
   repository shows the plain-word cause, a direct GitHub fix link, and whether
-  another sign-in (`gh` or PAT) still covers it. Nothing renders when every
+  another sign-in (`gh` or PAT) may still cover it. Nothing renders when every
   repository is fine; a failed or rate-limited check always shows an honest
   retryable error.
 - Hosted PR proof fallback (`POST /cloud/pr-proof`) covers both CLI proof
