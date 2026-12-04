@@ -961,7 +961,7 @@ struct BotProjectPage: View {
         Section {
           Toggle("Main \(Brand.botNoun)", isOn: Binding(get: { isMain }, set: { next in Task { await setMain(next) } }))
         } footer: {
-          Text("Shows at the bottom left of \(project.name) on your computers.")
+          Text("Shows next to Chat and CLI in \(project.name) on your computers.")
         }
       }
       if let error {

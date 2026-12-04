@@ -13,9 +13,19 @@ session is the conversation of record. The model runs on a provider thread that
 DAEX throws away and rebuilds when it gets full, compacts, overflows or hits a
 model limit, carrying its memory (rules, skills index, notes, open work), the
 story so far and the newest messages. Project status is never sent; the CTO
-looks it up with `getProjectStatus`. The page is built for one daily chat (a floating name
-pill, a profile panel, quiet chips instead of tool rows) with a settings page of
+looks it up with `getProjectStatus`. The page is built for one daily chat (the new-chat
+page's start switch, a profile panel that opens over the page, quiet chips
+instead of tool rows) with a settings page of
 five sections: Look, Brain, Memory, Routines, Instructions.
+
+The start switch (`components/work/StartModeSwitch.tsx`) opens this page from the
+new-chat page and back; `startModeCarry.ts` moves the prompt box and all it
+holds (`composerDraftCarry.ts`: words, files, issues, selected elements). The
+model and settings stay with their page. A box that is the answer field of an
+open question gives and takes nothing. While the new-chat page is open, the CTO's page loads behind it
+(`warm`): it only reads the saved chat. Never call `cto.ensureSession`,
+`cto.getState` or `cto.getIdentity` there, because they write on the CTO's
+machine and can start work.
 
 ## Source file map
 
@@ -37,7 +47,7 @@ five sections: Look, Brain, Memory, Routines, Instructions.
 | `.../chat/ctoQuietTurn.ts`, `ctoTurnContext.ts`, `providerThreadContinuity.ts`, `sessionTurnHealth.ts` | Quiet-turn state, small pure helpers, which provider thread the next send lands on, turn health. |
 | `.../chat/chatScheduledWorkScheduler.ts`, `scheduledWorkCheck.ts` | Routines (scheduled work), pause / run now, routine checks. |
 | `apps/desktop/src/main/services/ai/tools/ctoOperatorTools.ts`, `ctoToolPacks.ts`, `ctoExecutionLane.ts`, `ctoCrossMachine*.ts`, `universalTools.ts` | The CTO's tools, the pack list, where `spawnChat` runs, cross-machine tools, `recordDiscovery`. |
-| `apps/desktop/src/renderer/components/cto/` | The `/cto` page (`CtoPage.tsx`), pill, side panel, library, routines, open work, Waiting on you, welcome, account-copy view, settings, memory panel, avatar (`avatar/`), hooks. |
+| `apps/desktop/src/renderer/components/cto/` | The `/cto` page (`CtoPage.tsx`), header, side panel, library, routines, open work, Waiting on you, welcome, account-copy view, settings, memory panel, avatar (`avatar/`), hooks. |
 | `apps/desktop/src/renderer/components/chat/cto/` | Calm chat: working line, chips, spawn rows, Learned row, step words. |
 | `apps/desktop/src/shared/types/cto.ts`, `shared/types/chat.ts`, `shared/ctoHomeMachine.ts` | Types (a cross-platform contract for iOS), `CTO_LIVE_REDIRECT_PROVIDERS`, reactions, the home-machine setting. |
 | `apps/ios/ADE/Views/Cto/` | The iOS CTO tab, settings and profile sheet. |

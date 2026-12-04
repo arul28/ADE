@@ -314,6 +314,11 @@ export function useDraftAttachmentTransfer(args: {
       ownerBinding?.key ?? "unknown-owner",
       currentMachine.binding.key,
     ].join("\0");
+    // Nothing is left to copy, so files that come later from that same machine
+    // (a draft moved here from another prompt box) get their own attempt.
+    if (!hasMachineOwnedDraftContent || ownerBinding?.key === currentMachine.binding.key) {
+      lastTransferAttemptRef.current = null;
+    }
     const restoredContentNeedsTransfer = hasMachineOwnedDraftContent
       && ownerBinding?.key !== currentMachine.binding.key
       && lastTransferAttemptRef.current !== transferAttemptKey;

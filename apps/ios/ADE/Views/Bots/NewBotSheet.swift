@@ -112,7 +112,7 @@ struct NewBotSheet: View {
               VStack(alignment: .leading, spacing: 2) {
                 Text("Main \(Brand.botNoun)")
                   .foregroundStyle(ADEColor.textPrimary)
-                Text("Shows at the bottom left of \(project.name)" + (projectMain.scout.map { ", in place of \($0.name)" } ?? ""))
+                Text("Shows next to Chat and CLI in \(project.name)" + (projectMain.scout.map { ", in place of \($0.name)" } ?? ""))
                   .font(.footnote)
                   .foregroundStyle(ADEColor.textMuted)
               }

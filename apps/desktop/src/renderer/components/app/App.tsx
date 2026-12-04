@@ -207,7 +207,7 @@ const MusicPage = React.lazy(() =>
 const AccountPage = React.lazy(() =>
   import("../account/AccountPage").then((m) => ({ default: m.AccountPage }))
 );
-const ctoRoute = createPreloadableRoute<{ active?: boolean }>(() =>
+const ctoRoute = createPreloadableRoute<{ active?: boolean; warm?: boolean }>(() =>
   import("../cto/CtoPage").then((m) => ({ default: m.CtoPage }))
 );
 const CtoPage = ctoRoute.Component;
@@ -231,6 +231,7 @@ import {
   releaseProjectAppStore,
   retainProjectAppStoreState,
   selectActiveProjectRoot,
+  selectActiveProjectStateKey,
   useAppStore,
   type AppStoreApi,
 } from "../../state/appStore";
@@ -581,8 +582,27 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   React.useEffect(() => {
     if (isCtoRoute) setCtoMounted(true);
   }, [isCtoRoute]);
+  // The new-chat page's start switch opens the CTO, so the CTO's page is built
+  // behind that page while it is idle: the switch then only shows it. It goes
+  // when the project leaves the front, so switching projects never waits for it.
+  const [ctoWarm, setCtoWarm] = React.useState(false);
+  const onNewChatPage = useAppStore((s) => {
+    const key = selectActiveProjectStateKey(s);
+    return key != null && s.workViewByProject[key]?.activeItemId == null;
+  }) && active && isWorkRoute;
+  React.useEffect(() => {
+    if (!active) setCtoWarm(false);
+  }, [active]);
+  React.useEffect(() => {
+    if (!onNewChatPage) return undefined;
+    const timer = window.setTimeout(() => {
+      if (!ctoWarm) React.startTransition(() => setCtoWarm(true));
+      else void import("../work/startModeCarry").then((m) => m.rehearseStartModeSwitch());
+    }, ctoWarm ? 1_000 : 1_500);
+    return () => window.clearTimeout(timer);
+  }, [ctoWarm, onNewChatPage]);
   const ctoSurfaceRef = React.useRef<HTMLDivElement | null>(null);
-  useParkedSurfaceFocus(ctoSurfaceRef, !isCtoRoute, ctoMounted);
+  useParkedSurfaceFocus(ctoSurfaceRef, !isCtoRoute, ctoMounted || ctoWarm);
   // A control in a held list that opens something on its page (a new chat, the
   // new-lane dialog) brings that page back first, the way a chat row does.
   // Stable, so the parked Work surface below does not render again on a
@@ -776,14 +796,14 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
                 </ProjectSidebarHold>
               </div>
             ) : null}
-            {active && (ctoMounted || isCtoRoute) ? (
+            {active && (ctoMounted || ctoWarm || isCtoRoute) ? (
               <div
                 ref={ctoSurfaceRef}
                 className="ade-project-page h-full min-h-0 w-full"
                 {...parkedSurfaceProps(!isCtoRoute)}
               >
                 <PageErrorBoundary>
-                  <React.Suspense fallback={LazyFallback}><CtoPage active={isCtoRoute} /></React.Suspense>
+                  <React.Suspense fallback={LazyFallback}><CtoPage active={isCtoRoute} warm={ctoWarm} /></React.Suspense>
                 </PageErrorBoundary>
               </div>
             ) : null}

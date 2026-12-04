@@ -69,8 +69,8 @@ replaces the person's. `writeProjectCtoRows` writes nothing until
 until this computer knows its addresses (2 minutes at most). A DAEX Cloud
 computer makes no CTO for a folder with no repository.
 
-**A project's main scout** is the one its sidebar shows at the bottom left. The
-auto-made CTO starts as main; `mainAt` in a scout's project note makes another
+**A project's main scout** is the third option of the new-chat page's start
+switch (Chat, CLI, the scout's name; `StartModeSwitch`). The auto-made CTO starts as main; `mainAt` in a scout's project note makes another
 one main (the newest wins, `projectMainScout`) or, as `null`, turns it off. The
 new-scout sheet and Project settings have the switch, on the desktop, the web
 client and the iPhone; `daex scouts project <scout> --main` sets it. With no

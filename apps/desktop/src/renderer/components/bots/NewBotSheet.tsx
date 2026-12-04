@@ -307,7 +307,7 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
             <span className="min-w-0 flex-1">
               <span className="block text-[12.5px] font-medium text-fg">{`Main ${BRAND.BOT_NOUN}`}</span>
               <span className="block text-[11px] text-[var(--kit-text-3)]">
-                {`Shows at the bottom left of ${project.name}${projectMain.scout ? `, in place of ${projectMain.scout.name}` : ""}`}
+                {`Shows next to Chat and CLI in ${project.name}${projectMain.scout ? `, in place of ${projectMain.scout.name}` : ""}`}
               </span>
             </span>
             <SettingsToggle label={`Main ${BRAND.BOT_NOUN} of ${project.name}`} checked={main} onChange={setPickedMain} />

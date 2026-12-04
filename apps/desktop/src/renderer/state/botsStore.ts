@@ -7,7 +7,7 @@ import { accountReadStamp, isAccountReadCurrent } from "./accountScopedStorage";
 /**
  * DAEX Scouts (`bot` in code): the account's scouts, the one copy every
  * screen reads (the Scouts tab and its badge, a scout's page, the project
- * sidebar's CTO entry, the avatar's look lookups, the "@" menu).
+ * start switch's CTO entry, the avatar's look lookups, the "@" menu).
  *
  * - Read through `window.ade.bots.list()` (account data, no pin) the first
  *   time something asks, then again on a `{ kind: "registry" }` event

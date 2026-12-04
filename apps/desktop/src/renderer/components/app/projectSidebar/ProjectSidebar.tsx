@@ -2,7 +2,7 @@ import React, { startTransition, useCallback, useEffect, useLayoutEffect, useRef
 import { useNavigate } from "react-router-dom";
 import { GearSix } from "@phosphor-icons/react";
 import { cn } from "../../ui/cn";
-import { selectActiveProjectStateKey, useAppStore } from "../../../state/appStore";
+import { useAppStore } from "../../../state/appStore";
 import { isWebClientMode, WEB_CLIENT_TAB_PATHS } from "../../../lib/webClientMode";
 import { pressActivation } from "../../../lib/pressActivation";
 import { preloadRoute } from "../../../lib/routePreload";
@@ -28,13 +28,9 @@ import {
   visibleProjectSidebarTabs,
 } from "./projectSidebarTabs";
 import { cssZoomOf } from "../../../lib/webZoom";
-import { CtoAvatar } from "../../cto/avatar/CtoAvatar";
-import { useRememberedCtoLook } from "../../cto/ctoLook";
 import { BotsCluster } from "../../bots/BotsCluster";
 import { BotsTabBadge } from "../../bots/BotsTabBadge";
-import { scoutRoute, useMainScout } from "../../bots/useMainScout";
 import { BRAND } from "../../../../shared/brand";
-import { botBadges } from "../../../../shared/botRegistry";
 
 export { projectSidebarTabForPath };
 
@@ -51,8 +47,8 @@ const FOOTER_PADDING_PX = 16;
 const FOOTER_LABEL_GAP_PX = 6;
 
 /**
- * Whether the footer is too narrow for every label. CTO and History go
- * icon-only first (they keep their tooltips), so DAEX Scouts keeps its
+ * Whether the footer is too narrow for every label. History goes
+ * icon-only first (it keeps its tooltip), so DAEX Scouts keeps its
  * label, its faces and its count. The width it needs is measured with the
  * hidden labels counted back in, so the answer never flips on its own
  * change. Only a resize of the footer or an item reads it again: no timer.
@@ -98,15 +94,6 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   const workIndicator = useAppStore((s) => s.terminalAttention.indicator);
   const needsYouCount = useAppStore((s) => s.terminalAttention.needsAttentionCount);
   const ctoAwaitingInput = useAppStore((s) => s.ctoAttention.awaitingInput);
-  // The CTO entry wears the CTO's own look (the last one its page saw here).
-  const rememberedCtoLook = useRememberedCtoLook(useAppStore(selectActiveProjectStateKey));
-  // Its place shows the project's main scout: the CTO, until the person makes
-  // another scout main. With none (a deleted CTO) the place is gone. The name
-  // and look are the registry's, so a rename made anywhere shows here at once.
-  const mainScout = useMainScout();
-  const otherMain = mainScout.scout?.kind === "bot" ? mainScout.scout : null;
-  const ctoLook = mainScout.scout?.look ?? rememberedCtoLook;
-  const ctoName = mainScout.scout?.name ?? null;
   const keybindings = useAppStore((s) => s.keybindings);
   const pathname = route.split(/[?#]/, 1)[0] || "/work";
   const activeTab = projectSidebarTabForPath(pathname);
@@ -118,7 +105,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   // page, so the page keeps its width either way.
   const hidden = drawer ? !drawerOpen : hiddenByPreference && !settingsActive;
   const settingsVisible = !isWebClientMode() || WEB_CLIENT_TAB_PATHS.has("/settings");
-  const [footerRef, compactFooter] = useCompactFooter(`${settingsVisible ? "settings" : ""}${mainScout.none ? "" : ":main"}`);
+  const [footerRef, compactFooter] = useCompactFooter(settingsVisible ? "settings" : "");
   const routeKey = bindingKey ?? (projectRoot ? `local:${projectRoot}` : null);
   // The star pill is a desktop-only nudge, shown under the Work session list.
   // Only while the sidebar shows: a nudge mounted in a hidden sidebar would spend the unasked budget unseen.
@@ -127,9 +114,11 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   // The tab a click asked for, shown before the route commits. The tab strip
   // starts its animation on the click, and the new page mounts after it.
   const [pendingTab, setPendingTab] = useState<string | null>(null);
-  // Under CTO or History no top tab is selected: the open footer item is
-  // the page you are on, even while the held page's list fills the sidebar.
-  const shownTab = pendingTab ?? activeTab;
+  // Under History no top tab is selected: the open footer item is the page you
+  // are on, even while the held page's list fills the sidebar. The CTO is part
+  // of Work, so Work is selected with it, but never over another page's list.
+  const overOtherPage = pathname === "/cto" && heldTab != null && heldTab !== "/work";
+  const shownTab = pendingTab ?? (overOtherPage ? null : activeTab);
   useEffect(() => {
     setPendingTab(null);
   }, [route]);
@@ -258,16 +247,17 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
         {visibleProjectSidebarTabs(PROJECT_SIDEBAR_TABS).map((tab) => {
           const active = shownTab === tab.to;
           const attention =
-            tab.to === "/work" && workIndicator !== "none"
-              ? workIndicator === "running-needs-attention"
+            tab.to !== "/work"
+              ? null
+              // The CTO is a start mode of Work: one that waits on you shows here.
+              : workIndicator === "running-needs-attention" || (ctoAwaitingInput && pathname !== "/cto")
                 ? "warning"
-                : "active"
-              : null;
+                : workIndicator !== "none" ? "active" : null;
           const shortcut = projectSidebarShortcutLabel(keybindings, tab.keybinding);
           const attentionLabel =
             attention === "warning" && needsYouCount > 0
               ? ` · ${needsYouCount} need${needsYouCount === 1 ? "s" : ""} you`
-              : "";
+              : attention === "warning" && ctoAwaitingInput ? " · Your CTO is waiting on you" : "";
           return (
             <button
               key={tab.to}
@@ -307,14 +297,9 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
 
       <div ref={footerRef} className="ade-project-sidebar-footer shrink-0" data-ph-unmask="" data-compact={compactFooter ? "true" : undefined}>
         {visibleProjectSidebarTabs(PROJECT_SIDEBAR_FOOTER_TABS).map((item) => {
-          if (item.to === "/cto" && mainScout.none) return null;
-          const mainRoute = item.to === "/cto" && otherMain ? scoutRoute(otherMain.id) : null;
-          const active = !mainRoute && activeTab === item.to;
-          const waiting = item.to === "/cto" && (otherMain ? botBadges(otherMain).needsYou : ctoAwaitingInput);
-          const label = item.to === "/cto" && ctoName ? ctoName : item.label;
-          // CTO and History give up their labels first on a narrow sidebar.
+          const active = activeTab === item.to;
+          // History gives up its label first on a narrow sidebar.
           const iconOnly = compactFooter && item.to !== "/bots";
-
           return (
             <button
               key={item.to}
@@ -322,29 +307,23 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
               className={cn("ade-project-sidebar-footer-item", item.to === "/bots" && "ade-project-sidebar-footer-scouts")}
               data-active={active ? "true" : undefined}
               aria-current={active ? "page" : undefined}
-              aria-label={iconOnly ? label : undefined}
-              title={item.to === "/bots" ? BRAND.BOTS_NAME : waiting ? `${item.to === "/cto" && ctoName ? ctoName : "The CTO"} is waiting on you` : item.to === "/cto" && ctoName ? `${ctoName}, this project's ${otherMain ? `main ${BRAND.BOT_NOUN}` : "CTO"}` : iconOnly ? label : undefined}
+              aria-label={iconOnly ? item.label : undefined}
+              title={item.to === "/bots" ? BRAND.BOTS_NAME : iconOnly ? item.label : undefined}
               onPointerEnter={() => preloadRoute(item.to)}
               onFocus={() => preloadRoute(item.to)}
-              // Pressing the open item keeps it open (CTO stays on its thread);
-              // the held tab above, or a chat in its list, leads back.
+              // Pressing the open item keeps it open; the held tab above, or a
+              // chat in its list, leads back.
               {...pressActivation(() => {
-                // CTO and History fill the page; the drawer gets out of their way.
+                // The page fills the window; the drawer gets out of their way.
                 if (drawer) setProjectSidebarDrawerOpen(false);
                 if (active) return;
-                if (mainRoute) goTo(mainRoute);
-                else openTab(item.to);
+                openTab(item.to);
               })}
             >
               <span className="relative inline-flex shrink-0">
-                {item.to === "/cto"
-                  ? <CtoAvatar look={ctoLook} state={waiting ? "waiting" : "idle"} size={15} motion="static" />
-                  : item.to === "/bots"
-                    ? <BotsCluster size={16} />
-                    : <item.icon size={15} weight={active ? "fill" : "regular"} />}
-                {waiting ? (
-                  <span className="absolute -right-1 -top-1 ade-status-dot ade-status-dot-warning" />
-                ) : null}
+                {item.to === "/bots"
+                  ? <BotsCluster size={16} />
+                  : <item.icon size={15} weight={active ? "fill" : "regular"} />}
               </span>
               <span
                 className="ade-project-sidebar-footer-label"
@@ -352,7 +331,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
                 data-compact={iconOnly ? "true" : undefined}
                 aria-hidden={iconOnly || undefined}
               >
-                {label}
+                {item.label}
               </span>
               {item.to === "/bots" ? <BotsTabBadge needsYouOnly className="ml-0" /> : null}
             </button>

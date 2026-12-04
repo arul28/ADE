@@ -335,7 +335,7 @@ function ProjectSection({ bot }: { bot: BotSummary }) {
         {bot.project ? (
           <ModernRow
             title={`Main ${BRAND.BOT_NOUN}`}
-            hint={`Shows at the bottom left of ${bot.project.name}`}
+            hint={`Shows next to Chat and CLI in ${bot.project.name}`}
             control={(
               <SettingsToggle
                 label={`Main ${BRAND.BOT_NOUN} of ${bot.project.name}`}

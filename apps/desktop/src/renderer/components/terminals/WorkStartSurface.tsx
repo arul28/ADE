@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type Ref } from "react";
 import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { CircleNotch } from "@phosphor-icons/react";
 import type {
@@ -10,7 +10,7 @@ import type { WorkDraftKind } from "../../state/appStore";
 import { selectLanesLoadError, useAppStore, useRootAppStore } from "../../state/appStore";
 import { defaultLaneId } from "../../lib/laneSelection";
 import { useActiveStartOn } from "../../state/repositoryScope";
-import { AgentChatPane, type AgentChatSessionCreatedOptions, type QuickPromptDraftHost } from "../chat/AgentChatPane";
+import { AgentChatPane, type AgentChatPaneComposerHandle, type AgentChatSessionCreatedOptions, type QuickPromptDraftHost } from "../chat/AgentChatPane";
 import type { WorkPtyLaunchArgs, WorkPtyLaunchResult } from "./cliLaunch";
 import type {
   ExternalSessionImportResult,
@@ -47,6 +47,7 @@ type WorkStartSurfaceProps = {
   suppressDraftLaunchNavigation?: boolean;
   /** The quick prompt pop-up hosts this draft: chats only, and a started chat goes to it (`QuickPromptDraftHost`). */
   popupHost?: QuickPromptDraftHost;
+  composerHandleRef?: Ref<AgentChatPaneComposerHandle>;
 };
 
 export function WorkStartSurface({
@@ -68,6 +69,7 @@ export function WorkStartSurface({
   onInitialLinearIssueContextConsumed,
   suppressDraftLaunchNavigation = false,
   popupHost,
+  composerHandleRef,
 }: WorkStartSurfaceProps) {
   const globallySelectedLaneId = useAppStore((s) => s.selectedLaneId);
   const projectBinding = useAppStore((s) => s.projectBinding);
@@ -224,6 +226,7 @@ export function WorkStartSurface({
           embeddedWorkLayout
           suppressDraftLaunchNavigation={suppressDraftLaunchNavigation || popupHost != null}
           popupHost={popupHost}
+          composerHandleRef={composerHandleRef}
           workDraftKind={draftKind}
           initialLinearIssueContext={initialLinearIssueContext}
           initialLinearIssueContextSource={initialLinearIssueContextSource}
