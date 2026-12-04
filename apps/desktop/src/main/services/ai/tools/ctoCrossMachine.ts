@@ -163,11 +163,6 @@ export function classifyAdeActionForScout(domain: string, action: string): Scout
   return "read";
 }
 
-/** Does this action only read (and not touch private personal data)? Anything unknown counts as a change. */
-export function isReadOnlyAdeAction(domain: string, action: string): boolean {
-  return classifyAdeActionForScout(domain, action) === "read";
-}
-
 /**
  * The most the generic action tools hand back to the model. The transport has
  * its own, much larger cap; this one keeps a single answer from filling the

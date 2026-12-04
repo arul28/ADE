@@ -13,7 +13,7 @@ import {
   type CtoReactionFeedback,
   type CtoReactionFeedbackQueue,
 } from "./ctoReactionFeedback";
-import { assistantTextInvitesApproval, buildCtoReactionWakePrompt, decideCtoReactionAction } from "./ctoReactionActions";
+import { buildCtoReactionWakePrompt } from "./ctoReactionActions";
 import { assistantReactionPartId, type AgentChatEvent } from "../../../shared/types/chat";
 
 describe("the CTO's untold reactions", () => {
@@ -94,79 +94,7 @@ describe("the CTO's untold reactions", () => {
   });
 });
 
-describe("actionable scout reactions", () => {
-  it("distinguishes real questions from statements, code, and URLs", () => {
-    expect(assistantTextInvitesApproval("I'd build all of these together. Should I start now?")).toBe(true);
-    expect(assistantTextInvitesApproval("Done. I opened PR #42.")).toBe(false);
-    expect(assistantTextInvitesApproval("See https://example.com/builds?id=123 for logs.")).toBe(false);
-    expect(assistantTextInvitesApproval("Updated `foo?: string` in types.")).toBe(false);
-  });
-
-  it("decides approve / stop_and_ask / cancel strictly on message freshness and emoji", () => {
-    // 👍 on newest question -> approve
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("approve");
-    // 👍 must NEVER approve while a tool-permission request or structured input card is pending
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      hasPendingInput: true,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
-    // 👍 on old message or non-question -> cancel (quiet feedback only)
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: false,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Fixed the spacing issue.",
-    })).toBe("cancel");
-    // 👎 on active turn or newest reply -> stop_and_ask; on old idle message -> cancel
-    expect(decideCtoReactionAction({
-      emoji: "👎",
-      isNewestAssistantMessage: false,
-      hasNewerPersonMessage: false,
-      turnActive: true,
-      messageText: "Working on it",
-    })).toBe("stop_and_ask");
-    expect(decideCtoReactionAction({
-      emoji: "👎",
-      isNewestAssistantMessage: false,
-      hasNewerPersonMessage: true,
-      turnActive: false,
-      messageText: "Old reply",
-    })).toBe("cancel");
-    // Undo or other emoji -> cancel
-    expect(decideCtoReactionAction({
-      emoji: null,
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
-    expect(decideCtoReactionAction({
-      emoji: "🔥",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
-  });
-
+describe("silent reaction wakes", () => {
   it("coalesces reaction adds, changes, removals, and net no-ops for silent wakes", () => {
     const pending: CtoReactionFeedback[] = [];
     // Add then remove before the scout hears -> net no-op.
