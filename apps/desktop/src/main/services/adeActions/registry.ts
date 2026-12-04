@@ -412,6 +412,7 @@ import { createMcpRegistryService } from "../mcp/mcpRegistryService";
 import { scanProviderMcpConfigs } from "../mcp/mcpProviderConfigScan";
 import { listMcpRegistry, mcpRegistryVaultFromStore, requestMcpServer, requestMcpServerRemoval, type McpServerRequestDeps } from "../mcp/mcpServerRequest";
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
+import { readLocalDeviceId } from "../mcp/mcpRegistryCache";
 import { machineSecretTempFiles } from "../secrets/secretTempFiles";
 import { isClaudePromptCacheTtl } from "../../../shared/claudePromptCache";
 import { BRAND } from "../../../shared/brand";
@@ -725,7 +726,7 @@ type OpaqueService = Record<string, unknown>;
  * (buildMachineAccountDomainServices).
  */
 export type AccountDomainRuntime = Pick<AdeRuntime, "logger">
-  & Partial<Pick<AdeRuntime, "accountAuthService" | "accountVaultStore" | "accountSettingsStore" | "agentChatService" | "builtInBrowserService" | "getCloudDesktop" | "productAnalyticsService" | "passwordService" | "laneService" | "sessionService">>
+  & Partial<Pick<AdeRuntime, "accountAuthService" | "accountVaultStore" | "accountSettingsStore" | "agentChatService" | "builtInBrowserService" | "getCloudDesktop" | "productAnalyticsService" | "passwordService" | "laneService" | "sessionService" | "projectScoutId" | "projectId">>
   & { projectRoot?: string | null };
 
 function toService(value: unknown): OpaqueService | null {
@@ -5528,9 +5529,14 @@ function buildCloudDomainBundle(runtime: AccountDomainRuntime): { service: Opaqu
               ? (
                   (explicitBotId && isBotId(explicitBotId) ? explicitBotId : null)
                   ?? holder.scoutIdOfThread?.(chatSessionId)
+                  ?? (holder === agentChatService && runtime.projectScoutId && isBotId(runtime.projectScoutId)
+                    ? runtime.projectScoutId
+                    : null)
                   ?? (holder === agentChatService && runtime.projectRoot
                     ? (() => {
-                        const scope = ctoBotScopeFor({ origin: readGitOriginUrl(runtime.projectRoot) });
+                        const origin = readGitOriginUrl(runtime.projectRoot);
+                        const deviceId = origin ? null : readLocalDeviceId(resolveMachineAdeLayout().adeDir);
+                        const scope = ctoBotScopeFor({ origin, deviceId, projectId: runtime.projectId ?? null });
                         return scope ? ctoBotIdFor(scope) : null;
                       })()
                     : null)
@@ -5541,8 +5547,9 @@ function buildCloudDomainBundle(runtime: AccountDomainRuntime): { service: Opaqu
               const parsed = store ? parseBotRows(botRegistryRowsOf(store.list(BOT_SETTING_SCOPE))) : null;
               const canonicalId = parsed?.merged?.[resolvedBotId] ?? resolvedBotId;
               const bot = parsed?.bots.find((entry) => entry.id === canonicalId) ?? null;
-              const fallbackName = !explicitBotId && holder === agentChatService && runtime.projectRoot
-                ? `${path.basename(runtime.projectRoot)} CTO`
+              const projectDirName = runtime.projectRoot ? path.basename(runtime.projectRoot).trim() : "";
+              const fallbackName = !explicitBotId && holder === agentChatService && projectDirName
+                ? `${projectDirName} CTO`
                 : null;
               return { kind: "scout", id: canonicalId, label: bot?.name?.trim() || fallbackName };
             }

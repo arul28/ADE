@@ -93,17 +93,25 @@ describe("CloudLaneApprovalCard", () => {
     fireEvent.click(screen.getByTestId("cloud-lane-approval-confirm"));
     expect(onAnswer).toHaveBeenCalledWith({ decision: "yes" });
 
-    // Open the split-button menu: it portals to document.body (outside the card) so composer overflow cannot clip it.
+    // Open the split-button menu: it portals to document.body (outside the card) so composer overflow cannot clip it,
+    // and moves focus to the first choice with ArrowDown/ArrowUp + Escape returning focus to the trigger.
     fireEvent.click(screen.getByTestId("cloud-lane-approval-more"));
     const menu = screen.getByTestId("cloud-lane-approval-always-menu");
     expect(menu).toBeTruthy();
     expect(screen.getByTestId("cloud-lane-approval-card").contains(menu)).toBe(false);
     expect(document.body.contains(menu)).toBe(true);
+    expect(document.activeElement).toBe(screen.getByTestId("cloud-lane-approval-always_agent"));
 
-    // Escape closes the open menu without declining the card.
-    fireEvent.keyDown(screen.getByTestId("cloud-lane-approval-card"), { key: "Escape" });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("cloud-lane-approval-always_project"));
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(screen.getByTestId("cloud-lane-approval-always_agent"));
+
+    // Escape closes the open menu without declining the card and returns focus to the trigger.
+    fireEvent.keyDown(menu, { key: "Escape" });
     expect(screen.queryByTestId("cloud-lane-approval-always-menu")).toBeNull();
     expect(onDecline).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByTestId("cloud-lane-approval-more"));
 
     // Re-open and choose project always-allow.
     fireEvent.click(screen.getByTestId("cloud-lane-approval-more"));
