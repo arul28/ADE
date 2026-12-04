@@ -185,11 +185,27 @@ export async function clearRemovedAccountData(deps: RemovedAccountCleanupDeps): 
     logger?.warn?.("account.removed_cleanup_github_app_failed", { error: error instanceof Error ? error.name : "unknown" });
   }
 
-  // 4. Saved remote machines and desktop pairings held for this account.
+  // 4. Saved remote machines and paired-machine credentials held for this account
+  //    (desktop, agent bridge, and CTO/scout bridge).
   try {
-    const pairedStore = new DesktopPairedMachineStore({ filePath: path.join(secretsDir, "desktop-paired-machines.json") });
     const targetRegistry = new RemoteTargetRegistry(path.join(secretsDir, "remote-machines.json"));
-    reconcileAccountOwnedMachineTrust(null, { signedOut: true, pairedStore, targetRegistry });
+    const desktopPairedStore = new DesktopPairedMachineStore({
+      filePath: path.join(secretsDir, "desktop-paired-machines.json"),
+    });
+    reconcileAccountOwnedMachineTrust(null, {
+      signedOut: true,
+      pairedStore: desktopPairedStore,
+      targetRegistry,
+    });
+    for (const storeFile of ["agent-paired-machines.json", "cto-paired-machines.json"]) {
+      const storePath = path.join(secretsDir, storeFile);
+      if (!fs.existsSync(storePath)) continue;
+      const bridgePairedStore = new DesktopPairedMachineStore({ filePath: storePath });
+      reconcileAccountOwnedMachineTrust(null, {
+        signedOut: true,
+        pairedStore: bridgePairedStore,
+      });
+    }
     fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
     writeFileAtomic(
       path.join(secretsDir, MACHINES_FORGOTTEN_MARKER_FILE),

@@ -755,8 +755,8 @@ export function WebClientRoot({
     try {
       const snapshot = await accountClient.loadMachines();
       setAccount(snapshot);
-      const visible = (await applyAccountPrivacy(snapshot)) ?? [];
-      sessionManager.replaceEnvironments(visible);
+      const visible = await applyAccountPrivacy(snapshot, { preserveOnError: true });
+      if (visible !== null) sessionManager.replaceEnvironments(visible);
       await installFederatedAdapter(snapshot);
     } finally {
       setDirectoryLoading(false);

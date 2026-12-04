@@ -2957,3 +2957,51 @@ describe("machine power publishing", () => {
     expect(stub.source).not.toHaveProperty("start");
   });
 });
+
+describe("expired session removal-status check", () => {
+  it.each([
+    ["confirmed removal with signOut: true", async () => new Response(JSON.stringify({ removed: true, signOut: true, revokedAt: 1_700_000_000_000 }), { status: 200 }), true],
+    ["not removed", async () => new Response(JSON.stringify({ removed: false }), { status: 200 }), false],
+    ["removed without signOut", async () => new Response(JSON.stringify({ removed: true, signOut: false }), { status: 200 }), false],
+    ["server 500 error", async () => new Response("server error", { status: 500 }), false],
+    ["network failure", async () => { throw new Error("ECONNREFUSED"); }, false],
+  ] as const)("for %s, signs out=%s without touching non-removed expired sessions", async (_label, respond, shouldSignOut) => {
+    const signedOutCalls: Array<{ revokedAt: string | null }> = [];
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const service = createAccountMachinePublisherService({
+      directoryBaseUrl: () => "https://directory.example",
+      getAccessToken: async () => null,
+      getAccountStatus: () => ({
+        signedIn: false,
+        userId: null,
+        sessionState: "expired",
+        sessionReadState: "available",
+      }),
+      getExpiredSessionUserId: () => "user_offline",
+      getSnapshot: async () => snapshot(),
+      getMachineKey: () => "mk-offline-pc",
+      signMachineMessage: (msg) => Buffer.from(`sig:${msg}`).toString("base64"),
+      onRemovedFromAccount: (event) => signedOutCalls.push(event),
+      now: () => 1_700_000_100_000,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        requests.push({
+          url: String(input),
+          body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        });
+        return respond();
+      }) as typeof fetch,
+    });
+
+    await service.publishNow();
+    service.dispose();
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe("https://directory.example/account/machines/mk-offline-pc/removal-status");
+    expect(requests[0]?.body).toMatchObject({
+      userId: "user_offline",
+      timestamp: 1_700_000_100_000,
+      signature: expect.any(String),
+    });
+    expect(signedOutCalls).toHaveLength(shouldSignOut ? 1 : 0);
+  });
+});

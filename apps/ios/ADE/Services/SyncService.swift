@@ -32186,17 +32186,15 @@ extension SyncService {
     guard !droppedKeys.isEmpty || !droppedDeviceIds.isEmpty else { return }
 
     let droppedFleetKeys = Set(droppedDeviceIds.map { HiddenMachineStore.fleetKey(deviceId: $0) })
-    for entry in fleetMachineProfiles() {
-      let key = entry.machineKey
-      let profile = entry.profile
+    for (storageKey, profile) in loadSavedProfiles() {
       let profileDeviceIds = [profile.lastHostDeviceId, profile.hostIdentity].compactMap { nonEmptyTrimmed($0) }
       let relayKeys = ([profile.lastSuccessfulAddress] + profile.savedAddressCandidates + (profile.savedRelayCandidates ?? []))
         .compactMap { $0.flatMap(syncRelayMachineKey(from:))?.split(separator: "/").last.map { $0.lowercased() } }
-      let matchesDevice = droppedFleetKeys.contains(key)
+      let matchesDevice = droppedFleetKeys.contains(storageKey)
         || profileDeviceIds.contains(where: { droppedDeviceIds.contains($0) })
       let matchesKey = relayKeys.contains(where: { droppedKeys.contains($0) })
       guard matchesDevice || matchesKey else { continue }
-      machineFleet?.stopKeepingLive(machineKey: key)
+      machineFleet?.stopKeepingLive(machineKey: storageKey)
       if let host = discoveredHost(fromSavedProfile: profile) {
         removeSavedHost(host, suspendAutoReconnect: false)
       }

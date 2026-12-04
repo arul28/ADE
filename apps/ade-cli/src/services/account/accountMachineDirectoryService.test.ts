@@ -704,4 +704,63 @@ describe("AccountMachineDirectoryService", () => {
     expect((stored as DesktopPairedMachineCredentials | null)?.secret ?? null).toBe(savedSecret);
     expect(saveTarget).not.toHaveBeenCalled();
   });
+
+  it("finds and removes only hand-added local servers and prunes dropped account machines without touching manual servers", async () => {
+    const {
+      findHandAddedLocalTargets,
+      pruneLocalTargetsForDroppedMachines,
+      removeHandAddedLocalTarget,
+    } = await import("./accountMachineDirectoryService");
+
+    const targets = [
+      { id: "ssh-1", name: "Build Box", transport: "ssh", hostname: "10.0.0.10" },
+      { id: "ssh-2", name: "Shared Name", transport: "ssh", hostname: "10.0.0.11" },
+      { id: "ssh-3", name: "Shared Name", transport: "ssh", hostname: "10.0.0.12" },
+      {
+        id: "acct-1",
+        name: "Account Laptop",
+        transport: "paired",
+        hostname: "laptop.local",
+        accountOwnerUserId: "user_1",
+        pairedMachine: { hostIdentity: "dev-laptop", machineKey: "mk-laptop" },
+      },
+    ];
+    const removedIds: string[] = [];
+    const removedPairings: string[] = [];
+    const targetRegistry = {
+      list: () => targets.filter((t) => !removedIds.includes(t.id)),
+      remove: (id: string) => {
+        const exists = targets.some((t) => t.id === id && !removedIds.includes(t.id));
+        if (exists) removedIds.push(id);
+        return exists;
+      },
+    };
+    const pairedStore = {
+      remove: (id: string) => {
+        removedPairings.push(id);
+        return true;
+      },
+    };
+
+    // Account-owned targets are never returned as hand-added local servers.
+    expect(findHandAddedLocalTargets("Account Laptop", { targetRegistry: targetRegistry as never })).toEqual([]);
+    // Ambiguous hand-added server name returns all matches so callers can reject cleanly.
+    expect(findHandAddedLocalTargets("Shared Name", { targetRegistry: targetRegistry as never }).map((t) => t.id)).toEqual(["ssh-2", "ssh-3"]);
+    // Removing a unique hand-added server removes it from the local target registry.
+    const removed = removeHandAddedLocalTarget("Build Box", {
+      targetRegistry: targetRegistry as never,
+      pairedStore,
+    });
+    expect(removed?.id).toBe("ssh-1");
+    expect(removedIds).toEqual(["ssh-1"]);
+
+    // Pruning dropped account machines removes matching account targets & pairings (case-insensitive) without touching manual SSH servers.
+    const pruned = pruneLocalTargetsForDroppedMachines(
+      [{ machineKey: "MK-LAPTOP", deviceId: "dev-laptop" }],
+      { targetRegistry: targetRegistry as never, pairedStore },
+    );
+    expect(pruned).toEqual(["acct-1"]);
+    expect(removedPairings).toEqual(expect.arrayContaining(["dev-laptop", "MK-LAPTOP"]));
+    expect(targetRegistry.list().map((t) => t.id)).toEqual(["ssh-2", "ssh-3"]);
+  });
 });
