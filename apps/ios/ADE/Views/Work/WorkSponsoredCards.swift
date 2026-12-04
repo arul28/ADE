@@ -776,7 +776,7 @@ struct WorkSponsoredConsentCard: View {
 
   private var howItWorks: some View {
     Button {
-      if let url = URL(string: "https://ade-app.dev/privacy#sponsored") { UIApplication.shared.open(url) }
+      if let url = URL(string: "https://daex.dev/privacy#sponsored") { UIApplication.shared.open(url) }
     } label: {
       HStack(spacing: 3) {
         Text("How it works")

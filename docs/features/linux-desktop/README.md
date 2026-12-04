@@ -9,7 +9,7 @@ Read the Mac page first. This page covers what Linux adds or changes.
 
 Commands are `daex screen …` (`ade` still works; `mac-desktop` is an alias),
 the Mac verbs plus the window verbs `focus`, `minimize`, `close`. It is built
-for the headless brain: `curl -fsSL https://ade-app.dev/install.sh | sh` and
+for the headless brain: `curl -fsSL https://daex.dev/install.sh | sh` and
 `daex connect --headless` on any Linux box. The desktop app, web client and
 phone watch and drive the screen over the same relay as other lane screens.
 

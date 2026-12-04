@@ -1094,7 +1094,7 @@ function SponsoredConsentCard({ smallNeedsCards, confirmYes, format, notice, onD
           <Button size="sm" casing="sentence" variant="outline" disabled={busy} onClick={() => answer("declined")}>
             {smallNeedsCards ? `${no}, use my credits` : no}
           </Button>
-          <button type="button" className="ade-sponsored-link" onClick={() => openExternalUrl("https://ade-app.dev/privacy#sponsored")}>
+          <button type="button" className="ade-sponsored-link" onClick={() => openExternalUrl("https://daex.dev/privacy#sponsored")}>
             How it works
             <ArrowUpRight size={11} weight="bold" aria-hidden />
           </button>
@@ -1156,7 +1156,7 @@ function CloudAdsNoticeCard({ view, account }: { view: CloudAdsView; account: Pi
               </Button>
             </>
           )}
-          <button type="button" className="ade-sponsored-link" onClick={() => openExternalUrl("https://ade-app.dev/privacy#sponsored")}>
+          <button type="button" className="ade-sponsored-link" onClick={() => openExternalUrl("https://daex.dev/privacy#sponsored")}>
             {CLOUD_ADS_WORDS.howItWorks}
             <ArrowUpRight size={11} weight="bold" aria-hidden />
           </button>

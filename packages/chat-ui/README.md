@@ -6,7 +6,7 @@ Formerly `@ade-dev/chat-ui`. To move, change your imports to `@daex-dev/chat-ui`
 the `Ade*` names (`AdeChat`, `useAdeThread`, ...) still work as deprecated
 aliases of the `DAEX*` names.
 
-**Docs:** [Chat UI](https://ade-app.dev/docs/sdk/chat-ui) · [DAEX SDK](https://ade-app.dev/docs/sdk/overview)
+**Docs:** [Chat UI](https://daex.dev/docs/sdk/chat-ui) · [DAEX SDK](https://daex.dev/docs/sdk/overview)
 
 This package renders an agent conversation for **your** users, not for DAEX
 developers. There are no lanes, projects, repos, or worktrees in any prop or

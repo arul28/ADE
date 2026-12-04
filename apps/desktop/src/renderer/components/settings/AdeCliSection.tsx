@@ -13,8 +13,8 @@ import { BRAND } from "../../../shared/brand";
  * that never get the desktop app.
  */
 const TERMINAL_INSTALL_COMMAND = rendererPlatformAttribute() === "win32"
-  ? "irm https://ade-app.dev/install.ps1 | iex"
-  : "curl -fsSL https://ade-app.dev/install.sh | sh";
+  ? "irm https://daex.dev/install.ps1 | iex"
+  : "curl -fsSL https://daex.dev/install.sh | sh";
 
 type Props = {
   embedded?: boolean;

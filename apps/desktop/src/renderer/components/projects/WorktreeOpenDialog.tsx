@@ -25,7 +25,7 @@ import { Banner } from "../ui/notice";
 import { BRAND } from "../../../shared/brand";
 import { Z_LAYERS } from "../ui/zLayers";
 
-const DOCS_URL = "https://ade-app.dev/docs/lanes/repos-and-worktrees";
+const DOCS_URL = "https://daex.dev/docs/lanes/repos-and-worktrees";
 
 type BusyKind = "lane" | "standalone" | null;
 

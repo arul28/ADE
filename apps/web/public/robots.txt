@@ -16,5 +16,5 @@ Disallow: /open
 
 # The marketing site and the docs (served under /docs by Mintlify) each
 # publish their own sitemap.
-Sitemap: https://ade-app.dev/sitemap.xml
-Sitemap: https://ade-app.dev/docs/sitemap.xml
+Sitemap: https://daex.dev/sitemap.xml
+Sitemap: https://daex.dev/docs/sitemap.xml

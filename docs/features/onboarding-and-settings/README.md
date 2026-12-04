@@ -390,8 +390,8 @@ provider modes and full lane status warm later.
 For machines without the desktop app:
 
 ```bash
-curl -fsSL https://ade-app.dev/install.sh | sh     # macOS, Linux
-irm https://ade-app.dev/install.ps1 | iex          # Windows PowerShell
+curl -fsSL https://daex.dev/install.sh | sh     # macOS, Linux
+irm https://daex.dev/install.ps1 | iex          # Windows PowerShell
 ```
 
 - Downloads the static CLI binary (a Node SEA) and its natives into

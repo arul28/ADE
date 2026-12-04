@@ -228,7 +228,7 @@ Run it only with explicit maintainer approval.
 ### 5. Confirm the website
 
 The website's `/download/windows` must resolve to the installer you published
-and `https://ade-app.dev/install.ps1` must serve the matching script; the macOS
+and `https://daex.dev/install.ps1` must serve the matching script; the macOS
 and iOS links stay unchanged. Install from the public link on a clean Windows
 computer.
 
