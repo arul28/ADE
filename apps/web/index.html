@@ -17,6 +17,11 @@
           var host = location.hostname;
           var query = new URLSearchParams(location.search);
           var bare = location.pathname === "/" && !location.hash && !query.has("home");
+          // `src/main.tsx` draws nothing on a page that is leaving: no flash, and no visit counted.
+          var leave = function (url) {
+            document.documentElement.dataset.leaving = "true";
+            location.replace(url);
+          };
 
           if (host === "ade-app.dev" || host === "www.ade-app.dev") {
             var signedIn = bare && /(?:^|;\s*)ade_signed_in=1(?:;|$)/.test(document.cookie);
@@ -35,7 +40,7 @@
               window.top === window &&
               !/^\/(open|invite|pair|device)(\/|$)/.test(location.pathname);
             if (signedIn && !handOver) {
-              location.replace("https://app.ade-app.dev/");
+              leave("https://app.ade-app.dev/");
             } else if (asked || handOver) {
               query.delete("from");
               if (signedIn) query.set("to", "app");
@@ -51,7 +56,7 @@
                 meta.content = "no-referrer";
                 document.head.appendChild(meta);
               }
-              location.replace("https://daex.dev" + location.pathname + "?" + query + location.hash);
+              leave("https://daex.dev" + location.pathname + "?" + query + location.hash);
             }
             return;
           }
@@ -66,7 +71,7 @@
           }
           if (query.get("to") === "app") {
             localStorage.setItem(OPENED_APP, "true");
-            location.replace("https://app.ade-app.dev/");
+            leave("https://app.ade-app.dev/");
             return;
           }
           if (query.get("home") === "signed-out") {
@@ -74,8 +79,14 @@
             history.replaceState(null, "", "/");
           } else if (query.has("home")) {
             localStorage.setItem(OPENED_APP, "true");
-          } else if (bare && !location.search && localStorage.getItem(OPENED_APP)) {
-            location.replace("https://ade-app.dev/?from=daex.dev");
+          } else if (
+            bare &&
+            !location.search &&
+            localStorage.getItem(OPENED_APP) &&
+            // Back and reload keep the website that was there.
+            performance.getEntriesByType("navigation")[0].type === "navigate"
+          ) {
+            leave("https://ade-app.dev/?from=daex.dev");
             return;
           }
           var remember = function (event) {
