@@ -110,21 +110,30 @@ the lists close as for a person's delete, and a wake since refuses it with
 nothing deleted. An awake computer is checked again once it rests; each
 resting scout computer is asked about at most every 5 minutes. A scout that
 moved off DAEX Cloud frees its old computer through its new home instead
-(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`); the account
-server keeps that computer's saved chats and lane backups readable by the owner
-while clearing its `@` menus, and purges kept data from earlier deleted launched
+(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`, `keepChats: true`),
+only after `proveConversationSafe` confirms the left computer's conversation is
+readable from the new home or the account's saved chats; the account server
+keeps that computer's saved chats and lane backups readable by the owner while
+clearing its `@` menus, and purges kept data from earlier deleted launched
 computers of the scout once the scout is deleted (either via `bot_deleted` or on
 the minute cron).
 
-Moving a scout (Move in the Computer tab on the desktop and the web client;
-settings, then Computer, on the iPhone) writes its `home` row, then asks the
-new home to take notes, routines and recent chat from the account copy
-(`adoptAccountCopy` on that home, up to three tries; until it answers the
-person is told it comes along once that computer catches up). A DAEX Cloud
-home takes the copy when its computer starts. Work already running on the old
-computer stays there. Activity lists the open PRs and the proof of the
-scout's chat and the chats it started (`chat.listOutputs` on its home); on
-the iPhone a screenshot opens through `chat.getImageDataUrl`.
+Moving a scout (Move in Settings › Computer or the Computer tab on desktop and
+the web client; Settings › Computer on the iPhone) best-effort flushes the old
+live home's latest account copy, writes its `home` row, then asks the new home
+to take notes, routines, and the full verbatim conversation (`adoptAccountCopy`
+with `fromHome` hint, importing saved cloud chats or the carried tail into the
+new home's chat transcript; up to three tries). A DAEX Cloud home shows the
+carried conversation immediately while resting and adopts the full copy when its
+computer boots (`cloudBootBot.ts`, using fast initial sync and never overwriting
+a home if the person moved the scout away while it booted). First messages sent
+to an unmade cloud scout sync fast (`botHostRouter.ts` bounded fast-sync + live
+`callOnMachine` delivery before falling back to the resting queue) while showing
+live startup stages (`BotCloudLaunchStrip.tsx`) and keeping the composer open
+for follow-up messages. Work already running on the old computer stays there.
+Activity lists the open PRs and the proof of the scout's chat and the chats it
+started (`chat.listOutputs` on its home); on the iPhone a screenshot opens
+through `chat.getImageDataUrl`.
 
 An account holds at most `BOTS_MAX_PER_ACCOUNT` (50) live scouts. The clients
 check first for a quick sentence; the push relay's settings write
