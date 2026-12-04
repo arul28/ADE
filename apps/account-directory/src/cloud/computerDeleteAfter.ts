@@ -72,6 +72,27 @@ export async function afterComputerDeleted(
 }
 
 /**
+ * Purges backups, saved data and `@` menus kept for an already-deleted
+ * computer (unless another live computer shares its `machine_key`). Never
+ * throws: returns false when any step fails so a later sweep retries.
+ */
+export async function purgeDeletedComputerSavedData(
+  env: CloudEnv,
+  computer: Pick<ComputerRow, "user_id" | "instance_id" | "machine_key" | "lane_id">,
+): Promise<boolean> {
+  let ok = true;
+  try {
+    await deleteBackupsWithComputer(env, computer, false);
+  } catch (error) {
+    reportCloudFailure("cloud.backup_delete_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" });
+    ok = false;
+  }
+  if (!await deleteSavedDataWithComputer(env, computer, false)) ok = false;
+  if (!await deleteMenusWithComputer(env, computer)) ok = false;
+  return ok;
+}
+
+/**
  * Purges saved chats, backups and `@` menus kept on earlier deleted launched
  * computers of the same scout when that scout is deleted (`bot_deleted`).
  * Never touches legacy `ade_cto_home` computers (`launched = 0`) or any
@@ -102,14 +123,7 @@ async function deleteEarlierScoutComputersData(
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       const target = { user_id: computer.user_id, instance_id: prior.instance_id, machine_key: prior.machine_key, lane_id: prior.lane_id };
-      try {
-        await deleteBackupsWithComputer(env, target, false);
-      } catch (error) {
-        reportCloudFailure("cloud.backup_delete_failed", { instanceId: prior.instance_id, message: error instanceof Error ? error.message : "unknown" });
-        ok = false;
-      }
-      if (!await deleteSavedDataWithComputer(env, target, false)) ok = false;
-      if (!await deleteMenusWithComputer(env, target)) ok = false;
+      if (!await purgeDeletedComputerSavedData(env, target)) ok = false;
     }
     return ok;
   } catch (error) {
