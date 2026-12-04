@@ -200,7 +200,8 @@ final class MacDesktopLiveSession: ObservableObject {
     let token = generation
     Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
-      guard let self, token == self.generation, let service = self.service else { return }
+      // A late first frame may have started the picture meanwhile.
+      guard let self, token == self.generation, self.phase == .connecting, let service = self.service else { return }
       await self.start(using: service)
     }
   }
@@ -286,6 +287,7 @@ final class MacDesktopLiveSession: ObservableObject {
       }
       if phase != .live {
         phase = .live
+        firstFrameMissed = false
       }
     case .recovering:
       // The decoder lost its references and its picture is gone. The host

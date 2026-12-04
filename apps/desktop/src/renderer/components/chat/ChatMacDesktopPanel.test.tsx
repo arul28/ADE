@@ -6,6 +6,7 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { MacDesktopDisplay, MacDesktopEventPayload, MacDesktopStatus, MacDesktopStreamStatus } from "../../../shared/types/macDesktop";
 import { useAppStore } from "../../state/appStore";
 import { resetCrossMachineLaneSyncForTest } from "../../state/crossMachineLanes";
+import { cloudMacScreen } from "./cloudMacScreen";
 import { ChatMacDesktopPanel } from "./ChatMacDesktopPanel";
 import { resetMacDesktopFrames, setMacDesktopFrame } from "./macDesktopFrameStore";
 import { resetMacDesktopLiveViewLeasesForTests } from "./macDesktopLiveViewLease";
@@ -227,6 +228,8 @@ describe("ChatMacDesktopPanel on a DAEX Cloud Mac", () => {
 
   beforeEach(() => {
     macView.mockReset();
+    // A closed pane's frame stays connected for a moment: each test starts without one.
+    for (const instanceId of ["mac-1", "mac-2"]) cloudMacScreen(instanceId).close();
     macDesktop.getStatus.mockResolvedValue(makeStatus());
     macDesktop.takeControl.mockResolvedValue({ holder: "user", holderId: CONTROLLER_ID, expiresAt: "2026-09-18T19:10:00.000Z" });
     macDesktop.returnControl.mockResolvedValue(null);

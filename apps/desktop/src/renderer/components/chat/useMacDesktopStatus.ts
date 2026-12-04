@@ -24,6 +24,7 @@ import { useRemoteTargetState } from "../../state/projectMachines";
 import {
   MAC_DESKTOP_NOT_ANSWERING,
   MAC_DESKTOP_STOP_WAIT_MS,
+  macDesktopCopyKey,
   macDesktopPendingStop,
   macDesktopStatusKey,
   publishMacDesktopStatus,
@@ -284,7 +285,7 @@ export function useMacDesktopStatus(args: {
   const machineVersion = args.machineVersion ?? null;
 
   const storeKey = macDesktopStatusKey(laneId, runtimePin);
-  const runtimePinKey = runtimePin?.key ?? null;
+  const copyKey = macDesktopCopyKey(runtimePin);
   // A reopened pane starts from the lane's last status, and the first read
   // corrects it. Who controls the screen and what is recorded are left out:
   // an old answer must not show either.
@@ -341,7 +342,7 @@ export function useMacDesktopStatus(args: {
     const epoch = eventEpochRef.current;
     const account = accountReadStamp();
     const newest = () => {
-      if (seq <= settledSeqRef.current || !isReadStillOwned(runtimePinKey, account)) return false;
+      if (seq <= settledSeqRef.current || !isReadStillOwned(copyKey, account)) return false;
       settledSeqRef.current = seq;
       return true;
     };
@@ -355,9 +356,9 @@ export function useMacDesktopStatus(args: {
       // for a project. That is a failed read, not a status.
       if (!next) throw new Error(MAC_DESKTOP_NOT_ANSWERING);
       if (newest()) {
-        const seeded = seededRef.current;
-        seededRef.current = false;
         if (epoch === eventEpochRef.current) {
+          const seeded = seededRef.current;
+          seededRef.current = false;
           // A poll that found nothing new keeps the same object, so the pane
           // does not re-render for it. Only the web client polls.
           setStatus((current) => (webClient && !seeded && sameMacDesktopStatus(current, next) ? current : next));
@@ -373,7 +374,7 @@ export function useMacDesktopStatus(args: {
       }
       throw caught;
     }
-  }, [laneId, runtimePin, runtimePinKey, sessionId, webClient]);
+  }, [laneId, runtimePin, copyKey, sessionId, webClient]);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   const discardReadsInFlight = useCallback(() => {
@@ -492,8 +493,8 @@ export function useMacDesktopStatus(args: {
   // A stop still in flight is waited for first. Closing the tab sends one and
   // does not wait, and a pane reopened a moment later used to read the display
   // that was about to go, show it, then flip to Off.
-  const accountEpoch = useAccountOwnedReadEpoch(runtimePinKey);
-  useOnAccountOwnedDrop(runtimePinKey, () => setStatus(null));
+  const accountEpoch = useAccountOwnedReadEpoch(copyKey);
+  useOnAccountOwnedDrop(copyKey, () => setStatus(null));
   useEffect(() => {
     let cancelled = false;
     setError(null);
@@ -588,7 +589,7 @@ export function useMacDesktopStatus(args: {
         // is a status for the event to have changed: before that the reducer
         // drops it, and the read is the only thing that can fill the pane.
         const read = statusRef.current !== null && !seededRef.current;
-        if (read) eventEpochRef.current += 1;
+        if (statusRef.current) eventEpochRef.current += 1;
         // Before the first read lands the reducer drops the event, so read
         // again: the pane must not wait for the next tick to show the change.
         if (!read) void refreshRef.current().catch(() => undefined);

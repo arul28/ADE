@@ -47,7 +47,15 @@ registerAccountOwnedCache("macDesktopStatus", () => {
 
 /** One key per lane per machine: the same lane id on two machines is two screens. */
 export function macDesktopStatusKey(laneId: string, pin: OpenProjectBinding | null | undefined): string {
-  return `${pin?.key ?? "local"}::${laneId}`;
+  return `${macDesktopCopyKey(pin)}::${laneId}`;
+}
+
+/**
+ * The copy a read goes to, for the account rules. No pin is the tab's own copy,
+ * which may be another machine's, so it counts as account data.
+ */
+export function macDesktopCopyKey(pin: OpenProjectBinding | null | undefined): string {
+  return pin?.key ?? "local";
 }
 
 function macDesktopStatusPinKey(key: string): string {

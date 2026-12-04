@@ -27,7 +27,7 @@ const REPORTER = `(() => {
     last = next;
     tell({ kind: "state", live, controlTaken });
   };
-  new MutationObserver(read).observe(document.body, { childList: true, subtree: true, characterData: true });
+  new MutationObserver(read).observe(document.body, { childList: true, subtree: true, characterData: true, attributeFilter: ["data-fps"] });
   read();
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent || event.data?.daexMacView !== "snapshot") return;

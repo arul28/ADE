@@ -12,6 +12,7 @@ import { reduceMacDesktopStatus, windowsDesktopOperationFor } from "../chat/useM
 import { desktopToolProductName, type DesktopWorkTool } from "./workTools";
 import {
   MAC_DESKTOP_STOP_WAIT_MS,
+  macDesktopCopyKey,
   macDesktopPendingStop,
   macDesktopStatusKey,
   publishMacDesktopStatus,
@@ -100,8 +101,8 @@ export function useMacDesktopToolStatus(args: {
   const { enabled, laneId, runtimePin, supported } = args;
   const pinRef = useRef(runtimePin);
   pinRef.current = runtimePin;
-  const runtimePinKey = runtimePin?.key ?? null;
-  const accountEpoch = useAccountOwnedReadEpoch(runtimePinKey);
+  const copyKey = macDesktopCopyKey(runtimePin);
+  const accountEpoch = useAccountOwnedReadEpoch(copyKey);
   const active = enabled && Boolean(laneId) && supported !== false;
   // The pane writes the same entry, so the card and the pane cannot disagree.
   const storeKey = active && laneId ? macDesktopStatusKey(laneId, runtimePin) : null;
@@ -121,7 +122,7 @@ export function useMacDesktopToolStatus(args: {
     const read = () => {
       const mine = ++seq;
       const account = accountReadStamp();
-      const dropped = () => cancelled || mine !== seq || !isReadStillOwned(runtimePinKey, account);
+      const dropped = () => cancelled || mine !== seq || !isReadStillOwned(copyKey, account);
       // A stop still in flight is waited for, as the pane does: the host keeps
       // listing the display until the stop lands, and the card would say
       // "active" about a screen that is going.
@@ -189,7 +190,7 @@ export function useMacDesktopToolStatus(args: {
       document.removeEventListener("visibilitychange", revalidate);
       disposeRuntime();
     };
-  }, [accountEpoch, laneId, runtimePinKey, storeKey]);
+  }, [accountEpoch, laneId, copyKey, storeKey]);
 
   return state;
 }

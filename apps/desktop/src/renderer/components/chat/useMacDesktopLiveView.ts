@@ -391,7 +391,7 @@ export function useMacDesktopLiveView(args: {
   useEffect(() => {
     if (!outOfRetries) return undefined;
     const timer = setInterval(() => {
-      if (!wantedRef.current && !letGo) return;
+      if (document.hidden || (!wantedRef.current && !letGo)) return;
       slowRestartRef.current = true;
       freshNextRef.current = true;
       recoverTriesRef.current = RECOVER_MAX_TRIES;

@@ -1,6 +1,7 @@
 import type { CloudMacViewLink } from "../../../shared/adeCloud";
 import { BRAND } from "../../../shared/brand";
 import { cloudMacViewReportOf, isNoMacViewUrl, NOMAC_VIEW_ORIGIN, type CloudMacViewReport } from "../../../shared/cloudMac";
+import { captureProblem } from "../../../shared/sentry/capture";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { ipcErrorMessage } from "../../lib/format";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
@@ -148,6 +149,8 @@ export class CloudMacScreen {
     window.addEventListener("online", this.onBack);
     if (!this.state.link && !this.state.pending) this.ask();
     else if (this.state.gaveUp) this.reconnect();
+    // Nobody watched the page while it was parked.
+    else if (this.state.live === false) this.watchForPicture();
   }
 
   /** Lets the Mac go: the page closes and its viewer place is free. */
@@ -307,7 +310,10 @@ export class CloudMacScreen {
   private settle(frame: HTMLIFrameElement): void {
     if (frame !== this.frame) return;
     frame.style.opacity = "";
+    // Its picture-in-picture window goes with the page before: open the new page's.
+    const reopenPip = this.leaving !== null && this.state.pip;
     this.dropLeaving();
+    if (reopenPip) void this.pictureInPicture(true);
   }
 
   private dropLeaving(): void {
@@ -324,6 +330,7 @@ export class CloudMacScreen {
     this.dropLeaving();
     this.frame?.remove();
     this.frame = null;
+    if (this.state.pip) this.set({ pip: false });
   }
 
   /** Only a controlling page the person still wants takes the mouse and keyboard. */
@@ -378,9 +385,11 @@ export class CloudMacScreen {
         // A page that never said anything may well be drawing: don't cover it.
         if (this.frame) this.settle(this.frame);
         if (!this.reported) {
+          captureProblem("The DAEX Cloud Mac's viewer page reported nothing", { level: "warning" });
           this.set({ live: null });
           return;
         }
+        if (!this.state.gaveUp) captureProblem("The DAEX Cloud Mac's viewer page showed no picture", { level: "warning" });
         this.set({ gaveUp: true });
         this.stuckTimer = window.setTimeout(() => {
           this.stuckTimer = undefined;
@@ -409,7 +418,7 @@ export class CloudMacScreen {
     const toggle = window.ade?.cloud?.macViewPictureInPicture;
     if (!url || !isAdeAvailable(toggle)) return;
     const done = await toggle(url, on).catch(() => false);
-    if (on) this.set({ pip: done });
+    this.set({ pip: on && done });
   }
 
   /* ── Where it is drawn ────────────────────────────────────────────────── */
