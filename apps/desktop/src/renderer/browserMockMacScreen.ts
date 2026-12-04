@@ -1,4 +1,4 @@
-import type { MacDesktopEventPayload, MacDesktopLeaseState, MacDesktopStatus } from "../shared/types/macDesktop";
+import type { MacDesktopEventPayload, MacDesktopLeaseState, MacDesktopStatus, WindowsDesktopStatus } from "../shared/types/macDesktop";
 import { MOCK_MAC_STREAM_URL } from "./browserMockAndroid";
 import { mockParam } from "./browserMockAndroidUtil";
 
@@ -13,6 +13,11 @@ export function createMockMacScreen(base: Record<string, unknown>): Record<strin
   const mode = mockParam("mockMacScreen");
   if (mode === null) return null;
   const seatMode = mode === "windows-private" ? "private" : mode === "windows-shared" ? "shared" : null;
+  const windowsDesktop: WindowsDesktopStatus | null = seatMode && {
+    state: "ready", locked: false, childSessionsEnabled: true, remoteDesktopAllowed: true, passwordSaved: true,
+    consoleSessionId: 1, driverSessionId: 2, hostIsConsoleSession: true, childSessionId: seatMode === "private" ? 2 : null,
+    edition: "Windows 11 Pro", heldByLaneId: null, heldByLaneName: null, seatMode, privateAvailable: true, privateUnavailableReason: null,
+  };
   const listeners = new Set<(event: MacDesktopEventPayload) => void>();
   const now = () => new Date().toISOString();
   let on = true;
@@ -30,7 +35,7 @@ export function createMockMacScreen(base: Record<string, unknown>): Record<strin
   const status = (laneId: string | null | undefined): MacDesktopStatus => ({
     ...base,
     platform: seatMode ? "win32" : "darwin",
-    ...(seatMode ? { windowsDesktop: { seatMode, stage: "ready" } } : {}),
+    ...(windowsDesktop ? { windowsDesktop } : {}),
     supported: true,
     unsupportedReason: null,
     driver: { state: "running", title: "Running", message: "", recovery: null, version: "mock" },

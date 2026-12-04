@@ -229,7 +229,8 @@ function MachineRow({
   const onCloudMac = kind === "ios" && chatCloudKind(machines) === "mac";
   const find = (key: string | null | undefined) => (key ? able.find((machine) => sameMachineKey(machine.key, key)) ?? null : null);
   const chosen = find(tile.machine?.key);
-  const going = find(pendingMachineKey);
+  // From every machine: one that went offline during the switch is no choice any more, and is still named.
+  const going = pendingMachineKey ? machines.find((machine) => sameMachineKey(machine.key, pendingMachineKey)) ?? null : null;
   const shown = going ?? chosen;
   const notes = [
     !enabled || (viewOnly && !asking) ? chooseUnavailableReason : null,
@@ -244,11 +245,11 @@ function MachineRow({
           <button
             type="button"
             aria-label={going ? `Switching the ${noun} to ${toolMachineInText(going)}` : shown ? `${tile.label} on ${toolMachineInText(shown)}. Change computer` : label}
-            aria-busy={going ? true : undefined}
+            aria-busy={pendingMachineKey ? true : undefined}
             className={cn(WORK_TOOL_CHROME_CHIP, "data-[state=open]:bg-fg/[0.09] data-[state=open]:text-fg")}
             data-testid="work-tool-machine-menu"
           >
-            {going ? <Spinner /> : shown ? <MachineOsMark machine={shown} size={12} /> : null}
+            {pendingMachineKey ? <Spinner /> : shown ? <MachineOsMark machine={shown} size={12} /> : null}
             <span className="min-w-0 truncate">{label}</span>
             {shown && !shown.online ? <span className="shrink-0 text-[11px] font-normal text-muted-fg">offline</span> : null}
             <CaretDown size={10} weight="bold" aria-hidden="true" className="shrink-0 text-muted-fg" />

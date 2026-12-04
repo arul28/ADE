@@ -291,6 +291,7 @@ describe("agent machine bridge", () => {
     ["a personal chat read", { method: "personalChats.call", scope: "personal", params: { action: "list", args: {} } }, "machine_asleep"],
     ["a composer keystroke (typing)", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "chat", action: "warmupModel", args: { sdkOnly: true } } } }, "machine_asleep"],
     ["a tool watched", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "work_tools", action: "noteWatching", args: { tool: "desktop" } } } }, "machine_asleep"],
+    ["a tool watched, by the phone's name", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "workTools", action: "noteWatching", args: {} } } }, "machine_asleep"],
     ["a turn's device release", { method: "ade/actions/call", params: { name: "release_remote_work_devices", arguments: {} } }, "machine_asleep"],
     ["a shell start with --no-wake", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "pty", action: "create", args: {} } }, wake: false }, "machine_asleep"],
     ["a lane lookup on its own (list_lanes)", { method: "ade/actions/call", params: { name: "list_lanes", arguments: {} } }, "machine_asleep"],

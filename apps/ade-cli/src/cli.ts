@@ -35336,7 +35336,7 @@ async function runServe(
   const isWatchingReadOnlyTool = (params: unknown): boolean => {
     if (!isRecord(params) || params.name !== "run_ade_action" || !isRecord(params.arguments)) return false;
     const { domain, action, args } = params.arguments;
-    if (domain !== "work_tools" || action !== "noteWatching" || !isRecord(args)) return false;
+    if (!cloudKeepAwakeModule?.isStillWatchingCall(domain, action) || !isRecord(args)) return false;
     return typeof args.tool === "string" && READ_ONLY_WATCH_TOOLS.has(args.tool);
   };
   const remoteUseKind = (params: unknown): "work" | "typing" | null => {
