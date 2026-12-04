@@ -1748,4 +1748,49 @@ describe("Remove signs the computer out, Forget hides it", () => {
     h.data.exec("update cloud_computers set deleted_at = 2 where instance_id = 'inst-1'");
     expect((await h.send("DELETE", "/account/machines/machine-cloud", token)).status).toBe(200);
   });
+
+  it("serves GET /cloud/bootstrap and GET /account/machines with ETag / 304 conditional responses", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-a")).status).toBe(200);
+
+    const machinesRes = await h.send("GET", "/account/machines", token);
+    expect(machinesRes.status).toBe(200);
+    const machinesEtag = machinesRes.headers.get("etag");
+    expect(machinesEtag).toMatch(/^"[0-9a-f]{24}"$/);
+
+    const machines304 = await h.send("GET", "/account/machines", token, undefined, { "if-none-match": machinesEtag! });
+    expect(machines304.status).toBe(304);
+    expect(machines304.headers.get("etag")).toBe(machinesEtag);
+    expect(machines304.headers.get("cache-control")).toBe("no-store");
+
+    const sendCloud = (path: string, extraHeaders: Record<string, string> = {}) =>
+      handleCloudRequest(new Request(`https://directory.test${path}`, {
+        headers: { authorization: `Bearer ${token}`, ...extraHeaders },
+      }), h.env as never);
+
+    const bootRes = await sendCloud("/cloud/bootstrap?instances=0");
+    expect(bootRes.status).toBe(200);
+    const bootEtag = bootRes.headers.get("etag");
+    expect(bootEtag).toMatch(/^"[0-9a-f]{24}"$/);
+    const bootPayload = await bootRes.json() as {
+      machines: { machines: Array<{ machineKey: string }> };
+      account: { plan: string };
+      instances: unknown;
+    };
+    expect(bootPayload.machines.machines.map((m) => m.machineKey)).toEqual(["machine-a"]);
+    expect(bootPayload.account.plan).toBe("free");
+    expect(bootPayload.instances).toBeNull();
+
+    const boot304 = await sendCloud("/cloud/bootstrap?instances=0", { "if-none-match": bootEtag! });
+    expect(boot304.status).toBe(304);
+    expect(boot304.headers.get("etag")).toBe(bootEtag);
+    expect(boot304.headers.get("cache-control")).toBe("no-store");
+
+    // Registering a second machine changes the payload and invalidates the ETag.
+    expect((await h.registerAs(token, "machine-b")).status).toBe(200);
+    const bootAfter = await sendCloud("/cloud/bootstrap?instances=0", { "if-none-match": bootEtag! });
+    expect(bootAfter.status).toBe(200);
+    expect(bootAfter.headers.get("etag")).not.toBe(bootEtag);
+  });
 });
