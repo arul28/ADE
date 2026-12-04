@@ -223,8 +223,9 @@ extension SyncService {
   func accountCopiesOfActiveProject() -> WorkAccountCopies? {
     guard let project = accountProjectForActiveProject() else { return nil }
     let copies = project.copies
+    let identities = Set(accountProjectGitHubIdentities(project))
     let account = AccountService.shared
-    return WorkAccountCopies(host: project.host) { fleetKey in
+    return WorkAccountCopies(host: project.host, identities: identities) { fleetKey in
       guard let accountKey = account.machine(forFleetKey: fleetKey)?.machineKey else { return (ids: [], main: nil) }
       let onMachine = copies.filter { $0.machineKey == accountKey }
       return (ids: Set(onMachine.map(\.checkoutId)), main: onMachine.first(where: \.isMain)?.checkoutId)

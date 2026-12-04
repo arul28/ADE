@@ -80,17 +80,34 @@ func prRemoteLinkKey(repoOwner: String, repoName: String, githubPrNumber: Int) -
 /// elsewhere never overrides it. Among other machines the first link wins.
 /// The row's `linkedPrId` stays nil: another machine's PR row id would reach
 /// the focused machine, where it names nothing.
-func prApplyRemoteLaneLinks(_ items: [GitHubPrListItem], links: [PrRemoteLaneLink]) -> [GitHubPrListItem] {
+func prApplyRemoteLaneLinks(
+  _ items: [GitHubPrListItem],
+  links: [PrRemoteLaneLink],
+  sameRepoIdentities: Set<String> = []
+) -> [GitHubPrListItem] {
   guard !links.isEmpty else { return items }
   var byKey: [String: PrRemoteLaneLink] = [:]
+  var bySameRepoNumber: [Int: PrRemoteLaneLink] = [:]
   for link in links {
     let key = prRemoteLinkKey(repoOwner: link.repoOwner, repoName: link.repoName, githubPrNumber: link.githubPrNumber)
     if byKey[key] == nil { byKey[key] = link }
+    if !sameRepoIdentities.isEmpty,
+       let linkIdentity = workRepoIdentity(owner: link.repoOwner, name: link.repoName),
+       sameRepoIdentities.contains(linkIdentity),
+       bySameRepoNumber[link.githubPrNumber] == nil {
+      bySameRepoNumber[link.githubPrNumber] = link
+    }
   }
   return items.map { item in
     guard item.linkedPrId == nil, item.linkedLaneId == nil, item.scope != "external" else { return item }
     let key = prRemoteLinkKey(repoOwner: item.repoOwner, repoName: item.repoName, githubPrNumber: item.githubPrNumber)
-    guard let link = byKey[key] else { return item }
+    let matched: PrRemoteLaneLink? = byKey[key] ?? {
+      guard !sameRepoIdentities.isEmpty,
+            let itemIdentity = workRepoIdentity(owner: item.repoOwner, name: item.repoName),
+            sameRepoIdentities.contains(itemIdentity) else { return nil }
+      return bySameRepoNumber[item.githubPrNumber]
+    }()
+    guard let link = matched else { return item }
     var next = item
     next.linkedLaneId = link.laneId
     next.linkedLaneName = link.laneName
@@ -137,10 +154,25 @@ final class PrRemoteMachinesModel: ObservableObject {
 
   var links: [PrRemoteLaneLink] { machines.flatMap(\.links) }
 
-  func link(repoOwner: String, repoName: String, githubPrNumber: Int) -> PrRemoteLaneLink? {
+  func link(
+    repoOwner: String,
+    repoName: String,
+    githubPrNumber: Int,
+    sameRepoIdentities: Set<String> = []
+  ) -> PrRemoteLaneLink? {
     let key = prRemoteLinkKey(repoOwner: repoOwner, repoName: repoName, githubPrNumber: githubPrNumber)
-    return links.first {
+    if let exact = links.first(where: {
       prRemoteLinkKey(repoOwner: $0.repoOwner, repoName: $0.repoName, githubPrNumber: $0.githubPrNumber) == key
+    }) {
+      return exact
+    }
+    guard !sameRepoIdentities.isEmpty,
+          let targetIdentity = workRepoIdentity(owner: repoOwner, name: repoName),
+          sameRepoIdentities.contains(targetIdentity) else { return nil }
+    return links.first { link in
+      guard link.githubPrNumber == githubPrNumber,
+            let linkIdentity = workRepoIdentity(owner: link.repoOwner, name: link.repoName) else { return false }
+      return sameRepoIdentities.contains(linkIdentity)
     }
   }
 

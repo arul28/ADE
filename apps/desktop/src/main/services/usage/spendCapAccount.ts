@@ -24,6 +24,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { sameRepositoryOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type {
   AccountSpendReport,
   AccountSpendReportResult,
@@ -434,7 +435,9 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     };
     for (const turn of owned ? Object.values(state.turns) : []) {
       if (turn.finishedAt < weekStart) continue;
-      const projectSums = project && turn.repoKey === repoKey ? project : null;
+      const sameProject = turn.repoKey === repoKey
+        || Boolean(repoKey && sameRepositoryOnThisComputer(turn.repoKey, repoKey, state.account));
+      const projectSums = project && sameProject ? project : null;
       const weekExtra = extraOver(turn, weekKept);
       if (weekExtra !== 0) {
         addSpend(allProjects.week, turn.provider, weekExtra, turn.estimated);

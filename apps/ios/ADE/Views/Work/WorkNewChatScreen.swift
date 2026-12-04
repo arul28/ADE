@@ -87,7 +87,7 @@ private func workNonEmptyScopeValue(_ value: String?) -> String? {
 
 private func workShellProjectRootCandidate(from path: String?) -> String? {
   guard let normalized = syncNormalizedProjectRootScope(path) else { return nil }
-  if let range = normalized.range(of: "/.ade/worktrees/") {
+  if let range = normalized.range(of: "/.daex/worktrees/") ?? normalized.range(of: "/.ade/worktrees/") {
     return String(normalized[..<range.lowerBound])
   }
   return normalized

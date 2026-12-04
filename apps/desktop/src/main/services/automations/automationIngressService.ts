@@ -31,6 +31,7 @@ import { lowerCaseHeaders, queryRecord } from "./webhookRequest";
 import { WEBHOOK_MAX_BODY_BYTES } from "../../../shared/automationWebhooks";
 import { captureProblem } from "../../../shared/sentry/capture";
 import { BRAND } from "../../../shared/brand";
+import { canonicalGithubRepoHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 
 /** GitHub's own webhook payload limit; the hosted relay enforces the same 25 MB. */
 const MAX_GITHUB_WEBHOOK_BODY_BYTES = 25 * 1024 * 1024;
@@ -1230,9 +1231,12 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
         // new config later fails.
         disableRelaySubscription();
       }
-      const repo = useLegacyProjectRoute
+      const detectedRepo = useLegacyProjectRoute
         ? null
         : await run.wait(Promise.resolve(args.githubService?.detectRepo()));
+      // A checkout whose origin still names a renamed repository subscribes
+      // under the repository's current name so GitHub's webhooks still land.
+      const repo = detectedRepo ? canonicalGithubRepoHere(detectedRepo) : null;
       const eventsUrl = useLegacyProjectRoute
         ? new URL(`${baseUrl}/projects/${encodeURIComponent(config.remoteProjectId!)}/github/events`)
         : repo

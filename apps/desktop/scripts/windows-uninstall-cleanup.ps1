@@ -358,9 +358,48 @@ $normalizedPackageChannel = $PackageChannel.Trim().ToLowerInvariant()
 if (@("stable", "alpha", "beta") -notcontains $normalizedPackageChannel) {
   throw "Unsupported DAEX package channel: $PackageChannel"
 }
-$homeName = if ($normalizedPackageChannel -eq "stable") { ".ade" } else { ".ade-$normalizedPackageChannel" }
+function Resolve-ChannelAdeHome([string]$Channel) {
+  $userProfile = [System.Environment]::GetFolderPath("UserProfile")
+  if ($Channel -eq "beta") {
+    $daexBeta = Join-Path $userProfile ".daex-beta"
+    if (Test-Path -LiteralPath $daexBeta -PathType Container) {
+      $betaItem = Get-Item -LiteralPath $daexBeta -Force -ErrorAction SilentlyContinue
+      if ($betaItem -and -not ($betaItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        return $daexBeta
+      }
+    }
+    return Join-Path $userProfile ".ade-beta"
+  }
+  $primaryName = if ($Channel -eq "stable") { ".daex" } else { ".daex-$Channel" }
+  $legacyName = if ($Channel -eq "stable") { ".ade" } else { ".ade-$Channel" }
+  $primaryPath = Join-Path $userProfile $primaryName
+  $legacyPath = Join-Path $userProfile $legacyName
+  $holdsState = {
+    param([string]$Dir)
+    (Test-Path -LiteralPath (Join-Path $Dir "projects.json")) -or (Test-Path -LiteralPath (Join-Path $Dir "secrets"))
+  }
+  $primaryExists = Test-Path -LiteralPath $primaryPath -PathType Container
+  $legacyExists = Test-Path -LiteralPath $legacyPath -PathType Container
+  if ($primaryExists) {
+    $primaryItem = Get-Item -LiteralPath $primaryPath -Force -ErrorAction SilentlyContinue
+    $legacyItem = if ($legacyExists) { Get-Item -LiteralPath $legacyPath -Force -ErrorAction SilentlyContinue } else { $null }
+    $primaryIsReal = $primaryItem -and -not ($primaryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    $legacyIsReal = $legacyItem -and -not ($legacyItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    if ($primaryIsReal -and $legacyIsReal -and -not (& $holdsState $primaryPath) -and (& $holdsState $legacyPath)) {
+      return $legacyPath
+    }
+    if ($primaryIsReal -or -not $legacyIsReal) {
+      return $primaryPath
+    }
+  }
+  if ($legacyExists) {
+    return $legacyPath
+  }
+  return $primaryPath
+}
+
 $channelAdeHome = if ([string]::IsNullOrWhiteSpace($AdeHome)) {
-  Join-Path ([System.Environment]::GetFolderPath("UserProfile")) $homeName
+  Resolve-ChannelAdeHome $normalizedPackageChannel
 } else {
   Resolve-NormalizedPath $AdeHome
 }
@@ -392,10 +431,16 @@ if (-not $SkipServiceRemoval) {
     $electronRunAsNode = $env:ELECTRON_RUN_AS_NODE
     $disableCliInstallPresent = Test-Path Env:ADE_DISABLE_CLI_AUTO_INSTALL
     $disableCliInstall = $env:ADE_DISABLE_CLI_AUTO_INSTALL
+    $daexDisableCliInstallPresent = Test-Path Env:DAEX_DISABLE_CLI_AUTO_INSTALL
+    $daexDisableCliInstall = $env:DAEX_DISABLE_CLI_AUTO_INSTALL
     $packageChannelPresent = Test-Path Env:ADE_PACKAGE_CHANNEL
     $previousPackageChannel = $env:ADE_PACKAGE_CHANNEL
+    $daexPackageChannelPresent = Test-Path Env:DAEX_PACKAGE_CHANNEL
+    $previousDaexPackageChannel = $env:DAEX_PACKAGE_CHANNEL
     $adeHomePresent = Test-Path Env:ADE_HOME
     $previousAdeHome = $env:ADE_HOME
+    $daexHomePresent = Test-Path Env:DAEX_HOME
+    $previousDaexHome = $env:DAEX_HOME
     $nodePathPresent = Test-Path Env:NODE_PATH
     $previousNodePath = $env:NODE_PATH
     try {
@@ -403,6 +448,9 @@ if (-not $SkipServiceRemoval) {
       $env:ADE_DISABLE_CLI_AUTO_INSTALL = "1"
       $env:ADE_PACKAGE_CHANNEL = $normalizedPackageChannel
       $env:ADE_HOME = $channelAdeHome
+      Remove-Item Env:DAEX_DISABLE_CLI_AUTO_INSTALL -ErrorAction SilentlyContinue
+      Remove-Item Env:DAEX_PACKAGE_CHANNEL -ErrorAction SilentlyContinue
+      Remove-Item Env:DAEX_HOME -ErrorAction SilentlyContinue
       $resourcesDir = Join-Path $resolvedInstallDir "resources"
       $nodePathEntries = @(
         (Join-Path $resourcesDir "app.asar.unpacked\node_modules")
@@ -422,8 +470,11 @@ if (-not $SkipServiceRemoval) {
     } finally {
       Restore-EnvironmentValue "ELECTRON_RUN_AS_NODE" $electronRunAsNode $electronRunAsNodePresent
       Restore-EnvironmentValue "ADE_DISABLE_CLI_AUTO_INSTALL" $disableCliInstall $disableCliInstallPresent
+      Restore-EnvironmentValue "DAEX_DISABLE_CLI_AUTO_INSTALL" $daexDisableCliInstall $daexDisableCliInstallPresent
       Restore-EnvironmentValue "ADE_PACKAGE_CHANNEL" $previousPackageChannel $packageChannelPresent
+      Restore-EnvironmentValue "DAEX_PACKAGE_CHANNEL" $previousDaexPackageChannel $daexPackageChannelPresent
       Restore-EnvironmentValue "ADE_HOME" $previousAdeHome $adeHomePresent
+      Restore-EnvironmentValue "DAEX_HOME" $previousDaexHome $daexHomePresent
       Restore-EnvironmentValue "NODE_PATH" $previousNodePath $nodePathPresent
     }
   } else {

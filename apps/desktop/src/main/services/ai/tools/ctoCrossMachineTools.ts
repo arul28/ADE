@@ -16,6 +16,7 @@ import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
 import { getErrorMessage } from "../../shared/utils";
 import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
+import { sameProvedRepositoryHere } from "../../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import {
   clampActionListForModel,
   clampMachineResultForModel,
@@ -234,11 +235,11 @@ export const SCOUT_NO_PROJECT_MESSAGE =
   "You have no project, so name one: pass project (the repository, e.g. github.com/owner/repo, or the project's name on this machine). "
   + "The machine must have that project open in DAEX; listMachines shows which machines have which projects.";
 
-/** Same repository, in any spelling (SSH, HTTPS, `.git`, case). Plain text compare for a name. */
+/** Same repository, in any spelling (SSH, HTTPS, `.git`, case) or rename alias. Plain text compare for a name. */
 function sameProjectText(left: string, right: string): boolean {
   const a = accountRepoScopeKey(left);
   const b = accountRepoScopeKey(right);
-  if (a && b) return a === b;
+  if (a && b) return a === b || sameProvedRepositoryHere(a, b);
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 

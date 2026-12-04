@@ -148,10 +148,52 @@ foreach ($required in @($appExe, $cliWrapper, $pathInstaller, $cleanupScript, (J
   }
 }
 
+function Resolve-ChannelAdeHome([string]$Channel) {
+  $userProfile = [Environment]::GetFolderPath("UserProfile")
+  if ($Channel -eq "beta") {
+    $daexBeta = Join-Path $userProfile ".daex-beta"
+    if (Test-Path -LiteralPath $daexBeta -PathType Container) {
+      $betaItem = Get-Item -LiteralPath $daexBeta -Force -ErrorAction SilentlyContinue
+      if ($betaItem -and -not ($betaItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return $daexBeta
+      }
+    }
+    return Join-Path $userProfile ".ade-beta"
+  }
+  $primaryName = if ($Channel -eq "stable") { ".daex" } else { ".daex-$Channel" }
+  $legacyName = if ($Channel -eq "stable") { ".ade" } else { ".ade-$Channel" }
+  $primaryPath = Join-Path $userProfile $primaryName
+  $legacyPath = Join-Path $userProfile $legacyName
+  $holdsState = {
+    param([string]$Dir)
+    (Test-Path -LiteralPath (Join-Path $Dir "projects.json")) -or (Test-Path -LiteralPath (Join-Path $Dir "secrets"))
+  }
+  $primaryExists = Test-Path -LiteralPath $primaryPath -PathType Container
+  $legacyExists = Test-Path -LiteralPath $legacyPath -PathType Container
+  if ($primaryExists) {
+    $primaryItem = Get-Item -LiteralPath $primaryPath -Force -ErrorAction SilentlyContinue
+    $legacyItem = if ($legacyExists) { Get-Item -LiteralPath $legacyPath -Force -ErrorAction SilentlyContinue } else { $null }
+    $primaryIsReal = $primaryItem -and -not ($primaryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $legacyIsReal = $legacyItem -and -not ($legacyItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($primaryIsReal -and $legacyIsReal -and -not (& $holdsState $primaryPath) -and (& $holdsState $legacyPath)) {
+      return $legacyPath
+    }
+    if ($primaryIsReal -or -not $legacyIsReal) {
+      return $primaryPath
+    }
+  }
+  if ($legacyExists) {
+    return $legacyPath
+  }
+  return $primaryPath
+}
+
 $saved = @{}
 foreach ($name in @(
-  "ADE_BIN", "ADE_HOME", "ADE_PACKAGE_CHANNEL", "ADE_DESKTOP_APP_NAME",
-  "ADE_DISABLE_CLI_AUTO_INSTALL", "ELECTRON_RUN_AS_NODE", "NODE_PATH"
+  "ADE_BIN", "ADE_HOME", "DAEX_HOME", "ADE_PACKAGE_CHANNEL", "DAEX_PACKAGE_CHANNEL",
+  "ADE_DESKTOP_APP_NAME", "DAEX_DESKTOP_APP_NAME",
+  "ADE_DISABLE_CLI_AUTO_INSTALL", "DAEX_DISABLE_CLI_AUTO_INSTALL",
+  "ELECTRON_RUN_AS_NODE", "NODE_PATH"
 )) {
   $saved[$name] = @{ Present = Test-Path "Env:$name"; Value = [Environment]::GetEnvironmentVariable($name, "Process") }
 }
@@ -166,8 +208,11 @@ try {
   $env:ADE_DESKTOP_APP_NAME = [IO.Path]::GetFileNameWithoutExtension($normalizedExecutableName)
   $env:ADE_DISABLE_CLI_AUTO_INSTALL = "1"
   $env:ELECTRON_RUN_AS_NODE = "1"
-  $homeName = if ($PackageChannel -eq "stable") { ".ade" } else { ".ade-$PackageChannel" }
-  $env:ADE_HOME = Join-Path ([Environment]::GetFolderPath("UserProfile")) $homeName
+  Remove-Item Env:DAEX_HOME -ErrorAction SilentlyContinue
+  Remove-Item Env:DAEX_PACKAGE_CHANNEL -ErrorAction SilentlyContinue
+  Remove-Item Env:DAEX_DESKTOP_APP_NAME -ErrorAction SilentlyContinue
+  Remove-Item Env:DAEX_DISABLE_CLI_AUTO_INSTALL -ErrorAction SilentlyContinue
+  $env:ADE_HOME = Resolve-ChannelAdeHome $PackageChannel
   $resourcesDir = Join-Path $resolvedInstallDir "resources"
   $nodePathEntries = @(
     (Join-Path $resourcesDir "app.asar.unpacked\node_modules")
@@ -291,7 +336,13 @@ try {
         # The relaunched app inherits the updater's environment, so it looks
         # under a custom ADE_HOME when one was set; this script replaced that
         # value with the channel default above.
-        $repairHome = if (-not [string]::IsNullOrWhiteSpace($saved.ADE_HOME.Value)) { $saved.ADE_HOME.Value } else { $env:ADE_HOME }
+        $repairHome = if (-not [string]::IsNullOrWhiteSpace($saved.DAEX_HOME.Value)) {
+          $saved.DAEX_HOME.Value
+        } elseif (-not [string]::IsNullOrWhiteSpace($saved.ADE_HOME.Value)) {
+          $saved.ADE_HOME.Value
+        } else {
+          $env:ADE_HOME
+        }
         $repairDir = Join-Path $repairHome "runtime"
         New-Item -ItemType Directory -Path $repairDir -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $repairDir "cli-shim-repair-request") -Value $failureMessage -Encoding UTF8

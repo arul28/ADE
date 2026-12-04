@@ -14,7 +14,7 @@ done
 SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$SOURCE")" && pwd)
 CLI_JS=${ADE_CLI_JS:-"$SCRIPT_DIR/../cli.cjs"}
 CLI_NAME=$(basename -- "$SOURCE")
-CHANNEL=${ADE_PACKAGE_CHANNEL:-}
+CHANNEL=${DAEX_PACKAGE_CHANNEL:-${ADE_PACKAGE_CHANNEL:-}}
 if [ -z "$CHANNEL" ] && [ -f "$SCRIPT_DIR/../channel" ]; then
   CHANNEL=$(tr -d '[:space:]' < "$SCRIPT_DIR/../channel")
 fi
@@ -28,15 +28,59 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
     ;;
 esac
 
+# Same rule as resolveDefaultAdeHome / chooseAdeDirName (`adeDirNames.ts`):
+# prefer `.daex*` unless only `.ade*` exists (real dir or working symlink),
+# `.daex*` is a symlink pointing elsewhere beside a real `.ade*`, or both are
+# real dirs and only `.ade*` holds machine state (`projects.json` or `secrets`).
+# `-d` follows working links and skips dangling links.
+home_holds_state() {
+  [ -e "$1/projects.json" ] || [ -e "$1/secrets" ]
+}
+
+same_real_dir() {
+  a=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+  b=$(CDPATH= cd -P -- "$2" 2>/dev/null && pwd -P) || return 1
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
+
+default_daex_home() {
+  if [ -d "$USER_HOME/$1" ]; then
+    if [ -L "$USER_HOME/$1" ]; then
+      if [ -d "$USER_HOME/$2" ] && [ ! -L "$USER_HOME/$2" ] && ! same_real_dir "$USER_HOME/$1" "$USER_HOME/$2"; then
+        printf '%s' "$USER_HOME/$2"
+      else
+        printf '%s' "$USER_HOME/$1"
+      fi
+    elif [ -d "$USER_HOME/$2" ] && [ ! -L "$USER_HOME/$2" ] \
+      && ! home_holds_state "$USER_HOME/$1" && home_holds_state "$USER_HOME/$2"; then
+      printf '%s' "$USER_HOME/$2"
+    else
+      printf '%s' "$USER_HOME/$1"
+    fi
+  elif [ -d "$USER_HOME/$2" ]; then
+    printf '%s' "$USER_HOME/$2"
+  else
+    printf '%s' "$USER_HOME/$1"
+  fi
+}
+
 case "$CLI_NAME:$CHANNEL" in
   ade-alpha:*|ade:alpha|daex-alpha:*|daex:alpha)
     export ADE_PACKAGE_CHANNEL=${ADE_PACKAGE_CHANNEL:-alpha}
-    export ADE_HOME=${ADE_HOME:-"$USER_HOME/.ade-alpha"}
+    if [ -z "${DAEX_HOME:-}" ] && [ -z "${ADE_HOME:-}" ]; then
+      export ADE_HOME="$(default_daex_home .daex-alpha .ade-alpha)"
+    fi
     export ADE_DESKTOP_APP_NAME=${ADE_DESKTOP_APP_NAME:-"ADE Alpha"}
     ;;
   ade-beta:*|ade:beta|daex-beta:*|daex:beta)
     export ADE_PACKAGE_CHANNEL=${ADE_PACKAGE_CHANNEL:-beta}
-    export ADE_HOME=${ADE_HOME:-"$USER_HOME/.ade-beta"}
+    if [ -z "${DAEX_HOME:-}" ] && [ -z "${ADE_HOME:-}" ]; then
+      if [ -d "$USER_HOME/.daex-beta" ]; then
+        export ADE_HOME="$USER_HOME/.daex-beta"
+      else
+        export ADE_HOME="$USER_HOME/.ade-beta"
+      fi
+    fi
     export ADE_DESKTOP_APP_NAME=${ADE_DESKTOP_APP_NAME:-"ADE Beta"}
     ;;
 esac
@@ -45,7 +89,8 @@ esac
 # Node ignores a cache directory it cannot use, so a bad path only loses the speedup.
 # An explicit NODE_COMPILE_CACHE or NODE_DISABLE_COMPILE_CACHE from the caller wins.
 if [ -z "${NODE_COMPILE_CACHE:-}" ] && [ -z "${NODE_DISABLE_COMPILE_CACHE:-}" ]; then
-  export NODE_COMPILE_CACHE="${ADE_HOME:-$USER_HOME/.ade}/cache/node-compile"
+  CACHE_HOME=${DAEX_HOME:-${ADE_HOME:-$(default_daex_home .daex .ade)}}
+  export NODE_COMPILE_CACHE="$CACHE_HOME/cache/node-compile"
 fi
 
 case "$(uname -s 2>/dev/null || echo unknown)" in
