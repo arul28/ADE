@@ -314,13 +314,14 @@ async function resolveBranchCompareBase(
   worktreePath: string,
   baseRef: string,
   branchRef: string,
+  headRef = "HEAD",
 ): Promise<{ label: string; mergeBase: string }> {
   const base = baseRef.trim();
   if (!base || base.startsWith("-")) throw new Error("This lane has no base branch to compare with.");
   const resolves = async (ref: string) =>
     (await runGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: worktreePath, timeoutMs: 8_000 })).exitCode === 0;
   const findMergeBase = async (ref: string) => {
-    const res = await runGit(["merge-base", ref, "HEAD"], { cwd: worktreePath, timeoutMs: 12_000 });
+    const res = await runGit(["merge-base", ref, headRef], { cwd: worktreePath, timeoutMs: 12_000 });
     return res.exitCode === 0 ? res.stdout.trim() : "";
   };
   let compare: string | null = null;
@@ -435,7 +436,12 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
         };
       }
     }
-    const resolved = await resolveBranchCompareBase(worktreePath, baseRef, branchRef);
+    const resolved = await resolveBranchCompareBase(
+      worktreePath,
+      baseRef,
+      branchRef,
+      refPair?.headSha ?? "HEAD",
+    );
     let stableRefPair: { headSha: string; baseIdentity: string } | null = null;
     if (refPair) {
       // Re-sample HEAD and base after git finishes so a concurrent commit or
@@ -541,9 +547,10 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
     // Committed work only: the lane's starting point against HEAD. Uncommitted
     // edits are `getChanges`' to list, so the two never overlap.
     entry.readingGit = true;
+    const headTarget = refPair?.headSha ?? "HEAD";
     const [names, numstat] = await Promise.all([
-      runGit(["diff", "--name-status", "--find-renames", "-z", mergeBase, "HEAD"], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
-      runGit(["diff", "--numstat", "--find-renames", "-z", mergeBase, "HEAD"], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
+      runGit(["diff", "--name-status", "--find-renames", "-z", mergeBase, headTarget], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
+      runGit(["diff", "--numstat", "--find-renames", "-z", mergeBase, headTarget], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
     ]);
     if (names.exitCode !== 0) throw new Error(names.stderr.trim() || "git diff failed");
     const files = nameStatusFileChanges(names.stdout);
@@ -663,10 +670,11 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
 
       if (mode === "branch") {
         // The file at the lane's starting point against its last commit.
-        const { mergeBase } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
+        const { mergeBase, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
+        const headTarget = refPair?.headSha ?? "HEAD";
         const [original, head] = await Promise.all([
           gitShowText(worktreePath, `${mergeBase}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
-          gitShowText(worktreePath, `HEAD:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
+          gitShowText(worktreePath, `${headTarget}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
         ]);
         const isBinary = Boolean(original.isBinary || head.isBinary);
         return {
@@ -769,10 +777,11 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
         // reused across file clicks instead of re-running full-branch rename
         // detection on every click.
         const { label, mergeBase, renameByPath, cacheKey, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
+        const headTarget = refPair?.headSha ?? "HEAD";
         let resolvedRenames = renameByPath;
         if (!resolvedRenames) {
           const names = await runGit(
-            ["diff", "--name-status", "-z", "--find-renames", mergeBase, "HEAD"],
+            ["diff", "--name-status", "-z", "--find-renames", mergeBase, headTarget],
             { cwd: worktreePath, timeoutMs: 20_000 },
           );
           if (names.exitCode === 0) {
@@ -785,7 +794,7 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
         }
         const oldPath = resolvedRenames?.get(gitPath) ?? null;
         const res = await runGit(
-          ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--patch", mergeBase, "HEAD", "--", ...(oldPath ? [oldPath] : []), gitPath],
+          ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--patch", mergeBase, headTarget, "--", ...(oldPath ? [oldPath] : []), gitPath],
           { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: MAX_DIFF_PATCH_BYTES },
         );
         if (res.exitCode !== 0) throw new Error(res.stderr.trim() || "git diff failed");

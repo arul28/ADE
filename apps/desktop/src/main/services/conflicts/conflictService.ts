@@ -496,23 +496,17 @@ export function createConflictService({
   // Rebase concurrency guard: one rebase per lane at a time.
   const activeRebaseLanes = new Set<string>();
 
-  const runSerializedPairTask = async (
-    pairId: string,
-    task: (isRerun: boolean) => Promise<void>,
-    isRerun = false,
-  ): Promise<void> => {
-    let waited = false;
+  const runSerializedPairTask = async (pairId: string, task: () => Promise<void>): Promise<void> => {
     const active = pairLocks.get(pairId);
     if (active) {
       pairQueued.add(pairId);
       await active;
       if (!pairQueued.has(pairId)) return;
       pairQueued.delete(pairId);
-      waited = true;
     }
 
     const running = (async () => {
-      await task(isRerun || waited);
+      await task();
     })().finally(() => {
       const current = pairLocks.get(pairId);
       if (current === running) {
@@ -525,7 +519,7 @@ export function createConflictService({
 
     if (pairQueued.has(pairId)) {
       pairQueued.delete(pairId);
-      await runSerializedPairTask(pairId, task, true);
+      await runSerializedPairTask(pairId, task);
     }
   };
 
@@ -1565,8 +1559,11 @@ export function createConflictService({
 
       for (const lane of basePredictionLanes) {
         try {
-          await runSerializedPairTask(`base:${lane.id}`, async (isRerun) => {
-            await predictLaneVsBase(lane, isRerun ? undefined : shaMemo);
+          // Read fresh SHAs after acquiring the pair lock (pure-fs via
+          // readHeadShaViaFs) so a prediction cannot overwrite a newer result
+          // with SHAs sampled at the start of the run.
+          await runSerializedPairTask(`base:${lane.id}`, async () => {
+            await predictLaneVsBase(lane);
           });
         } catch (error) {
           logger.warn("conflicts.predict_lane_base_failed", {
@@ -1579,8 +1576,8 @@ export function createConflictService({
       for (const pair of pairwiseComparisons) {
         try {
           const pairId = `pair:${pairKey(pair.laneA.id, pair.laneB.id)}`;
-          await runSerializedPairTask(pairId, async (isRerun) => {
-            await predictPairwise(pair.laneA, pair.laneB, isRerun ? undefined : shaMemo);
+          await runSerializedPairTask(pairId, async () => {
+            await predictPairwise(pair.laneA, pair.laneB);
           });
         } catch (error) {
           logger.warn("conflicts.predict_pair_failed", {

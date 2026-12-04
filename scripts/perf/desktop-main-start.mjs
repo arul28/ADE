@@ -149,7 +149,10 @@ async function removeDirBestEffort(dir) {
       return;
     } catch (error) {
       const code = error?.code;
-      if (process.platform !== "win32" || (code !== "EBUSY" && code !== "EPERM") || attempt === 5) return;
+      if (process.platform !== "win32" || (code !== "EBUSY" && code !== "EPERM") || attempt === 5) {
+        console.error(`[desktop-main-start] could not remove ${dir}: ${code ?? error?.message}`);
+        return;
+      }
       await sleep(150 * (attempt + 1));
     }
   }

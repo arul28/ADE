@@ -23,14 +23,20 @@ export function UpdateRequiredGate() {
       fallback={(
         <ViewportOverlayHost layer="updateRequired" testId="update-required-gate">
           <div
+            ref={(el) => el?.focus()}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-busy="true"
             aria-label="Update required"
+            onKeyDown={(event) => {
+              if (event.key === "Tab") event.preventDefault();
+            }}
             style={{
               position: "absolute",
               inset: 0,
               pointerEvents: "auto",
+              outline: "none",
               backgroundColor: "var(--bg-canvas, #0d0e11)",
             }}
           />

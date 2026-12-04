@@ -1597,8 +1597,9 @@ function collectUrlCandidateTextValues(
   out: string[],
   budget: { remaining: number },
 ): void {
-  if (depth > 5 || out.length >= 80 || budget.remaining <= 0 || value == null) return;
+  if (out.length >= 80 || budget.remaining <= 0) return;
   budget.remaining -= 1;
+  if (depth > 5 || value == null) return;
   if (typeof value === "string") {
     if (value.includes("://")) out.push(value);
     return;
