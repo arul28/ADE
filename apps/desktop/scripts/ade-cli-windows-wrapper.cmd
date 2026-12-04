@@ -54,9 +54,17 @@ rem NODE_COMPILE_CACHE or NODE_DISABLE_COMPILE_CACHE from the caller wins.
 set "ADE_CACHE_HOME="
 if defined DAEX_HOME set "ADE_CACHE_HOME=%DAEX_HOME%"
 if not defined ADE_CACHE_HOME if defined ADE_HOME set "ADE_CACHE_HOME=%ADE_HOME%"
-if not defined ADE_CACHE_HOME if exist "%USERPROFILE%\.daex\" set "ADE_CACHE_HOME=%USERPROFILE%\.daex"
-if not defined ADE_CACHE_HOME if exist "%USERPROFILE%\.ade\" set "ADE_CACHE_HOME=%USERPROFILE%\.ade"
-if not defined ADE_CACHE_HOME set "ADE_CACHE_HOME=%USERPROFILE%\.daex"
+if not defined ADE_CACHE_HOME (
+  set "ADE_CACHE_HOME=%USERPROFILE%\.daex"
+  if exist "%USERPROFILE%\.ade\" (
+    if not exist "%USERPROFILE%\.daex\" (
+      set "ADE_CACHE_HOME=%USERPROFILE%\.ade"
+    ) else if not exist "%USERPROFILE%\.daex\projects.json" if not exist "%USERPROFILE%\.daex\secrets\" (
+      if exist "%USERPROFILE%\.ade\projects.json" set "ADE_CACHE_HOME=%USERPROFILE%\.ade"
+      if exist "%USERPROFILE%\.ade\secrets\" set "ADE_CACHE_HOME=%USERPROFILE%\.ade"
+    )
+  )
+)
 if not defined NODE_COMPILE_CACHE if not defined NODE_DISABLE_COMPILE_CACHE set "NODE_COMPILE_CACHE=%ADE_CACHE_HOME%\cache\node-compile"
 set "APP_EXE=%RESOURCES_DIR%\..\%APP_EXE_NAME%"
 if not defined ADE_AGENT_SKILLS_DIRS if exist "%RESOURCES_DIR%\agent-skills" set "ADE_AGENT_SKILLS_DIRS=%RESOURCES_DIR%\agent-skills"
