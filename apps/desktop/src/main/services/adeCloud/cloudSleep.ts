@@ -301,6 +301,19 @@ export function createCloudAgentLimitsStore(deps: {
   };
   return {
     async read() {
+      // Authoritative account server first (`GET /cloud/limits`) so changes
+      // made from Settings, another computer, web, or iPhone take effect at
+      // once without waiting for vault sync. Signed out, offline, or an older
+      // 404 server falls back to the synced vault item, then this computer's copy.
+      const api = deps.accountApi?.() ?? null;
+      if (api) {
+        try {
+          const fromServer = await api.agentLimits();
+          if (fromServer) return keepHere({ ...fromServer.limits } as CloudAgentLimits);
+        } catch (error) {
+          deps.logger?.warn?.("cloud.agent_limits_server_read_failed", { error: getErrorMessage(error) });
+        }
+      }
       const vault = deps.vault();
       const got = vault
         ? await vault.get().catch((error: unknown) => {

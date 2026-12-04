@@ -761,20 +761,9 @@ export function registerCloudIpc(args: {
   // computer and ADE Cloud read the same ones with no computer awake. This
   // computer's vault copy stays: an older server (404) or no network reads it,
   // and every write also goes there. Account level: no pin.
-  const serverAgentLimits = async (): Promise<CloudAgentLimits | null> => {
-    if (!credentials.signedIn() || !directoryBaseUrl()) return null;
-    try {
-      const state = await accountApi().agentLimits();
-      return state ? { ...state.limits } as CloudAgentLimits : null;
-    } catch (error) {
-      logger.warn("cloud.agent_limits_server_read_failed", { error: getErrorMessage(error) });
-      return null;
-    }
-  };
-
   ipcMain.handle(IPC.cloudGetAgentLimits, async (event): Promise<CloudAgentLimits | null> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudGetAgentLimits)) return null;
-    return (await serverAgentLimits()) ?? await agentLimits.read();
+    return await agentLimits.read();
   });
 
   ipcMain.handle(IPC.cloudSetAgentLimits, async (event, arg: { limits?: Partial<CloudAgentLimits> }): Promise<CloudAgentLimits | null> => {
