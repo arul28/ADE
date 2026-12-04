@@ -21,7 +21,7 @@ ADE is now DAEX. Existing projects, chats and the `ade` command keep working.
 - Providers: all 13 at their newest versions, with accounts and the computers they are on (#2713, #2830, #2897, #2949).
 - Quick prompt, one page per setting, account-wide spend cap, sign out and wipe another computer (#2883, #2886, #2957, #2808, #2788).
 - Faster project switches, renamed repositories and folders keep their lanes and chats, browser and cloud wake fixes (#2715, #2939, #2947, #2863, #2944, #2859).
-- Saved items and Apple Passwords in secret and sign-in cards; agents know DAEX Cloud runs Windows; screens reconnect by themselves; a faster web client; scout fixes (#2953, #2961, #2955, #2964, #2958, #2965).
+- Saved items and Apple Passwords in secret and sign-in cards; agents know DAEX Cloud runs Windows; screens reconnect by themselves and share one set of controls; a faster web client; scout fixes (#2953, #2961, #2955, #2967, #2964, #2958, #2969, #2965).
 - SDK: bring your own ChatGPT or Cursor plan (#2773).
 
 ### iOS
