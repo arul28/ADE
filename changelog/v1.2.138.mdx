@@ -1,0 +1,64 @@
+---
+title: "v1.2.138"
+description: "Release notes for DAEX v1.2.138, December 3, 2026"
+---
+
+DAEX 1.2.138 is the first stable release under the new name: ADE is now DAEX. Your existing projects, chats and settings keep working, and so does the `ade` command, next to the new `daex` command. This release also brings DAEX Scouts, a Mac in the cloud, 200+ apps for your agents, and backup models for when you hit a limit.
+
+## New
+
+- ADE is now DAEX, with a new name and icon on every device; existing projects and chats open as before, and `ade` commands and `ade://` links keep working (#2680).
+- DAEX Scouts are helpers you keep, each with its own name, memory, routines and chat, on one of your computers or on DAEX Cloud; your project's CTO is now one of them (#2901).
+- DAEX Cloud has Macs with Xcode, so you can build and test Apple apps from any computer, and you can watch the Mac's screen live or take it over (#2702, #2926).
+- DAEX Free Models let people in the US and Canada use models such as DeepSeek and GLM with no AI account or key, and ads in those chats pay for them (#2702, #2804).
+- Connect apps such as Gmail, Slack and Google Drive once in Settings › Integrations, choose what agents may read, write or delete, and every agent can use them (#2879, #2940).
+- Give a chat backup models, and when it hits a usage limit it moves to the next one and keeps going (#2803).
+- Quick prompt opens the new-chat box over any app: press Option+Space on a Mac, or turn it on in Settings › Keyboard on Windows (#2883, #2886).
+- The DAEX Cloud iPhone can be an iPhone Duo, and agents can fold and open it (#2910).
+- Draw on an image before you send it: arrows, labels, blur and crop are built in (#2864).
+- Sign out a computer you no longer use, and remove its DAEX data, from another one (#2788).
+- Set one spend cap for a project or for your whole account (#2808).
+- Apps built with the DAEX SDK can let people use their own ChatGPT or Cursor plan (#2773).
+
+## Improved
+
+- DAEX Cloud has new prices: credits are counted in smaller units (Free's 50 are now 500), bigger computers cost 20% less where you have ads on, and on the Free plan a Small computer is free with ads on and uses 5 credits an hour without them (#2702).
+- All 13 AI providers run at their newest versions, with the same status words, goals and Undo in every chat (#2713, #2830).
+- Switching a chat to another model keeps the conversation, and going back to a model sends only what it missed (#2872).
+- DAEX tells you when a newer version of your chat's model is out, and you switch with one click (#2689).
+- Settings › Providers shows every AI account and the computers it is signed in on, and you can switch accounts or sign out there (#2897, #2949).
+- Settings has one page for each topic, and you pick the computers and projects a setting applies to (#2957).
+- Switching projects no longer reloads the page, and work from your other computers stays on screen when the connection drops (#2715).
+- Another lane's pull request opens beside your chat (#2896).
+- The Linear issue list groups, nests and sorts like Linear's own, with pull requests on each row (#2677).
+- Notifications can be set for each project, computer and phone, with quiet hours in your own time zone (#2632).
+- AI apps connected through DAEX MCP can follow your chats live and show runs, proof and pull requests as cards (#2807, #2942).
+- Favorite models follow your account to every device (#2667).
+- Add project opens the project right away, and copies on your computers are optional (#2669).
+- First run is shorter, and What's new and DAEX Tips have new pages (#2902).
+
+## Fixed
+
+- A project keeps its lanes and chats when you rename its folder or its GitHub repository (#2939, #2947).
+- The built-in browser no longer goes blank, and more sign-in pages work in it (#2863, #2944).
+- A Codex chat that loses its thread reconnects by itself (#2930).
+- Auto permission mode works on every provider that has one, and plan mode can read files and issues again (#2692, #2891).
+- Kimi's permission modes do what their names say (#2830).
+- DAEX Cloud chats wake, take messages and show their pull requests and proof more reliably (#2851, #2859, #2888, #2899).
+- Signing out of DAEX forgets every saved computer (#2874).
+- Links to the website, docs and downloads now use daex.dev, and the old address keeps working (#2956).
+
+## iOS
+
+- The Scouts tab replaces the CTO tab and lists every scout and your chats (#2901).
+- Connect apps, share a lane and set spend caps from the phone (#2798, #2808, #2887).
+- Hold part of an agent's reply to select, copy or comment on it, and open your dev servers in a phone-sized page (#2665).
+- A chat you start from the phone opens at once and keeps the mode, files and computer size you picked (#2809).
+- Long menus stay still while you scroll, and dictation no longer crashes (#2714).
+
+## Windows
+
+- Pi runs its commands in Git Bash, not in WSL (#2830).
+- A sign-in that Windows could not save stays in use and is saved later (#2933).
+- Spell check uses your Windows languages (#2863).
+- The uninstaller can also delete your DAEX data, if you tick the box (#2874).

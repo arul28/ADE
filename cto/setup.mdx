@@ -4,15 +4,15 @@ description: "Pick a model that can steer a live turn, optionally connect Linear
 icon: "wand-magic-sparkles"
 ---
 
-The CTO is usable in a minute. There is no setup wizard: the first time you open the CTO tab you pick a model, and that's setup. Linear layers in afterward, only when you need it.
+The CTO is usable in a minute. There is no setup wizard: the first time you open the CTO you pick a model, and that's setup. Linear layers in afterward, only when you need it.
 
 ## First run
 
-A project that has never picked a model opens the CTO tab on the model picker instead of the thread. Choose a model and the thread takes over.
+A project that has never picked a model opens the CTO on the model picker instead of the thread. Choose a model and the thread takes over.
 
 <Steps>
   <Step title="Pick a model">
-    The CTO only offers models that can take a message into a turn already underway: it is interrupted constantly, by the chats it starts and by its own wake-ups, so a model that queues your message instead of hearing it cannot hold the job. If nothing is listed, sign in to Claude, Codex, or Cursor under **Settings &rarr; AI &rarr; Providers**.
+    The CTO only offers models that can take a message into a turn already underway: it is interrupted constantly, by the chats it starts and by its own wake-ups, so a model that queues your message instead of hearing it cannot hold the job. If nothing is listed, sign in to Claude, Codex, or Cursor under **Settings &rarr; Providers**.
   </Step>
   <Step title="Tune reasoning effort (optional)">
     In CTO Settings, set reasoning effort and Fast mode. The CTO reasons across the whole project, so favor a capable model over a fast one.
@@ -40,7 +40,7 @@ The same doctrine tells the CTO that it knows the DAEX application and not only 
 
 ## Change the model later
 
-**CTO &rarr; Settings &rarr; Model** changes the model. A model switch is not a reset. On Claude, Codex, Cursor and Muse the CTO keeps its thread on the new model. On other providers DAEX starts a new thread, which gets the CTO's notes, open work, the story so far and the newest messages. The full transcript stays in DAEX, and the CTO can read any of it with `readHistory`.
+**CTO &rarr; Settings &rarr; Brain** changes the model. A model switch is not a reset. The CTO keeps its thread when the new model is from the same provider. On a provider it has not used yet, DAEX starts a new thread, which gets the CTO's notes, open work, the story so far and the newest messages. The full transcript stays in DAEX, and the CTO can read any of it with `readHistory`.
 
 ## First useful prompts
 

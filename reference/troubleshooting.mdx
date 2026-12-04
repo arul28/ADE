@@ -34,8 +34,8 @@ If a check fails and you'd rather not work it by hand, `daex triage` hands the w
   <Accordion title="A provider shows no models" icon="brain">
     A provider only lists models once it's authenticated.
 
-    - **Add the key.** Open **Settings → AI**, connect the provider (Claude subscription or Anthropic key, Cursor API key, OpenCode backend, etc.), and confirm a green status.
-    - **Give discovery a moment.** Cursor and Droid model lists are discovered live and served stale-while-revalidate: a freshly connected provider may need a refresh in **Settings → AI**, or a DAEX restart.
+    - **Add the key.** Open **Settings → Providers**, connect the provider (Claude subscription or Anthropic key, Cursor API key, OpenCode backend, etc.), and confirm a green status.
+    - **Give discovery a moment.** Cursor and Droid model lists are discovered live and served stale-while-revalidate: a freshly connected provider may need a refresh in **Settings → Providers**, or a DAEX restart.
     - **Wait for the download.** DAEX downloads its own copy of each agent the first time a machine uses it; you never install the CLI yourself. While it downloads, the provider reads "Downloading … for this machine". If the download failed, press **Retry** on the provider's page or on the chat card.
     - **For agents that aren't downloaded or signed in yet**, DAEX surfaces an inline card in chat with a Download / Retry button or a sign-in button that opens a tracked terminal on the chat's machine.
     - **Check `daex doctor`**: it reports provider/model readiness from local config, API-key references, and whether DAEX's copy of each provider CLI is downloaded.
