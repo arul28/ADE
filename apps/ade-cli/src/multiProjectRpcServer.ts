@@ -184,6 +184,7 @@ import {
 import {
   AccountMachineDirectoryService,
   reconcileAccountOwnedMachineTrust,
+  removeHandAddedLocalTarget,
 } from "./services/account/accountMachineDirectoryService";
 import { buildDegradedProjectlessSyncSnapshot } from "./services/sync/projectlessSyncSnapshot";
 import { createSyncCloudRelayStore } from "./services/sync/syncCloudRelayStore";
@@ -4006,9 +4007,22 @@ export function createMultiProjectRpcRequestHandler(
               `account.deleteMachine requires confirmation: "${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION}". The removed machine can only rejoin when someone confirms it on that computer.`,
             );
           }
-          const result = await machineDirectory.deleteMachine(
-            typeof actionArgs.machine === "string" ? actionArgs.machine : "",
-          );
+          const selector = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
+          const removedLocal = removeHandAddedLocalTarget(selector);
+          if (removedLocal) {
+            return {
+              domain: "account",
+              action,
+              result: {
+                ok: true,
+                machineKey: removedLocal.id,
+                name: removedLocal.name,
+                localTargetRemoved: true,
+              },
+              statusHints: {},
+            };
+          }
+          const result = await machineDirectory.deleteMachine(selector);
           return { domain: "account", action, result, statusHints: {} };
         }
         const result = await machineDirectory.pairMachine(

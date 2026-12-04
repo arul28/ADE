@@ -377,6 +377,13 @@ export type AccountAuthService = {
   ensureGrantEscrowed?(input: AccountGrantEscrowInput): Promise<void>;
   /** Epoch ms of the last interactive sign-in here, or null. Optional for test doubles. */
   getSignedInAt?(): number | null;
+  /**
+   * The account id of an expired stored session (`sessionState === "expired"`),
+   * or null when the session is active, signed out, or unreadable. Used only so
+   * an offline computer whose Clerk grant expired can verify via a signed
+   * `removal-status` call whether it was removed from that account.
+   */
+  getExpiredSessionUserId?(): string | null;
   /** Notification emitted after a local or externally persisted sign-in. */
   onSignedIn(listener: () => void): () => void;
   /**
@@ -384,7 +391,7 @@ export type AccountAuthService = {
    * shared credential file changing under this process. Optional so existing
    * test doubles and remote proxies stay valid.
    */
-  onSignedOut?(listener: () => void): () => void;
+  onSignedOut?(listener: (event?: AccountSignOutOptions) => void): () => void;
   /**
    * Take the single-use pairing grant the directory minted when this machine
    * last completed a `/device/*` sign-in, or `null` when there is none.
@@ -1339,7 +1346,7 @@ export function createAccountAuthService(args: {
   /** Whether the last read observed a persisted record marked needs-re-auth. */
   let storedSessionRejected = false;
   const signedInListeners = new Set<() => void>();
-  const signedOutListeners = new Set<() => void>();
+  const signedOutListeners = new Set<(event?: AccountSignOutOptions) => void>();
   const mutationPid = typeof args.pid === "number" && Number.isSafeInteger(args.pid)
     ? args.pid
     : process.pid;
@@ -1836,10 +1843,10 @@ export function createAccountAuthService(args: {
    * wiping a user's synced API keys because a refresh grant lapsed would be
    * data loss dressed up as hygiene.
    */
-  const notifySignedOut = (): void => {
+  const notifySignedOut = (event?: AccountSignOutOptions): void => {
     for (const listener of signedOutListeners) {
       try {
-        listener();
+        listener(event);
       } catch {
         // Sign-out has already happened. Observers are best-effort.
       }
@@ -3425,8 +3432,27 @@ export function createAccountAuthService(args: {
     // watcher's own debounce does not fire a second, duplicate notification.
     lastObservedSignedIn = false;
     lastObservedUserId = null;
-    notifySignedOut();
+    lastObservedSessionState = "signed_out";
+    notifySignedOut(reason ? { reason, removedAt: options.removedAt ?? null } : undefined);
     return getStatus();
+  };
+
+  const getExpiredSessionUserId = (): string | null => {
+    try {
+      const stored = args.credentialStore.getSync(ACCOUNT_SESSION_CREDENTIAL_KEY);
+      if (!stored) return null;
+      const parsed = parseStoredSession(stored);
+      if (!parsed?.userId?.trim()) return null;
+      const locallyRejected = locallyRejectedSessionRaw != null
+        && stored === locallyRejectedSessionRaw
+        && locallyRejectedSessionState === "expired";
+      if (parsed.rejectedAt != null || locallyRejected) {
+        return parsed.userId.trim();
+      }
+      return null;
+    } catch {
+      return null;
+    }
   };
 
   let credentialChangeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3435,22 +3461,32 @@ export function createAccountAuthService(args: {
   lastObservedUserId = initialObservedStatus.signedIn
     ? initialObservedStatus.userId?.trim() || null
     : null;
+  let lastObservedSessionState: AccountSessionState = initialObservedStatus.sessionState ?? "signed_out";
   const unsubscribeCredentialChanges = args.credentialStore.onDidChange?.(() => {
     if (credentialChangeTimer) clearTimeout(credentialChangeTimer);
     credentialChangeTimer = setTimeout(() => {
       credentialChangeTimer = null;
       const status = getStatus();
       const signedIn = status.signedIn;
+      const sessionState: AccountSessionState = status.sessionState ?? "signed_out";
       const userId = signedIn ? status.userId?.trim() || null : null;
       const accountChanged = signedIn
         && lastObservedSignedIn === true
         && userId !== lastObservedUserId;
       if (signedIn && (lastObservedSignedIn === false || accountChanged)) notifySignedIn();
       // The other half: someone ran `ade logout` (or signed out in the desktop
-      // app) and this brain only learns about it from the file changing.
-      if (!signedIn && lastObservedSignedIn === true) notifySignedOut();
+      // app, or signed out an expired session) and this brain only learns about
+      // it from the file changing.
+      const becameSignedOut = !signedIn
+        && sessionState === "signed_out"
+        && (lastObservedSignedIn === true || lastObservedSessionState === "expired");
+      if (becameSignedOut) {
+        const notice = status.signedOutNotice;
+        notifySignedOut(notice ? { reason: notice.reason, removedAt: notice.removedAt } : undefined);
+      }
       lastObservedSignedIn = signedIn;
       lastObservedUserId = userId;
+      lastObservedSessionState = sessionState;
     }, 25);
     credentialChangeTimer.unref?.();
   }) ?? (() => {});
@@ -3485,11 +3521,12 @@ export function createAccountAuthService(args: {
     signOut,
     ensureGrantEscrowed,
     getSignedInAt: readSignedInAt,
+    getExpiredSessionUserId,
     onSignedIn: (listener: () => void) => {
       signedInListeners.add(listener);
       return () => signedInListeners.delete(listener);
     },
-    onSignedOut: (listener: () => void) => {
+    onSignedOut: (listener: (event?: AccountSignOutOptions) => void) => {
       signedOutListeners.add(listener);
       return () => signedOutListeners.delete(listener);
     },

@@ -122,12 +122,13 @@ async function recordMachineWipe(
       -- Not sign_out = 1 (as Remove writes) until the receipt: that answer
       -- signs the computer out on whatever it asks first, and a signed-out
       -- computer can no longer make the register call that hands it the wipe.
-      insert into revoked_machines(user_id, machine_key, device_id, revoked_at)
-      values (?, ?, ?, ?)
+      insert into revoked_machines(user_id, machine_key, device_id, pubkey, revoked_at)
+      values (?, ?, ?, ?, ?)
       on conflict(user_id, machine_key) do update set
         device_id = coalesce(excluded.device_id, revoked_machines.device_id),
+        pubkey = coalesce(excluded.pubkey, revoked_machines.pubkey),
         revoked_at = excluded.revoked_at
-    `).bind(args.userId, args.machineKey, args.deviceId, args.nowMs),
+    `).bind(args.userId, args.machineKey, args.deviceId, args.pubkey, args.nowMs),
     db.prepare(`
       insert into machine_wipes(user_id, machine_key, device_id, name, pubkey, nonce, requested_at, requested_by)
       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -308,7 +309,7 @@ function decodeBase64(value: string): Uint8Array<ArrayBuffer> | null {
   }
 }
 
-async function verifyReceiptSignature(pubkey: string, message: string, signature: string): Promise<boolean> {
+export async function verifyEd25519Signature(pubkey: string, message: string, signature: string): Promise<boolean> {
   // Computers publish `ed25519:<base64>` (`accountMachinePublisherService.ts`); a bare key is accepted too.
   const keyBytes = decodeBase64(pubkey.startsWith("ed25519:") ? pubkey.slice("ed25519:".length) : pubkey);
   const signatureBytes = decodeBase64(signature);
@@ -367,7 +368,7 @@ export async function handleWipeReceipt(
   // Only the computer's own key proves it wiped. A computer that never
   // published one stays "wiping": the nonce alone went to any register under
   // this account and this key, which is not proof the computer itself acted.
-  if (!row.pubkey || !(await verifyReceiptSignature(row.pubkey, machineWipeReceiptMessage(machineKey, nonce), signature))) {
+  if (!row.pubkey || !(await verifyEd25519Signature(row.pubkey, machineWipeReceiptMessage(machineKey, nonce), signature))) {
     return jsonResponse({ error: "receipt signature does not match this computer", code: "wipe_receipt_invalid" }, 403);
   }
   // Compare and write in one statement: a second receipt changes nothing.

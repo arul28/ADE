@@ -107,6 +107,14 @@ type AccountBridgeOptions = {
   /** Remove account-origin local credentials on sign-out or account switch. */
   purgeAccountCredentials?: () => void;
   /**
+   * Drop local saved targets, pairings, live connections, and remote recents
+   * for machines that left the account (removed, wiped, or forgotten — either
+   * here or on another device). Never throws out of account operations.
+   */
+  onMachinesDropped?: (
+    machines: ReadonlyArray<{ machineKey?: string | null; deviceId?: string | null }>,
+  ) => void;
+  /**
    * Calls an `account.call` action on THIS machine's ADE brain.
    *
    * Re-pairing cannot be done in Electron main: the push revocation's live
@@ -1029,10 +1037,14 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       const result = await directoryService().listMachines();
       if (result.state === "ok") {
         accountMachineNames.clear();
+        const activeKeys = new Set<string>();
+        const activeDeviceIds = new Set<string>();
         for (const machine of result.machines) {
+          activeKeys.add(machine.machineKey.trim().toLowerCase());
           const name = accountMachineDisplayName(machine) || machine.machineKey;
           accountMachineNames.set(machine.machineKey, name);
           if (machine.deviceId?.trim()) {
+            activeDeviceIds.add(machine.deviceId.trim());
             accountMachineNames.set(machine.deviceId.trim(), name);
           }
           if (machine.name?.trim()) {
@@ -1040,6 +1052,23 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
           }
           if (machine.customName?.trim()) {
             accountMachineNames.set(machine.customName.trim().toLowerCase(), name);
+          }
+        }
+        const dropped = [
+          ...(result.removed ?? []),
+          ...(result.forgotten ?? []),
+        ].filter((entry) => {
+          const key = entry.machineKey.trim().toLowerCase();
+          const deviceId = entry.deviceId?.trim() || null;
+          return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
+        });
+        if (dropped.length > 0) {
+          try {
+            options.onMachinesDropped?.(dropped);
+          } catch (error) {
+            options.logger?.warn("account.machines_dropped_prune_failed", {
+              error: error instanceof Error ? error.message : String(error ?? ""),
+            });
           }
         }
       }
@@ -1192,6 +1221,14 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
         throw error;
       }
       try {
+        options.onMachinesDropped?.([{ machineKey }]);
+      } catch (error) {
+        options.logger?.warn("account.machines_dropped_prune_failed", {
+          machineKey,
+          error: error instanceof Error ? error.message : String(error ?? ""),
+        });
+      }
+      try {
         options.recordMachineRemoved?.("completed");
       } catch {
         // Same: the removal already happened and the caller must still see it.
@@ -1233,6 +1270,14 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       }
       const result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
       try {
+        options.onMachinesDropped?.([{ machineKey }]);
+      } catch (error) {
+        options.logger?.warn("account.machines_dropped_prune_failed", {
+          machineKey,
+          error: error instanceof Error ? error.message : String(error ?? ""),
+        });
+      }
+      try {
         options.recordMachineRemoved?.("completed");
       } catch {
         // Telemetry never masks the result.
@@ -1263,6 +1308,14 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       } catch (error) {
         recordMachineAccountAction("machine_forgotten", "failed");
         throw error;
+      }
+      try {
+        options.onMachinesDropped?.([{ machineKey }]);
+      } catch (error) {
+        options.logger?.warn("account.machines_dropped_prune_failed", {
+          machineKey,
+          error: error instanceof Error ? error.message : String(error ?? ""),
+        });
       }
       recordMachineAccountAction("machine_forgotten", "completed");
       return result;

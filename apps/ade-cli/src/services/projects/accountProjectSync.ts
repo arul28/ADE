@@ -178,6 +178,8 @@ export type AccountProjectSync = {
   runCount: () => number;
   /** The last copy upload failed and waits for its retry: the account does not have this machine's copies yet. */
   publishPending: () => boolean;
+  /** Clear the account project sync cache (`account-projects.json`). Never touches `projects.json` or repos. */
+  purge: () => void;
 };
 
 export type AccountProjectMainResult =
@@ -940,6 +942,20 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     return { ok: true, checkoutId, changed };
   });
 
+  /**
+   * Clear the account project sync cache (`account-projects.json`). Never
+   * touches `projects.json` or any repository on disk.
+   */
+  const purge = (): void => {
+    queued = null;
+    lastGate = null;
+    try {
+      fs.rmSync(accountProjectStatePath(options.adeDir), { force: true });
+    } catch (error) {
+      logger.warn?.("account_projects.purge_failed", { error: errorReason(error) });
+    }
+  };
+
   return {
     afterHeartbeat(event) {
       if (stopped) return;
@@ -966,5 +982,6 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       stopped = true;
       queued = null;
     },
+    purge,
   };
 }

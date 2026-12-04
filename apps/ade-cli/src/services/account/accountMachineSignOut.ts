@@ -109,7 +109,7 @@ export function reportMachineSignedOut(input: { revokedAt: string | null; source
 
 type RemovedSignOutDeps = {
   account: {
-    getStatus(): { signedIn: boolean; source?: string | null };
+    getStatus(): { signedIn: boolean; source?: string | null; sessionState?: string | null };
     signOut(options?: { reason?: "removed_from_account" | "removed_here"; removedAt?: string | null }): unknown;
     getSignedInAt?(): number | null;
   };
@@ -128,19 +128,22 @@ type RemovedSignOutDeps = {
  * person's sign-out (the session is cleared and every DAEX process on this
  * computer sees it), with the reason and time kept so the desktop, the CLI
  * and the This computer card can say why. A computer that is already signed
- * out, or runs on an agent's env token, is left alone.
+ * out, or runs on an agent's env token, is left alone. An expired session
+ * (for example, a computer whose Clerk grant was revoked while it was offline)
+ * IS signed out here so its cached account data is cleared.
  */
 export function signOutRemovedComputer(
   deps: RemovedSignOutDeps,
   input: { revokedAt: string | null; source: string },
 ): boolean {
-  let status: { signedIn: boolean; source?: string | null };
+  let status: { signedIn: boolean; source?: string | null; sessionState?: string | null };
   try {
     status = deps.account.getStatus();
   } catch {
     return false;
   }
-  if (!status.signedIn || status.source === "env-token") return false;
+  const hasSessionToClear = status.signedIn || status.sessionState === "expired";
+  if (!hasSessionToClear || status.source === "env-token") return false;
   let signedInAt: number | null = null;
   try {
     signedInAt = deps.account.getSignedInAt?.() ?? null;

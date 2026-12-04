@@ -874,6 +874,9 @@ final class AccountService: ObservableObject {
   /// Machines someone chose Forget for, from the same list read, newest
   /// first. They are still signed in; "Show again" lists them once more.
   @Published private(set) var forgottenMachines: [AccountForgottenMachine] = []
+  /// Computers removed from the account (`sign_out = 1`), newest first. Used to
+  /// drop stale saved pairings on this phone when another client removes them.
+  @Published private(set) var removedMachines: [AccountRemovedMachine] = []
 
 #if DEBUG
   /// `loaded`: the list reads as loaded, as after a good read (the cloud
@@ -1233,6 +1236,7 @@ final class AccountService: ObservableObject {
     machines = []
     machineWipes = []
     forgottenMachines = []
+    removedMachines = []
     machinesState = .idle
     // An owner signing out takes the saved project list with them.
     AccountProjectStore.shared.deactivate(deletingCacheOf: previousOwnerId)
@@ -2518,11 +2522,17 @@ final class AccountService: ObservableObject {
       let fetched = list.machines
       machines = fetched
       forgottenMachines = list.forgotten
+      removedMachines = list.removed
       machineWipes = list.wipes
       rememberFleetKeys(of: fetched, ownerId: requestedOwnerId)
       SyncService.shared?.adoptVerifiedAccountRelayMetadata(
         from: fetched,
         ownerId: requestedOwnerId
+      )
+      SyncService.shared?.forgetRemovedAccountMachinePairings(
+        removed: list.removed,
+        forgotten: list.forgotten,
+        activeMachines: fetched
       )
       machinesState = .loaded
     } catch let error as AccountDirectoryClient.DirectoryError {
@@ -2596,6 +2606,18 @@ final class AccountService: ObservableObject {
     }
     machines.removeAll { $0.machineKey == machine.machineKey }
     forgottenMachines.removeAll { $0.machineKey == machine.machineKey }
+    let removedEntry = AccountRemovedMachine(
+      machineKey: machine.machineKey,
+      deviceId: machine.deviceId,
+      revokedAt: Date().timeIntervalSince1970 * 1000
+    )
+    removedMachines.removeAll { $0.machineKey == machine.machineKey }
+    removedMachines.insert(removedEntry, at: 0)
+    SyncService.shared?.forgetRemovedAccountMachinePairings(
+      removed: [removedEntry],
+      forgotten: [],
+      activeMachines: machines
+    )
   }
 
   /// Forgets `machine` for the whole account (desktop "Forget…"): it leaves
@@ -2627,13 +2649,17 @@ final class AccountService: ObservableObject {
     }
     machines.removeAll { $0.machineKey == machine.machineKey }
     forgottenMachines.removeAll { $0.machineKey == machine.machineKey }
-    forgottenMachines.insert(
-      AccountForgottenMachine(
-        machineKey: machine.machineKey,
-        name: machine.rowLabel,
-        forgottenAt: forgottenAt ?? Date().timeIntervalSince1970 * 1000
-      ),
-      at: 0
+    let forgottenEntry = AccountForgottenMachine(
+      machineKey: machine.machineKey,
+      deviceId: machine.deviceId,
+      name: machine.rowLabel,
+      forgottenAt: forgottenAt ?? Date().timeIntervalSince1970 * 1000
+    )
+    forgottenMachines.insert(forgottenEntry, at: 0)
+    SyncService.shared?.forgetRemovedAccountMachinePairings(
+      removed: [],
+      forgotten: [forgottenEntry],
+      activeMachines: machines
     )
   }
 

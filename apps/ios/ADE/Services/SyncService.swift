@@ -32155,6 +32155,54 @@ extension SyncService {
   /// ran on: each run reads the saved pairings, so it runs once per state.
   @MainActor private enum DeletedCloudPairings { static var lastInputs: String? }
 
+  /// Drops this phone's saved pairing and live connection for any computer
+  /// removed or forgotten on the account (including when removed from another
+  /// client). Active machines currently on `activeMachines` are never touched
+  /// so a computer re-added on purpose stays paired.
+  func forgetRemovedAccountMachinePairings(
+    removed: [AccountRemovedMachine],
+    forgotten: [AccountForgottenMachine],
+    activeMachines: [AccountMachine]
+  ) {
+    let activeKeys = Set(activeMachines.map { $0.machineKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+    let activeDeviceIds = Set(activeMachines.compactMap { nonEmptyTrimmed($0.deviceId) })
+
+    var droppedKeys = Set<String>()
+    var droppedDeviceIds = Set<String>()
+    for entry in removed {
+      let key = entry.machineKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let deviceId = nonEmptyTrimmed(entry.deviceId)
+      if activeKeys.contains(key) || (deviceId.map { activeDeviceIds.contains($0) } == true) { continue }
+      if !key.isEmpty { droppedKeys.insert(key) }
+      if let deviceId { droppedDeviceIds.insert(deviceId) }
+    }
+    for entry in forgotten {
+      let key = entry.machineKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let deviceId = nonEmptyTrimmed(entry.deviceId)
+      if activeKeys.contains(key) || (deviceId.map { activeDeviceIds.contains($0) } == true) { continue }
+      if !key.isEmpty { droppedKeys.insert(key) }
+      if let deviceId { droppedDeviceIds.insert(deviceId) }
+    }
+    guard !droppedKeys.isEmpty || !droppedDeviceIds.isEmpty else { return }
+
+    let droppedFleetKeys = Set(droppedDeviceIds.map { HiddenMachineStore.fleetKey(deviceId: $0) })
+    for entry in fleetMachineProfiles() {
+      let key = entry.machineKey
+      let profile = entry.profile
+      let profileDeviceIds = [profile.lastHostDeviceId, profile.hostIdentity].compactMap { nonEmptyTrimmed($0) }
+      let relayKeys = ([profile.lastSuccessfulAddress] + profile.savedAddressCandidates + (profile.savedRelayCandidates ?? []))
+        .compactMap { $0.flatMap(syncRelayMachineKey(from:))?.split(separator: "/").last.map { $0.lowercased() } }
+      let matchesDevice = droppedFleetKeys.contains(key)
+        || profileDeviceIds.contains(where: { droppedDeviceIds.contains($0) })
+      let matchesKey = relayKeys.contains(where: { droppedKeys.contains($0) })
+      guard matchesDevice || matchesKey else { continue }
+      machineFleet?.stopKeepingLive(machineKey: key)
+      if let host = discoveredHost(fromSavedProfile: profile) {
+        removeSavedHost(host, suspendAutoReconnect: false)
+      }
+    }
+  }
+
   /// Drops this phone's pairing with each ADE Cloud computer the account has
   /// deleted. Kept, it listed in Machines as a paused or connecting "ADE
   /// Cloud" that never answers. A pairing is a deleted cloud computer when

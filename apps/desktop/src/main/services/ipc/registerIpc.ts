@@ -13252,6 +13252,20 @@ export function registerIpc({
     },
     purgeMachineActivity: (machineKey) =>
       attentionAccountCoordinator.purgeMachineActivity(machineKey),
+    onMachinesDropped: (machines) => {
+      const removedTargetIds: string[] = [];
+      for (const machine of machines) {
+        removedTargetIds.push(
+          ...runtimeBridge.removeTargetsForMachine({
+            machineKey: machine.machineKey ?? null,
+            deviceId: machine.deviceId ?? null,
+            hostname: null,
+            rememberGone: false,
+          }),
+        );
+      }
+      if (removedTargetIds.length > 0) forgetRemoteRecentProjectsOn(removedTargetIds);
+    },
     purgeAccountCredentials: () => {
       try {
         purgeAccountApiKeys();

@@ -50,6 +50,8 @@ export type AccountLaneIndexPublisher = {
   resend: () => void;
   /** Publishes now (tests, and a brain that stops). */
   flush: () => Promise<void>;
+  /** Clears pending publishes and deletes `account-lanes.json`. Never touches lanes or worktrees. */
+  purge: () => void;
   dispose: () => void;
 };
 
@@ -207,6 +209,19 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
       }
       await (running ?? Promise.resolve());
       await run();
+    },
+    purge() {
+      pending.clear();
+      resendNext = false;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try {
+        fs.rmSync(file, { force: true });
+      } catch (error) {
+        logger.warn("account.lanes_cache_purge_failed", { error: error instanceof Error ? error.name : "unknown" });
+      }
     },
     dispose() {
       disposed = true;

@@ -32327,12 +32327,33 @@ async function runServe(
   // same path from the publisher.
   void Promise.all([
     import("./services/account/accountMachineSignOut"),
+    import("./services/account/removedAccountCleanup"),
     import("../../desktop/src/shared/cloudApiClient"),
-  ]).then(([{ readLocalAccountMachineKey, reportMachineSignedOut, setMachineSignedOutHandler, signOutRemovedComputer }, { setCloudApiMachineIdentity }]) => {
+    import("./services/credentials/credentialStore"),
+  ]).then(([{ readLocalAccountMachineKey, reportMachineSignedOut, setMachineSignedOutHandler, signOutRemovedComputer }, { clearRemovedAccountData }, { setCloudApiMachineIdentity }, { EncryptedFileCredentialStore }]) => {
     // Every DAEX Cloud call from this brain names this computer too.
     setCloudApiMachineIdentity({
       machineKey: () => readLocalAccountMachineKey(layout.secretsDir),
       onMachineSignedOut: ({ revokedAt }) => reportMachineSignedOut({ revokedAt, source: "cloud" }),
+    });
+    const brainCredentialStore = new EncryptedFileCredentialStore({ secretsDir: layout.secretsDir });
+    brainAccountAuthService.onSignedOut?.((event) => {
+      const reason = event?.reason ?? brainAccountAuthService.getStatus().signedOutNotice?.reason ?? null;
+      if (reason !== "removed_from_account" && reason !== "removed_here") return;
+      const stores = machineAccountStoresForRecords();
+      void clearRemovedAccountData({
+        adeDir: layout.adeDir,
+        secretsDir: layout.secretsDir,
+        receiptDir: path.join(layout.adeDir, "account-migration-receipts"),
+        credentialStore: brainCredentialStore,
+        accountSettingsStore: stores.settings,
+        accountVaultStore: stores.vault,
+        logger: headlessProjectLogger,
+      }).catch((error: unknown) => {
+        headlessProjectLogger.warn("account.removed_cleanup_failed", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      });
     });
     setMachineSignedOutHandler((input) => {
       signOutRemovedComputer(
@@ -36575,9 +36596,10 @@ async function runServe(
         // list out of it, like every other account store.
         onPublished: (event) => {
           if (syncEnabled) getAccountProjectSync().afterHeartbeat(event);
-          // A computer this account signed out and wiped may still hold a
-          // pairing with this one. Drop it, and close it if it is connected.
-          for (const deviceId of event.wipedDeviceIds) {
+          // A computer this account removed or wiped may still hold a pairing
+          // with this one. Drop it, and close it if it is connected.
+          const droppedIds = [...new Set([...event.wipedDeviceIds, ...(event.removedDeviceIds ?? [])])];
+          for (const deviceId of droppedIds) {
             const paired = brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId);
             if (paired) brainMachineSyncStores.pairingStore.revoke(deviceId);
             // The projectless ingress: its sockets never reread the store, and
@@ -36593,7 +36615,7 @@ async function runServe(
                   error: error instanceof Error ? error.message : String(error),
                 });
               });
-            headlessProjectLogger.info("account.wiped_device_pairing_dropped", { deviceId });
+            headlessProjectLogger.info("account.removed_device_pairing_dropped", { deviceId });
           }
         },
         // Another computer of the account asked this one to sign out and wipe
@@ -43766,7 +43788,11 @@ function formatTextOutput(
             : `Not removed: ${machine ?? "the computer"} stays on the ${BRAND.NAME} account.`;
         return `${head}\n${answer.next}`;
       }
-      const removed = isRecord(value) ? asString(value.machineKey) : null;
+      if (isRecord(answer) && answer.localTargetRemoved === true) {
+        const localName = asString(answer.name) ?? asString(answer.machineKey) ?? "the server";
+        return `Removed ${localName} from this computer's list of servers.`;
+      }
+      const removed = isRecord(answer) ? asString(answer.machineKey) : (isRecord(value) ? asString(value.machineKey) : null);
       // The directory purges the removed machine's Activity as part of the same
       // request, so a plain success here means both landed; a partial removal
       // arrives as an error, not as this line.

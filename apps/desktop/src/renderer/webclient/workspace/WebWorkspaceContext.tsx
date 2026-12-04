@@ -83,13 +83,15 @@ export function WebWorkspaceProvider({
       accountMachines: value.account.machines,
       snapshot: value.snapshot,
       relayBaseUrls: value.account.relayBaseUrls,
+      forgottenMachines: value.account.forgotten,
+      removedMachines: value.account.removed,
     });
     return new Map(machines.flatMap((machine) => (
       machine.environment?.envId && machine.accountMachine?.machineKey
         ? [[machine.environment.envId, machine.accountMachine.machineKey] as const]
         : []
     )));
-  }, [value.account.machines, value.account.relayBaseUrls, value.snapshot]);
+  }, [value.account.forgotten, value.account.machines, value.account.relayBaseUrls, value.account.removed, value.snapshot]);
   useEffect(() => publishWebAccountMachineKeys(accountMachineKeys), [accountMachineKeys]);
   return (
     <WebWorkspaceContext.Provider value={value}>
@@ -126,6 +128,7 @@ export function useWebMachines(): WebMachineEntry[] {
           snapshot: workspace.snapshot,
           relayBaseUrls: workspace.account.relayBaseUrls,
           forgottenMachines: workspace.account.forgotten,
+          removedMachines: workspace.account.removed,
         })
       : []
   ), [workspace]);

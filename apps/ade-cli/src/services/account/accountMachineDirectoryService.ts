@@ -128,6 +128,79 @@ export function reconcileAccountOwnedMachineTrust(
   };
 }
 
+/**
+ * Drop local saved targets and desktop pairings matching a set of removed or
+ * forgotten account machines. Never touches hand-added SSH/PIN targets whose
+ * machineKey and hostIdentity do not match any entry in `dropped`.
+ */
+export function pruneLocalTargetsForDroppedMachines(
+  dropped: ReadonlyArray<{ machineKey?: string | null; deviceId?: string | null }>,
+  options: {
+    pairedStore?: Pick<DesktopPairedMachineStore, "remove">;
+    targetRegistry?: Pick<RemoteTargetRegistry, "list" | "remove">;
+  } = {},
+): string[] {
+  if (dropped.length === 0) return [];
+  const keys = new Set<string>();
+  const deviceIds = new Set<string>();
+  for (const entry of dropped) {
+    const key = entry.machineKey?.trim().toLowerCase();
+    if (key) keys.add(key);
+    const deviceId = entry.deviceId?.trim();
+    if (deviceId) deviceIds.add(deviceId);
+  }
+  if (keys.size === 0 && deviceIds.size === 0) return [];
+  const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
+  const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
+  const removedTargetIds: string[] = [];
+  for (const target of targetRegistry.list()) {
+    const paired = target.pairedMachine;
+    if (!paired) continue;
+    const keyMatch = Boolean(paired.machineKey && keys.has(paired.machineKey.trim().toLowerCase()));
+    const deviceMatch = Boolean(paired.hostIdentity && deviceIds.has(paired.hostIdentity.trim()));
+    if (!keyMatch && !deviceMatch) continue;
+    if (targetRegistry.remove(target.id)) removedTargetIds.push(target.id);
+    if (paired.hostIdentity) pairedStore.remove(paired.hostIdentity);
+    if (paired.machineKey) pairedStore.remove(paired.machineKey);
+  }
+  for (const key of keys) pairedStore.remove(key);
+  for (const deviceId of deviceIds) pairedStore.remove(deviceId);
+  return removedTargetIds;
+}
+
+/**
+ * Remove a hand-added local server (SSH or local PIN pairing with no account
+ * row) by target id, hostname, or display name. Returns the removed target id
+ * when matched, or null when no local-only target matched.
+ */
+export function removeHandAddedLocalTarget(
+  selectorValue: string,
+  options: {
+    pairedStore?: Pick<DesktopPairedMachineStore, "remove">;
+    targetRegistry?: Pick<RemoteTargetRegistry, "list" | "remove">;
+  } = {},
+): RemoteRuntimeTarget | null {
+  const selector = selectorValue.trim();
+  if (!selector) return null;
+  const lower = selector.toLowerCase();
+  const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
+  const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
+  const localOnly = targetRegistry.list().filter((target) => !target.accountOwnerUserId);
+  const byId = localOnly.find((target) => target.id === selector);
+  const matches = byId
+    ? [byId]
+    : localOnly.filter((target) =>
+      target.hostname.trim().toLowerCase() === lower
+      || target.name.trim().toLowerCase() === lower
+      || target.pairedMachine?.hostIdentity?.trim() === selector);
+  if (matches.length !== 1) return null;
+  const target = matches[0]!;
+  targetRegistry.remove(target.id);
+  if (target.pairedMachine?.hostIdentity) pairedStore.remove(target.pairedMachine.hostIdentity);
+  if (target.pairedMachine?.machineKey) pairedStore.remove(target.pairedMachine.machineKey);
+  return target;
+}
+
 export type AccountMachinePairOptions = Pick<
   PairWithAccountMachineOptions,
   "connectTimeoutMs" | "pairingTimeoutMs" | "signal" | "onStage" | "logger"
@@ -303,7 +376,7 @@ export class AccountMachineDirectoryService {
         ? { state: "auth_expired", machines: [], message: `Your ${BRAND.NAME} account session expired. Run \`daex login\` again.` }
         : { state: "unavailable", machines: [], message };
     }
-    return await fetchAccountMachines({
+    const listed = await fetchAccountMachines({
       baseUrl: resolveTrustedAccountDirectoryBaseUrl(
         packagedSafeAccountDirectoryOverride(
           this.options.directoryBaseUrl?.() ?? process.env.ADE_ACCOUNT_DIRECTORY_URL,
@@ -319,6 +392,29 @@ export class AccountMachineDirectoryService {
         reportMachineSignedOut({ revokedAt, source: "account_directory" });
       },
     });
+    if (listed.state === "ok") {
+      const activeKeys = new Set(listed.machines.map((machine) => machine.machineKey.trim().toLowerCase()));
+      const activeDeviceIds = new Set(listed.machines.flatMap((machine) => (machine.deviceId?.trim() ? [machine.deviceId.trim()] : [])));
+      const dropped = [...(listed.removed ?? []), ...(listed.forgotten ?? [])].filter((entry) => {
+        const key = entry.machineKey.trim().toLowerCase();
+        const deviceId = entry.deviceId?.trim() || null;
+        return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
+      });
+      if (dropped.length > 0 && this.options.pairedStore?.remove && this.options.targetRegistry) {
+        try {
+          const registry = this.options.targetRegistry as Partial<Pick<RemoteTargetRegistry, "list" | "remove">>;
+          if (typeof registry.list === "function" && typeof registry.remove === "function") {
+            pruneLocalTargetsForDroppedMachines(dropped, {
+              pairedStore: { remove: this.options.pairedStore.remove.bind(this.options.pairedStore) },
+              targetRegistry: { list: registry.list.bind(registry), remove: registry.remove.bind(registry) },
+            });
+          }
+        } catch {
+          // Best-effort local cache cleanup; never fail a directory list.
+        }
+      }
+    }
+    return listed;
   }
 
   /**
@@ -510,6 +606,11 @@ export class AccountMachineDirectoryService {
       ? null
       : await readBoundedAccountDirectoryJson(response).catch(() => null);
     const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
+    try {
+      pruneLocalTargetsForDroppedMachines([{ machineKey }]);
+    } catch {
+      // Best-effort local cleanup after authoritative server removal.
+    }
     return {
       ok: true,
       machineKey,
@@ -558,6 +659,11 @@ export class AccountMachineDirectoryService {
     const forgottenAt = typeof record.forgottenAt === "number" && Number.isFinite(record.forgottenAt)
       ? record.forgottenAt
       : Date.now();
+    try {
+      pruneLocalTargetsForDroppedMachines([{ machineKey }]);
+    } catch {
+      // Best-effort local cleanup after authoritative server forget.
+    }
     return { ok: true, machineKey, forgottenAt };
   }
 

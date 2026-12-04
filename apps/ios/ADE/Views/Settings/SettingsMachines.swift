@@ -1014,12 +1014,16 @@ struct SettingsMachinePage: View {
             retry: { controller.retry(machine) },
             rename: machine.account.map { accountMachine in { controller.renaming = accountMachine } },
             forget: { confirmForget = true },
-            removeFromAccount: machine.account == nil ? nil : { confirmRemove = true },
+            removeFromAccount: machine.account.map { settingsMachineIsCloud($0, syncService: syncService) } != false
+              ? nil
+              : { confirmRemove = true },
             // Not for a DAEX Cloud computer: its Delete erases the whole disk.
             wipeFromAccount: machine.account.map { settingsMachineIsCloud($0, syncService: syncService) } != false
               ? nil
               : { confirmWipe = true },
-            forgetOnAccount: machine.account == nil ? nil : { confirmForgetOnAccount = true },
+            forgetOnAccount: machine.account.map { settingsMachineIsCloud($0, syncService: syncService) } != false
+              ? nil
+              : { confirmForgetOnAccount = true },
             accountsPage: settingsMachineCanManageAccounts(machine, fleet: fleet)
               ? { provider in
                 SettingsProviderAccountsPage(
@@ -1032,14 +1036,14 @@ struct SettingsMachinePage: View {
           ),
           memoryFleetKey: machine.isPrimary ? (syncService.focusedMachineKey ?? machine.machineKey) : machine.machineKey
         )
-        .confirmationDialog("Unpair \(machine.name) from this phone?", isPresented: $confirmForget, titleVisibility: .visible) {
-          Button("Unpair", role: .destructive) {
+        .confirmationDialog(AccountMachineActionCopy.localRemoveConfirmTitle(machine.name), isPresented: $confirmForget, titleVisibility: .visible) {
+          Button("Remove", role: .destructive) {
             controller.forget(machine)
             dismiss()
           }
           Button("Cancel", role: .cancel) {}
         } message: {
-          Text("This phone drops its pairing and hides it here. Nothing changes on that computer or on your other devices. Pair it again with a pairing code to use it from this phone.")
+          Text(AccountMachineActionCopy.localRemoveConfirmBody(machine.name))
         }
         .confirmationDialog(AccountMachineActionCopy.removeConfirmTitle(machine.name), isPresented: $confirmRemove, titleVisibility: .visible) {
           Button(AccountMachineActionCopy.removeConfirmLabel, role: .destructive) {
@@ -1048,7 +1052,12 @@ struct SettingsMachinePage: View {
           }
           Button("Cancel", role: .cancel) {}
         } message: {
-          Text(AccountMachineActionCopy.removeConfirmBody(machine.name, online: machine.online))
+          let base = AccountMachineActionCopy.removeConfirmBody(machine.name, online: machine.online)
+          if let scoutWarning = BotsStore.shared.scoutsLivingOnDeviceWarning(machine.account?.deviceId) {
+            Text("\(base) \(scoutWarning)")
+          } else {
+            Text(base)
+          }
         }
         .confirmationDialog(AccountMachineActionCopy.forgetConfirmTitle(machine.name), isPresented: $confirmForgetOnAccount, titleVisibility: .visible) {
           // Not destructive red: Forget hides the machine, it signs nothing out.

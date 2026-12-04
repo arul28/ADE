@@ -37,6 +37,7 @@ import type {
   AdeAccountMachineRemovalResult,
   AdeAccountMachinesResult,
   AdeAccountMachineUnforgetResult,
+  AdeAccountRemovedMachine,
 } from "../../../shared/types/account";
 import {
   BrowserAccountSessionStore,
@@ -164,6 +165,11 @@ export type BrowserAccountSnapshot = {
    * last directory read. Absent before a read or from an older server.
    */
   forgotten?: AdeAccountForgottenMachine[];
+  /**
+   * Machines removed from the account (`sign_out = 1`), newest first, from the
+   * last directory read. Used to prune stale browser environments and catalogs.
+   */
+  removed?: AdeAccountRemovedMachine[];
   relayBaseUrls: string[];
   message: string | null;
 };
@@ -1000,6 +1006,12 @@ export class BrowserAccountClient {
       expiresAtMs: Number.NaN,
     };
     const before = machinesSignature(this.snapshot.machines);
+    const beforeDropped = [
+      ...(this.snapshot.removed ?? []).map((entry) => `r:${entry.machineKey}:${entry.deviceId ?? ""}`),
+      ...(this.snapshot.forgotten ?? []).map((entry) => `f:${entry.machineKey}:${entry.deviceId ?? ""}`),
+    ].join(",");
+    const nextForgotten = result.state === "ok" ? result.forgotten ?? [] : this.snapshot.forgotten ?? [];
+    const nextRemoved = result.state === "ok" ? result.removed ?? [] : this.snapshot.removed ?? [];
     this.snapshot = {
       state: result.state === "ok" ? "signed_in" : "directory_unavailable",
       userId: identity.userId,
@@ -1010,11 +1022,16 @@ export class BrowserAccountClient {
         ? new Date(identity.expiresAtMs).toISOString()
         : null,
       machines: result.state === "ok" ? result.machines : [],
-      forgotten: result.state === "ok" ? result.forgotten ?? [] : this.snapshot.forgotten ?? [],
+      forgotten: nextForgotten,
+      removed: nextRemoved,
       relayBaseUrls: this.snapshot.relayBaseUrls,
       message: result.message,
     };
-    if (machinesSignature(this.snapshot.machines) === before) return;
+    const afterDropped = [
+      ...nextRemoved.map((entry) => `r:${entry.machineKey}:${entry.deviceId ?? ""}`),
+      ...nextForgotten.map((entry) => `f:${entry.machineKey}:${entry.deviceId ?? ""}`),
+    ].join(",");
+    if (machinesSignature(this.snapshot.machines) === before && afterDropped === beforeDropped) return;
     for (const listener of [...this.machinesListeners]) {
       try {
         listener();
@@ -1497,18 +1514,28 @@ export class BrowserAccountClient {
         if (isConfirmedActivityPurgeFailure(payload)) {
           // The directory row is gone, but Activity still needs a retry. This
           // is the only non-2xx response that authorizes local cleanup.
+          const removedMachine = this.snapshot.machines.find((machine) => machine.machineKey === machineKey) ?? null;
           this.snapshot = {
             ...this.snapshot,
             machines: this.snapshot.machines.filter((machine) => machine.machineKey !== machineKey),
+            removed: [
+              { machineKey, deviceId: removedMachine?.deviceId ?? null, revokedAt: Date.now() },
+              ...(this.snapshot.removed ?? []).filter((entry) => entry.machineKey !== machineKey),
+            ],
           };
           throw new Error(ACTIVITY_PURGE_FAILED_MESSAGE);
         }
         throw new Error(`Couldn't remove that machine (${response.status}).`);
       }
       await response.body?.cancel().catch(() => undefined);
+      const removedMachine = this.snapshot.machines.find((machine) => machine.machineKey === machineKey) ?? null;
       this.snapshot = {
         ...this.snapshot,
         machines: this.snapshot.machines.filter((machine) => machine.machineKey !== machineKey),
+        removed: [
+          { machineKey, deviceId: removedMachine?.deviceId ?? null, revokedAt: Date.now() },
+          ...(this.snapshot.removed ?? []).filter((entry) => entry.machineKey !== machineKey),
+        ],
       };
       return { ok: true, machineKey };
     } catch (cause) {

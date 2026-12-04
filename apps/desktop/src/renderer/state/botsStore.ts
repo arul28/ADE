@@ -248,6 +248,23 @@ export function botsSnapshot(): Snapshot {
   return snapshot;
 }
 
+/**
+ * Scouts whose home is the computer identified by `deviceId`, plus a short
+ * warning line for removal dialogs when at least one scout lives there.
+ */
+export function scoutsLivingOnDeviceWarning(deviceId: string | null | undefined): string | null {
+  const id = deviceId?.trim();
+  if (!id) return null;
+  let count = 0;
+  for (const bot of snapshot.byId.values()) {
+    if (bot.home?.kind === "machine" && bot.home.deviceId?.trim() === id) count += 1;
+  }
+  if (count === 0) return null;
+  return count === 1
+    ? "1 scout lives on this computer and will pause until you move it."
+    : `${count} scouts live on this computer and will pause until you move them.`;
+}
+
 export function subscribeBots(listener: () => void): () => void {
   ensureBotsLoaded();
   return subscribe(listener);

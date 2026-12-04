@@ -195,7 +195,11 @@ function coerceTarget(value: unknown): RemoteRuntimeTarget | null {
 }
 
 export class RemoteTargetRegistry {
-  readonly path = registryPath();
+  readonly path: string;
+
+  constructor(filePath?: string) {
+    this.path = filePath ?? registryPath();
+  }
 
   list(): RemoteRuntimeTarget[] {
     return this.read().targets;

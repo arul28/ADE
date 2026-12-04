@@ -44,7 +44,12 @@ import {
 } from "./RemoteTargetForm";
 import { PairMachineForm } from "./PairMachineForm";
 import { showToast } from "../app/toast/toastStore";
+import { confirmDialog } from "../ui/dialog";
 import { Banner } from "../ui/notice";
+import {
+  localMachineRemoveConfirmBody,
+  localMachineRemoveConfirmTitle,
+} from "../../../shared/accountDirectory";
 import { THIS_COMPUTER_OFFLINE_HINT } from "../../lib/thisComputerOffline";
 import {
   accountMachineForTarget as findAccountMachineForTarget,
@@ -1137,6 +1142,14 @@ export function RemoteTargetList({
       if (target && onRemoveRequested) {
         const shouldRemove = await onRemoveRequested(target);
         if (!shouldRemove) return;
+      } else if (target) {
+        const confirmed = await confirmDialog({
+          title: localMachineRemoveConfirmTitle(target.name),
+          message: localMachineRemoveConfirmBody(target.name),
+          confirmLabel: "Remove",
+          destructive: true,
+        });
+        if (!confirmed) return;
       }
       // Removing a machine that is still connecting cancels that attempt
       // first: the renderer flow drops out here, and main's removeTarget

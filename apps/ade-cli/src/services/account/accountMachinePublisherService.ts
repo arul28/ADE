@@ -49,6 +49,7 @@ import type { ProviderInstanceStore } from "../providerInstances/providerInstanc
 import {
   ACCOUNT_MACHINE_KEY_HEADER,
   createAccountDirectoryCorrelationId,
+  machineRemovalStatusMessage,
   readAccountDirectoryHttpReason,
   resolveTrustedAccountDirectoryBaseUrl,
   shouldIgnoreDevelopmentAccountDirectoryUrl,
@@ -493,6 +494,12 @@ function wipedDeviceIdsOf(answer: Record<string, unknown> | null): string[] {
   return raw.slice(0, 50).filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "" && entry.length <= 256);
 }
 
+function removedDeviceIdsOf(answer: Record<string, unknown> | null): string[] {
+  const raw = answer?.removedDeviceIds;
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 100).filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "" && entry.length <= 256);
+}
+
 /**
  * Whether a refusal removed this computer from the account AND signed it out:
  * `machine_signed_out`, or a refusal that says `signOut: true`. A plain
@@ -895,6 +902,8 @@ export type AccountMachinePublishedEvent = {
   accountProjectsCursor: number | null;
   /** Device ids of this account's recently wiped computers: drop any pairing with them. */
   wipedDeviceIds: string[];
+  /** Device ids of computers this account removed (`sign_out = 1`): drop any pairing with them. */
+  removedDeviceIds?: string[];
 };
 
 /** The account project list's cursor in a heartbeat answer; null when absent or malformed. */
@@ -918,6 +927,10 @@ export function createAccountMachinePublisherService(options: {
   getSnapshot: () => Promise<AccountMachineRegistrationSnapshot | null>;
   getMachineKey: () => string;
   getMachineIdentitySigningPublicKey?: () => string;
+  /** Sign a UTF-8 message with this machine's Ed25519 identity private key (base64). */
+  signMachineMessage?: (message: string) => string;
+  /** The user id of an expired stored session, used only to verify removal status with the server. */
+  getExpiredSessionUserId?: () => string | null;
   /**
    * Takes the pairing grant from the last interactive sign-in the directory
    * observed, if any. Read ONLY on the deliberate pairing publish: a grant is
@@ -1205,6 +1218,80 @@ export function createAccountMachinePublisherService(options: {
       } catch {
         // The latch above is what matters; the sign-out is the listener's job.
       }
+    }
+  };
+
+  /**
+   * When the stored Clerk grant is `expired` (for example, this computer was
+   * offline when removed and Clerk revoked its refresh token before it came
+   * back online), ask the server via an Ed25519-signed `removal-status` call
+   * whether THIS computer was removed from that account.
+   *
+   * Only an explicit `{ removed: true, signOut: true }` answer from the server
+   * triggers `enterMachineRevoked(..., true)` (which signs out and clears
+   * account data). Network errors, timeouts, 4xx/5xx, or `{ removed: false }`
+   * leave the expired session completely untouched.
+   */
+  const checkExpiredRemovalStatus = async (
+    baseUrl: string,
+    machineKey: string,
+    status: PublisherAccountStatus,
+  ): Promise<boolean> => {
+    if (status.sessionState !== "expired") return false;
+    if (!options.signMachineMessage || !options.getExpiredSessionUserId) return false;
+    const userId = options.getExpiredSessionUserId()?.trim() || "";
+    if (!userId) return false;
+    const timestamp = now();
+    let signature: string;
+    try {
+      signature = options.signMachineMessage(machineRemovalStatusMessage(machineKey, userId, timestamp));
+    } catch {
+      return false;
+    }
+    if (!signature) return false;
+    const controller = new AbortController();
+    activeControllers.add(controller);
+    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+    timer.unref?.();
+    try {
+      const response = await (options.fetchImpl ?? fetch)(
+        `${baseUrl}/account/machines/${encodeURIComponent(machineKey)}/removal-status`,
+        {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            "x-ade-correlation-id": createAccountDirectoryCorrelationId(),
+          },
+          body: JSON.stringify({ userId, timestamp, signature }),
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          cache: "no-store",
+          redirect: "error",
+          signal: controller.signal,
+        },
+      );
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return false;
+      }
+      const parsed = await readRegisterAnswerBounded(response);
+      if (parsed?.removed === true && parsed?.signOut === true) {
+        const rawRevokedAt = parsed.revokedAt;
+        const revokedAt = typeof rawRevokedAt === "number" && Number.isFinite(rawRevokedAt)
+          ? new Date(rawRevokedAt).toISOString()
+          : typeof rawRevokedAt === "string" && rawRevokedAt.trim()
+            ? rawRevokedAt.trim()
+            : null;
+        enterMachineRevoked(revokedAt, true);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+      activeControllers.delete(controller);
     }
   };
 
@@ -1627,6 +1714,7 @@ export function createAccountMachinePublisherService(options: {
     // Ordered before the sign-out branch on purpose: a stale-token machine must
     // not fall through into the path that clears its retained Relay route.
     if (accountStatus && publisherSessionNeedsSignIn(accountStatus)) {
+      if (await checkExpiredRemovalStatus(baseUrl, machineKey, accountStatus)) return;
       outcomeNeedsSignIn(accountStatus, observedReachableEndpointCount);
       return;
     }
@@ -1752,6 +1840,7 @@ export function createAccountMachinePublisherService(options: {
         statusAfterFailure = null;
       }
       if (statusAfterFailure && publisherSessionNeedsSignIn(statusAfterFailure)) {
+        if (await checkExpiredRemovalStatus(baseUrl, machineKey, statusAfterFailure)) return;
         outcomeNeedsSignIn(statusAfterFailure, reachableEndpointCount);
         return;
       }
@@ -1939,6 +2028,7 @@ export function createAccountMachinePublisherService(options: {
             accountOwnerId,
             accountProjectsCursor: accountProjectsCursorOf(answer),
             wipedDeviceIds: wipedDeviceIdsOf(answer),
+            removedDeviceIds: removedDeviceIdsOf(answer),
           });
         } catch (error) {
           // The account project sync is decoration on the heartbeat.
@@ -2484,6 +2574,9 @@ export function createBrainAccountMachinePublisherService(options: {
     readCompetingSyncHostOwner: options.readCompetingSyncHostOwner,
     getMachineIdentitySigningPublicKey: () =>
       signingStore.getOrCreate().publicKeyRawBase64,
+    signMachineMessage: (message) =>
+      cryptoSign(null, Buffer.from(message, "utf8"), signingStore.getOrCreate().privateKey).toString("base64"),
+    getExpiredSessionUserId: () => accountAuthService.getExpiredSessionUserId?.() ?? null,
     // Same shared auth service the access token comes from, so the grant a
     // device sign-in earned in this brain reaches the publish that needs it.
     consumePairingGrant: () => accountAuthService.consumePairingGrant(),
