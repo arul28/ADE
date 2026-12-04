@@ -165,6 +165,35 @@ describe("password service", () => {
     expect((await after.listSummaries()).map((s) => s.title).sort()).toEqual(["new.example", "offline.example"]);
   });
 
+  it("adds a card's exact address to a picked login once, and refuses a login edit that waited through a switch of account", async () => {
+    const { relay } = fakeRelay();
+    let account = "user_a";
+    const mac = createPasswordService({
+      adeDir: fs.mkdtempSync(path.join(os.tmpdir(), "ade-passwords-")),
+      relay,
+      getAccountUserId: () => account,
+      getDeviceId: () => "mac",
+      machineKind: "desktop",
+      store: memoryStore(),
+    });
+    await mac.setEnabled(true);
+    const saved = await mac.saveLogin({ origins: ["https://example.com"], username: "me", password: "s3cret-pass-123" });
+
+    // The agent's sign-in fills only exact saved addresses: the pick adds one, once.
+    await mac.addLoginOrigin({ itemId: saved.id, origin: "https://app.example.com/login" });
+    await mac.addLoginOrigin({ itemId: saved.id, origin: "https://app.example.com" });
+    expect(await mac.resolveForFill({ itemId: saved.id, pageUrl: "https://app.example.com/x", exactOrigin: true })).toMatchObject({ password: "s3cret-pass-123" });
+    expect((await mac.listSummaries()).filter((item) => item.kind === "login")).toHaveLength(1);
+
+    // An edit queued behind another while the person switches account must
+    // never be written into the vault that is open by its turn.
+    const running = mac.saveLogin({ id: saved.id, password: "changed-pass-456" });
+    const queued = mac.addLoginOrigin({ itemId: saved.id, origin: "https://other.example.com" });
+    account = "user_b";
+    await running.catch(() => undefined);
+    await expect(queued).rejects.toThrow(/signed out or turned off/);
+  });
+
   it("keeps a login saved while a sync is pulling, on this machine and on the relay", async () => {
     const { relay, control } = fakeRelay();
     const mac = await machine(relay, "mac");

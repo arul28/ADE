@@ -1446,6 +1446,11 @@ export const IPC = {
   passwordsCall: "ade.passwords.call",
   /** Settings › Passwords & Secrets: Reveal / Copy after Touch ID or Windows Hello, on this computer. */
   passwordsReveal: "ade.passwords.reveal",
+  /**
+   * A card's key button on a Mac (Sonoma or later): a native menu under the
+   * password field, which macOS fills with AutoFill → Passwords. The window's own UI: no pin.
+   */
+  passwordsAppleAutofillMenu: "ade.passwords.appleAutofillMenu",
   /** Passwords & Secrets: pick a .env file on this computer; its entries come back to choose from. */
   passwordsChooseEnvFile: "ade.passwords.chooseEnvFile",
   /** Passwords & Secrets: this computer's projects, by the key their secrets are saved under. */

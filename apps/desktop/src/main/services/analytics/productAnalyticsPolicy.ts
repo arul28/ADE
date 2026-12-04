@@ -316,13 +316,15 @@ const ANALYTICS_ONLY_ACTIONS = new Set([
   "github_app_disconnected",
   // Passwords (feature "passwords"): turned on or off here (enabled |
   // disabled), a CSV import, and an agent's sign-in, sign-up or
-  // `secrets exec` (completed | failed). Never the site, account, item,
-  // command, a count, or an error.
+  // `secrets exec` (completed | failed), and a secret or sign-in card the
+  // person filled from a saved item (completed | cancelled | failed). Never
+  // the site, account, item, command, a count, or an error.
   "passwords_switched",
   "logins_imported",
   "agent_signed_in",
   "agent_signed_up",
   "secrets_exec",
+  "card_filled_from_saved",
   // "New cloud machine" (feature "connections"): whether installations make
   // cloud boxes from ADE at all, and how often a create fails. completed (it
   // joined) | partial (signed in, still starting) | cancelled | failed. Never

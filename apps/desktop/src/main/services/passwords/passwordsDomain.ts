@@ -14,7 +14,7 @@ import {
   parseProjectSecretEnv,
   writeSecretsEnvFile,
 } from "../secrets/projectSecretEnv";
-import { requestPasswordLoginFromUser } from "./passwordLoginRequest";
+import { answerPasswordLoginRequestWithSaved, requestPasswordLoginFromUser } from "./passwordLoginRequest";
 import { signInWithPasswords, signUpWithPasswords, type PasswordAgentUse } from "./passwordSignin";
 
 type OpaqueService = Record<string, unknown>;
@@ -55,7 +55,7 @@ function secretCopiesArg(value: unknown): PasswordSecretCopies | null {
  * tables keep them for this computer's own desktop app (user-only,
  * this-desktop-only, secret-bearing).
  */
-export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "passwordService" | "agentChatService" | "builtInBrowserService" | "productAnalyticsService">> & { projectRoot?: string | null }): OpaqueService | null {
+export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "passwordService" | "agentChatService" | "builtInBrowserService" | "productAnalyticsService" | "logger">> & { projectRoot?: string | null }): OpaqueService | null {
   const passwords = runtime.passwordService;
   if (!passwords) return null;
   const objectArg = createDomainArgReaders("passwords").objectArgs;
@@ -70,7 +70,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
   // One coarse product fact per decision or agent use (never the site,
   // account, item or error), after the call settles.
   const counted = async <T>(
-    action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up",
+    action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up" | "card_filled_from_saved",
     run: () => Promise<T>,
     outcomeOf: (result: T) => "enabled" | "disabled" | "completed" | null = () => "completed",
   ): Promise<T> => {
@@ -251,6 +251,18 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
       return passwords.resolveForFill({ itemId: text(input.itemId), pageUrl: text(input.pageUrl), exactOrigin: input.exactOrigin === true });
     },
     ...(askForLogin ? { requestLogin: (args?: unknown) => askForLogin(args) } : {}),
+    // The person picked a saved login on the sign-in card (person-only).
+    ...(chats
+      ? {
+          answerLoginWithSaved: (args?: unknown) => counted("card_filled_from_saved", () => answerPasswordLoginRequestWithSaved({
+            listPendingInputs: (input) => chats.listPendingInputs(input),
+            respondToDaexCard: (input) => chats.respondToDaexCard(input),
+            passwords,
+            // Every brain has a logger; only a partial runtime built for a test lacks one.
+            logger: runtime.logger ?? { warn: () => {} },
+          }, args)),
+        }
+      : {}),
     // `ade browser signin`: fill a saved login; with none, ask the person in
     // the agent's own chat (the RPC server stamps it), save, and fill.
     // `ade browser signup`: a new password, saved, then typed into the form.

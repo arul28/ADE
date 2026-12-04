@@ -663,7 +663,31 @@ export function createPasswordService(args: {
    * Add a login, or change one by id. A change keeps whatever it does not
    * name: its exact sites, username, title, notes and code.
    */
-  async function saveLogin(input: { id?: string; title?: string; origins?: string[]; username?: string; password: string; notes?: string; totpUri?: string | null }): Promise<PasswordItemSummary> {
+  /**
+   * Login edits one at a time: each reads the item it changes only once the
+   * edit before it is written, so adding a site and changing the password at
+   * the same moment cannot undo each other. An edit that waited through a
+   * sign-out, a switch of account or a purge is refused, never written into
+   * the vault that is open by the time its turn comes.
+   */
+  let loginEdits: Promise<unknown> = Promise.resolve();
+  function oneLoginEditAtATime<T>(run: () => Promise<T>): Promise<T> {
+    const accountAtSubmit = args.getAccountUserId();
+    const purgesAtSubmit = purgeCount;
+    const guarded = () => {
+      if (purgeCount !== purgesAtSubmit || args.getAccountUserId() !== accountAtSubmit) throw purgedError();
+      return run();
+    };
+    const next = loginEdits.then(guarded, guarded);
+    loginEdits = next.catch(() => undefined);
+    return next;
+  }
+
+  function saveLogin(input: { id?: string; title?: string; origins?: string[]; username?: string; password: string; notes?: string; totpUri?: string | null }): Promise<PasswordItemSummary> {
+    return oneLoginEditAtATime(() => saveLoginNow(input));
+  }
+
+  async function saveLoginNow(input: { id?: string; title?: string; origins?: string[]; username?: string; password: string; notes?: string; totpUri?: string | null }): Promise<PasswordItemSummary> {
     await ensureOpened();
     const existingItem = input.id ? opened.get(input.id) : undefined;
     if (input.id && existingItem?.kind !== "login") throw new Error("That saved login no longer exists.");
@@ -944,6 +968,26 @@ export function createPasswordService(args: {
     },
 
     saveLogin,
+
+    /**
+     * Add one exact address to a saved login, keeping everything else: the
+     * person picked this login on a sign-in card for a page it was not saved
+     * for. Idempotent. Never returns a value.
+     */
+    addLoginOrigin(input: { itemId: string; origin: string }): Promise<PasswordItemSummary> {
+      return oneLoginEditAtATime(async () => {
+        await ensureOpened();
+        const secret = opened.get(input.itemId);
+        if (secret?.kind !== "login") throw new Error("That saved login no longer exists.");
+        const origin = normalizeLoginOrigin(input.origin)?.origin;
+        if (!origin) throw new Error("A saved login needs an https site.");
+        if (secret.origins.includes(origin)) return summarize(input.itemId, secret);
+        const next: PasswordLoginSecret = { ...secret, origins: [...secret.origins, origin], updatedAt: now().toISOString() };
+        await writeItem(input.itemId, next);
+        logger.info("passwords.item_saved", { itemId: input.itemId, kind: "login" });
+        return summarize(input.itemId, next);
+      });
+    },
 
     async remove(id: string): Promise<boolean> {
       if (isDeviceId(id)) {

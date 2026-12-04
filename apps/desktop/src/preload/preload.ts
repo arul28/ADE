@@ -1,4 +1,5 @@
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
+import { supportsMacPasswordAutofill } from "../shared/macPasswordAutofill";
 import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../shared/providerMachineSettings";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
@@ -50,6 +51,7 @@ import type { WhereScope } from "../shared/whereScope";
 import type {
   PasswordImportResult,
   PasswordItemSummary,
+  PasswordLoginAnswerWithSavedArgs,
   PasswordLoginSaveInput,
   PasswordSecretSaveInput,
   PasswordEnvFile,
@@ -342,6 +344,7 @@ import type {
   ProjectIcon,
   ProjectSecretsListResult,
   ProjectSecretSetArgs,
+  ProjectSecretAnswerWithSavedArgs,
   ProjectSecretSummary,
   ProviderInstance,
   ProviderInstanceCreateArgs,
@@ -3077,6 +3080,11 @@ function withLocalPinRoot<T extends object>(
 ): T | (T & { rootPath: string }) {
   return pin?.kind === "local" && pin.rootPath ? { ...args, rootPath: pin.rootPath } : args;
 }
+
+/** Whether this Mac offers AutoFill → Passwords on a native menu (the cards' key button). */
+// `getSystemVersion` is Electron's; a preload loaded by plain Node (tests) has none.
+const supportsAppleAutofillMenu = typeof process.getSystemVersion === "function"
+  && supportsMacPasswordAutofill(process.platform, process.getSystemVersion());
 
 /**
  * The fetch of a cached read made through a pin that names the bound copy:
@@ -7225,6 +7233,13 @@ const adeBridge = {
       callPinnedRuntimeAction<ProjectSecretsListResult>(pin, "project_secret", "list", {}),
     set: (args: ProjectSecretSetArgs, pin: OpenProjectBinding): Promise<ProjectSecretSummary> =>
       callPinnedRuntimeAction<ProjectSecretSummary>(pin, "project_secret", "set", { args }),
+    /**
+     * Answer the chat's secret card with an item already in Passwords &
+     * Secrets, on the chat's machine. No value crosses; a file delivery asks
+     * for Touch ID / Windows Hello on this computer first.
+     */
+    answerWithSaved: (args: ProjectSecretAnswerWithSavedArgs, pin: OpenProjectBinding): Promise<{ name: string }> =>
+      callPinnedRuntimeAction<{ name: string }>(pin, "project_secret", "answerWithSaved", { args }),
   },
   ai: {
     // The shared Jev helper on the machine `pin` names. `null` is the normal
@@ -13669,6 +13684,16 @@ const adeBridge = {
       callPasswords<PasswordsStatus>("reset", args),
     list: (args: Record<string, never> = {}, pin?: OpenProjectBinding | null): Promise<PasswordItemSummary[]> =>
       pin ? callPinnedRuntimeAction<PasswordItemSummary[]>(pin, "passwords", "list", { args: { ...args } }) : callPasswords<PasswordItemSummary[]>("list", args),
+    /** Answer the chat's sign-in card with a saved login, on the chat's machine: it gains the card's site. */
+    answerLoginWithSaved: (args: PasswordLoginAnswerWithSavedArgs, pin: OpenProjectBinding): Promise<{ site: string; itemId: string }> =>
+      callPinnedRuntimeAction<{ site: string; itemId: string }>(pin, "passwords", "answerLoginWithSaved", { args: { ...args } }),
+    /**
+     * Mac (Sonoma or later) only, else absent: open the native menu under a
+     * focused password field, where macOS offers AutoFill → Passwords.
+     */
+    ...(supportsAppleAutofillMenu
+      ? { appleAutofillMenu: (position: { x: number; y: number }): Promise<void> => ipcRenderer.invoke(IPC.passwordsAppleAutofillMenu, position) }
+      : {}),
     /** The machine's recorded uses (site, who, chat, when), newest first. Never a value. */
     activity: (args: Record<string, never> = {}): Promise<PasswordUseRecord[]> =>
       callPasswords<PasswordUseRecord[]>("activity", args),

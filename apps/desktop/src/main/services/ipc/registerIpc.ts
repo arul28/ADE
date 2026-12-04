@@ -1,4 +1,5 @@
 import { checkPerson } from "../passwords/personCheck";
+import { showMacPasswordAutofillMenu } from "../passwords/macPasswordAutofill";
 import { readSavedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
 import {
   resolveContinueAfterRestart,
@@ -6894,6 +6895,9 @@ export function registerIpc({
     }
     return [...out.values()];
   });
+
+  // A card's key button on a Mac: the native menu where macOS offers AutoFill → Passwords.
+  handle(IPC.passwordsAppleAutofillMenu, async (event, arg: unknown): Promise<void> => showMacPasswordAutofillMenu(event, arg));
 
   // Passwords & Secrets › Import .env: the person picks a file on this
   // computer; its entries come back to pick from, and are saved through
