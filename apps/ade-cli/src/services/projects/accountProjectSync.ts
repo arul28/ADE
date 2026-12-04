@@ -508,6 +508,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     /** When something falls due with no new input: a held GitHub answer, or a retry of a failed list read. */
     dueAt: number;
   } | null = null;
+  let purgeGeneration = 0;
   const gateKey = (args: {
     userId: string;
     machineKey: string;
@@ -702,6 +703,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
   };
 
   const runOnce = async (event: AccountProjectHeartbeat): Promise<void> => {
+    const gen = purgeGeneration;
     runs += 1;
     // Old directory: no project list there.
     if (event.accountProjectsCursor === null) return;
@@ -814,7 +816,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       writeLinks(userId, copies, linked, state);
     }
 
-    if (stopped) return;
+    if (stopped || gen !== purgeGeneration) return;
     let persisted = true;
     if (dirty) {
       try {
@@ -898,6 +900,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
   };
 
   const setMainCheckout = (rawCheckoutId: string): Promise<AccountProjectMainResult> => exclusive(async () => {
+    const gen = purgeGeneration;
     const requested = rawCheckoutId.trim();
     const checkoutId = (requested && options.registry.resolveMovedProjectId(requested)) || requested;
     if (stopped) {
@@ -927,6 +930,9 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       resolveMoved: (id) => options.registry.resolveMovedProjectId(id),
     });
     const changed = JSON.stringify(next) !== JSON.stringify(state.mainCheckouts);
+    if (gen !== purgeGeneration) {
+      return { ok: false, code: "signed_out", message: `The ${BRAND.NAME} account on this computer changed. Try again.` };
+    }
     if (changed || state !== loaded) {
       state.mainCheckouts = next;
       try {
@@ -947,10 +953,11 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
    * touches `projects.json` or any repository on disk.
    */
   const purge = (): void => {
+    purgeGeneration += 1;
     queued = null;
     lastGate = null;
     try {
-      fs.rmSync(accountProjectStatePath(options.adeDir), { force: true });
+      fs.rmSync(accountProjectStatePath(options.adeDir), { force: true, maxRetries: 3, retryDelay: 50 });
     } catch (error) {
       logger.warn?.("account_projects.purge_failed", { error: errorReason(error) });
     }

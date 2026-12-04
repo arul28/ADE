@@ -1432,10 +1432,14 @@ const MAX_REMOVED_LISTED = 100;
 async function readHeartbeatRemovedDeviceIds(userId: string, ownDeviceId: string, env: Env): Promise<string[]> {
   try {
     const rows = (await env.DB.prepare(`
-      select device_id
-        from revoked_machines
-       where user_id = ? and sign_out = 1 and device_id is not null
-       order by revoked_at desc
+      select r.device_id
+        from revoked_machines r
+       where r.user_id = ? and r.sign_out = 1 and r.device_id is not null
+         and not exists (
+           select 1 from machines m
+            where m.user_id = r.user_id and m.device_id = r.device_id
+         )
+       order by r.revoked_at desc
        limit ?
     `).bind(userId, MAX_REMOVED_LISTED).all<{ device_id: string }>()).results ?? [];
     const seen = new Set<string>();
@@ -1526,10 +1530,17 @@ export async function buildAccountMachineListPayload(
     if (left.online !== right.online) return left.online ? -1 : 1;
     return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
   });
+  const activeMachineKeys = new Set(machines.map((machine) => machine.machineKey.trim().toLowerCase()));
+  const activeDeviceIds = new Set(machines.flatMap((machine) => (machine.deviceId?.trim() ? [machine.deviceId.trim()] : [])));
+  const visibleRemoved = removed.filter((entry) => {
+    if (activeMachineKeys.has(entry.machineKey.trim().toLowerCase())) return false;
+    if (entry.deviceId?.trim() && activeDeviceIds.has(entry.deviceId.trim())) return false;
+    return true;
+  });
   return {
     machines,
     forgotten,
-    ...(removed.length > 0 ? { removed } : {}),
+    ...(visibleRemoved.length > 0 ? { removed: visibleRemoved } : {}),
     ...(wipes.length > 0 ? { wipes } : {}),
   };
 }
@@ -1671,19 +1682,20 @@ async function handleDelete(
   // out too.
   //
   // A wipe already wrote the revocation and dropped the row in its own batch.
-  const known = wipe ? null : existing ?? await env.DB.prepare(`
-    select 1 as found from revoked_machines where user_id = ?1 and machine_key = ?2
-    union all
-    select 1 as found from forgotten_machines where user_id = ?1 and machine_key = ?2
-    limit 1
+  const forgotten = wipe || existing ? null : await env.DB.prepare(`
+    select device_id, pubkey from forgotten_machines where user_id = ?1 and machine_key = ?2 limit 1
+  `).bind(userId, machineKey).first<{ device_id: string | null; pubkey: string | null }>();
+  const known = wipe ? null : existing ?? forgotten ?? await env.DB.prepare(`
+    select 1 as found from revoked_machines where user_id = ?1 and machine_key = ?2 limit 1
   `).bind(userId, machineKey).first<{ found: number }>();
   const nowMs = Date.now();
   let grants: { revoked: number; pending: number; unknown: boolean } = { revoked: 0, pending: 0, unknown: true };
   if (known) {
     // `sign_out = 1`: the removal signs the computer out. Its next register
     // (or any call naming its key) is refused with `signOut: true`.
-    // Keep the machine's Ed25519 identity pubkey so if its Clerk grant expired
-    // while offline it can still verify removal via signed `removal-status`.
+    // Keep the machine's Ed25519 identity pubkey (from machines or
+    // forgotten_machines) so if its Clerk grant expired while offline it can
+    // still verify removal via signed `removal-status`.
     await env.DB.prepare(`
       insert into revoked_machines(user_id, machine_key, device_id, pubkey, revoked_at, reason, sign_out)
       values (?, ?, ?, ?, ?, 'removed', 1)
@@ -1693,7 +1705,13 @@ async function handleDelete(
         revoked_at = excluded.revoked_at,
         reason = excluded.reason,
         sign_out = 1
-    `).bind(userId, machineKey, existing?.device_id ?? null, existing?.pubkey ?? null, nowMs).run();
+    `).bind(
+      userId,
+      machineKey,
+      existing?.device_id ?? forgotten?.device_id ?? null,
+      existing?.pubkey ?? forgotten?.pubkey ?? null,
+      nowMs,
+    ).run();
     await env.DB.batch([
       env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
       // Removing wins over hiding: the forget marker goes with the row.
@@ -1852,11 +1870,14 @@ async function handleForget(
     // delete without the marker would bring it back on the next heartbeat.
     await env.DB.batch([
       env.DB.prepare(`
-        insert into forgotten_machines (user_id, machine_key, device_id, name, forgotten_at)
-        values (?, ?, ?, ?, ?)
+        insert into forgotten_machines (user_id, machine_key, device_id, pubkey, name, forgotten_at)
+        values (?, ?, ?, ?, ?, ?)
         on conflict (user_id, machine_key) do update set
-          device_id = excluded.device_id, name = excluded.name, forgotten_at = excluded.forgotten_at
-      `).bind(userId, machineKey, existing.device_id, existing.custom_name ?? existing.name, forgottenAt),
+          device_id = excluded.device_id,
+          pubkey = coalesce(excluded.pubkey, forgotten_machines.pubkey),
+          name = excluded.name,
+          forgotten_at = excluded.forgotten_at
+      `).bind(userId, machineKey, existing.device_id, existing.pubkey ?? null, existing.custom_name ?? existing.name, forgottenAt),
       env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
     ]);
   }

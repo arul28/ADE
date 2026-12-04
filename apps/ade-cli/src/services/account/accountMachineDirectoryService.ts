@@ -141,29 +141,33 @@ export function pruneLocalTargetsForDroppedMachines(
   } = {},
 ): string[] {
   if (dropped.length === 0) return [];
-  const keys = new Set<string>();
+  const lowerKeys = new Set<string>();
+  const rawKeys = new Set<string>();
   const deviceIds = new Set<string>();
   for (const entry of dropped) {
-    const key = entry.machineKey?.trim().toLowerCase();
-    if (key) keys.add(key);
+    const rawKey = entry.machineKey?.trim();
+    if (rawKey) {
+      rawKeys.add(rawKey);
+      lowerKeys.add(rawKey.toLowerCase());
+    }
     const deviceId = entry.deviceId?.trim();
     if (deviceId) deviceIds.add(deviceId);
   }
-  if (keys.size === 0 && deviceIds.size === 0) return [];
+  if (lowerKeys.size === 0 && deviceIds.size === 0) return [];
   const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
   const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
   const removedTargetIds: string[] = [];
   for (const target of targetRegistry.list()) {
     const paired = target.pairedMachine;
     if (!paired) continue;
-    const keyMatch = Boolean(paired.machineKey && keys.has(paired.machineKey.trim().toLowerCase()));
+    const keyMatch = Boolean(paired.machineKey && lowerKeys.has(paired.machineKey.trim().toLowerCase()));
     const deviceMatch = Boolean(paired.hostIdentity && deviceIds.has(paired.hostIdentity.trim()));
     if (!keyMatch && !deviceMatch) continue;
     if (targetRegistry.remove(target.id)) removedTargetIds.push(target.id);
     if (paired.hostIdentity) pairedStore.remove(paired.hostIdentity);
     if (paired.machineKey) pairedStore.remove(paired.machineKey);
   }
-  for (const key of keys) pairedStore.remove(key);
+  for (const key of rawKeys) pairedStore.remove(key);
   for (const deviceId of deviceIds) pairedStore.remove(deviceId);
   return removedTargetIds;
 }
@@ -173,6 +177,27 @@ export function pruneLocalTargetsForDroppedMachines(
  * row) by target id, hostname, or display name. Returns the removed target id
  * when matched, or null when no local-only target matched.
  */
+export function findHandAddedLocalTargets(
+  selectorValue: string,
+  options: {
+    targetRegistry?: Pick<RemoteTargetRegistry, "list">;
+  } = {},
+): RemoteRuntimeTarget[] {
+  const selector = selectorValue.trim();
+  if (!selector) return [];
+  const lower = selector.toLowerCase();
+  const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
+  const localOnly = targetRegistry.list().filter(
+    (target) => !target.accountOwnerUserId && !target.pairedMachine?.machineKey?.trim(),
+  );
+  const byId = localOnly.find((target) => target.id === selector);
+  if (byId) return [byId];
+  return localOnly.filter((target) =>
+    target.hostname.trim().toLowerCase() === lower
+    || target.name.trim().toLowerCase() === lower
+    || target.pairedMachine?.hostIdentity?.trim() === selector);
+}
+
 export function removeHandAddedLocalTarget(
   selectorValue: string,
   options: {
@@ -180,19 +205,9 @@ export function removeHandAddedLocalTarget(
     targetRegistry?: Pick<RemoteTargetRegistry, "list" | "remove">;
   } = {},
 ): RemoteRuntimeTarget | null {
-  const selector = selectorValue.trim();
-  if (!selector) return null;
-  const lower = selector.toLowerCase();
   const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
   const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
-  const localOnly = targetRegistry.list().filter((target) => !target.accountOwnerUserId);
-  const byId = localOnly.find((target) => target.id === selector);
-  const matches = byId
-    ? [byId]
-    : localOnly.filter((target) =>
-      target.hostname.trim().toLowerCase() === lower
-      || target.name.trim().toLowerCase() === lower
-      || target.pairedMachine?.hostIdentity?.trim() === selector);
+  const matches = findHandAddedLocalTargets(selectorValue, { targetRegistry });
   if (matches.length !== 1) return null;
   const target = matches[0]!;
   targetRegistry.remove(target.id);
@@ -339,6 +354,12 @@ export class AccountMachineDirectoryService {
        * Defaults to the key in this computer's shared identity file.
        */
       localMachineKey?: () => string | null;
+      /**
+       * Skip direct on-disk target pruning inside list/delete/forget when the
+       * caller owns connection teardown + target removal (e.g. desktop
+       * `accountBridge.onMachinesDropped` → `runtimeBridge.removeTargetsForMachine`).
+       */
+      skipLocalTargetPrune?: boolean;
     } = {},
   ) {}
 
@@ -400,7 +421,7 @@ export class AccountMachineDirectoryService {
         const deviceId = entry.deviceId?.trim() || null;
         return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
       });
-      if (dropped.length > 0 && this.options.pairedStore?.remove && this.options.targetRegistry) {
+      if (!this.options.skipLocalTargetPrune && dropped.length > 0 && this.options.pairedStore?.remove && this.options.targetRegistry) {
         try {
           const registry = this.options.targetRegistry as Partial<Pick<RemoteTargetRegistry, "list" | "remove">>;
           if (typeof registry.list === "function" && typeof registry.remove === "function") {
@@ -606,10 +627,12 @@ export class AccountMachineDirectoryService {
       ? null
       : await readBoundedAccountDirectoryJson(response).catch(() => null);
     const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
-    try {
-      pruneLocalTargetsForDroppedMachines([{ machineKey }]);
-    } catch {
-      // Best-effort local cleanup after authoritative server removal.
+    if (!this.options.skipLocalTargetPrune) {
+      try {
+        pruneLocalTargetsForDroppedMachines([{ machineKey }]);
+      } catch {
+        // Best-effort local cleanup after authoritative server removal.
+      }
     }
     return {
       ok: true,
@@ -659,10 +682,12 @@ export class AccountMachineDirectoryService {
     const forgottenAt = typeof record.forgottenAt === "number" && Number.isFinite(record.forgottenAt)
       ? record.forgottenAt
       : Date.now();
-    try {
-      pruneLocalTargetsForDroppedMachines([{ machineKey }]);
-    } catch {
-      // Best-effort local cleanup after authoritative server forget.
+    if (!this.options.skipLocalTargetPrune) {
+      try {
+        pruneLocalTargetsForDroppedMachines([{ machineKey }]);
+      } catch {
+        // Best-effort local cleanup after authoritative server forget.
+      }
     }
     return { ok: true, machineKey, forgottenAt };
   }

@@ -358,7 +358,8 @@ export function WebClientRoot({
 
   const applyAccountPrivacy = useCallback(async (
     snapshot: BrowserAccountSnapshot,
-  ): Promise<WebClientEnvironmentRecord[]> => {
+    options?: { preserveOnError?: boolean },
+  ): Promise<WebClientEnvironmentRecord[] | null> => {
     const ownerUserId = accountEnvironmentOwner(snapshot);
     // Cached project names are account data too: drop another account's before
     // this one's recents are allowed to paint.
@@ -394,7 +395,9 @@ export function WebClientRoot({
           return deviceMatch || keyMatch;
         });
         for (const stale of staleEnvs) {
-          await sessionManager.forgetEnvironment(stale.envId).catch(() => undefined);
+          await sessionManager.forgetEnvironment(stale.envId).catch((error: unknown) => {
+            console.warn("[ade-web] couldn't forget removed machine environment", error);
+          });
           sessionManager.forgetCatalog(machineCatalogKey(stale));
         }
         for (const entry of droppedEntries) {
@@ -419,7 +422,7 @@ export function WebClientRoot({
       setWorkspaceNotice(
         "Browser-saved machines are temporarily unavailable. Account machines can still connect.",
       );
-      return [];
+      return options?.preserveOnError ? null : [];
     }
   }, [catalogStore, client, sessionManager]);
 
@@ -443,8 +446,8 @@ export function WebClientRoot({
   useEffect(() => {
     if (account.state !== "signed_in" || !droppedSignature) return;
     let cancelled = false;
-    void applyAccountPrivacy(account).then((visible) => {
-      if (!cancelled) sessionManager.replaceEnvironments(visible);
+    void applyAccountPrivacy(account, { preserveOnError: true }).then((visible) => {
+      if (!cancelled && visible !== null) sessionManager.replaceEnvironments(visible);
     });
     return () => { cancelled = true; };
     // Keyed on droppedSignature + signed-in owner so unrelated state changes do not re-run privacy pruning.
@@ -710,7 +713,7 @@ export function WebClientRoot({
           });
           if (result.state !== "revoked") continue;
           setAccount(result.snapshot);
-          const visible = await applyAccountPrivacy(result.snapshot);
+          const visible = (await applyAccountPrivacy(result.snapshot)) ?? [];
           sessionManager.replaceEnvironments(visible);
           await installFederatedAdapter(result.snapshot);
           break;
@@ -752,7 +755,7 @@ export function WebClientRoot({
     try {
       const snapshot = await accountClient.loadMachines();
       setAccount(snapshot);
-      const visible = await applyAccountPrivacy(snapshot);
+      const visible = (await applyAccountPrivacy(snapshot)) ?? [];
       sessionManager.replaceEnvironments(visible);
       await installFederatedAdapter(snapshot);
     } finally {
@@ -865,7 +868,7 @@ export function WebClientRoot({
       }
       setPhase({ kind: "booting", message: "Opening your projects…" });
 
-      const environments = await applyAccountPrivacy(snapshot);
+      const environments = (await applyAccountPrivacy(snapshot)) ?? [];
       if (disposed) return;
       sessionManager.replaceEnvironments(environments);
       if (signedInUserId && snapshot.state === "signed_in" && snapshot.machines.length === 0 && environments.length === 0) {
@@ -1135,7 +1138,7 @@ export function WebClientRoot({
         for (const session of sessionManager.getSnapshot().sessions) {
           await sessionManager.park(session.targetId);
         }
-        const visible = await applyAccountPrivacy(snapshot);
+        const visible = (await applyAccountPrivacy(snapshot)) ?? [];
         sessionManager.replaceEnvironments(visible);
         await installFederatedAdapter(snapshot);
       },
@@ -1193,7 +1196,7 @@ export function WebClientRoot({
             sessionManager.forgetCatalog(catalogKey);
           }
         }
-        const visible = await applyAccountPrivacy(snapshot);
+        const visible = (await applyAccountPrivacy(snapshot)) ?? [];
         sessionManager.replaceEnvironments(visible);
         if (removalError) throw removalError;
       },
@@ -1217,7 +1220,7 @@ export function WebClientRoot({
             sessionManager.forgetCatalog(catalogKey);
           }
         }
-        const visible = await applyAccountPrivacy(snapshot);
+        const visible = (await applyAccountPrivacy(snapshot)) ?? [];
         sessionManager.replaceEnvironments(visible);
       },
       async showForgottenMachine(machineKey) {

@@ -21,7 +21,7 @@ import {
 import type { AutoUpdatePreferences, KeepAwakeLevel, KeepAwakeSnapshot } from "../../../../shared/types";
 import type { TerminalShellSettings } from "../../../../shared/types/terminalShells";
 import { updateTrackLabel, type UpdateTrack } from "../../../../shared/updateTrack";
-import type { ProjectMachine } from "../../../state/projectMachines";
+import { isAdeCloudProjectMachine, type ProjectMachine } from "../../../state/projectMachines";
 import { isAdeAvailable } from "../../../lib/adeAvailability";
 import { useAutoUpdateSnapshot } from "../../app/useAutoUpdateSnapshot";
 import { showToast } from "../../app/toast/toastStore";
@@ -51,7 +51,8 @@ import {
 } from "../../../../shared/accountDirectory";
 import { confirmDialog } from "../../ui/dialog";
 import { Banner } from "../../ui/notice";
-import { invalidateAccountMachines } from "../../../lib/account";
+import { cachedAccountMachinesNow, invalidateAccountMachines, onAccountMachinesRead } from "../../../lib/account";
+import type { AdeAccountMachine } from "../../../../shared/types/account";
 import { useAdeCloudLaneComputers } from "../../../state/adeCloudLaneIndex";
 import { scoutsLivingOnDeviceWarning } from "../../../state/botsStore";
 import { useOptionalWebWorkspace } from "../../../webclient/workspace/WebWorkspaceContext";
@@ -242,10 +243,18 @@ function MachineRemoveSection({
   onRemoved: () => void;
 }) {
   const workspace = useOptionalWebWorkspace();
-  const { computers: cloudComputers } = useAdeCloudLaneComputers();
+  const cloudIndex = useAdeCloudLaneComputers();
   const [busy, setBusy] = useState(false);
   const [signedInHere, setSignedInHere] = useState<boolean | null>(null);
+  const [desktopAccountMachines, setDesktopAccountMachines] = useState<readonly AdeAccountMachine[]>(
+    () => (workspace ? [] : (cachedAccountMachinesNow() ?? [])),
+  );
   const isThis = scope.isThisMachine;
+
+  useEffect(() => {
+    if (workspace) return;
+    return onAccountMachinesRead((machines) => setDesktopAccountMachines(machines));
+  }, [workspace]);
 
   useEffect(() => {
     if (!isThis || isWebClientMode()) {
@@ -260,26 +269,32 @@ function MachineRemoveSection({
     let cancelled = false;
     void readStatus()
       .then((status) => { if (!cancelled) setSignedInHere(Boolean(status?.signedIn)); })
-      .catch(() => { if (!cancelled) setSignedInHere(false); });
+      .catch((error: unknown) => {
+        console.warn("[MachineSettings] failed to read account status", error);
+        if (!cancelled) setSignedInHere(false);
+      });
     return () => { cancelled = true; };
   }, [isThis]);
 
   const target = connection?.target ?? null;
-  const accountMachineKey = target?.pairedMachine?.machineKey?.trim()
-    || (workspace?.account.machines.find((entry) =>
-      (machine?.deviceId && entry.deviceId === machine.deviceId)
-      || entry.machineKey === scope.machineId)?.machineKey ?? null);
+  const knownAccountMachines = workspace ? workspace.account.machines : desktopAccountMachines;
   const deviceId = target?.pairedMachine?.hostIdentity?.trim() ?? machine?.deviceId ?? null;
+  const accountMachineKey = target?.pairedMachine?.machineKey?.trim()
+    || (knownAccountMachines.find((entry) =>
+      (deviceId && entry.deviceId === deviceId)
+      || entry.machineKey === scope.machineId)?.machineKey ?? null);
   const targetId = target?.id ?? (!isThis ? scope.machineId : null);
   const isLiveCloudComputer = Boolean(
-    accountMachineKey && cloudComputers.some(
+    (machine && isAdeCloudProjectMachine(machine, cloudIndex))
+    || (accountMachineKey && cloudIndex.computers.some(
       (computer) => computer.machineKey?.trim().toLowerCase() === accountMachineKey.toLowerCase(),
-    ),
+    )),
   );
   if (isLiveCloudComputer) return null;
 
   if (isThis) {
-    if (isWebClientMode() || !signedInHere || !isAdeAvailable(window.ade?.account?.removeThisComputer)) {
+    const removeThisComputer = window.ade?.account?.removeThisComputer;
+    if (isWebClientMode() || !signedInHere || !isAdeAvailable(removeThisComputer)) {
       return null;
     }
     const handleRemoveThis = async () => {
@@ -298,7 +313,7 @@ function MachineRemoveSection({
       if (!confirmed) return;
       setBusy(true);
       try {
-        await window.ade.account.removeThisComputer!();
+        await removeThisComputer();
         invalidateAccountMachines();
         showToast({ tone: "success", title: "Signed out and removed this computer" });
       } catch (error) {
@@ -331,11 +346,13 @@ function MachineRemoveSection({
     );
   }
 
+  const desktopRemoveMachine = window.ade?.account?.removeMachine;
   const canRemoveAccount = Boolean(
-    accountMachineKey && (workspace ? true : isAdeAvailable(window.ade?.account?.removeMachine)),
+    accountMachineKey && (workspace ? true : isAdeAvailable(desktopRemoveMachine)),
   );
+  const desktopRemoveTarget = window.ade?.remoteRuntime?.removeTarget;
   const canRemoveLocal = Boolean(
-    targetId && (workspace ? true : isAdeAvailable(window.ade?.remoteRuntime?.removeTarget)),
+    targetId && (workspace ? true : isAdeAvailable(desktopRemoveTarget)),
   );
   if (!canRemoveAccount && !canRemoveLocal) return null;
 
@@ -368,8 +385,8 @@ function MachineRemoveSection({
       try {
         if (workspace) {
           await workspace.removeAccountMachine(accountMachineKey);
-        } else {
-          await window.ade.account.removeMachine!(accountMachineKey);
+        } else if (isAdeAvailable(desktopRemoveMachine)) {
+          await desktopRemoveMachine(accountMachineKey);
           invalidateAccountMachines();
         }
         showToast({ tone: "success", title: accountMachineRemovedToast(name) });
@@ -398,8 +415,8 @@ function MachineRemoveSection({
       try {
         if (workspace) {
           await workspace.forgetEnvironment(targetId);
-        } else {
-          await window.ade.remoteRuntime.removeTarget(targetId);
+        } else if (isAdeAvailable(desktopRemoveTarget)) {
+          await desktopRemoveTarget(targetId);
         }
         showToast({ tone: "success", title: `Removed ${name}` });
         onRemoved();

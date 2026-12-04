@@ -15,6 +15,7 @@ import { RemoteTargetRegistry } from "../../../../desktop/src/main/services/remo
 import { DesktopPairedMachineStore } from "../../../../desktop/src/main/services/remoteRuntime/syncPairedMachineStore";
 import { writeFileAtomic } from "../../../../desktop/src/main/services/state/durableFile";
 import type { SyncCredentialStore } from "../credentials/credentialStore";
+import { purgeInstalledAccountLaneIndexPublisher } from "./accountLaneIndexPublisher";
 import { reconcileAccountOwnedMachineTrust } from "./accountMachineDirectoryService";
 
 export type RemovedAccountCleanupLogger = {
@@ -46,7 +47,7 @@ const MACHINES_FORGOTTEN_MARKER_FILE = "machines-forgotten-at.json";
 
 function safeRemove(filePath: string, recursive: boolean, logger?: RemovedAccountCleanupLogger, label?: string): void {
   try {
-    fs.rmSync(filePath, { force: true, recursive });
+    fs.rmSync(filePath, { force: true, recursive, maxRetries: 3, retryDelay: 50 });
   } catch (error) {
     logger?.warn?.("account.removed_cleanup_file_failed", {
       item: label ?? path.basename(filePath),
@@ -161,7 +162,11 @@ export async function clearRemovedAccountData(deps: RemovedAccountCleanupDeps): 
   safeRemove(path.join(adeDir, "account-projects.json"), false, logger, "account-projects.json");
 
   try {
-    deps.accountLaneIndexPublisher?.purge();
+    if (deps.accountLaneIndexPublisher) {
+      deps.accountLaneIndexPublisher.purge();
+    } else {
+      purgeInstalledAccountLaneIndexPublisher();
+    }
   } catch (error) {
     logger?.warn?.("account.removed_cleanup_lanes_failed", { error: error instanceof Error ? error.name : "unknown" });
   }

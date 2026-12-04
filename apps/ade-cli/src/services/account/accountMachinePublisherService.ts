@@ -1221,6 +1221,9 @@ export function createAccountMachinePublisherService(options: {
     }
   };
 
+  const EXPIRED_REMOVAL_CHECK_COOLDOWN_MS = 5 * 60_000;
+  let lastExpiredRemovalCheck: { machineKey: string; userId: string; at: number } | null = null;
+
   /**
    * When the stored Clerk grant is `expired` (for example, this computer was
    * offline when removed and Clerk revoked its refresh token before it came
@@ -1236,16 +1239,32 @@ export function createAccountMachinePublisherService(options: {
     baseUrl: string,
     machineKey: string,
     status: PublisherAccountStatus,
+    force = false,
   ): Promise<boolean> => {
-    if (status.sessionState !== "expired") return false;
+    if (status.sessionState !== "expired") {
+      lastExpiredRemovalCheck = null;
+      return false;
+    }
     if (!options.signMachineMessage || !options.getExpiredSessionUserId) return false;
     const userId = options.getExpiredSessionUserId()?.trim() || "";
     if (!userId) return false;
     const timestamp = now();
+    if (
+      !force
+      && lastExpiredRemovalCheck
+      && lastExpiredRemovalCheck.machineKey === machineKey
+      && lastExpiredRemovalCheck.userId === userId
+      && timestamp - lastExpiredRemovalCheck.at < EXPIRED_REMOVAL_CHECK_COOLDOWN_MS
+    ) {
+      return false;
+    }
     let signature: string;
     try {
       signature = options.signMachineMessage(machineRemovalStatusMessage(machineKey, userId, timestamp));
-    } catch {
+    } catch (error) {
+      options.logger?.warn("account.removal_status_sign_failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
       return false;
     }
     if (!signature) return false;
@@ -1273,10 +1292,12 @@ export function createAccountMachinePublisherService(options: {
       );
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
+        options.logger?.warn("account.removal_status_http_error", { status: response.status });
         return false;
       }
       const parsed = await readRegisterAnswerBounded(response);
       if (parsed?.removed === true && parsed?.signOut === true) {
+        lastExpiredRemovalCheck = null;
         const rawRevokedAt = parsed.revokedAt;
         const revokedAt = typeof rawRevokedAt === "number" && Number.isFinite(rawRevokedAt)
           ? new Date(rawRevokedAt).toISOString()
@@ -1286,8 +1307,12 @@ export function createAccountMachinePublisherService(options: {
         enterMachineRevoked(revokedAt, true);
         return true;
       }
+      lastExpiredRemovalCheck = { machineKey, userId, at: timestamp };
       return false;
-    } catch {
+    } catch (error) {
+      options.logger?.warn("account.removal_status_check_failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
       return false;
     } finally {
       clearTimeout(timer);
@@ -1840,7 +1865,7 @@ export function createAccountMachinePublisherService(options: {
         statusAfterFailure = null;
       }
       if (statusAfterFailure && publisherSessionNeedsSignIn(statusAfterFailure)) {
-        if (await checkExpiredRemovalStatus(baseUrl, machineKey, statusAfterFailure)) return;
+        if (await checkExpiredRemovalStatus(baseUrl, machineKey, statusAfterFailure, true)) return;
         outcomeNeedsSignIn(statusAfterFailure, reachableEndpointCount);
         return;
       }

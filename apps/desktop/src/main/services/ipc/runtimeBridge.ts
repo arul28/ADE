@@ -1025,11 +1025,20 @@ export function registerRuntimeBridge({
       const key = machineKey?.trim() || null;
       const devId = deviceId?.trim() || null;
       const host = hostname?.trim().toLowerCase() || null;
-      const ids = remoteConnectionService.listTargets()
-        .filter((target) => (key && sameMachineKey(target.pairedMachine?.machineKey, key))
+      const matchesTarget = (target: RemoteRuntimeTarget): boolean =>
+        Boolean(
+          (key && sameMachineKey(target.pairedMachine?.machineKey, key))
           || (devId && target.pairedMachine?.hostIdentity?.trim() === devId)
-          || (host && target.hostname?.trim().toLowerCase() === host))
-        .map((target) => target.id);
+          || (host && target.hostname?.trim().toLowerCase() === host),
+        );
+      const idSet = new Set<string>();
+      for (const target of remoteConnectionService.listTargets()) {
+        if (matchesTarget(target)) idSet.add(target.id);
+      }
+      for (const conn of remoteConnectionService.snapshot().connections) {
+        if (matchesTarget(conn.target)) idSet.add(conn.target.id);
+      }
+      const ids = [...idSet];
       for (const id of ids) {
         // A machine that moved or went away: pins to it still reach its
         // machine by key (machines/goneTargets.ts). A connection the person
@@ -1038,6 +1047,15 @@ export function registerRuntimeBridge({
           noteGoneTarget(id, remoteConnectionService.getTarget(id)?.pairedMachine?.machineKey);
         }
         remoteConnectionService.removeTarget(id);
+      }
+      // Also drop any orphan pairing credentials stored without a target row.
+      if (!rememberGone && (key || devId)) {
+        try {
+          if (key) pairedMachineStore.remove(key);
+          if (devId) pairedMachineStore.remove(devId);
+        } catch {
+          // Best-effort pairing cleanup.
+        }
       }
       return ids;
     },

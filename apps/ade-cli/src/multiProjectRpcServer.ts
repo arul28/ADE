@@ -184,6 +184,7 @@ import {
 import {
   AccountMachineDirectoryService,
   reconcileAccountOwnedMachineTrust,
+  findHandAddedLocalTargets,
   removeHandAddedLocalTarget,
 } from "./services/account/accountMachineDirectoryService";
 import { buildDegradedProjectlessSyncSnapshot } from "./services/sync/projectlessSyncSnapshot";
@@ -4008,19 +4009,43 @@ export function createMultiProjectRpcRequestHandler(
             );
           }
           const selector = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
-          const removedLocal = removeHandAddedLocalTarget(selector);
-          if (removedLocal) {
-            return {
-              domain: "account",
-              action,
-              result: {
-                ok: true,
-                machineKey: removedLocal.id,
-                name: removedLocal.name,
-                localTargetRemoved: true,
-              },
-              statusHints: {},
-            };
+          const localCandidates = findHandAddedLocalTargets(selector);
+          if (localCandidates.length > 0) {
+            let matchesAccountMachine = false;
+            if (accountAuthService.getStatus().signedIn) {
+              const listed = await machineDirectory.listMachines().catch(() => null);
+              if (listed?.state === "ok") {
+                const lower = selector.trim().toLowerCase();
+                matchesAccountMachine = listed.machines.some((entry) =>
+                  entry.machineKey.trim().toLowerCase() === lower
+                  || entry.deviceId?.trim() === selector.trim()
+                  || entry.name?.trim().toLowerCase() === lower
+                  || entry.customName?.trim().toLowerCase() === lower,
+                );
+              }
+            }
+            if (!matchesAccountMachine) {
+              if (localCandidates.length > 1) {
+                throw new JsonRpcError(
+                  JsonRpcErrorCode.invalidParams,
+                  `Multiple saved servers match "${selector.trim()}": ${localCandidates.map((entry) => `${entry.name} (${entry.id})`).join(", ")}. Pass the server id to remove one.`,
+                );
+              }
+              const removedLocal = removeHandAddedLocalTarget(localCandidates[0]!.id);
+              if (removedLocal) {
+                return {
+                  domain: "account",
+                  action,
+                  result: {
+                    ok: true,
+                    machineKey: removedLocal.id,
+                    name: removedLocal.name,
+                    localTargetRemoved: true,
+                  },
+                  statusHints: {},
+                };
+              }
+            }
           }
           const result = await machineDirectory.deleteMachine(selector);
           return { domain: "account", action, result, statusHints: {} };

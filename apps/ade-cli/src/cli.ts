@@ -32325,6 +32325,7 @@ async function runServe(
   // the account" (`machine_signed_out`) signs this computer out here, the one
   // process that owns that decision. The heartbeat's own refusal takes the
   // same path from the publisher.
+  let activeAccountProjectSync: AccountProjectSync | null = null;
   void Promise.all([
     import("./services/account/accountMachineSignOut"),
     import("./services/account/removedAccountCleanup"),
@@ -32348,6 +32349,7 @@ async function runServe(
         credentialStore: brainCredentialStore,
         accountSettingsStore: stores.settings,
         accountVaultStore: stores.vault,
+        accountProjectSync: activeAccountProjectSync,
         logger: headlessProjectLogger,
       }).catch((error: unknown) => {
         headlessProjectLogger.warn("account.removed_cleanup_failed", {
@@ -36460,11 +36462,13 @@ async function runServe(
         logger: headlessProjectLogger,
         onListChanged: () => noteAccountProjectListChanged(),
       });
+      activeAccountProjectSync = accountProjectSync;
       return accountProjectSync;
     };
     stopAccountProjectSync = () => {
       accountProjectSync?.stop();
       accountProjectSync = null;
+      activeAccountProjectSync = null;
       provideAccountProjectMainHandler(null);
       provideAccountProjectPublishNow(null);
     };
@@ -36723,6 +36727,7 @@ async function runServe(
         // written from here); the next lease builds a new one on first use.
         accountProjectSync?.stop();
         accountProjectSync = null;
+        activeAccountProjectSync = null;
       }, SYNC_HOST_AUTHORITY_RELEASE_GRACE_MS);
       accountPublisherReleaseTimer.unref?.();
     });
