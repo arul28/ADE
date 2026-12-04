@@ -236,7 +236,7 @@ export function CloudAgentsQuickViewButton({
     let cancelled = false;
     if (pollSurfacePausedRef.current) {
       pollSurfacePausedRef.current = false;
-      void loadVisibility().then((next) => {
+      void loadVisibility(true).then((next) => {
         if (!cancelled) setVisible(next);
       });
     }
