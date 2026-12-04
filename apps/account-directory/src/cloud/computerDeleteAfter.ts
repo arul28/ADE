@@ -79,7 +79,7 @@ export async function afterComputerDeleted(
  */
 async function deleteEarlierScoutComputersData(
   env: CloudEnv,
-  computer: Pick<ComputerRow, "user_id" | "instance_id">,
+  computer: Pick<ComputerRow, "user_id" | "instance_id" | "machine_key">,
 ): Promise<boolean> {
   try {
     const link = await env.DB.prepare(
@@ -93,7 +93,8 @@ async function deleteEarlierScoutComputersData(
       where b.user_id = ? and b.bot_id = ? and b.launched = 1
         and c.instance_id <> ? and c.deleted_at is not null and c.machine_key is not null
     `).bind(computer.user_id, link.bot_id, computer.instance_id).all<Pick<ComputerRow, "instance_id" | "machine_key" | "lane_id">>()).results ?? [];
-    const seenKeys = new Set<string>();
+    // `computer.machine_key` was already cleaned up by `afterComputerDeleted` above.
+    const seenKeys = new Set<string>(computer.machine_key ? [computer.machine_key.toLowerCase()] : []);
     let ok = true;
     for (const prior of earlier) {
       if (!prior.machine_key) continue;
