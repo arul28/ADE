@@ -1054,11 +1054,12 @@ function reportSettleFailures(
   const failed = groups.filter((_, index) => isFailure(results[index]));
   // Batches that reached the account before a later one failed: the rows the
   // server changed stay changed, and the machine still needs a failure notice.
+  // Count every partial group; two cloud computers are both named "DAEX Cloud".
   const partialGroups = [...new Map(partial.map((entry) => [entry.group.machineName, entry])).values()];
   if (!failed.length && !partialGroups.length) return;
   const firstError = (results.find(isFailure) as PromiseRejectedResult | undefined)?.reason ?? partialGroups[0]?.error;
   const failedGroups = [...failed, ...partialGroups.map((entry) => entry.group)];
-  const partialCount = partialGroups.reduce((total, entry) => total + entry.error.failed.length, 0);
+  const partialCount = partial.reduce((total, entry) => total + entry.error.failed.length, 0);
   console.error(`[SessionListPane] ${action} failed`, {
     machines: failedGroups.map((group) => group.machineName),
     error: firstError,
