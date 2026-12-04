@@ -108,7 +108,13 @@ describe("botTranscriptTransfer", () => {
       },
     );
 
-    expect(result).toEqual({ outcome: "full", imported: 2, totalEvents: 2 });
+    expect(result).toEqual({
+      outcome: "full",
+      imported: 2,
+      totalEvents: 2,
+      sourceMachineKey: "mk-cloud-old",
+      sourceSessionId: "sess-old",
+    });
     expect(importIntoChat).toHaveBeenCalledWith(expect.objectContaining({
       full: true,
       sourceSessionId: "sess-old",
@@ -161,7 +167,13 @@ describe("botTranscriptTransfer", () => {
       },
     );
 
-    expect(result).toEqual({ outcome: "full", imported: 1, totalEvents: 1 });
+    expect(result).toEqual({
+      outcome: "full",
+      imported: 1,
+      totalEvents: 1,
+      sourceMachineKey: "mk-laptop",
+      sourceSessionId: "sess-peer",
+    });
     expect(bridgeCall).toHaveBeenCalledTimes(1);
   });
 
@@ -218,7 +230,13 @@ describe("botTranscriptTransfer", () => {
         importIntoChat,
       },
     );
-    expect(recovered).toEqual({ outcome: "full", imported: 2, totalEvents: 2 });
+    expect(recovered).toEqual({
+      outcome: "full",
+      imported: 2,
+      totalEvents: 2,
+      sourceMachineKey: "mk-cloud-old",
+      sourceSessionId: "sess-old",
+    });
     expect(importIntoChat).toHaveBeenLastCalledWith(expect.objectContaining({ full: true, sourceSessionId: "sess-old" }));
 
     // 2. Explicit sessionId missing from savedChats -> must NOT substitute another chat on that computer.

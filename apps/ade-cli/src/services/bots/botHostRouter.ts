@@ -1052,12 +1052,15 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       return { held: heldStarts(req.botId) };
     }
     if (req.method === "chat.cancelStart") {
-      const removed = deferred.removePersonStarts(req.botId);
+      const removal = deferred.removePersonStarts(req.botId);
+      if (!removal.ok) {
+        throw new BotCallError(`Couldn't clear queued messages for this ${BRAND.BOT_NOUN} on this computer.`, "cancel_failed");
+      }
       launchCancelGeneration.set(req.botId, (launchCancelGeneration.get(req.botId) ?? 0) + 1);
       launchesAsked.delete(req.botId);
       launchesInFlight.delete(req.botId);
       if (deferred.read().length === 0) stopDeferredFastSync();
-      return { cancelled: true, removed };
+      return { cancelled: true, removed: removal.removed };
     }
     const resolution = resolve(req.botId);
     if (resolution.kind === "cloud" && req.method === "chat.startScout") {
@@ -1325,6 +1328,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   const DEFERRED_FAST_SYNC_MS = 2_000;
   const DEFERRED_FAST_SYNC_MAX_MS = 3 * 60_000;
   let deferredSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredSyncRunning = false;
   let deferredSyncStartedAt = 0;
 
   const stopDeferredFastSync = (): void => {
@@ -1336,7 +1340,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   };
 
   const ensureDeferredFastSync = (): void => {
-    if (disposed || deferredSyncTimer || deferred.read().length === 0) return;
+    if (disposed || deferredSyncTimer || deferredSyncRunning || deferred.read().length === 0) return;
     if (!deferredSyncStartedAt) deferredSyncStartedAt = now();
     const tick = async () => {
       deferredSyncTimer = null;
@@ -1344,12 +1348,17 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         stopDeferredFastSync();
         return;
       }
-      if (typeof registry.synced === "function") await registry.synced().catch(() => false);
-      await deferred.flush().catch(() => undefined);
-      if (!disposed && deferred.read().length > 0 && now() - deferredSyncStartedAt <= DEFERRED_FAST_SYNC_MAX_MS) {
+      deferredSyncRunning = true;
+      try {
+        if (typeof registry.synced === "function") await registry.synced().catch(() => false);
+        await deferred.flush().catch(() => undefined);
+      } finally {
+        deferredSyncRunning = false;
+      }
+      if (!disposed && !deferredSyncTimer && deferred.read().length > 0 && now() - deferredSyncStartedAt <= DEFERRED_FAST_SYNC_MAX_MS) {
         deferredSyncTimer = setTimeout(() => void tick(), DEFERRED_FAST_SYNC_MS);
         deferredSyncTimer.unref?.();
-      } else {
+      } else if (!deferredSyncTimer) {
         stopDeferredFastSync();
       }
     };
@@ -1371,7 +1380,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   };
 
   const launchesAsked = new Map<BotId, { at: number; launchId: string }>();
-  const launchesInFlight = new Map<BotId, Promise<string>>();
+  const launchesInFlight = new Map<BotId, Promise<string | null>>();
   const launchCancelGeneration = new Map<BotId, number>();
   const relaunchAndDefer = async (
     kept: BotAskArgs | DeferredAsk,
@@ -1382,29 +1391,30 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const entry: DeferredAsk = "ask" in kept && "at" in kept ? kept as DeferredAsk : { ask: kept as BotAskArgs, at: now() };
     const stored = keptForLater(entry, inQueue);
     if (!stored.result.accepted) return stored;
+    const startGen = launchCancelGeneration.get(bot.id) ?? 0;
     const last = launchesAsked.get(bot.id) ?? null;
     let activeLaunchId: string | null = last && now() - last.at <= 5 * 60_000 ? last.launchId : null;
     // One launch request per scout per few minutes: concurrent sends share the
-    // in-flight startLaunch promise so neither reports success before confirmation
-    // and both receive the same error if starting fails.
+    // in-flight promise (including cloudApi lookup) so neither starts a second
+    // computer or reports success before confirmation.
     if (!activeLaunchId) {
       let pending = launchesInFlight.get(bot.id);
       if (!pending) {
-        const api = await deps.cloudApi();
-        if (!api) {
-          if (options?.surfaceLaunchError && !inQueue) {
-            deferred.remove(entry.ask.botId, entry.ask.requestId);
-            throw new BotCallError(`Sign in to ${BRAND.NAME} to start ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
-          }
-          return stored;
-        }
         const launchId = options?.launchId || randomUUID();
-        const startGen = launchCancelGeneration.get(bot.id) ?? 0;
-        pending = api.startLaunch({
-          launchId,
-          kind: "bot",
-          bot: { botId: bot.id, name: bot.name, projectOrigin: bot.project?.origin ?? null },
-        }).then((started) => {
+        const runPending = (async (): Promise<string | null> => {
+          const api = await deps.cloudApi();
+          if ((launchCancelGeneration.get(bot.id) ?? 0) !== startGen) return null;
+          if (!api) {
+            if (options?.surfaceLaunchError && !inQueue) {
+              throw new BotCallError(`Sign in to ${BRAND.NAME} to start ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
+            }
+            return null;
+          }
+          const started = await api.startLaunch({
+            launchId,
+            kind: "bot",
+            bot: { botId: bot.id, name: bot.name, projectOrigin: bot.project?.origin ?? null },
+          });
           const resolvedId = (started && typeof started.launchId === "string" && started.launchId) || launchId;
           // If the person cancelled while `startLaunch` was in flight, never
           // cache the cancelled launch id for subsequent fresh sends.
@@ -1413,7 +1423,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
           }
           logger.info("bots.cloud_home_relaunched", { botId: bot.id, launchId: resolvedId });
           return resolvedId;
-        }).finally(() => {
+        })();
+        pending = runPending.finally(() => {
           if (launchesInFlight.get(bot.id) === pending) launchesInFlight.delete(bot.id);
         });
         launchesInFlight.set(bot.id, pending);
@@ -1421,13 +1432,16 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       try {
         activeLaunchId = await pending;
       } catch (error) {
-        launchesAsked.delete(bot.id);
+        const sameGen = (launchCancelGeneration.get(bot.id) ?? 0) === startGen;
+        if (sameGen) launchesAsked.delete(bot.id);
         logger.warn("bots.cloud_home_relaunch_failed", { botId: bot.id, error: errorText(error) });
         if (options?.surfaceLaunchError && !inQueue) {
-          // Drop the deferred entry so the person gets their draft back and
-          // sees the real reason (limit reached, out of credits, offline, etc.)
-          // instead of an infinite "On its way".
-          deferred.remove(entry.ask.botId, entry.ask.requestId);
+          if (sameGen) {
+            // Drop this generation's deferred entry so the person gets their
+            // draft back and sees the real reason (never clearing a replacement).
+            deferred.remove(entry.ask.botId, entry.ask.requestId);
+          }
+          if (error instanceof BotCallError) throw error;
           throw new BotCallError(errorText(error) || `Couldn't start ${bot.name}'s ${BRAND.CLOUD_NAME} computer.`, "launch_failed");
         }
       }
@@ -1838,13 +1852,17 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
             return history?.events?.length ?? 0;
           };
           const hasFullImportRecord = (): boolean => {
-            if (!copyService) return true;
+            if (!copyService) return false;
             const taken = copyService.takenRecord();
             if (!taken) return false;
             if (bot.home?.chosenAt && taken.forChosenAt !== bot.home.chosenAt) return false;
-            return taken.transcript === "full";
+            if (taken.transcript !== "full") return false;
+            // Tie full-import proof to the specific former computer/session being checked.
+            if (hint.sessionId && taken.sourceSessionId && taken.sourceSessionId !== hint.sessionId) return false;
+            if (hint.machineKey && taken.sourceMachineKey && taken.sourceMachineKey !== hint.machineKey) return false;
+            return true;
           };
-          let adopted = !copyService || copyService.isTakenForCurrentHome();
+          let adopted = Boolean(copyService && copyService.isTakenForCurrentHome());
           let localEventCount = await countLocalEvents();
           let fullImported = hasFullImportRecord();
           if (!adopted || (hint.sessionId && (localEventCount === 0 || !fullImported))) {

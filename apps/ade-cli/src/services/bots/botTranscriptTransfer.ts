@@ -220,9 +220,15 @@ async function pullLivePeerTranscript(
   const snapshot = first?.result as AgentChatEventHistorySnapshot | null | undefined;
   if (!snapshot || !Array.isArray(snapshot.events) || snapshot.sessionFound === false) return null;
 
-  const sessionId = typeof snapshot.sessionId === "string" && snapshot.sessionId.trim()
+  const returnedSessionId = typeof snapshot.sessionId === "string" && snapshot.sessionId.trim()
     ? snapshot.sessionId.trim()
-    : (args.sourceSessionId || `${args.botId}:peer`);
+    : null;
+  // If we asked for a specific former session and the peer answered with a
+  // different session id, do not silently import the wrong session.
+  if (args.sourceSessionId && returnedSessionId && returnedSessionId !== args.sourceSessionId) {
+    return null;
+  }
+  const sessionId = returnedSessionId || args.sourceSessionId || `${args.botId}:peer`;
   const pagesNewestFirst: AgentChatEventEnvelope[][] = [snapshot.events];
   let hasMore = Boolean(snapshot.hasOlderHistory && typeof snapshot.tailStartOffset === "number" && snapshot.tailStartOffset > 0);
   let beforeOffset = typeof snapshot.tailStartOffset === "number" ? snapshot.tailStartOffset : 0;
@@ -276,11 +282,15 @@ async function pullLivePeerTranscript(
 /** Resolves a cloud computer's `machineKey` from copy/hint or the account's computer list (no wake). */
 async function resolveSourceCloudMachineKey(
   api: Pick<CloudApiClient, "listComputers">,
-  args: { botId: BotId; copy: CtoAccountCopy; fromHome?: CtoAdoptFromHomeHint | null; logger: Logger },
+  args: { botId: BotId; copy: CtoAccountCopy; fromHome?: CtoAdoptFromHomeHint | null; preferFromHome?: boolean; logger: Logger },
 ): Promise<string | null> {
-  const direct = args.copy.sourceChat?.machineKey?.trim() || args.fromHome?.machineKey?.trim() || "";
+  const direct = args.preferFromHome
+    ? (args.fromHome?.machineKey?.trim() || "")
+    : (args.copy.sourceChat?.machineKey?.trim() || args.fromHome?.machineKey?.trim() || "");
   if (direct) return direct;
-  const instanceId = args.copy.sourceChat?.cloudInstanceId?.trim() || args.fromHome?.cloudInstanceId?.trim() || "";
+  const instanceId = args.preferFromHome
+    ? (args.fromHome?.cloudInstanceId?.trim() || "")
+    : (args.copy.sourceChat?.cloudInstanceId?.trim() || args.fromHome?.cloudInstanceId?.trim() || "");
   const computers = await api.listComputers().catch((error: unknown) => {
     args.logger.warn("bots.transcript_transfer_step_failed", { step: "list_cloud_computers", botId: args.botId, error: errorText(error) });
     return [] as CloudInstance[];
@@ -313,13 +323,31 @@ export async function transferMovedBotTranscript(
     importIntoChat: BotTranscriptImportSink;
   },
 ): Promise<CtoConversationImportResult> {
-  const fromDeviceId = args.copy.ownerDeviceId?.trim() || args.fromHome?.deviceId?.trim() || null;
-  const fromMachineKeyHint = args.copy.sourceChat?.machineKey?.trim() || args.fromHome?.machineKey?.trim() || null;
-  const sourceSessionIdHint = args.copy.sourceChat?.sessionId?.trim()
-    || args.fromHome?.sessionId?.trim()
-    || args.statusSessionId?.trim()
-    || null;
+  // When the mover explicitly named a former home that differs from the
+  // vault copy's older owner (e.g. C -> A -> B before A flushed its copy),
+  // prefer the named former home's tuple instead of pulling stale C history.
+  const hintNamesDifferentHome = Boolean(
+    args.fromHome
+    && (
+      (args.fromHome.deviceId?.trim() && args.copy.ownerDeviceId?.trim() && !sameId(args.fromHome.deviceId, args.copy.ownerDeviceId))
+      || (args.fromHome.machineKey?.trim() && args.copy.sourceChat?.machineKey?.trim() && !sameId(args.fromHome.machineKey, args.copy.sourceChat.machineKey))
+      || (args.fromHome.cloudInstanceId?.trim() && args.copy.sourceChat?.cloudInstanceId?.trim() && !sameId(args.fromHome.cloudInstanceId, args.copy.sourceChat.cloudInstanceId))
+    ),
+  );
+  const fromDeviceId = hintNamesDifferentHome
+    ? (args.fromHome?.deviceId?.trim() || null)
+    : (args.copy.ownerDeviceId?.trim() || args.fromHome?.deviceId?.trim() || null);
+  const fromMachineKeyHint = hintNamesDifferentHome
+    ? (args.fromHome?.machineKey?.trim() || null)
+    : (args.copy.sourceChat?.machineKey?.trim() || args.fromHome?.machineKey?.trim() || null);
+  const sourceSessionIdHint = hintNamesDifferentHome
+    ? (args.fromHome?.sessionId?.trim() || args.statusSessionId?.trim() || null)
+    : (args.copy.sourceChat?.sessionId?.trim()
+        || args.fromHome?.sessionId?.trim()
+        || args.statusSessionId?.trim()
+        || null);
   const handoffBase = `bot-move:${args.botId}:${args.copy.savedAt}`;
+  let resolvedSourceMachineKey: string | null = fromMachineKeyHint;
 
   // 1. Live peer pull (already-online old home only, `wake: false`).
   let fullEnvelopes: AgentChatEventEnvelope[] | null = null;
@@ -360,9 +388,11 @@ export async function transferMovedBotTranscript(
         botId: args.botId,
         copy: args.copy,
         fromHome: args.fromHome,
+        preferFromHome: hintNamesDifferentHome,
         logger: deps.logger,
       });
       if (cloudMachineKey) {
+        resolvedSourceMachineKey = cloudMachineKey;
         let saved: { chat: CloudChatRow; envelopes: AgentChatEventEnvelope[]; olderPartLeftOut: boolean } | null = null;
         if (sourceSessionIdHint) {
           saved = await readAccountSavedTranscript(api, cloudMachineKey, sourceSessionIdHint).catch((error: unknown) => {
@@ -421,6 +451,8 @@ export async function transferMovedBotTranscript(
       outcome: "full",
       imported: result.imported,
       totalEvents: result.totalEvents,
+      sourceMachineKey: resolvedSourceMachineKey,
+      sourceSessionId: resolvedSourceSessionId,
     };
   }
 
@@ -591,9 +623,10 @@ export async function proveCloudBotConversationSafe(args: {
       return { safe: false, reason: "full_transcript_not_imported" };
     }
   }
-  if (!primaryChat && args.bot.status?.sessionId && state.localEventCount === 0) {
-    // Status claims a chat existed, yet neither the account nor the new home has
-    // any events yet: wait rather than delete a computer that may not have uploaded.
+  if (!primaryChat && args.bot.status?.sessionId && state.fullImported !== true) {
+    // Status claims a chat existed, yet the former computer has no saved row
+    // and the new home has not proven a full import of that session: wait
+    // rather than delete a computer whose chat was never saved.
     return { safe: false, reason: "cloud_chat_not_saved_yet" };
   }
   return { safe: true, reason: `${BRAND.NAME} proved the conversation is safe` };

@@ -82833,7 +82833,7 @@ export function createAgentChatService(args: {
       importArgs.full
       && importArgs.envelopes.length > 0
       && contentEnvelopes.length > 0
-      && contentEnvelopes.every((entry) => entry.provenance?.providerOrigin === "cto_copy_tail")
+      && contentEnvelopes.every((entry) => entry.provenance?.providerOrigin === "cto_copy_tail" || entry.provenance?.providerOrigin === "scout_move_partial")
     ) {
       const chatTranscriptFile = path.join(chatTranscriptsDir, `${managed.session.id}.jsonl`);
       await flushQueuedTranscriptWrite(chatTranscriptFile);
@@ -82883,7 +82883,8 @@ export function createAgentChatService(args: {
         if (seenClientSendIds.has(envelope.event.clientSendId.trim())) continue;
         seenClientSendIds.add(envelope.event.clientSendId.trim());
       }
-      if (!importArgs.full && (envelope.event.type === "user_message" || envelope.event.type === "text")) {
+      const isSyntheticTail = !importArgs.full && envelope.provenance?.providerOrigin === "cto_copy_tail";
+      if (isSyntheticTail && (envelope.event.type === "user_message" || envelope.event.type === "text")) {
         const fp = `${envelope.event.type}\u0000${envelope.event.text}`;
         const remaining = tailFingerprintCounts.get(fp) ?? 0;
         if (remaining > 0) {
@@ -82897,7 +82898,11 @@ export function createAgentChatService(args: {
         sessionId: managed.session.id,
         provenance: {
           ...(envelope.provenance ?? {}),
-          providerOrigin: importArgs.full ? "scout_move" : "cto_copy_tail",
+          providerOrigin: importArgs.full
+            ? "scout_move"
+            : isSyntheticTail
+              ? "cto_copy_tail"
+              : "scout_move_partial",
           sourceSessionId: originSessionId,
           sourceSequence: originSequence,
           crossMachineHandoffId: importArgs.handoffId,

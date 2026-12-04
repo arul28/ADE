@@ -446,6 +446,7 @@ function ensureWebPendingHydrated(): void {
 
 /** Drops in-memory and sessionStorage pending start bubbles and active launch tracking for one scout (e.g. after Cancel). */
 export function clearBotPendingStarts(botId: BotId): void {
+  ensureWebPendingHydrated();
   botLaunchCancelGeneration.set(botId, (botLaunchCancelGeneration.get(botId) ?? 0) + 1);
   shownHeldStarts.delete(botId);
   webPendingStarts.delete(botId);
@@ -453,44 +454,45 @@ export function clearBotPendingStarts(botId: BotId): void {
   noteBotActiveLaunchId(botId, null);
 }
 
-/** Cancels both in-memory pending starts and any disk-persisted deferred starts on this computer's brain. */
+/** Cancels both disk-persisted deferred starts on this computer's brain and local pending state. */
 export async function cancelBotPendingStarts(botId: BotId): Promise<void> {
-  clearBotPendingStarts(botId);
   if (!isWebClientMode() && window.ade?.bots?.call) {
-    await window.ade.bots.call({ botId, method: "chat.cancelStart" }, { machineId: THIS_MACHINE_ID }).catch(() => {});
+    await window.ade.bots.call({ botId, method: "chat.cancelStart" }, { machineId: THIS_MACHINE_ID });
   }
+  clearBotPendingStarts(botId);
 }
 
 let webFlushAttached = false;
 const webFlushingBots = new Set<BotId>();
+/** Count of in-flight web `botLaunchStart` sends per scout so history reads never clear "On its way" prematurely. */
+const inFlightWebLaunchSends = new Map<BotId, number>();
 
 async function flushWebPendingStartsFor(botId: BotId): Promise<void> {
   ensureWebPendingHydrated();
   if (webFlushingBots.has(botId)) return;
   const queued = webPendingStarts.get(botId);
   if (!queued?.length) return;
-  const snap = botsSnapshot();
-  const bot = snap.byId.get(botId);
-  if (!bot) {
-    // Only drop pending starts when the bots registry is loaded and confirms
-    // the scout no longer exists — never while initial load is still in flight
-    // (e.g. right after a hosted web page refresh).
-    if (snap.load === "ready") {
-      webPendingStarts.delete(botId);
-      persistWebPendingStarts();
-    }
-    return;
-  }
-  const home = bot.home;
-  const machineKey = home?.kind === "cloud" ? home.machineKey : null;
-  const sessionId = bot.status?.sessionId ?? null;
-  if (!machineKey || !sessionId) return;
   webFlushingBots.add(botId);
   try {
     while (true) {
       const current = webPendingStarts.get(botId);
       const next = current?.[0];
       if (!next) break;
+      // Re-read the scout's current home & session on every iteration so a
+      // mid-flush move never sends a queued message to its former computer.
+      const snap = botsSnapshot();
+      const bot = snap.byId.get(botId);
+      if (!bot) {
+        if (snap.load === "ready") {
+          webPendingStarts.delete(botId);
+          persistWebPendingStarts();
+        }
+        break;
+      }
+      const home = bot.home;
+      const machineKey = home?.kind === "cloud" ? home.machineKey : null;
+      const sessionId = bot.status?.sessionId ?? null;
+      if (!machineKey || !sessionId) break;
       try {
         await window.ade.bots.call(
           { botId, method: "chat.send", args: { sessionId, text: next.text, clientSendId: next.clientSendId } },
@@ -527,6 +529,7 @@ registerAccountOwnedCache("botShownHeldStarts", () => {
   }
   shownHeldStarts.clear();
   webPendingStarts.clear();
+  inFlightWebLaunchSends.clear();
   persistWebPendingStarts();
   activeBotLaunches.clear();
 });
@@ -573,6 +576,15 @@ function where(): string {
 }
 
 export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineBoundAgentChatApi {
+  if (isWebClientMode()) {
+    // Hydrate and flush any tab-stored pending start messages even if a reload
+    // opens directly onto a now-live cloud scout.
+    ensureWebPendingHydrated();
+    if (webPendingStarts.get(botId)?.length) {
+      ensureWebPendingFlushListener();
+      void flushWebPendingStartsFor(botId);
+    }
+  }
   const call = async <T>(method: string, args?: unknown): Promise<T> => {
     const target = home.target;
     if (!target) throw new Error(`This ${BRAND.BOT_NOUN}'s ${BRAND.CLOUD_NAME} computer isn't made yet. Send it a message and it starts.`);
@@ -708,7 +720,9 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     // The header says it too (after a restart of this window as well), only
     // for a message still waiting: a taken one would hold "On its way" past its reply.
     // `waiting`: the account's queue still holds one; a brain-held bubble counts while the saved chat lacks it.
-    const stillWaiting = waiting || fresh.some((envelope) => envelope.event.type === "user_message" && envelope.event.deliveryState === "queued");
+    const stillWaiting = waiting
+      || (inFlightWebLaunchSends.get(botId) ?? 0) > 0
+      || fresh.some((envelope) => envelope.event.type === "user_message" && envelope.event.deliveryState === "queued");
     if (stillWaiting) noteBotSendQueued(botId);
     else forgetBotSendQueued(botId);
     return fresh.length ? { ...read, events: [...read.events, ...fresh] } : read;
@@ -762,6 +776,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         // Publish launchId BEFORE awaiting `botLaunchStart` (which blocks during
         // VM provisioning) so BotCloudLaunchStrip immediately shows Cancel & polls stages.
         noteBotActiveLaunchId(botId, launchId);
+        inFlightWebLaunchSends.set(botId, (inFlightWebLaunchSends.get(botId) ?? 0) + 1);
         let answer;
         try {
           answer = await startOneLaunch(launchId);
@@ -782,6 +797,10 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
           if (getBotActiveLaunchId(botId) === launchId) noteBotActiveLaunchId(botId, null);
           if (!wasQueued) forgetBotSendQueued(botId);
           throw error;
+        } finally {
+          const left = (inFlightWebLaunchSends.get(botId) ?? 1) - 1;
+          if (left > 0) inFlightWebLaunchSends.set(botId, left);
+          else inFlightWebLaunchSends.delete(botId);
         }
         if (!answer.ok) {
           if (getBotActiveLaunchId(botId) === launchId) noteBotActiveLaunchId(botId, null);
@@ -794,6 +813,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
           throw new Error(answer.result.error || `Couldn't start ${bot?.name || `this ${BRAND.BOT_NOUN}`}'s ${BRAND.CLOUD_NAME} computer.`);
         }
         noteBotActiveLaunchId(botId, answer.result.launchId || launchId);
+        noteBotSendQueued(botId);
         ensureWebPendingHydrated();
         ensureWebPendingFlushListener();
         const existing = webPendingStarts.get(botId) ?? [];

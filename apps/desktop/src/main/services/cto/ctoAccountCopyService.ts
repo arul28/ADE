@@ -115,6 +115,9 @@ export type CtoConversationImportResult = {
   totalEvents: number;
   /** True when the source home or copy confirmed the scout genuinely had no messages yet. */
   confirmedEmpty?: boolean;
+  /** Source computer machine key and session id that provided the imported transcript, when known. */
+  sourceMachineKey?: string | null;
+  sourceSessionId?: string | null;
 };
 
 export type CtoTakenCopyRecord = {
@@ -124,6 +127,8 @@ export type CtoTakenCopyRecord = {
   takenAt?: string;
   transcript?: "full" | "tail" | "none" | "already";
   importedEvents?: number;
+  sourceMachineKey?: string | null;
+  sourceSessionId?: string | null;
 };
 
 export type CtoHomeGate =
@@ -897,6 +902,8 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       takenAt: new Date(now()).toISOString(),
       transcript: imported.outcome,
       importedEvents: imported.imported,
+      ...(imported.sourceMachineKey ? { sourceMachineKey: imported.sourceMachineKey } : {}),
+      ...(imported.sourceSessionId ? { sourceSessionId: imported.sourceSessionId } : {}),
     });
     await applyCarriedRoutines();
     await args.startFreshThread?.().catch((error: unknown) => {
@@ -934,7 +941,7 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
    * take the CTO from the copy when another machine wrote it last, then write
    * the copy as the home.
    */
-  const adopt = async (input: { home?: unknown; fromHome?: CtoAdoptFromHomeHint | null }): Promise<CtoAdoptAccountCopyResult> => {
+  const adopt = async (input: { home?: unknown; fromHome?: CtoAdoptFromHomeHint | null; fromRetryTimer?: boolean }): Promise<CtoAdoptAccountCopyResult> => {
     const scope = args.repoScope();
     if (scope && args.settings && !args.readBotHome && isCtoHomeMachineRecord(input.home)) {
       try {
@@ -947,6 +954,13 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     if (!scope || !args.vault || !self) return { restored: false, fromName: null, savedAt: null };
     const currentHome = readHome();
     if (!homeIsHere(currentHome)) return { restored: false, fromName: null, savedAt: null };
+    const currentChosenAt = currentHome?.chosenAt ?? null;
+    const recordPendingHint = (hint: CtoAdoptFromHomeHint | null | undefined) => {
+      if (hint) pendingAdoptFromHome = { hint, chosenAt: currentChosenAt };
+    };
+    const matchingPendingHint = pendingAdoptFromHome && pendingAdoptFromHome.chosenAt === currentChosenAt
+      ? pendingAdoptFromHome.hint
+      : null;
     // The copy the old home wrote last, not this machine's cached one.
     const synced = await withTimeout(args.vault.sync(), SYNC_TIMEOUT_MS);
     if (synced !== "ready") {
@@ -955,14 +969,14 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       // answers takes that copy instead (`saveNow`); CTO turns and routines
       // wait for it here (`moveInPendingFor`).
       logger.warn("cto.account_copy_adopt_unsynced", { status: synced ?? "timeout" });
-      moveInPendingFor = currentHome?.chosenAt ?? null;
-      if (input.fromHome) pendingAdoptFromHome = input.fromHome;
-      retryAdoptLater();
+      moveInPendingFor = currentChosenAt;
+      recordPendingHint(input.fromHome ?? matchingPendingHint);
+      if (!input.fromRetryTimer) retryAdoptLater();
       args.onMoveLanded?.("failed");
       return { restored: false, fromName: null, savedAt: null };
     }
     moveInPendingFor = null;
-    const effectiveFromHome = input.fromHome ?? pendingAdoptFromHome;
+    const effectiveFromHome = input.fromHome ?? matchingPendingHint;
     pendingAdoptFromHome = null;
     const { copy } = readCopyRow();
     if (!copy || sameDevice(copy.ownerDeviceId, self)) {
@@ -998,20 +1012,35 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
             }
             : null,
         };
+        let importFailed = false;
         try {
           imported = await args.importConversation({ copy: syntheticCopy, home: currentHome, fromHome: effectiveFromHome });
           if (imported.imported > 0 || imported.outcome === "full") {
             writeJson(takenCopyPath, {
               ownerDeviceId: syntheticCopy.ownerDeviceId,
               savedAt: syntheticCopy.savedAt,
-              forChosenAt: currentHome?.chosenAt ?? null,
+              forChosenAt: currentChosenAt,
               takenAt: new Date(now()).toISOString(),
               transcript: imported.outcome,
               importedEvents: imported.imported,
+              ...(imported.sourceMachineKey ? { sourceMachineKey: imported.sourceMachineKey } : {}),
+              ...(imported.sourceSessionId ? { sourceSessionId: imported.sourceSessionId } : {}),
             });
           }
         } catch (error) {
+          importFailed = true;
           logger.warn("cto.account_copy_transcript_import_failed", { error: error instanceof Error ? error.message : String(error) });
+        }
+        const unconfirmedNone = !importFailed
+          && imported?.outcome === "none"
+          && !imported.confirmedEmpty
+          && Boolean(effectiveFromHome?.sessionId);
+        if (importFailed || unconfirmedNone) {
+          moveInPendingFor = currentChosenAt;
+          recordPendingHint(effectiveFromHome);
+          if (!input.fromRetryTimer) retryAdoptLater();
+          args.onMoveLanded?.("failed");
+          return { restored: false, fromName: null, savedAt: null };
         }
       }
       await save("adopt");
@@ -1027,9 +1056,9 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     if (!imported) {
       // Held like a move-in that couldn't read the account: turns wait, and
       // the restore is tried again.
-      moveInPendingFor = currentHome?.chosenAt ?? null;
-      if (effectiveFromHome) pendingAdoptFromHome = effectiveFromHome;
-      retryAdoptLater();
+      moveInPendingFor = currentChosenAt;
+      recordPendingHint(effectiveFromHome);
+      if (!input.fromRetryTimer) retryAdoptLater();
       args.onMoveLanded?.("failed");
       return { restored: false, fromName: null, savedAt: null };
     }
@@ -1085,7 +1114,7 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
    * wait, so nothing done here is replaced by that older copy.
    */
   let moveInPendingFor: string | null = null;
-  let pendingAdoptFromHome: CtoAdoptFromHomeHint | null = null;
+  let pendingAdoptFromHome: { hint: CtoAdoptFromHomeHint; chosenAt: string | null } | null = null;
   const moveInLanded = (): boolean => moveInPendingFor == null;
 
   /** Reads the account again; once it answers, completes adoption (preserving `fromHome`) or takes the old home's copy. */
@@ -1093,9 +1122,14 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     if (disposed || moveInPendingFor == null) return true;
     if (!args.vault) return false;
     if (pendingAdoptFromHome) {
-      const hint = pendingAdoptFromHome;
-      await adopt({ fromHome: hint });
-      return moveInLanded();
+      const home = readHome();
+      if (!home || (pendingAdoptFromHome.chosenAt && home.chosenAt !== pendingAdoptFromHome.chosenAt)) {
+        pendingAdoptFromHome = null;
+      } else {
+        const hint = pendingAdoptFromHome.hint;
+        await adopt({ fromHome: hint, fromRetryTimer: true });
+        return moveInLanded();
+      }
     }
     const synced = await withTimeout(args.vault.sync(), SYNC_TIMEOUT_MS);
     if (synced !== "ready" || disposed) return false;
