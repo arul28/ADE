@@ -1056,6 +1056,11 @@ export function useMacDesktopPanelController({
    */
   const escapeRef = useRef<() => boolean>(() => false);
   escapeRef.current = () => {
+    // An open Stop question takes Escape first.
+    if (confirmStop) {
+      setConfirmStop(false);
+      return true;
+    }
     // Nothing of ours to escape from: let the key through to whatever dialog
     // or menu is open. A global capture listener that swallowed every Escape
     // in the window would break the rest of the app.

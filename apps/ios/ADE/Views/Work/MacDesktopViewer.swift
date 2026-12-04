@@ -64,6 +64,8 @@ struct MacDesktopViewer: View {
   @State private var startError: String?
   @State private var stopping = false
   @State private var stopLoss: String?
+  /// The last read failed, so the window list can be out of date.
+  @State private var readFailed = false
   @State private var orientation = MacDesktopViewerOrientation()
   @ObservedObject private var turns = LiveStageTurns.shared
   /// The Turn key from before Take over turned the phone; nil otherwise.
@@ -482,7 +484,7 @@ struct MacDesktopViewer: View {
           disabled: stopping
         ) {
           menuOpen = false
-          stopLoss = laneScreenStopLoss(seat: seat, laneId: laneId, windows: desktop?.windows)
+          stopLoss = laneScreenStopLoss(seat: seat, laneId: laneId, windows: readFailed ? nil : desktop?.windows)
           if stopLoss == nil { stopScreen() }
         }
       }
@@ -698,8 +700,10 @@ struct MacDesktopViewer: View {
   /// timeout must not blank the ribbon or tear down the picture.
   private func refresh() async {
     guard syncService.supportsWorkToolsState(laneId: laneId) else { return }
-    guard let next = try? await syncService.fetchWorkToolsLaneState(laneId: laneId) else { return }
+    let next = try? await syncService.fetchWorkToolsLaneState(laneId: laneId)
     guard !Task.isCancelled else { return }
+    readFailed = next == nil
+    guard let next else { return }
     desktop = next.macDesktop
     retryStoppedSessionIfNeeded()
   }

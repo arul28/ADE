@@ -20018,8 +20018,9 @@ final class SyncService: ObservableObject {
     guard let command = laneScreenStopCommand(seat: seat, laneId: laneId) else {
       throw NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "This machine cannot stop its screen from here.", "ADEErrorCode": "unsupported_action"])
     }
+    // The host first saves a running recording, for up to 10 seconds, and then quits the apps.
     _ = try await sendCommand(action: command, args: ["laneId": laneId],
-      disconnectOnTimeout: false, timeoutNanoseconds: Self.workToolsRequestTimeoutNanoseconds,
+      disconnectOnTimeout: false, timeoutNanoseconds: 30_000_000_000,
       attemptedLiveFailurePolicy: .preserveForManualRetry)
   }
 

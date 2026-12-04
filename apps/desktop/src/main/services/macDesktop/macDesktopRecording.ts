@@ -635,12 +635,13 @@ export function createMacDesktopRecording(deps: MacDesktopRecordingDeps) {
     async saveBeforeClose(laneId: string, timeoutMs = 10_000): Promise<void> {
       if (!recordings.get(laneId)?.running) return;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, timeoutMs);
         const done = () => {
           clearTimeout(timer);
-          fileClosed.delete(laneId);
+          // A late end of this save must not take a newer save's place.
+          if (fileClosed.get(laneId) === done) fileClosed.delete(laneId);
           resolve();
         };
+        const timer = setTimeout(done, timeoutMs);
         fileClosed.set(laneId, done);
         void stopUserRecording(laneId, null, "requested").catch((error: unknown) => {
           deps.logger.warn("mac_desktop.recording_save_before_close_failed", {

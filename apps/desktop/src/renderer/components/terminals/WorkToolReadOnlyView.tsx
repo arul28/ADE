@@ -113,9 +113,10 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
    * Linux box sends them the wrong way.
    */
   const [unreachable, setUnreachable] = useState(false);
-  // Guards against a slow refresh landing after the pane moved to another lane.
-  const requestedLaneId = useRef(laneId);
-  requestedLaneId.current = laneId;
+  // Guards against a slow refresh landing after the pane moved to another lane or machine.
+  const copyKey = `${runtimePin?.key ?? ""}::${laneId ?? ""}`;
+  const requestedCopy = useRef(copyKey);
+  requestedCopy.current = copyKey;
 
   // Serialized last answer, so the poll can tell "nothing changed" (back off,
   // skip the render) from "the lane did something" (poll fast again).
@@ -137,7 +138,7 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
     }
     try {
       const next = await read(laneId, pin);
-      if (requestedLaneId.current !== laneId) return false;
+      if (requestedCopy.current !== copyKey) return false;
       // Every read is stamped with a fresh `capturedAt`, so it is left out of
       // the comparison; the state is still applied, since the takeover hold
       // reads that stamp.
@@ -148,16 +149,16 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
       setUnreachable(false);
       return changed;
     } catch {
-      if (requestedLaneId.current !== laneId) return false;
+      if (requestedCopy.current !== copyKey) return false;
       // Keep the last state on screen and retry at the base rate instead of
       // backing off: a failed read is one cheap call, and the pane should come
       // back as soon as the machine does.
       setUnreachable(true);
       return true;
     } finally {
-      if (requestedLaneId.current === laneId) setLoaded(true);
+      if (requestedCopy.current === copyKey) setLoaded(true);
     }
-  }, [laneId]);
+  }, [copyKey, laneId]);
 
   useEffect(() => {
     lastStateSignature.current = null;
@@ -248,6 +249,7 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
           observation={observation}
           dataUrl={preview?.path === observationPath ? preview?.dataUrl ?? null : null}
           stateCapturedAt={state.capturedAt}
+          uncertain={unreachable}
           onRefresh={() => void refresh()}
           onLivePlayingChange={setLivePlaying}
         />
@@ -373,6 +375,7 @@ function MacDesktopPanel({
   observation,
   dataUrl,
   stateCapturedAt,
+  uncertain,
   onRefresh,
   onLivePlayingChange,
 }: {
@@ -384,6 +387,8 @@ function MacDesktopPanel({
   dataUrl: string | null;
   /** The lane-state read's own clock, for the stale-poll guard below. */
   stateCapturedAt: string | null;
+  /** The last read failed, so the window list can be out of date. */
+  uncertain: boolean;
   onRefresh: () => void;
   /** True from the first drawn frame until the canvas stops. */
   onLivePlayingChange?: (playing: boolean) => void;
@@ -416,6 +421,8 @@ function MacDesktopPanel({
   const [streamError, setStreamError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
+  const confirmStopRef = useRef(confirmStop);
+  confirmStopRef.current = confirmStop;
   const nothingOpen = !macDesktop?.windows.length;
   useEffect(() => {
     if (nothingOpen) setConfirmStop(false);
@@ -626,8 +633,13 @@ function MacDesktopPanel({
       if (event.key !== "Escape") return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (!controlHolderIdRef.current) return;
-      cancelInputRef.current();
-      void returnControlRef.current();
+      // An open Stop question takes Escape first.
+      if (confirmStopRef.current) {
+        setConfirmStop(false);
+      } else {
+        cancelInputRef.current();
+        void returnControlRef.current();
+      }
       event.preventDefault();
       event.stopPropagation();
     };
@@ -763,7 +775,7 @@ function MacDesktopPanel({
     display,
     windowsDesktop: macDesktop.windowsDesktop,
   });
-  const stopLoss = screenStopLoss({ seat, laneId, windows: macDesktop.windows, uncertain: false });
+  const stopLoss = screenStopLoss({ seat, laneId, windows: macDesktop.windows, uncertain });
   const pictureVisible = source && pageVisible && connected;
   const stillFallbackReason = !liveSupported && hostSupportsLive
     ? "This browser can't play the live view, so this is the latest frame."

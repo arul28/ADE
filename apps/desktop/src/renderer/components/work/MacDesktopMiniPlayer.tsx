@@ -113,13 +113,16 @@ function useMacDesktopChatScope(args: {
   const recording = capture.startedAt != null;
   const [displayKey, setDisplayKey] = useState<string | null>(null);
   const [mainDisplay, setMainDisplay] = useState<boolean | null>(null);
-  const [displayGone, setDisplayGone] = useState(false);
+  /** The lane copy whose display is gone: never read for the next lane. */
+  const [goneCopy, setGoneCopy] = useState<string | null>(null);
   const [displayUnread, setDisplayUnread] = useState(false);
   // Read through a ref so a caller passing a fresh pin object each render cannot
   // re-issue the stream read; only the pin's key is a dependency.
   const pinRef = useRef(runtimePin);
   pinRef.current = runtimePin;
   const pinKey = runtimePin?.key ?? null;
+  const copyKey = `${pinKey ?? ""}::${laneId ?? ""}`;
+  const displayGone = goneCopy === copyKey;
 
   useEffect(() => {
     const api = window.ade?.macDesktop;
@@ -129,7 +132,7 @@ function useMacDesktopChatScope(args: {
       setLease(null);
       setCapture(NO_MAC_CAPTURE);
       setDisplayKey(null);
-      setDisplayGone(false);
+      setGoneCopy(null);
       return undefined;
     }
     let cancelled = false;
@@ -152,7 +155,7 @@ function useMacDesktopChatScope(args: {
         if (displayTold) return;
         setDisplayKey(workLiveMacDesktopSessionKey(status?.display));
         setMainDisplay(status?.display ? isMacMainDisplay(status.display) : null);
-        if (status) setDisplayGone(!status.display);
+        if (status) setGoneCopy(status.display ? null : copyKey);
       })
       .catch(() => {
         if (!cancelled) setDisplayUnread(true);
@@ -182,14 +185,14 @@ function useMacDesktopChatScope(args: {
           displayTold = true;
           setDisplayKey(workLiveMacDesktopSessionKey(event.display));
           setMainDisplay(isMacMainDisplay(event.display));
-          setDisplayGone(false);
+          setGoneCopy(null);
         }
         return;
       }
       if (event.type === "display-destroyed" && event.laneId === laneId) {
         displayTold = true;
         setDisplayKey(null);
-        setDisplayGone(true);
+        setGoneCopy(copyKey);
         // A recording cannot outlive its display; the stop event may never come.
         // A demo already being made is still being made.
         setCapture((current) => ({ startedAt: null, makingDemo: current.makingDemo }));
@@ -203,13 +206,13 @@ function useMacDesktopChatScope(args: {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [chatSessionId, enabled, laneId, pinKey]);
+  }, [chatSessionId, copyKey, enabled, laneId, pinKey]);
 
   const noteStatus = useCallback((status: MacDesktopStatus | null | undefined) => {
     if (!status?.display || status.display.laneId !== laneId) return;
     setDisplayKey(workLiveMacDesktopSessionKey(status.display));
     setMainDisplay(isMacMainDisplay(status.display));
-    setDisplayGone(false);
+    setGoneCopy(null);
   }, [laneId]);
 
   const noteRecording = useCallback((status: MacDesktopRecordingStatus | null | undefined) => {

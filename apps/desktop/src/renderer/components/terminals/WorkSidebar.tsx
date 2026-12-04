@@ -76,6 +76,9 @@ import { useSideChatView } from "../chat/sideChatState";
 import { withChatPin } from "../chat/chatMachinePin";
 import { machineErrorText } from "../../lib/machineErrorText";
 
+/** An agent whose last call on a device is this recent still uses it. */
+const AGENT_DEVICE_USE_MS = 2 * 60_000;
+
 /** Escape returns to the picker, but only from inside the pane — see `work.tools.picker`. */
 const TOOLS_PICKER_BINDING_ID = "work.tools.picker";
 const TOOLS_PICKER_DEFAULT_BINDING = "Escape";
@@ -719,7 +722,10 @@ export function WorkSidebar({
   // A simulator answers the first tap, scroll or key, and from then on the agent waits.
   const onDeviceTouch = (event: SyntheticEvent<HTMLElement>) => {
     if (!openTile?.kind || !panelChatSessionId) return;
-    if ((event.target as Element).closest?.("[data-device-picture]")) touch(openTile, barMode === "agent");
+    if (!(event.target as Element).closest?.("[data-device-picture]")) return;
+    // The agent works in short calls: between two of them the device is still its own.
+    const act = activityByTool[DEVICE_KINDS[openTile.kind].activity];
+    touch(openTile, turnRunning && act != null && (act.running || Date.now() - act.at < AGENT_DEVICE_USE_MS));
   };
   const takeOverOpenTile = useCallback(() => { if (openTile) takeOver(openTile); }, [openTile, takeOver]);
   const panelBar = openTile ? (

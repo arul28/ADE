@@ -2105,7 +2105,8 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
      */
     async releaseIfUnused(laneId: string): Promise<{ released: boolean }> {
       const trimmed = laneId?.trim();
-      if (!trimmed || !seatSupported || disposed) return { released: false };
+      // A DAEX Cloud Mac's screen stays: see `isIdle`.
+      if (!trimmed || !seatSupported || disposed || isCloudMacSeat) return { released: false };
       const unused = (): boolean => {
         const display = ownership.getDisplay(trimmed);
         return Boolean(display)

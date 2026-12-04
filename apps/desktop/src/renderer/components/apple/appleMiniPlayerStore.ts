@@ -101,10 +101,13 @@ let dismissed = new Set<string>();
  * never outlive the close that set it and suppress a later, legitimate minimize.
  */
 let tabClosing = false;
+/** How many closes there were, for a handoff that still reads when one comes. */
+let tabCloses = 0;
 
 /** The tool's tab is closing: the next handoff is not a minimize. */
 export function suppressAppleMiniPlayerHandoff(): void {
   tabClosing = true;
+  tabCloses += 1;
   // The unmount this close causes runs in the same task; a close of a tab that
   // was not on screen has no unmount, and must not suppress a later minimize.
   setTimeout(() => {
@@ -451,7 +454,9 @@ export async function handoffAppleMiniPlayerAsync(args: {
   if (!api?.deviceList) return;
   const runtimePin = devicePinFor(args.runtimePin);
   if (!runtimePin) return;
+  const closesBefore = tabCloses;
   const listed = await api.deviceList({ laneId, installed: true }, runtimePin).catch(() => null);
+  if (tabCloses !== closesBefore) return;
   const lane = listed?.lane ?? null;
   if (!lane || !laneDeviceBooted(listed)) return;
   if (previewSuppressed(args.chatSessionId, lane.udid)) return;

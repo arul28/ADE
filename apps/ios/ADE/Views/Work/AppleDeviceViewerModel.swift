@@ -440,18 +440,23 @@ final class DeviceAgentHold {
       await previous?.value
       if holding {
         guard told == nil, let chatSessionId else { return }
-        if await note("The person took over the \(noun); leave it alone until they hand it back.", to: chatSessionId, using: service) {
+        if (try? await note("The person took over the \(noun); leave it alone until they hand it back.", to: chatSessionId, using: service)) == true {
           told = (chatSessionId, noun)
         }
       } else if let held = told {
         told = nil
-        _ = await note("The person is done with the \(held.noun); you can use it again.", to: held.chatSessionId, using: service)
+        // The agent waits for this note, so a failed one is sent again.
+        for _ in 0..<4 {
+          if (try? await note("The person is done with the \(held.noun); you can use it again.", to: held.chatSessionId, using: service)) != nil { break }
+          try? await Task.sleep(for: .seconds(3))
+        }
       }
     }
   }
 
-  private func note(_ text: String, to sessionId: String, using service: SyncService) async -> Bool {
-    guard let summary = try? await service.fetchChatSummary(sessionId: sessionId), summary.status == "active" else { return false }
+  private func note(_ text: String, to sessionId: String, using service: SyncService) async throws -> Bool {
+    let summary = try await service.fetchChatSummary(sessionId: sessionId)
+    guard summary.status == "active" else { return false }
     let modes = workChatManualSteerDispatchModes(
       session: nil,
       summary: summary,
@@ -459,6 +464,7 @@ final class DeviceAgentHold {
       hostHasProviderProfiles: service.supportsChatRemoteAction("chat.setGoal", sessionId: sessionId)
     )
     guard modes.contains(.inline) else { return false }
-    return (try? await service.steerChatSession(sessionId: sessionId, text: text, dispatchMode: "inline")) != nil
+    _ = try await service.steerChatSession(sessionId: sessionId, text: text, dispatchMode: "inline")
+    return true
   }
 }

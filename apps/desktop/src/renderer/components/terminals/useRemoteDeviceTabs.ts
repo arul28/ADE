@@ -47,20 +47,25 @@ export function remoteDeviceUseKeys(
   return out;
 }
 
+/** What storage did not take, so a closed tab stays closed until a reload. */
+let unsaved: string[] = [];
+
 function readSeen(): string[] {
   try {
     const raw = window.localStorage.getItem(SEEN_STORAGE_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string").concat(unsaved) : unsaved;
   } catch {
-    return [];
+    return unsaved;
   }
 }
 
 function writeSeen(seen: string[]): void {
   try {
     window.localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(seen.slice(-SEEN_LIMIT)));
+    unsaved = [];
   } catch {
+    unsaved = seen.slice(-SEEN_LIMIT);
     // Without storage a reload can add a closed tab back; nothing breaks.
   }
 }

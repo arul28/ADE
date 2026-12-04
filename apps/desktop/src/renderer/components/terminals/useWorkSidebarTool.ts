@@ -214,6 +214,12 @@ export function useWorkSidebarTool(
   const write = useCallback(
     (next: Partial<Pick<WorkProjectViewState, "workSidebarTool" | "workSidebarOpenTools" | "workSidebarClosedTools">>) => {
       if (!toolStateKey) return;
+      const current = latestStrip.current;
+      latestStrip.current = {
+        tool: next.workSidebarTool === undefined ? current.tool : next.workSidebarTool,
+        openTools: next.workSidebarOpenTools ?? current.openTools,
+        closedTools: next.workSidebarClosedTools ?? current.closedTools,
+      };
       if (laneId) {
         setLaneWorkViewState(toolStateKey, laneId, next);
       } else {
@@ -282,7 +288,8 @@ export function useWorkSidebarTool(
         // the pane, and that is also how a minimize looks.
         if (target === "ios") {
           suppressAppleMiniPlayerHandoff();
-          if (getAppleMiniPlayerTarget()?.laneId === laneId) retakeAppleMiniPlayer();
+          const floating = getAppleMiniPlayerTarget();
+          if (floating?.laneId === laneId && (!floating.runtimePin || !runtimePin || floating.runtimePin.key === runtimePin.key)) retakeAppleMiniPlayer();
         } else if (target === "android") {
           suppressAndroidMiniPlayerHandoff({ laneId, runtimePin });
           retakeAndroidMiniPlayer({ laneId, runtimePin });

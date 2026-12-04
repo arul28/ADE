@@ -188,11 +188,11 @@ export function useToolHandoff(args: {
   }, [endTouchHold, noteToAgent, sessionId]);
 
   /**
-   * The person tapped the device's picture. While the agent uses it
-   * (`agentNow`) that takes it over, so the two never tap at once.
+   * The person touched the device's picture. While the agent uses it
+   * (`agentUses`) that takes it over, so the two do not work on it at once.
    */
-  const touch = useCallback((tile: CatalogCardView, agentNow: boolean) => {
-    if (agentNow && heldRef.current?.tool !== tile.tool) takeOver(tile);
+  const touch = useCallback((tile: CatalogCardView, agentUses: boolean) => {
+    if (agentUses && heldRef.current?.tool !== tile.tool) takeOver(tile);
     else if (touchTimerRef.current == null) return;
     endTouchHold();
     touchTimerRef.current = window.setTimeout(() => handBackRef.current(), TOUCH_HOLD_MS);

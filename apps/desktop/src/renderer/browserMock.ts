@@ -1819,7 +1819,9 @@ const BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS = {
   hostIsLocal: false,
 };
 
-const browserMockMacScreen = createMockMacScreen(BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS) as any;
+const browserMockMacScreen = (browserMockParam("mockRemoteWork") === null
+  ? createMockMacScreen(BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS)
+  : null) as any;
 
 /** `?mockRemoteWork`'s machine: a Mac whose screen for the work copy is off. */
 function browserMockRemoteMacDesktopStatus() {
