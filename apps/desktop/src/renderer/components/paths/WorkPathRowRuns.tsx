@@ -64,6 +64,8 @@ export const WorkPathRowRuns = memo(function WorkPathRowRuns({ copyKey, pin, cha
           onOpenChange={(open) => { if (!open) closeStep(); }}
           title={detailRun.steps.find((step) => step.id === openStep.stepId)?.title ?? detailRun.pathName}
           hideHeader
+          material="none"
+          bodyPadding={false}
           size="lg"
           stopClickPropagation
         >

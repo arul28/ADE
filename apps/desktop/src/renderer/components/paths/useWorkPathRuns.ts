@@ -137,8 +137,9 @@ function groupRuns(runs: readonly WorkPathRunView[]): Map<string, WorkPathRunVie
 }
 
 /**
- * One run changed on its copy. The list shows active runs only, so a finished
- * or cancelled run leaves it. Older revisions are dropped (see `seen`).
+ * One run changed on its copy. The list shows active runs, plus one that
+ * completes while it is listed; a cancelled run leaves it. Older revisions are
+ * dropped (see `seen`).
  */
 function applyChange(entry: CopyEntry, event: WorkPathChangedEvent): boolean {
   const seen = entry.seen.get(event.runId) ?? -1;
@@ -152,7 +153,10 @@ function applyChange(entry: CopyEntry, event: WorkPathChangedEvent): boolean {
   const chat = event.run?.chatSessionId ?? event.chatSessionId;
   const before = entry.runsByChat.get(chat) ?? EMPTY_RUNS;
   const index = before.findIndex((run) => run.id === event.runId);
-  const keep = event.run && event.run.status === "active" ? event.run : null;
+  // A run that finishes while it is on screen stays, so the person sees it
+  // reach "7 of 7"; the next read of the copy (active runs only) drops it.
+  // A cancelled run leaves at once.
+  const keep = event.run && (event.run.status === "active" || (event.run.status === "completed" && index >= 0)) ? event.run : null;
   if (index < 0 && !keep) return false;
   if (index >= 0 && keep && before[index] === keep) return false;
   const after = index >= 0 ? before.filter((_, at) => at !== index) : [...before];

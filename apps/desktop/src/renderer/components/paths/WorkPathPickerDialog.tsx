@@ -60,7 +60,9 @@ export default function WorkPathPickerDialog({ pin, chatSessionId, onClose }: {
   }
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }} title="Run a Path" hideHeader size="lg" stopClickPropagation>
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }} title="Run a Path" hideHeader
+          material="none"
+          bodyPadding={false} size="lg" stopClickPropagation>
       {definitions == null && !readError ? <p role="status">Reading Paths…</p> : (
         <PathPicker
           definitions={definitions ?? []}

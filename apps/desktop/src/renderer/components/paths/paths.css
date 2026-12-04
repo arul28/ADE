@@ -108,7 +108,9 @@
 .ade-path-step-row {
   width: 100%;
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
+  /* The title keeps its width first; the reason takes what is left and
+     truncates (its full text is in the tooltip). */
+  grid-template-columns: 14px minmax(0, max-content) minmax(56px, 1fr);
   align-items: center;
   gap: 7px;
   padding: 4px 6px;
@@ -160,6 +162,11 @@
   min-width: 0;
 }
 
+/* A step with no reason gives its title the whole row. */
+.ade-path-step-row:not(:has(.ade-path-step-reason)) {
+  grid-template-columns: 14px minmax(0, 1fr);
+}
+
 .ade-path-step-row[data-status="done"] .ade-path-step-title {
   color: var(--kit-text-2);
 }
@@ -176,7 +183,8 @@
   font-size: 10.5px;
   color: var(--kit-text-3);
   white-space: nowrap;
-  max-width: 150px;
+  min-width: 0;
+  text-align: right;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -664,6 +672,11 @@
 
 .ade-path-input {
   flex: 1;
+}
+
+/* The picker rail is a column: its filter keeps its own height. */
+.ade-path-picker-rail > .ade-path-input {
+  flex: none;
 }
 
 .ade-path-select {

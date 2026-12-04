@@ -149,9 +149,7 @@ export const PathRunBlock = React.memo(function PathRunBlock({
                   <span className="ade-path-step-reason" title={step.reason}>
                     {step.reason}
                   </span>
-                ) : (
-                  <span />
-                )}
+                ) : null}
               </button>
             );
           })}
