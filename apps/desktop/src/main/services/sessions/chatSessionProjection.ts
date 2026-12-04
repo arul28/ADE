@@ -171,6 +171,7 @@ export function projectChatOntoSession(
    * one row to carry a claim about a different row is how the two drift.
    */
   parentIdentityKey?: string | null,
+  parentBotId?: string | null,
 ): TerminalSessionSummary {
   const base: TerminalSessionSummary = {
     ...session,
@@ -222,6 +223,7 @@ export function projectChatOntoSession(
     ...(chat.orchestrationParentSessionId && (parentIdentityKey ?? chat.parentIdentityKey)
       ? { parentIdentityKey: parentIdentityKey ?? chat.parentIdentityKey }
       : {}),
+    ...(chat.orchestrationParentSessionId && parentBotId ? { parentBotId } : {}),
     ...(chat.spawnKind ? { spawnKind: chat.spawnKind } : {}),
     ...(chat.sideChatSessionId ? { sideChatSessionId: chat.sideChatSessionId } : {}),
     // Recent commands on other machines (their shells). Which of them the
@@ -255,7 +257,7 @@ export function projectChatSummariesOntoSessions(
    * identity here costs one map and makes the lineage stamp a pure function of
    * host state: no extra fetch, no renderer cache, and nothing to go stale.
    */
-  const identityKeyBySessionId = new Map<string, string>();
+  const identityBySessionId = new Map<string, Pick<AgentChatSessionSummary, "identityKey" | "botId">>();
   const chatSummaryBySessionId = new Map<string, AgentChatSessionSummary>();
   for (const chat of allChats) {
     // Side chats are absent from Work but count when checking a lane's open work.
@@ -265,7 +267,7 @@ export function projectChatSummariesOntoSessions(
     }
     if (chat.identityKey) {
       hiddenSessionIds.add(chat.sessionId);
-      identityKeyBySessionId.set(chat.sessionId, chat.identityKey);
+      identityBySessionId.set(chat.sessionId, chat);
     } else {
       chatSummaryBySessionId.set(chat.sessionId, chat);
     }
@@ -277,10 +279,10 @@ export function projectChatSummariesOntoSessions(
       if (!isChatToolType(session.toolType)) return session;
       const chat = chatSummaryBySessionId.get(session.id);
       if (!chat) return fallbackUnprojectedChatSession(session);
-      const parentIdentityKey = chat.orchestrationParentSessionId
-        ? identityKeyBySessionId.get(chat.orchestrationParentSessionId) ?? null
-        : null;
-      return projectChatOntoSession(session, chat, parentIdentityKey);
+      const parent = chat.orchestrationParentSessionId
+        ? identityBySessionId.get(chat.orchestrationParentSessionId)
+        : undefined;
+      return projectChatOntoSession(session, chat, parent?.identityKey ?? null, parent?.botId);
     });
 }
 
@@ -471,14 +473,13 @@ export async function getSessionWithChatProjection(
     // Same fact, same source, one row at a time: the detail path has no roster
     // to index, so it asks the host for the parent directly rather than letting
     // the caller supply an answer the list path derived.
-    let parentIdentityKey: string | null = null;
+    let parent: AgentChatSessionSummary | null = null;
     if (chat.orchestrationParentSessionId && services.agentChatService) {
-      const parent = await services.agentChatService.getSessionSummary(
+      parent = await services.agentChatService.getSessionSummary(
         chat.orchestrationParentSessionId,
       );
-      parentIdentityKey = parent?.identityKey ?? null;
     }
-    return one(projectChatOntoSession(session, chat, parentIdentityKey));
+    return one(projectChatOntoSession(session, chat, parent?.identityKey ?? null, parent?.botId));
   } catch (error) {
     services.logger.warn("sessions.chat_projection_failed", {
       sessionId,

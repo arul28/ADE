@@ -130,7 +130,8 @@ the chat's machine and write the account-wide list (`mcpServerRequest.ts`).
   another machine replaced the server under that name meanwhile, nothing is
   removed.
 
-The chat keeps its tools until the person presses **Refresh chat**.
+The chat gets the change with its next message (see below), or at once when
+the person presses **Refresh chat**.
 
 ## Browser sign-in
 
@@ -199,9 +200,17 @@ Decided at launch by `resolveMcpRegistryForLaunch`
 | Devin Cloud chats | none (the cloud relay has no MCP injection) |
 | Personal chats, side jobs, SDK chats | none |
 
-A change reaches chats started after it. A running chat shows the **Refresh
-chat** chip (`McpRefreshChip.tsx`, from `mcp_registry.chatStatus` on the chat's
-machine); pressing it restarts the agent session and keeps the conversation.
+A running chat picks a change up by itself: when a message starts a turn and
+the chat is idle, with no background job and no open question, its machine ends
+the agent's process first, so the turn starts with the current list and resumes
+the conversation (`refreshIntegrationsBeforeTurn`). Nothing polls, and a new
+integration wakes no idle chat. It is the same for every provider's chats, and
+for scouts and personal chats (their one server is `daex-apps`). A provider's
+own CLI in a terminal, and a cloud run of Cursor or Devin, keep the list they
+started with. Until that message, the chat shows **New integration added ·
+Refresh chat** (`McpRefreshChip.tsx`, from `mcp_registry.chatStatus` on the
+chat's machine); pressing it restarts the agent session now and keeps the
+conversation.
 
 **Same-named servers.** Claude, Codex and Copilot replace a same-named config
 server with the launch's; Cursor's inline server wins; OpenCode merges by name.
