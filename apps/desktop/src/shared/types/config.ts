@@ -1436,7 +1436,7 @@ export type PinnedProviderToolStatus = {
   runningVersion: string | null;
   /**
    * True when `version` is the SDK platform package's version, not the
-   * runtime's (Copilot: SDK 2.0.4 ships runtime 1.0.117; Claude Code likewise).
+   * runtime's (Copilot: SDK 2.0.7 ships runtime 1.0.120; Claude Code likewise).
    * Absent from older hosts and for every other tool.
    */
   pinIsSdk?: boolean;

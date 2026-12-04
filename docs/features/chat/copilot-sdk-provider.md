@@ -62,8 +62,8 @@ renderer or iOS.
   standalone runtime's build installs only that package, and the CLI bundle
   inlines the SDK from there. Bump both together; `verify-built-cli.mjs`
   fails a build whose bundles name a package `apps/ade-cli` does not install.
-- `@microsoft/copilot-sdk` 2.0.4 (`apps/desktop/package.json`) ships runtime
-  1.0.117 (SDK protocol 4) in `@microsoft/copilot-sdk-<platform>`. DAEX pins
+- `@microsoft/copilot-sdk` 2.0.7 (`apps/desktop/package.json`) ships runtime
+  1.0.120 (SDK protocol 4) in `@microsoft/copilot-sdk-<platform>`. DAEX pins
   it as tool `copilot` (from `package-lock.json`) and downloads it to
   `~/.ade/tools`; the installer does not carry it.
 - The worker starts it as a child process with
@@ -72,7 +72,7 @@ renderer or iOS.
   default is to load the runtime into the worker process; DAEX never does,
   since it runs its own pinned runtime with its own env and home.
 - The terminal pin `copilot-cli` (`apps/ade-cli/scripts/pins/copilot-cli.json`)
-  is 1.0.117 too, so a chat and a terminal run the same Copilot. The runtime
+  is 1.0.120 too, so a chat and a terminal run the same Copilot. The runtime
   must stay the version its SDK names (the SDK's `package.json`
   `copilotCliVersion`); move `copilot-cli` to that version with a chat bump.
   Both share `~/.copilot`, so a session one wrote can be continued in the
@@ -196,11 +196,15 @@ with session create and resume (`permissionMode`), so a resumed session never
 starts a turn in the mode it was saved with. Plan's session mode, and the check
 of what Copilot accepted, still follow once the session is open.
 
-**Read-only commands still ask in Ask.** Copilot says it runs commands it
-recognizes as read-only without asking, but on Windows (PowerShell) `git
-status`, `git log`, `ls`, `Get-ChildItem` and `Get-Content` all reached DAEX's
-card in live checks on runtimes 1.0.112 and 1.0.117; Copilot marked each one
-`readOnly: false`. macOS and Linux shells were not checked.
+**Read-only commands run without a card.** From runtime 1.0.119, a manual
+mode (Plan, Ask, Auto-edit) sends DAEX a shell request that Copilot would
+have run unasked, marked `readOnly: true` (with `canOfferSessionApproval:
+false`); 1.0.117 ran those itself. DAEX approves such a shell request once,
+unless policy denies by fallback or it writes through a redirection, so
+nothing changes for the person. Only `kind: "shell"` counts: an MCP request's
+`readOnly` is the tool's own claim. On Windows (PowerShell) runtimes 1.0.112
+and 1.0.117 marked `git status`, `ls` and `Get-Content` `readOnly: false`, so
+those still asked there.
 
 - **Allow for this session** appears only when Copilot can remember it
   (`canOfferSessionApproval` plus a `promptRequest` to scope the rule). The

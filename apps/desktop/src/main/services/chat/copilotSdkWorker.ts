@@ -423,9 +423,20 @@ function sessionConfig(config: CopilotSdkSessionConfig, resume = false, autoMode
     // The opt-in is not persisted, so a resume supplies it again (off is sent
     // too, so a resumed session drops it). Copilot has no image generation on
     // a custom (BYOK) route. The machine's provider settings can turn it off.
+    //
+    // `change_session_directory` (the user's `sessionDirectoryTool` setting in
+    // the shared ~/.copilot, honored by SDK sessions since runtime 1.0.119)
+    // would move the agent out of its lane's worktree, so it is never offered.
+    // Utility sessions also skip the user's and plugins' hooks and startup
+    // prompts, as they skip their MCP servers.
     ...(interactive
-      ? (customRoute ? {} : { tools: { imageGeneration: { enabled: config.imageGeneration !== false } } })
-      : { tools: { availableTools: [] }, instructions: { skipCustomInstructions: true } }),
+      ? {
+        tools: {
+          ...(customRoute ? {} : { imageGeneration: { enabled: config.imageGeneration !== false } }),
+          excludedTools: ["change_session_directory"],
+        },
+      }
+      : { tools: { availableTools: [] }, instructions: { skipCustomInstructions: true }, hooks: { enableHostHooks: false } }),
     permissions: {
       onRequest: interactive
         // The safety judge's recommendation (`assistedApproval`), managed policy

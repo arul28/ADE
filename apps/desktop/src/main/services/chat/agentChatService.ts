@@ -72833,6 +72833,19 @@ export function createAgentChatService(args: {
         ) {
           return { kind: "approve-once", approvedInteractively: false };
         }
+        // Runtime 1.0.119 sends a shell request it would have run unasked (its
+        // remaining work only reads) to the host marked `readOnly`, which
+        // 1.0.117 never did: keep running those without a card. Only shell
+        // requests: an MCP request's `readOnly` is the tool's own claim.
+        if (
+          !managedApprovalRequired
+          && kind === "shell"
+          && (request.readOnly === true || prompt?.readOnly === true)
+          && request.hasWriteFileRedirection !== true
+          && !permissionPolicyDeniesByFallback(target.session)
+        ) {
+          return { kind: "approve-once", approvedInteractively: false };
+        }
         // Assisted: Copilot's safety judge attaches a recommendation and leaves
         // the decision to ADE. Only an explicit "approve" skips the prompt;
         // "requireApproval", "excluded" and judge errors still ask.

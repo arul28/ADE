@@ -1,42 +1,42 @@
 {
   "tool": "copilot-cli",
-  "version": "1.0.117",
-  "source": "npm @github/copilot@1.0.117 platform packages",
+  "version": "1.0.120",
+  "source": "npm @github/copilot@1.0.120 platform packages",
   "targets": {
     "darwin-arm64": {
       "format": "npm-tarball",
       "package": "@github/copilot-darwin-arm64",
-      "version": "1.0.117",
-      "tarball": "https://registry.npmjs.org/@github/copilot-darwin-arm64/-/copilot-darwin-arm64-1.0.117.tgz",
-      "integrity": "sha512-lGmBYo1kShv8vgNTyF+RJ40Bbeqbw4pnb5gZcV9N8emfNe7mfJpLxMrPxftorHoNjVDTaIFdjaXvlFZBbdYiVg=="
+      "version": "1.0.120",
+      "tarball": "https://registry.npmjs.org/@github/copilot-darwin-arm64/-/copilot-darwin-arm64-1.0.120.tgz",
+      "integrity": "sha512-9xGkMF/45t07l1QsLw25FmoNKLMcy89/HOZVcruB3eHiaYpeFa/0PnfQbT5xEkik8jYopdeB/dg04JhdAmGL1Q=="
     },
     "darwin-x64": {
       "format": "npm-tarball",
       "package": "@github/copilot-darwin-x64",
-      "version": "1.0.117",
-      "tarball": "https://registry.npmjs.org/@github/copilot-darwin-x64/-/copilot-darwin-x64-1.0.117.tgz",
-      "integrity": "sha512-tp9ZNxNBna713uwc1oypzc3AhtPI2HHB3bd4h3wkd6x5kZKG+3jkn1ByO5r01NP29Po0w7eA01XqvINTxYPOcA=="
+      "version": "1.0.120",
+      "tarball": "https://registry.npmjs.org/@github/copilot-darwin-x64/-/copilot-darwin-x64-1.0.120.tgz",
+      "integrity": "sha512-YRQU/f4tpg8m5ojuc1As+9bGhe+hl7J5NV4/NLTUjAxP0+Gzs5rBmi5UxV71pBexu3FpjWbt5FXEZQxq7evNtQ=="
     },
     "linux-arm64": {
       "format": "npm-tarball",
       "package": "@github/copilot-linux-arm64",
-      "version": "1.0.117",
-      "tarball": "https://registry.npmjs.org/@github/copilot-linux-arm64/-/copilot-linux-arm64-1.0.117.tgz",
-      "integrity": "sha512-LvIfnFTJFVcwN6jwxwWh7Z5rxwYBwfjamKe+q6/Ho8xQubgWLDDSXyzLWnN1n8nssUs1xfOmaTSnVZvrytsOsg=="
+      "version": "1.0.120",
+      "tarball": "https://registry.npmjs.org/@github/copilot-linux-arm64/-/copilot-linux-arm64-1.0.120.tgz",
+      "integrity": "sha512-nGg1KtbNFo5//8U6efoV/Dtkw56lwJCu5cUGZirY3tDAPH/8UGlTsZr842AE7HS9d34Nfj0MeDsOE6GnpgbEwQ=="
     },
     "linux-x64": {
       "format": "npm-tarball",
       "package": "@github/copilot-linux-x64",
-      "version": "1.0.117",
-      "tarball": "https://registry.npmjs.org/@github/copilot-linux-x64/-/copilot-linux-x64-1.0.117.tgz",
-      "integrity": "sha512-Q6BeoEK6HMqWjKgeA1npVrGT4CCZeECRR2e1ifbSXNu0lZK+V+vUeFYisx+hJjXzH2GtNr2dy9OsP8ktq9vBsA=="
+      "version": "1.0.120",
+      "tarball": "https://registry.npmjs.org/@github/copilot-linux-x64/-/copilot-linux-x64-1.0.120.tgz",
+      "integrity": "sha512-lh4GSqx3b1Ht89RYvMOUmd9LAxYmZr/qyYdApLPKOkyxo6qoqtDxjZ8g4XFkZIB5XmG6UJux+t3SPfyHByPA6A=="
     },
     "win32-x64": {
       "format": "npm-tarball",
       "package": "@github/copilot-win32-x64",
-      "version": "1.0.117",
-      "tarball": "https://registry.npmjs.org/@github/copilot-win32-x64/-/copilot-win32-x64-1.0.117.tgz",
-      "integrity": "sha512-Dimmc/wXwYQw9L6kt31lefZXcUCT9wPB8gePz2+jVt4IDP8qdVoLpo5FPzExEZR0Is69hiaTezPZmhjj758D3w=="
+      "version": "1.0.120",
+      "tarball": "https://registry.npmjs.org/@github/copilot-win32-x64/-/copilot-win32-x64-1.0.120.tgz",
+      "integrity": "sha512-RjPt6Hqxuggk4YIv0gBaNLKgy23PlIM1woQU45dQohot96zMNDihi/lTErqJ2PpTpzC+bkM0YpdInfe3lhaXJA=="
     }
   }
 }
