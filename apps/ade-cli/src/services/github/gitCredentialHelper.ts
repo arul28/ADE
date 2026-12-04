@@ -201,7 +201,7 @@ export type CloudGitCredentialHelperOutcome =
 
 function runGitConfig(args: string[], cwd: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile("git", args, { cwd, timeout: 10_000, maxBuffer: 64 * 1024 }, (error, stdout, stderr) => {
+    execFile("git", args, { cwd, timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       const code = !error ? 0 : typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : 127;
       resolve({ exitCode: code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
     });
@@ -227,8 +227,17 @@ function writeHelperState(adeHome: string, state: CredentialHelperState): void {
   const file = helperStatePath(adeHome);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-  fs.renameSync(temp, file);
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } catch (error) {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+    throw error;
+  }
 }
 
 /** True when every non-empty helper entry in `entries` is DAEX's own helper. */

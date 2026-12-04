@@ -198,13 +198,7 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
                 hostedSkipped.push({ id: entry.id, reason: `it could not be uploaded to ${BRAND.CLOUD_NAME}'s proof store` });
                 continue;
               }
-              let size = entry.bytes;
-              try {
-                size = fs.statSync(filePath).size;
-              } catch {
-                // Fall back to staged byte size.
-              }
-              if (size > HOSTED_PR_PROOF_MAX_BYTES) {
+              if (entry.bytes > HOSTED_PR_PROOF_MAX_BYTES) {
                 hostedSkipped.push({ id: entry.id, reason: `it exceeds ${BRAND.CLOUD_NAME}'s 10 MB proof upload limit` });
                 continue;
               }

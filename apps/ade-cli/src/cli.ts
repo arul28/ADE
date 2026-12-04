@@ -32747,7 +32747,12 @@ async function runServe(
         cloudGithubHydrating = (async () => {
           const { createHeadlessAccountVaultBridge } = await import("./services/account/accountRuntimeLifecycle");
           const stores = machineAccountStoresForRecords();
-          const status = await stores.vault.sync({ maxAgeMs: 30_000 }).catch(() => "failed" as const);
+          const status = await stores.vault.sync({ maxAgeMs: 30_000 }).catch((error: unknown) => {
+            headlessProjectLogger.warn("cloud.github_vault_sync_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return "failed" as const;
+          });
           if (status === "failed" || !brainAccountAuthService.getStatus().signedIn) return;
           const githubService = createHeadlessGitHubService(process.cwd(), headlessProjectLogger, {
             ...brainGithubAccountOptions(),
@@ -33305,8 +33310,16 @@ async function runServe(
     });
     const cloneWithHydration = async (input: Parameters<typeof service.cloneRepository>[0]) => {
       if (stores && brainAccountAuthService.getStatus().signedIn) {
-        await stores.vault.sync({ maxAgeMs: 30_000 }).catch(() => undefined);
-        await githubService.hydratePatFromVault().catch(() => undefined);
+        await stores.vault.sync({ maxAgeMs: 30_000 }).catch((error: unknown) => {
+          headlessProjectLogger.warn("cloud.clone_vault_sync_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        await githubService.hydratePatFromVault().catch((error: unknown) => {
+          headlessProjectLogger.warn("cloud.clone_github_hydrate_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       }
       return await service.cloneRepository(input);
     };
