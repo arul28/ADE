@@ -1593,8 +1593,10 @@ export function ChatBuiltInBrowserPanel({
   const handleReload = useCallback(() => {
     // A tunneled page reloads through the tunnel: the forward it sits on may
     // be gone (a restart, a reconnect), and loading the remote address again
-    // makes a live one. A forward that is still up is reused.
-    if (activeTabTunnel && currentUrl) {
+    // makes a live one. A forward that is still up is reused. Only while the
+    // pane points at the tab's own machine: after a switch, the tunnel would
+    // be rebuilt on the other machine, so the tab reloads where it is.
+    if (activeTabTunnel && currentUrl && activeTabTunnel.tunnel.machineKey === remotePin?.targetId) {
       navigateToUrl(currentUrl);
       return;
     }
@@ -1604,7 +1606,7 @@ export function ChatBuiltInBrowserPanel({
       showLocalPage();
       await refreshStatus();
     });
-  }, [activeTabTunnel, browserScope, currentUrl, navigateToUrl, refreshStatus, runBusy, showLocalPage]);
+  }, [activeTabTunnel, browserScope, currentUrl, navigateToUrl, refreshStatus, remotePin?.targetId, runBusy, showLocalPage]);
 
   const handleStop = useCallback(() => {
     void runBusy("stop", async () => {

@@ -7,7 +7,7 @@ import {
   type RemoteLoopbackTunnel,
 } from "../../../../shared/remoteLoopbackUrl";
 import { reconcileTabTunnels, setTabTunnel, type TabTunnelMap } from "../browserRemoteTunnels";
-import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
+import { registerAccountOwnedCache, useOnAccountOwnedDrop } from "../../../state/accountOwnedCaches";
 import { isWebClientMode } from "../../../lib/webClientMode";
 
 /*
@@ -179,6 +179,19 @@ export function useBrowserTabTunnels(
   remotePinRef.current = remotePin;
   const remotePinKey = remotePin?.key ?? null;
   const checkedRef = useRef(new Set<string>());
+  /*
+    A sign-out or a change of account drops every tunnel this pane holds
+    (another machine's data, \`accountOwnedCaches\`), and a describe that was
+    in flight when it happened is ignored: the next account can reach the
+    same machine with the same pin key, so the key alone cannot tell.
+  */
+  const accountEpochRef = useRef(0);
+  useOnAccountOwnedDrop(remotePinKey, () => {
+    accountEpochRef.current += 1;
+    checkedRef.current.clear();
+    tabTunnelsRef.current = {};
+    setTabTunnels({});
+  });
   useEffect(() => {
     const pin = remotePinRef.current;
     const describe = window.ade?.builtInBrowser?.describeOwnForward;
@@ -218,9 +231,11 @@ export function useBrowserTabTunnels(
       const checkKey = `${remotePinKey}|${tab.id}|${parsed.url.host}`;
       if (checkedRef.current.has(checkKey)) continue;
       checkedRef.current.add(checkKey);
+      const accountEpoch = accountEpochRef.current;
       void describe({ url }, pin)
         .then((tunnel) => {
           if (!tunnel || tabTunnelsRef.current[tab.id] || remotePinRef.current?.key !== remotePinKey) return;
+          if (accountEpochRef.current !== accountEpoch) return;
           rememberTabTunnel(tab.id, tunnel);
           onRecoveredRef.current(tab.id);
         })

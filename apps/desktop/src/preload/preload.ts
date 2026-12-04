@@ -2655,8 +2655,11 @@ ipcRenderer.on(IPC.remoteRuntimePortForwardsInvalidated, (_event, payload) => {
 });
 
 /**
- * Which remote port each local forward port this window was handed stands for,
- * keyed `${targetId}:${localPort}`.
+ * Which remote port each local forward address this window was handed stands
+ * for, keyed `${targetId}|${localHost}:${localPort}`: only that exact address
+ * (the forward's own host and port) is ever read as the port behind it, never
+ * another loopback spelling of the same port, which on the other machine is
+ * its own server.
  *
  * A tab on a forward loads `http://127.0.0.1:<ephemeral>`. Whenever that raw
  * address reaches a person (the panel that knew the mapping remounted, or the
@@ -2673,7 +2676,7 @@ const REMOTE_LOOPBACK_REVERSE_LIMIT = 256;
 
 function rememberRemoteLoopbackForward(targetId: string, forward: RemoteRuntimePortForward, remotePort: number): void {
   if (!Number.isInteger(forward.localPort) || forward.localPort <= 0) return;
-  const key = `${targetId}:${forward.localPort}`;
+  const key = remoteLoopbackForwardKey(targetId, forward.localHost, forward.localPort);
   remoteLoopbackRemotePortByLocalPort.delete(key);
   remoteLoopbackRemotePortByLocalPort.set(key, remotePort);
   if (remoteLoopbackRemotePortByLocalPort.size > REMOTE_LOOPBACK_REVERSE_LIMIT) {
@@ -2682,12 +2685,16 @@ function rememberRemoteLoopbackForward(targetId: string, forward: RemoteRuntimeP
   }
 }
 
-/** The remote port behind a loopback address on one of this window's forwards, else null. */
-function remotePortForLocalForward(targetId: string, localPort: number): number | null {
+function remoteLoopbackForwardKey(targetId: string, localHost: string, localPort: number): string {
+  return `${targetId}|${localHost.trim().toLowerCase()}:${localPort}`;
+}
+
+/** The remote port behind exactly one of this window's forward addresses, else null. */
+function remotePortForLocalForward(targetId: string, localHost: string, localPort: number): number | null {
   // Forwards listen on OS-assigned ports, all in the ephemeral range; a port a
   // person picked (3000, 5173) is never read as one of ours.
   if (localPort < EPHEMERAL_LOOPBACK_PORT_MIN) return null;
-  return remoteLoopbackRemotePortByLocalPort.get(`${targetId}:${localPort}`) ?? null;
+  return remoteLoopbackRemotePortByLocalPort.get(remoteLoopbackForwardKey(targetId, localHost, localPort)) ?? null;
 }
 
 function ensureRemoteLoopbackForward(
@@ -2744,7 +2751,7 @@ function remoteLoopbackTarget(
 ): { text: string; parsed: { url: URL; port: number }; ownForward: { host: string; port: number } | null } | null {
   const parsed = parseLoopbackUrl(url);
   if (!parsed) return null;
-  const behind = remotePortForLocalForward(binding.targetId, parsed.port);
+  const behind = remotePortForLocalForward(binding.targetId, parsed.url.hostname, parsed.port);
   if (behind == null) return { text: url, parsed, ownForward: null };
   const text = rewriteUrlHostPort(url, "localhost", behind);
   const remote = parseLoopbackUrl(text);
