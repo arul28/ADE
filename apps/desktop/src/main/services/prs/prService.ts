@@ -4393,7 +4393,7 @@ export function createPrService({
    * piled up (this computer slept, the relay was down) arrive hours late and
    * must not write a merged PR back to open.
    */
-  const savedStateNewerThanEvent = (event: GitHubPrProjectionRow): string | null => {
+  const savedStateNewerThanEvent = (event: GitHubPrProjectionRow): { state: string; listRowIsNewer: boolean } | null => {
     const filter = repoSqlFilterFor(repoVariantsFor({ owner: event.repo_owner, name: event.repo_name }));
     const projected = db.get<{ state: string; updated_at: string | null }>(
       `select state, updated_at from github_pr_projections
@@ -4402,22 +4402,24 @@ export function createPrService({
       [projectId, ...filter.params, event.github_pr_number],
     );
     const linked = getRowForRepoPr(event.repo_owner, event.repo_name, Number(event.github_pr_number));
-    let newest: { state: string; atMs: number; isLinked: boolean } | null = null;
+    const eventAtMs = parseIsoMs(event.updated_at);
+    const listRowIsNewer = projected != null && parseIsoMs(projected.updated_at) > eventAtMs;
+    let newest: { state: string; atMs: number } | null = null;
     for (const saved of [projected, linked]) {
-      const isLinked = saved === linked;
       if (!saved?.state) continue;
       // GitHub never reopens a merged PR, so no event undoes a merge and no
       // saved state outweighs one.
-      if (saved.state === "merged" && event.state !== "merged") return "merged";
+      if (saved.state === "merged" && event.state !== "merged") return { state: "merged", listRowIsNewer };
       if (event.state === "merged" && saved.state !== "merged") continue;
-      // A linked row holds when a read of GitHub ended, so the PR can have changed just before.
-      const atMs = parseIsoMs(saved.updated_at) - (isLinked ? 60_000 : 0);
-      if (!newest || atMs > newest.atMs) newest = { state: saved.state, atMs, isLinked };
+      const atMs = parseIsoMs(saved.updated_at);
+      if (!newest || atMs > newest.atMs) newest = { state: saved.state, atMs };
     }
-    // The linked row agrees: the list row may still need this event.
-    if (newest?.isLinked && newest.state === event.state) return null;
-    return newest && newest.atMs > parseIsoMs(event.updated_at) ? newest.state : null;
+    return newest && newest.atMs > eventAtMs ? { state: newest.state, listRowIsNewer } : null;
   };
+
+  /** A linked row that a read already moved on does not keep the list row from catching up. */
+  const listRowNeeds = (event: GitHubPrProjectionRow, newer: ReturnType<typeof savedStateNewerThanEvent>): boolean =>
+    !newer || (newer.state === event.state && !newer.listRowIsNewer);
 
   /** An old event whose open, closed or merged is no longer true. Draft counts as open. */
   const isContradicted = (event: GitHubPrProjectionRow, newerState: string | null): boolean =>
@@ -4442,7 +4444,7 @@ export function createPrService({
     // A refresh can save a newer state while the pages load.
     upsertGithubPrProjectionsFromRawPulls(repo, rawPulls.filter((rawPull) => {
       const projection = projectionFromRawPull(rawPull, "snapshot", null, repo);
-      return !projection || !savedStateNewerThanEvent(projection);
+      return !projection || listRowNeeds(projection, savedStateNewerThanEvent(projection));
     }));
     invalidateGithubSnapshotCache();
     scheduleCoalescedPrsUpdated();
@@ -10884,7 +10886,7 @@ export function createPrService({
           ? projectionFromRawPull(rawPull, eventName, deliveryId, githubWebhookRepoFromPayload(payload))
           : null;
         return {
-          ...(projection && isContradicted(projection, savedStateNewerThanEvent(projection))
+          ...(projection && isContradicted(projection, savedStateNewerThanEvent(projection)?.state ?? null)
             ? { contradicted: true }
             : {}),
           processed: false,
@@ -10958,15 +10960,18 @@ export function createPrService({
       let linkedPrIds: string[] = [];
 
       if (projection) {
-        const newerState = savedStateNewerThanEvent(projection);
+        const newer = savedStateNewerThanEvent(projection);
+        const newerState = newer?.state ?? null;
         const contradicted = isContradicted(projection, newerState);
+        if (listRowNeeds(projection, newer)) {
+          upsertGithubPrProjection(projection);
+          pruneGithubPrProjectionsForRepo({ owner: projection.repo_owner, name: projection.repo_name });
+        }
         if (newerState) {
           // The linked row is still read from GitHub again (`linkedPrIds`).
           const row = getRowForRepoPr(projection.repo_owner, projection.repo_name, Number(projection.github_pr_number));
           if (row) linkedPrIds = [row.id];
         } else {
-          upsertGithubPrProjection(projection);
-          pruneGithubPrProjectionsForRepo({ owner: projection.repo_owner, name: projection.repo_name });
           linkedPrIds = applyProjectionToLinkedPrRows(projection);
         }
         const repo = canonicalRepoFor({ owner: projection.repo_owner, name: projection.repo_name });
