@@ -10,7 +10,9 @@ import {
   logMachineEvent,
   machineMainLogPath,
   resetMachineMainLoggerForTests,
+  withMachineMainLoggerSuspended,
 } from "./machineLogger";
+import { forgetResolvedAdeDirs } from "../../../shared/adeDirNames";
 
 /**
  * The main process had no durable log until a project opened, so everything
@@ -135,6 +137,70 @@ describe("logMachineEvent", () => {
     process.env.ADE_HOME = path.join(tempHome(), ".ade");
 
     expect(getMachineMainLogger()).toBe(getMachineMainLogger());
+  });
+
+  // Critical path: desktop startup moves ~/.ade -> ~/.daex after early logging
+  // has already queued or flushed lines; on Windows an open WriteStream handle
+  // locks the folder against rename, and un-flushed lines must survive the move.
+  it("closes open log streams before moving the home and writes queued, active, and suspended lines once at the new path", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    // 1. Queued before flush: no file opened in the legacy folder, lines land once in .daex.
+    const rootA = tempHome();
+    const legacyA = path.join(rootA, ".ade");
+    const currentA = path.join(rootA, ".daex");
+    fs.mkdirSync(legacyA, { recursive: true });
+    process.env.ADE_HOME = legacyA;
+
+    logMachineEvent("info", "desktop.main_started", { phase: "queued" });
+    await withMachineMainLoggerSuspended(async () => {
+      expect(fs.existsSync(path.join(legacyA, "runtime", "desktop-main.jsonl"))).toBe(false);
+      fs.renameSync(legacyA, currentA);
+      process.env.ADE_HOME = currentA;
+      forgetResolvedAdeDirs();
+      getMachineMainLogger().info("daex_dir.moved", { phase: "queued" });
+    });
+    flushMachineMainLog();
+
+    const linesA = fs.readFileSync(path.join(currentA, "runtime", "desktop-main.jsonl"), "utf8").trim().split("\n");
+    expect(linesA.map((line) => JSON.parse(line).event)).toEqual(["desktop.main_started", "daex_dir.moved"]);
+
+    // 2. Active write with open stream: stream closes before fn runs, folder renames cleanly.
+    resetMachineMainLoggerForTests();
+    const rootB = tempHome();
+    const legacyB = path.join(rootB, ".ade");
+    const currentB = path.join(rootB, ".daex");
+    fs.mkdirSync(legacyB, { recursive: true });
+    process.env.ADE_HOME = legacyB;
+    const createWriteStream = vi.spyOn(fs, "createWriteStream");
+
+    const logger = getMachineMainLogger();
+    // 500 lines hits FLUSH_BATCH_SIZE synchronously and opens the WriteStream without waiting on a timer.
+    for (let index = 0; index < 500; index += 1) {
+      logger.info(index === 0 ? "before.move" : "batch.filler", { index });
+    }
+    await vi.waitFor(() => expect(createWriteStream).toHaveBeenCalledTimes(1));
+    const openedStream = createWriteStream.mock.results[0]!.value as fs.WriteStream;
+    await vi.waitFor(() => expect(fs.existsSync(path.join(legacyB, "runtime", "desktop-main.jsonl"))).toBe(true));
+
+    await withMachineMainLoggerSuspended(async () => {
+      expect(openedStream.closed).toBe(true);
+      fs.renameSync(legacyB, currentB);
+      process.env.ADE_HOME = currentB;
+      forgetResolvedAdeDirs();
+      logger.info("during.move");
+    });
+    logger.info("after.move");
+    flushMachineMainLog();
+
+    const eventsB = fs.readFileSync(path.join(currentB, "runtime", "desktop-main.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).event as string);
+    expect(eventsB.filter((event) => event === "before.move")).toHaveLength(1);
+    expect(eventsB.filter((event) => event === "during.move")).toHaveLength(1);
+    expect(eventsB.filter((event) => event === "after.move")).toHaveLength(1);
+    expect(eventsB.slice(-2)).toEqual(["during.move", "after.move"]);
   });
 });
 

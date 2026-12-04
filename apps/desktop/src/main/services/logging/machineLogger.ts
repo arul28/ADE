@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
-import { createFileLogger, type FileLoggerOptions, type Logger } from "./logger";
+import { createFileLogger, type FileLogger, type FileLoggerOptions, type Logger } from "./logger";
 
 /**
  * The desktop main process's MACHINE-scoped log.
@@ -41,17 +41,18 @@ export function machineMainLogPath(env: NodeJS.ProcessEnv = process.env): string
  * that runs before the app does. A machine whose `~/.ade` cannot even be
  * resolved still starts ADE.
  */
-export const NOOP_LOGGER: Logger = {
+export const NOOP_LOGGER: FileLogger = {
   debug: () => {},
   info: () => {},
   warn: () => {},
   error: () => {},
   flushSync: () => {},
+  close: async () => [],
 };
 
 export function createMachineMainLogger(
   options: { env?: NodeJS.ProcessEnv; fileLogger?: FileLoggerOptions } = {},
-): Logger {
+): FileLogger {
   try {
     return createFileLogger(machineMainLogPath(options.env), options.fileLogger);
   } catch {
@@ -62,16 +63,105 @@ export function createMachineMainLogger(
   }
 }
 
-let sharedMachineMainLogger: Logger | null = null;
+type BufferedMachineLogEvent = {
+  level: MachineLogLevel;
+  event: string;
+  meta?: Record<string, unknown>;
+};
+
+let innerMachineMainLogger: FileLogger | null = null;
+let suspendDepth = 0;
+let activeClosePromise: Promise<void> | null = null;
+let pendingRawLines: string[] = [];
+let bufferedEvents: BufferedMachineLogEvent[] = [];
+
+function ensureInnerMachineMainLogger(): FileLogger {
+  if (!innerMachineMainLogger) {
+    const initialQueuedLines = pendingRawLines.length > 0 ? pendingRawLines.splice(0, pendingRawLines.length) : undefined;
+    innerMachineMainLogger = createMachineMainLogger(
+      initialQueuedLines ? { fileLogger: { initialQueuedLines } } : {},
+    );
+  }
+  return innerMachineMainLogger;
+}
+
+function writeMachineLog(level: MachineLogLevel, event: string, meta?: Record<string, unknown>): void {
+  if (suspendDepth > 0) {
+    bufferedEvents.push({ level, event, meta });
+    return;
+  }
+  ensureInnerMachineMainLogger()[level](event, meta);
+}
+
+// One stable wrapper so callers that capture `getMachineMainLogger()` before
+// the home folder moves (`trustSystemCertificates`, outbound proxy setup) keep
+// routing to the active sink and automatically pause during the move.
+const sharedMachineMainLogger: Logger = {
+  debug: (event, meta) => writeMachineLog("debug", event, meta),
+  info: (event, meta) => writeMachineLog("info", event, meta),
+  warn: (event, meta) => writeMachineLog("warn", event, meta),
+  error: (event, meta) => writeMachineLog("error", event, meta),
+  flushSync: () => {
+    if (suspendDepth > 0) return;
+    ensureInnerMachineMainLogger().flushSync?.();
+  },
+};
 
 export function getMachineMainLogger(): Logger {
-  if (!sharedMachineMainLogger) sharedMachineMainLogger = createMachineMainLogger();
   return sharedMachineMainLogger;
+}
+
+/**
+ * Suspends disk writes to `desktop-main.jsonl`, closes any open handle (awaiting
+ * `close` so Windows releases its lock on the machine home folder), runs `fn`,
+ * and reopens the log at the freshly resolved `machineMainLogPath()` carrying
+ * over any un-flushed or buffered lines.
+ *
+ * DAEX-WINDOW: lets desktop startup move `~/.ade` to `~/.daex` safely on
+ * Windows even if early startup logging already flushed to disk.
+ */
+export async function withMachineMainLoggerSuspended<T>(fn: () => Promise<T>): Promise<T> {
+  suspendDepth += 1;
+  try {
+    const previous = innerMachineMainLogger;
+    innerMachineMainLogger = null;
+    if (previous) {
+      const priorClose = activeClosePromise;
+      const closing = (async () => {
+        if (priorClose) await priorClose;
+        const unFlushed = await previous.close();
+        if (unFlushed.length > 0) pendingRawLines.push(...unFlushed);
+      })();
+      activeClosePromise = closing;
+      try {
+        await closing;
+      } finally {
+        if (activeClosePromise === closing) activeClosePromise = null;
+      }
+    } else if (activeClosePromise) {
+      await activeClosePromise;
+    }
+    return await fn();
+  } finally {
+    suspendDepth = Math.max(0, suspendDepth - 1);
+    if (suspendDepth === 0 && (pendingRawLines.length > 0 || bufferedEvents.length > 0)) {
+      const target = ensureInnerMachineMainLogger();
+      for (const entry of bufferedEvents.splice(0, bufferedEvents.length)) {
+        target[entry.level](entry.event, entry.meta);
+      }
+    }
+  }
 }
 
 /** Test seam: the shared logger caches the path it resolved at first use. */
 export function resetMachineMainLoggerForTests(): void {
-  sharedMachineMainLogger = null;
+  const previous = innerMachineMainLogger;
+  innerMachineMainLogger = null;
+  suspendDepth = 0;
+  activeClosePromise = null;
+  pendingRawLines = [];
+  bufferedEvents = [];
+  void previous?.close();
 }
 
 type MachineLogLevel = "debug" | "info" | "warn" | "error";

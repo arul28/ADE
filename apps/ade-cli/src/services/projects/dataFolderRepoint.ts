@@ -460,6 +460,12 @@ function rewriteJsonFile(file: string, pairs: RepointPair[]): boolean {
   return true;
 }
 
+/** Whether `repointMovedHome` still has work to do for this moved home. */
+export function hasHomeRepointPending(args: { legacyHome: string; currentHome: string }): boolean {
+  if (!isRealDirectory(args.currentHome) || isRealDirectory(args.legacyHome)) return false;
+  return !fs.existsSync(path.join(args.currentHome, "cache", HOME_MARKER_FILE));
+}
+
 /**
  * After the machine home moved (`~/.ade` → `~/.daex`): the absolute paths
  * DAEX keeps in the home's own JSON files (provider account homes in

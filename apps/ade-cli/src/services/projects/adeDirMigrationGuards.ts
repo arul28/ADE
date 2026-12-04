@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { defaultHomeSpellings, LEGACY_ADE_DIR_NAME, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
+import { defaultHomeSpellings, forgetResolvedAdeDirs, LEGACY_ADE_DIR_NAME, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import {
   ensureLegacyAdeDirLink,
@@ -12,7 +12,7 @@ import {
 import { normalizeProjectRootPath } from "./projectRoots";
 import { findListeningWindowsPipe, resolveMachineEndpointNames } from "./machineLayout";
 import { carryClaudeKeychainLoginsOnce } from "./claudeKeychainCarry";
-import { repointMovedHome } from "./dataFolderRepoint";
+import { hasHomeRepointPending, repointMovedHome } from "./dataFolderRepoint";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
 /**
@@ -149,13 +149,14 @@ async function isProjectOpenInAnotherBrain(
 
 /**
  * DAEX-WINDOW: moves this machine's default home from `~/.ade` to `~/.daex`
- * (`~/.ade-alpha` to `~/.daex-alpha`) at a brain start, before the brain
- * opens anything in it. Only a channel's default home: unset `ADE_HOME`, or
- * one that names a default home under either name (services pass it
- * explicitly). Any other `ADE_HOME` (a scratch home, a test, a dev machine)
- * is the person's folder and stays as it is. Skipped while any brain runs on
- * the home. A machine with no home yet gets `~/.daex` and its link now, so
- * nothing in this first run starts a separate `~/.ade`.
+ * (`~/.ade-alpha` to `~/.daex-alpha`) at a desktop or brain start, before the
+ * process opens anything in it. Only a channel's default home: unset
+ * `ADE_HOME`, or one that names a default home under either name (services and
+ * Alpha pass it explicitly). Any other `ADE_HOME` (a scratch home, a test, a
+ * dev machine) is the person's folder and stays as it is. Skipped while any
+ * brain or desktop bridge runs on the home. A machine with no home yet gets
+ * `~/.daex` and its link now, so nothing in this first run starts a separate
+ * `~/.ade`.
  */
 export async function migrateMachineHomeAtStart(args: {
   env?: NodeJS.ProcessEnv;
@@ -164,7 +165,7 @@ export async function migrateMachineHomeAtStart(args: {
   const env = args.env ?? process.env;
   if (isAdeCloudComputer(env)) return null;
   const homeDir = os.homedir();
-  const explicit = env.ADE_HOME?.trim();
+  const explicit = env.DAEX_HOME?.trim() || env.ADE_HOME?.trim();
   let channel: "alpha" | null = null;
   if (explicit) {
     const matches = (candidate: "stable" | "alpha") => channelHomes(candidate, homeDir).some((home) => pathsEqual(home, explicit));
@@ -173,18 +174,34 @@ export async function migrateMachineHomeAtStart(args: {
     else return null;
   }
   const [currentHome, legacyHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir);
+  const isHomeBusy = async (): Promise<boolean> => {
+    for (const home of [currentHome, legacyHome]) {
+      if (fs.existsSync(home) && await isAdeHomeInUse(home, channel, env)) return true;
+    }
+    return false;
+  };
   const outcome = await migrateAdeDir({
     parentDir: homeDir,
     kind: "home",
     channel,
     logger: args.logger,
-    isBusy: async () => {
-      for (const home of [currentHome, legacyHome]) {
-        if (fs.existsSync(home) && await isAdeHomeInUse(home, channel, env)) return true;
-      }
-      return false;
-    },
+    isBusy: isHomeBusy,
   });
+  if (outcome.action === "moved" || outcome.action === "current") {
+    // If an explicit default env var named the legacy folder (`~/.ade` or
+    // `~/.ade-alpha`), advance it to the canonical moved folder so subsequent
+    // startup steps open handles under `.daex*` directly.
+    if (env.ADE_HOME?.trim() && pathsEqual(env.ADE_HOME.trim(), legacyHome)) {
+      env.ADE_HOME = currentHome;
+    }
+    if (env.DAEX_HOME?.trim() && pathsEqual(env.DAEX_HOME.trim(), legacyHome)) {
+      env.DAEX_HOME = currentHome;
+    }
+    if (outcome.action === "current") {
+      // Another process may have moved the home after early startup cached `~/.ade`.
+      forgetResolvedAdeDirs();
+    }
+  }
   if (outcome.action === "moved" || (outcome.action === "current" && outcome.linked)) {
     // macOS keeps each DAEX Claude account's login under a name hashed from
     // its folder path, which the move changed (`claudeKeychainCarry.ts`).
@@ -200,11 +217,15 @@ export async function migrateMachineHomeAtStart(args: {
       args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { error: (error as NodeJS.ErrnoException)?.code ?? "threw" });
     }
   }
-  if (outcome.action === "moved" || outcome.action === "current") {
+  if (outcome.action === "moved" || (outcome.action === "current" && hasHomeRepointPending({ legacyHome, currentHome }))) {
     // Paths the home keeps about itself, and the history of chats whose
-    // working folder is inside it (`dataFolderRepoint.ts`).
+    // working folder is inside it (`dataFolderRepoint.ts`). On a home that was
+    // already current, skip while a brain or desktop bridge is running so we
+    // never rewrite JSON files or rename agent folders underneath it.
     try {
-      repointMovedHome({ legacyHome, currentHome, logger: args.logger });
+      if (outcome.action === "moved" || !(await isHomeBusy())) {
+        repointMovedHome({ legacyHome, currentHome, logger: args.logger });
+      }
     } catch (error) {
       args.logger?.warn?.("daex_dir.home_repoint_failed", { error: error instanceof Error ? error.message : String(error) });
     }
@@ -212,7 +233,9 @@ export async function migrateMachineHomeAtStart(args: {
   if (outcome.action === "fresh" && !explicit) {
     try {
       fs.mkdirSync(currentHome, { recursive: true, mode: 0o700 });
-      return { action: "current", linked: ensureLegacyAdeDirLink({ parentDir: homeDir, kind: "home", channel, logger: args.logger }) };
+      const linked = ensureLegacyAdeDirLink({ parentDir: homeDir, kind: "home", channel, logger: args.logger });
+      forgetResolvedAdeDirs();
+      return { action: "current", linked };
     } catch (error) {
       args.logger?.warn?.("daex_dir.home_create_failed", { error: error instanceof Error ? error.message : String(error) });
     }

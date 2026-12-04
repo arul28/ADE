@@ -139,6 +139,7 @@ import {
   flushMachineMainLog,
   getMachineMainLogger,
   logMachineEvent,
+  withMachineMainLoggerSuspended,
 } from "./services/logging/machineLogger";
 import {
   createProductAnalyticsService,
@@ -631,6 +632,7 @@ import {
   replaceMovedRoots,
 } from "./services/projects/projectMoveController";
 import type { ProjectMoveRecord } from "../shared/types/projectMove";
+import { migrateMachineHomeAtStart } from "../../../ade-cli/src/services/projects/adeDirMigrationGuards";
 import { followRenamedProject } from "../../../ade-cli/src/services/projects/renamedFolder";
 import { createQuitPrompt } from "./services/runtime/quitPrompt";
 import { createUpdateImpactProbe, settledWithin } from "./services/runtime/updateImpactProbe";
@@ -770,7 +772,9 @@ function applyPackagedChannelDefaults(): void {
 
   process.env.ADE_PACKAGE_CHANNEL = process.env.ADE_PACKAGE_CHANNEL || channel;
   process.env.ADE_DESKTOP_APP_NAME = process.env.ADE_DESKTOP_APP_NAME || "ADE Alpha";
-  process.env.ADE_HOME = process.env.ADE_HOME || path.join(os.homedir(), `.ade-${channel}`);
+  if (!process.env.DAEX_HOME?.trim() && !process.env.ADE_HOME?.trim()) {
+    process.env.ADE_HOME = resolveDefaultAdeHome(channel);
+  }
 }
 
 applyPackagedChannelDefaults();
@@ -2096,6 +2100,22 @@ app.whenReady().then(async () => {
     return;
   }
   markMainBoot("launchGateMs");
+  // DAEX-WINDOW: move the machine home from `~/.ade` to `~/.daex` before this
+  // process opens anything inside it (`desktop-app.json`, wipe watcher,
+  // `desktop-bridge.sock` / named pipe, or the background brain). During an app
+  // update the old brain was stopped before the new app launched, so this is
+  // the quiet moment before the desktop's own bridge socket makes the home look
+  // busy to the restarted brain.
+  await withMachineMainLoggerSuspended(async () => {
+    const logger = getMachineMainLogger();
+    try {
+      await migrateMachineHomeAtStart({ logger });
+    } catch (error) {
+      logger.warn("daex_dir.desktop_home_migration_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
   /**
    * Launch work the first window does not need: sweeps and cleanups that
    * spawn processes or scan folders. They run a short while after the first
