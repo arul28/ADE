@@ -14845,6 +14845,40 @@ final class SyncService: ObservableObject {
     database.fetchPullRequestSnapshot(prId: prId)
   }
 
+  func savePullRequestSnapshotCache(prId: String, snapshot: PullRequestSnapshot) async {
+    try? await performDatabaseOffMain {
+      try $0.savePullRequestSnapshot(prId: prId, snapshot: snapshot)
+    }
+  }
+
+  func fetchPullRequestDetail(prId: String) async throws -> PrDetail {
+    try await sendDecodableCommand(action: "prs.getDetail", args: ["prId": prId], as: PrDetail.self)
+  }
+
+  func fetchPullRequestFiles(prId: String) async throws -> [PrFile] {
+    try await sendDecodableCommand(action: "prs.getFiles", args: ["prId": prId], as: [PrFile].self)
+  }
+
+  func fetchPullRequestCommits(prId: String) async throws -> [PrCommit] {
+    try await sendDecodableCommand(action: "prs.getCommits", args: ["prId": prId], as: [PrCommit].self)
+  }
+
+  func fetchPullRequestStatus(prId: String) async throws -> PrStatus {
+    try await sendDecodableCommand(action: "prs.getStatus", args: ["prId": prId], as: PrStatus.self)
+  }
+
+  func fetchPullRequestReviews(prId: String) async throws -> [PrReview] {
+    try await sendDecodableCommand(action: "prs.getReviews", args: ["prId": prId], as: [PrReview].self)
+  }
+
+  func fetchPullRequestComments(prId: String) async throws -> [PrComment] {
+    try await sendDecodableCommand(action: "prs.getComments", args: ["prId": prId], as: [PrComment].self)
+  }
+
+  func fetchPullRequestDetailBundle(prId: String) async throws -> PrDetailBundlePayload {
+    try await sendDecodableCommand(action: "prs.getDetailBundle", args: ["prId": prId], as: PrDetailBundlePayload.self)
+  }
+
   /// Fetches the aggregated mobile PR snapshot from the paired host. This
   /// payload drives the iOS PRs surface: stack visibility, create-PR
   /// eligibility and per-PR capability gates. Live-only;

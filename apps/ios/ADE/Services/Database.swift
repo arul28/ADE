@@ -2805,6 +2805,53 @@ final class DatabaseService {
     )
   }
 
+  /// Caches a live-fetched snapshot for a mapped PR in `pull_request_snapshots`
+  /// without emitting local CRR changes or bumping the PR list projection
+  /// revision (which would re-trigger the detail screen's reload task).
+  func savePullRequestSnapshot(prId: String, snapshot: PullRequestSnapshot) throws {
+    try withLock {
+      guard db != nil, let projectId = currentProjectIdLocked() else { return }
+      let exists = querySingle(
+        "select 1 from pull_requests where id = ? and project_id = ? limit 1",
+        bind: { [self] statement in
+          try self.bindText(prId, to: statement, index: 1)
+          try self.bindText(projectId, to: statement, index: 2)
+        },
+        map: { _ in true }
+      ) == true
+      guard exists else { return }
+
+      let previousCaptureState = shouldCaptureLocalChanges
+      shouldCaptureLocalChanges = false
+      defer { shouldCaptureLocalChanges = previousCaptureState }
+
+      _ = try execute("""
+        insert into pull_request_snapshots(
+          pr_id, detail_json, status_json, checks_json, reviews_json, comments_json, files_json, commits_json, updated_at
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        on conflict(pr_id) do update set
+          detail_json = excluded.detail_json,
+          status_json = excluded.status_json,
+          checks_json = excluded.checks_json,
+          reviews_json = excluded.reviews_json,
+          comments_json = excluded.comments_json,
+          files_json = excluded.files_json,
+          commits_json = excluded.commits_json,
+          updated_at = excluded.updated_at
+      """) { statement in
+        try bindText(prId, to: statement, index: 1)
+        try bindOptionalJson(snapshot.detail, to: statement, index: 2)
+        try bindOptionalJson(snapshot.status, to: statement, index: 3)
+        try bindOptionalJson(snapshot.checks, to: statement, index: 4)
+        try bindOptionalJson(snapshot.reviews, to: statement, index: 5)
+        try bindOptionalJson(snapshot.comments, to: statement, index: 6)
+        try bindOptionalJson(snapshot.files, to: statement, index: 7)
+        try bindOptionalJson(snapshot.commits, to: statement, index: 8)
+        try bindText(ISO8601DateFormatter().string(from: Date()), to: statement, index: 9)
+      }
+    }
+  }
+
   func executeSqlForTesting(_ sql: String) throws {
     try withLock {
       try exec(sql)

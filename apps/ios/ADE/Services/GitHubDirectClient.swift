@@ -451,6 +451,23 @@ final class GitHubDirectClient {
     }
   }
 
+  func listPullFiles(_ repo: GitHubDirectRepoRef, number: Int) async -> Result<[PrFile], GitHubDirectError> {
+    #if DEBUG
+    if let preview { return .success(preview.files) }
+    #endif
+    return await read(repo: repo, background: false) { token, scope in
+      let items = try await self.list(
+        path: "/repos/\(repo.owner)/\(repo.name)/pulls/\(number)/files",
+        query: ["per_page": "100"],
+        maxPages: Self.sublistMaxPages,
+        token: token,
+        scope: scope,
+        repo: repo
+      )
+      return .success(items.items.compactMap(Self.pullFile))
+    }
+  }
+
   /// The repositories the GitHub sign-in can see, most recently pushed first.
   func listRepositories() async -> Result<[GitHubDirectRepository], GitHubDirectError> {
     await read(repo: nil, background: false) { token, scope in
@@ -760,6 +777,18 @@ final class GitHubDirectClient {
       path: kind == "review" ? object["path"] as? String : nil,
       line: kind == "review" ? ((object["line"] as? NSNumber) ?? (object["original_line"] as? NSNumber))?.intValue : nil,
       htmlUrl: object["html_url"] as? String
+    )
+  }
+
+  private static func pullFile(_ value: Any) -> PrFile? {
+    guard let object = value as? [String: Any], let filename = object["filename"] as? String else { return nil }
+    return PrFile(
+      filename: filename,
+      status: object["status"] as? String ?? "modified",
+      additions: (object["additions"] as? NSNumber)?.intValue ?? 0,
+      deletions: (object["deletions"] as? NSNumber)?.intValue ?? 0,
+      patch: object["patch"] as? String,
+      previousFilename: object["previous_filename"] as? String
     )
   }
 

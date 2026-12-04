@@ -41,6 +41,9 @@ struct PrFilesSections: View {
   let canOpenFiles: Bool
   let onOpenFile: (PrFile) -> Void
   let onCopyPath: (PrFile) -> Void
+  /// Shown instead of "No changed files" when files failed to load or are unavailable offline.
+  var unavailableMessage: String? = nil
+  var onRetry: (() -> Void)? = nil
   /// The Duo's file list beside the diff: a row selects its file instead of
   /// pushing the diff page.
   var selection: Binding<String?>? = nil
@@ -56,6 +59,9 @@ struct PrFilesSections: View {
               Text("Loading changed files…").font(.footnote).foregroundStyle(ADEColor.textSecondary)
             }
             .adeFlatRow(separator: .hidden)
+          } else if let unavailableMessage {
+            ADEFlatInlineNotice(message: unavailableMessage, retry: onRetry)
+              .adeFlatRow(separator: .hidden)
           } else {
             PrFlatEmptyRow(title: "No changed files", message: "GitHub reported no file changes for this PR.")
               .adeFlatRow(separator: .hidden)

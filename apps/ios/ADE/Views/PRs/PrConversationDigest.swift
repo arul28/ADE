@@ -444,12 +444,17 @@ func prDigestInputs(
   for event in activity {
     switch event.type {
     case "commit":
-      let sha = event.metadata?["sha"]?.plainTextValue ?? event.id
-      let short = event.metadata?["shortSha"]?.plainTextValue ?? String(sha.prefix(7))
+      let realSha = event.metadata?["sha"]?.plainTextValue
+      let sha = realSha ?? event.id
+      let short = event.metadata?["shortSha"]?.plainTextValue ?? realSha.map { String($0.prefix(7)) } ?? ""
       commits.append(PrDigestCommit(id: event.id, sha: sha, shortSha: short, subject: event.body ?? "Commit", at: event.timestamp))
     case "force_push":
-      let sha = event.metadata?["afterSha"]?.plainTextValue ?? event.id
-      commits.append(PrDigestCommit(id: event.id, sha: sha, shortSha: String(sha.prefix(7)), subject: "Force-pushed", at: event.timestamp, forcePushed: true))
+      // Only a real commit hash becomes `shortSha`; never truncate `event.id`
+      // (`"force-push-..."` -> `"force-p"`).
+      let realSha = event.metadata?["afterSha"]?.plainTextValue ?? event.metadata?["sha"]?.plainTextValue
+      let sha = realSha ?? event.id
+      let short = realSha.map { String($0.prefix(7)) } ?? ""
+      commits.append(PrDigestCommit(id: event.id, sha: sha, shortSha: short, subject: "Force-pushed", at: event.timestamp, forcePushed: true))
     default:
       break
     }

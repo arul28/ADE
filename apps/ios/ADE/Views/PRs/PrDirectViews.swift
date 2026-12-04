@@ -485,9 +485,10 @@ struct PrDirectDetailScreen: View {
   @State private var checks: GitHubDirectChecks?
   @State private var reviews: [GitHubDirectReview] = []
   @State private var comments: [GitHubDirectComment] = []
+  @State private var files: [PrFile] = []
   @State private var error: GitHubDirectError?
   @State private var loading = false
-  /// A checks, reviews or comments read failed: that section is empty, not current.
+  /// A checks, reviews, comments or files read failed: that section is empty, not current.
   @State private var partial = false
 
   var body: some View {
@@ -506,13 +507,39 @@ struct PrDirectDetailScreen: View {
               .fixedSize(horizontal: false, vertical: true)
           }
         }
-        if let body = detail?.body.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
+        if let detail {
+          let cleaned = prCleanBody(detail.body).body
           section("Description") {
-            Text(body)
-              .font(.system(size: 14))
-              .foregroundStyle(ADEColor.textPrimary)
-              .textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
+            if cleaned.isEmpty {
+              Text("No description.")
+                .font(.footnote)
+                .foregroundStyle(ADEColor.textMuted)
+            } else {
+              PrFlatDescription(text: cleaned)
+            }
+          }
+        } else if loading {
+          section("Description") {
+            PrDescriptionSkeleton()
+          }
+        }
+        if !files.isEmpty {
+          section("Files (\(files.count))") {
+            ForEach(Array(files.enumerated()), id: \.element.filename) { index, file in
+              NavigationLink {
+                PrFileDiffPage(
+                  files: files,
+                  initialIndex: index,
+                  canOpenFiles: false,
+                  onOpenFile: { _ in },
+                  onCopyPath: { UIPasteboard.general.string = $0.filename }
+                )
+              } label: {
+                PrFileRow(file: file)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+            }
           }
         }
         if let checks, !(checks.runs.isEmpty && checks.statuses.isEmpty) {
@@ -536,9 +563,6 @@ struct PrDirectDetailScreen: View {
               )
             }
           }
-        }
-        if loading && detail == nil {
-          ProgressView().frame(maxWidth: .infinity).padding(.top, 12)
         }
         if partial {
           Text("Some parts of this PR did not load. Pull down to try again.")
@@ -700,11 +724,7 @@ struct PrDirectDetailScreen: View {
         Text(prCompactRelativeTime(when)).font(.system(size: 12)).foregroundStyle(ADEColor.textMuted)
       }
       if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        Text(text)
-          .font(.system(size: 13.5))
-          .foregroundStyle(ADEColor.textSecondary)
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
+        PrMarkdownRenderer(markdown: prCleanBody(text).body)
       }
     }
   }
@@ -726,6 +746,7 @@ struct PrDirectDetailScreen: View {
     async let checkAnswer = client.listChecks(repo, sha: sha)
     async let reviewAnswer = client.listReviews(repo, number: pull.number)
     async let commentAnswer = client.listComments(repo, number: pull.number)
+    async let fileAnswer = client.listPullFiles(repo, number: pull.number)
     var failed = false
     switch await checkAnswer {
     case .success(let value): checks = value
@@ -738,6 +759,10 @@ struct PrDirectDetailScreen: View {
     switch await commentAnswer {
     case .success(let value): comments = value
     case .failure: comments = []; failed = true
+    }
+    switch await fileAnswer {
+    case .success(let value): files = value
+    case .failure: files = []; failed = true
     }
     partial = failed
   }

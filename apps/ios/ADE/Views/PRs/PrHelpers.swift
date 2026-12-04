@@ -75,13 +75,31 @@ func prMergeMobileGithubSnapshot(
 ) -> PullRequestSnapshot {
   let unavailable = Set(unavailableParts)
   return PullRequestSnapshot(
-    detail: incoming.detail,
+    detail: incoming.detail ?? previous?.detail,
     status: unavailable.contains("status") ? previous?.status : incoming.status,
     checks: unavailable.contains("checks") ? (previous?.checks ?? []) : incoming.checks,
     reviews: unavailable.contains("reviews") ? (previous?.reviews ?? []) : incoming.reviews,
     comments: unavailable.contains("comments") ? (previous?.comments ?? []) : incoming.comments,
     files: unavailable.contains("files") ? (previous?.files ?? []) : incoming.files,
     commits: unavailable.contains("commits") ? previous?.commits : incoming.commits
+  )
+}
+
+func prMergeLocalPullRequestSnapshot(
+  local: PullRequestSnapshot?,
+  current: PullRequestSnapshot?
+) -> PullRequestSnapshot? {
+  guard let local else { return current }
+  guard let current else { return local }
+  let localIsPartial = local.detail == nil
+  return PullRequestSnapshot(
+    detail: local.detail ?? current.detail,
+    status: local.status ?? current.status,
+    checks: local.checks.isEmpty && localIsPartial ? current.checks : local.checks,
+    reviews: local.reviews.isEmpty && localIsPartial ? current.reviews : local.reviews,
+    comments: local.comments.isEmpty && localIsPartial ? current.comments : local.comments,
+    files: local.files.isEmpty && localIsPartial ? current.files : local.files,
+    commits: local.commits ?? current.commits
   )
 }
 

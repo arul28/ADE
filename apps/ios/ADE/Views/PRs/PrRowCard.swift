@@ -449,12 +449,20 @@ struct PrRowContextPreview: View {
         Text(verbatim: branch).font(.adeMono(11)).foregroundStyle(ADEColor.textMuted).lineLimit(1)
       }
       Divider().overlay(ADEFlat.hairline)
-      let description = prCleanBody(snapshot?.detail?.body).body
-      Text(description.isEmpty ? "No description." : prDigestPreview(description, max: 420))
-        .font(.footnote)
-        .foregroundStyle(description.isEmpty ? ADEColor.textMuted : ADEColor.textSecondary)
-        .lineLimit(7)
-        .fixedSize(horizontal: false, vertical: true)
+      if let detail = snapshot?.detail {
+        let description = prCleanBody(detail.body).body
+        Text(description.isEmpty ? "No description." : prDigestPreview(description, max: 420))
+          .font(.footnote)
+          .foregroundStyle(description.isEmpty ? ADEColor.textMuted : ADEColor.textSecondary)
+          .lineLimit(7)
+          .fixedSize(horizontal: false, vertical: true)
+      } else {
+        Text("Open to load description.")
+          .font(.footnote)
+          .foregroundStyle(ADEColor.textMuted)
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       HStack(spacing: 8) {
         if let checks = checksLine {
           Label(checks.text, systemImage: checks.symbol)

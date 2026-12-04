@@ -301,7 +301,7 @@ export function PushDivider({
   repoName: string;
 }) {
   const { push } = item;
-  const url = repoOwner && repoName ? commitUrl(repoOwner, repoName, push.sha) : undefined;
+  const url = repoOwner && repoName && push.shortSha ? commitUrl(repoOwner, repoName, push.sha) : undefined;
   return (
     <div
       data-testid="pr-digest-push"
@@ -313,7 +313,7 @@ export function PushDivider({
       ) : (
         <GitCommit size={13} weight="bold" style={{ flexShrink: 0 }} />
       )}
-      <ShortShaChip sha={push.shortSha} url={url} />
+      {push.shortSha ? <ShortShaChip sha={push.shortSha} url={url} /> : null}
       <span className="min-w-0 truncate" style={{ color: COLORS.textSecondary }} title={push.subject}>
         {push.subject.split("\n")[0]}
       </span>

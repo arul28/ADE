@@ -4,6 +4,36 @@ import SwiftUI
 // threads as compact rows, then the history — push dividers, one digest row
 // per bot, people's comments and the lifecycle events.
 
+/// Explicit state of the PR description so a missing, loading, or failed body
+/// is never rendered as "No description."
+enum PrDescriptionState: Equatable {
+  case loading
+  case loaded(String)
+  case unavailable(String)
+}
+
+func prResolveDescriptionState(
+  hasDetail: Bool,
+  cleanedDescription: String,
+  isLoading: Bool,
+  isLive: Bool,
+  unavailableParts: [String],
+  errorMessage: String?
+) -> PrDescriptionState {
+  if hasDetail { return .loaded(cleanedDescription) }
+  if isLoading { return .loading }
+  if !isLive {
+    return .unavailable("Connect to your computer to load the description.")
+  }
+  if unavailableParts.contains("detail") {
+    return .unavailable("Couldn't load the description from GitHub.")
+  }
+  if let errorMessage, !errorMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    return .unavailable("Couldn't load the description.")
+  }
+  return .unavailable("Description hasn't loaded yet.")
+}
+
 struct PrOverviewSections: View {
   let description: String
   let digest: PrConversationDigest
@@ -13,6 +43,12 @@ struct PrOverviewSections: View {
   let onResolve: (_ threadId: String, _ resolved: Bool) -> Void
   /// The PR body has not arrived yet: placeholder lines, not "No description."
   var isLoading = false
+  /// Explicit description state; overrides `description`/`isLoading` when set.
+  var descriptionState: PrDescriptionState? = nil
+  /// Activity sidecars are still loading and no rows have arrived yet.
+  var isLoadingActivity = false
+  /// Retry callback for an unavailable description notice.
+  var onRetry: (() -> Void)? = nil
   /// Reactions and comment edits, when this host and account can make them.
   var conversation: PrConversationControls = .none
   var onReact: (_ subjectId: String, _ content: String) async throws -> Void = { _, _ in }
@@ -25,23 +61,40 @@ struct PrOverviewSections: View {
 
   /// Long bodies open folded so the activity below is one scroll away.
   private static let foldedDescriptionHeight: CGFloat = 300
-  private var descriptionIsLong: Bool { description.count > 700 }
+  private var resolvedDescriptionState: PrDescriptionState {
+    if let descriptionState { return descriptionState }
+    if description.isEmpty, isLoading { return .loading }
+    return .loaded(description)
+  }
 
   var body: some View {
+    let resolvedState = resolvedDescriptionState
     Group {
       Section {
-        if description.isEmpty, isLoading {
+        switch resolvedState {
+        case .loading:
           PrDescriptionSkeleton()
             .adeFlatRow(insets: EdgeInsets(top: 6, leading: 16, bottom: 14, trailing: 16), separator: .hidden)
-        } else if description.isEmpty {
+        case .unavailable(let message):
+          if let onRetry {
+            ADEFlatInlineNotice(message: message, retry: onRetry)
+              .adeFlatRow(insets: EdgeInsets(top: 6, leading: 16, bottom: 14, trailing: 16), separator: .hidden)
+          } else {
+            Text(message)
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+              .adeFlatRow(separator: .hidden)
+          }
+        case .loaded(let bodyText) where bodyText.isEmpty:
           Text("No description.")
             .font(.footnote)
             .foregroundStyle(ADEColor.textMuted)
             .adeFlatRow(separator: .hidden)
-        } else {
-          let folded = descriptionIsLong && !descriptionExpanded
+        case .loaded(let bodyText):
+          let isLong = bodyText.count > 700
+          let folded = isLong && !descriptionExpanded
           VStack(alignment: .leading, spacing: 6) {
-            PrFlatDescription(text: description)
+            PrFlatDescription(text: bodyText)
               .frame(maxHeight: folded ? Self.foldedDescriptionHeight : nil, alignment: .top)
               .clipped()
               .overlay(alignment: .bottom) {
@@ -55,7 +108,7 @@ struct PrOverviewSections: View {
                   .allowsHitTesting(false)
                 }
               }
-            if descriptionIsLong {
+            if isLong {
               Button {
                 withAnimation(.snappy(duration: 0.25)) { descriptionExpanded.toggle() }
               } label: {
@@ -74,7 +127,7 @@ struct PrOverviewSections: View {
           }
           .adeFlatRow(insets: EdgeInsets(top: 4, leading: 16, bottom: 14, trailing: 16), separator: .hidden)
         }
-        if let subjectId = conversation.descriptionSubjectId, !isLoading {
+        if case .loaded = resolvedState, let subjectId = conversation.descriptionSubjectId {
           PrReactionBar(
             subjectKey: "description:\(subjectId)",
             reactions: conversation.descriptionReactions,
@@ -116,6 +169,16 @@ struct PrOverviewSections: View {
                 .adeFlatRow(insets: EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16), separator: .hidden)
             }
           }
+        } header: {
+          ADEFlatSectionHeader("Activity")
+        }
+      } else if isLoadingActivity {
+        Section {
+          HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Loading activity…").font(.footnote).foregroundStyle(ADEColor.textSecondary)
+          }
+          .adeFlatRow(separator: .hidden)
         } header: {
           ADEFlatSectionHeader("Activity")
         }
@@ -248,11 +311,13 @@ struct PrPushDividerRow: View {
       Rectangle().fill(ADEFlat.hairline).frame(width: 10, height: 0.5)
       Image(systemName: push.forcePushed ? "arrow.triangle.2.circlepath" : "arrow.up.circle")
         .font(.system(size: 10, weight: .semibold))
-      Text(verbatim: push.shortSha)
-        .font(.adeMono(10.5))
-        .padding(.horizontal, 4)
-        .padding(.vertical, 1)
-        .background(ADEColor.textPrimary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+      if !push.shortSha.isEmpty {
+        Text(verbatim: push.shortSha)
+          .font(.adeMono(10.5))
+          .padding(.horizontal, 4)
+          .padding(.vertical, 1)
+          .background(ADEColor.textPrimary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+      }
       Text(push.subject)
         .font(.caption)
         .foregroundStyle(ADEColor.textSecondary)
@@ -267,7 +332,11 @@ struct PrPushDividerRow: View {
     }
     .foregroundStyle(ADEColor.textMuted)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(push.forcePushed ? "Force push" : "Push") \(push.shortSha), \(push.subject)")
+    .accessibilityLabel(
+      push.shortSha.isEmpty
+        ? "\(push.forcePushed ? "Force push" : "Push"), \(push.subject)"
+        : "\(push.forcePushed ? "Force push" : "Push") \(push.shortSha), \(push.subject)"
+    )
   }
 }
 

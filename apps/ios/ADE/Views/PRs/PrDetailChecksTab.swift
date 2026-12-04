@@ -124,6 +124,9 @@ struct PrChecksSections: View {
   let deployments: [PrDeployment]
   let canRerun: Bool
   let onRerun: () -> Void
+  var isLoading = false
+  var unavailableMessage: String? = nil
+  var onRetry: (() -> Void)? = nil
   /// The Duo's check list beside the check: a row selects its check instead
   /// of pushing the check page.
   var selection: Binding<String?>? = nil
@@ -158,9 +161,20 @@ struct PrChecksSections: View {
     Group {
       Section {
         if checks.isEmpty {
-          let copy = prChecksEmptyStateCopy(overallChecksStatus: overallChecksStatus, checksReason: checksReason)
-          PrFlatEmptyRow(title: copy.title, message: copy.message)
+          if isLoading {
+            HStack(spacing: 8) {
+              ProgressView().controlSize(.small)
+              Text("Loading checks…").font(.footnote).foregroundStyle(ADEColor.textSecondary)
+            }
             .adeFlatRow(separator: .hidden)
+          } else if let unavailableMessage {
+            ADEFlatInlineNotice(message: unavailableMessage, retry: onRetry)
+              .adeFlatRow(separator: .hidden)
+          } else {
+            let copy = prChecksEmptyStateCopy(overallChecksStatus: overallChecksStatus, checksReason: checksReason)
+            PrFlatEmptyRow(title: copy.title, message: copy.message)
+              .adeFlatRow(separator: .hidden)
+          }
         } else {
           let headline = prChecksHeadline(checks: checks, overallChecksStatus: overallChecksStatus)
           // A required check that never reported blocks the merge: the

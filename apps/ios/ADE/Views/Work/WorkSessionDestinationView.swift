@@ -1343,7 +1343,48 @@ struct WorkSessionDestinationView: View {
   }
 
   private func chatPrDetailView(prId: String, embedded: Bool) -> PrDetailView {
-    var detail = PrDetailView(prId: prId, transitionNamespace: nil, availableLanes: lanes)
+    let repoOwner = nonEmptyTrimmed(duoPanePr?.repoOwner ?? duoPanePrSummary?.repoOwner)
+    let repoName = nonEmptyTrimmed(duoPanePr?.repoName ?? duoPanePrSummary?.repoName)
+    let prNumber = duoPanePr?.githubPrNumber ?? duoPanePrSummary?.githubPrNumber ?? duoPanePrTag?.githubPrNumber
+    let isRemoteLane = isRemoteMachineChat || isWorkRemoteLaneId(headerMenuLaneId)
+    let effectiveRouteId: String = {
+      // A chat on another computer or DAEX Cloud holds a PR row UUID from that
+      // remote computer, which does not exist in the focused computer's local
+      // `pull_requests` table. Route by GitHub coordinates so `PrDetailView`
+      // loads its full detail via `prs.getMobileGithubDetail` (and still
+      // matches a local row if the focused machine happens to track the PR).
+      if isRemoteLane, let repoOwner, let repoName, let prNumber, prNumber > 0 {
+        return prSyntheticGitHubId(repoOwner: repoOwner, repoName: repoName, githubPrNumber: prNumber)
+      }
+      return prId
+    }()
+    let remoteLink: PrRemoteLaneLink? = {
+      guard isRemoteLane,
+        let parsed = workParseRemoteLaneId(headerMenuLaneId),
+        let repoOwner,
+        let repoName,
+        let prNumber,
+        prNumber > 0
+      else { return nil }
+      let name = lanes.first(where: { $0.id == headerMenuLaneId })?.name ?? duoPanePr?.laneName ?? duoPanePr?.headBranch ?? duoPanePrSummary?.headBranch
+      return PrRemoteLaneLink(
+        repoOwner: repoOwner,
+        repoName: repoName,
+        githubPrNumber: prNumber,
+        laneId: headerMenuLaneId,
+        laneName: name,
+        machineKey: parsed.machineKey,
+        machineName: syncService.chatMachineName(sessionId: sessionId) ?? "Remote computer"
+      )
+    }()
+    var detail = PrDetailView(
+      prId: effectiveRouteId,
+      transitionNamespace: nil,
+      requestedRepoOwner: repoOwner,
+      requestedRepoName: repoName,
+      availableLanes: lanes,
+      remoteLaneLink: remoteLink
+    )
     detail.embedded = embedded
     detail.embeddedHeaderAccessory = embedded ? AnyView(chatPullRequestAccessory) : nil
     return detail

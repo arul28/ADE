@@ -514,8 +514,12 @@ function buildActivityEvents(
       if (seenIds.has(id)) continue;
       seenIds.add(id);
       const actor = asString(entry?.actor?.login);
-      const beforeSha = asString(entry?.before_commit_sha).slice(0, 7);
-      const afterSha = asString(entry?.after_commit_sha).slice(0, 7);
+      const rawBeforeSha = asString(entry?.before_commit_sha) || asString(entry?.before_commit?.sha);
+      const rawAfterSha = asString(entry?.after_commit_sha)
+        || asString(entry?.after_commit?.sha)
+        || asString(entry?.commit_id);
+      const beforeSha = rawBeforeSha.slice(0, 7);
+      const afterSha = rawAfterSha.slice(0, 7);
       events.push({
         id,
         type: "force_push",
@@ -523,11 +527,13 @@ function buildActivityEvents(
         avatarUrl: asString(entry?.actor?.avatar_url) || null,
         body: beforeSha && afterSha
           ? `Force-pushed branch from ${beforeSha} to ${afterSha}`
-          : "Force-pushed branch",
+          : afterSha
+            ? `Force-pushed branch to ${afterSha}`
+            : "Force-pushed branch",
         timestamp: asString(entry?.created_at) || "",
         metadata: {
-          beforeSha: asString(entry?.before_commit_sha),
-          afterSha: asString(entry?.after_commit_sha),
+          beforeSha: rawBeforeSha || null,
+          afterSha: rawAfterSha || null,
         }
       });
     } else if (eventType === "committed") {
@@ -8140,16 +8146,27 @@ export function createPrService({
   };
 
   const refreshSnapshotData = async (prId: string): Promise<void> => {
-    const [detail, status, checks, reviews, comments, files, commits] = await Promise.all([
-      getDetailSnapshot(prId).catch(() => null),
-      computeStatus(rowToSummary(requireRow(prId))).catch(() => null),
-      getChecks(prId).catch(() => null),
-      getReviews(prId).catch(() => null),
-      getComments(prId).catch(() => null),
-      getFilesSnapshot(prId).catch(() => null),
-      getCommitsSnapshot(prId).catch(() => null),
+    const [detail, status, checks, reviews, comments, files, commits] = await Promise.allSettled([
+      getDetailSnapshot(prId),
+      computeStatus(rowToSummary(requireRow(prId))),
+      getChecks(prId),
+      getReviews(prId),
+      getComments(prId),
+      getFilesSnapshot(prId),
+      getCommitsSnapshot(prId),
     ]);
-    upsertSnapshotRow({ prId, detail, status, checks, reviews, comments, files, commits });
+    // Only overwrite columns whose fetch succeeded so a transient GitHub
+    // failure never wipes an existing cached description, files, or checks.
+    upsertSnapshotRow({
+      prId,
+      ...(detail.status === "fulfilled" ? { detail: detail.value } : {}),
+      ...(status.status === "fulfilled" ? { status: status.value } : {}),
+      ...(checks.status === "fulfilled" ? { checks: checks.value } : {}),
+      ...(reviews.status === "fulfilled" ? { reviews: reviews.value } : {}),
+      ...(comments.status === "fulfilled" ? { comments: comments.value } : {}),
+      ...(files.status === "fulfilled" ? { files: files.value } : {}),
+      ...(commits.status === "fulfilled" ? { commits: commits.value } : {}),
+    });
   };
 
   /** One writer's typing is a stream of nearly identical reads: join and keep them per repo and query. */
@@ -12861,6 +12878,33 @@ export function createPrService({
       const item = gitHubItemFromRawPull(rawPull, repo);
       if (["comments", "reviews", "checks", "timeline"].some((part) => unavailableParts.has(part))) {
         unavailableParts.add("activity");
+      }
+
+      // If this PR also has a local row in this project, warm its cached
+      // snapshot with every part that succeeded at zero extra GitHub cost.
+      const matchedRow = listRows().find((row) =>
+        Number(row.github_pr_number) === prNumber
+        && row.repo_owner.toLowerCase() === repo.owner.toLowerCase()
+        && row.repo_name.toLowerCase() === repo.name.toLowerCase()
+      );
+      if (matchedRow) {
+        try {
+          upsertSnapshotRow({
+            prId: matchedRow.id,
+            detail: { ...anchor.detail, prId: matchedRow.id },
+            ...(!unavailableParts.has("status") && status ? { status: { ...status, prId: matchedRow.id } } : {}),
+            ...(!unavailableParts.has("checks") ? { checks } : {}),
+            ...(!unavailableParts.has("reviews") ? { reviews } : {}),
+            ...(!unavailableParts.has("comments") ? { comments } : {}),
+            ...(!unavailableParts.has("files") ? { files } : {}),
+            ...(!unavailableParts.has("commits") ? { commits } : {}),
+          });
+        } catch (error) {
+          logger.warn("prs.mobile_detail_snapshot_cache_failed", {
+            prId: matchedRow.id,
+            error: getErrorMessage(error),
+          });
+        }
       }
 
       return {

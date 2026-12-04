@@ -222,18 +222,70 @@ struct PrDetailView: View {
     actionablePrId != nil
   }
 
-  /// A load that can still bring this PR's snapshot is running: the first
-  /// read, an on-demand host read, or any reload.
-  private var isAwaitingPrSnapshot: Bool {
-    snapshot == nil && (!hasAttemptedInitialLoad || isRefreshingSnapshot || detailLoadInFlight)
+  /// A load that can still bring this PR's detail/description is running.
+  private var isAwaitingPrDetail: Bool {
+    snapshot?.detail == nil && (!hasAttemptedInitialLoad || isRefreshingSnapshot || detailLoadInFlight)
   }
 
-  /// The merge state comes from the snapshot only. Without one, the list
-  /// row's data would read as "Ready to merge", so the bar says it is still
-  /// checking, or that the state is unavailable once the loads settle.
+  /// A load that can still bring this PR's merge status is running.
+  private var isAwaitingPrStatus: Bool {
+    snapshot?.status == nil && (!hasAttemptedInitialLoad || isRefreshingSnapshot || detailLoadInFlight)
+  }
+
+  /// The merge state comes from `snapshot?.status` only. A partial snapshot
+  /// carrying only checks or no snapshot at all would read as "Ready to merge",
+  /// so the bar says it is still checking or unavailable until status lands.
   private var mergeStatusPresence: PrMergeStatusPresence {
-    if snapshot != nil { return .known }
-    return isAwaitingPrSnapshot ? .checking : .unavailable
+    if snapshot?.status != nil { return .known }
+    return isAwaitingPrStatus ? .checking : .unavailable
+  }
+
+  private var descriptionState: PrDescriptionState {
+    prResolveDescriptionState(
+      hasDetail: snapshot?.detail != nil,
+      cleanedDescription: cleanedDescription,
+      isLoading: isAwaitingPrDetail,
+      isLive: isLive,
+      unavailableParts: unavailableDetailParts,
+      errorMessage: errorMessage
+    )
+  }
+
+  private var filesLoading: Bool {
+    (snapshot?.files.isEmpty ?? true) && (!hasAttemptedInitialLoad || isRefreshingSnapshot || detailLoadInFlight)
+  }
+
+  private var filesUnavailableMessage: String? {
+    guard (snapshot?.files.isEmpty ?? true), !filesLoading else { return nil }
+    if unavailableDetailParts.contains("files") {
+      return "Couldn't load changed files from GitHub."
+    }
+    if snapshot?.detail == nil {
+      return isLive ? "Couldn't load changed files." : "Connect to your computer to load changed files."
+    }
+    if currentPr.additions > 0 || currentPr.deletions > 0 {
+      return isLive ? "Couldn't load changed files." : "Connect to your computer to load changed files."
+    }
+    return nil
+  }
+
+  private var checksLoading: Bool {
+    (snapshot?.checks.isEmpty ?? true) && (!hasAttemptedInitialLoad || isRefreshingSnapshot || detailLoadInFlight)
+  }
+
+  private var checksUnavailableMessage: String? {
+    guard (snapshot?.checks.isEmpty ?? true), !checksLoading else { return nil }
+    if unavailableDetailParts.contains("checks") {
+      return "Couldn't load checks from GitHub."
+    }
+    if snapshot == nil {
+      return isLive ? "Couldn't load checks." : "Connect to your computer to load checks."
+    }
+    return nil
+  }
+
+  private var isLoadingActivity: Bool {
+    digest.items.isEmpty && digest.openThreads.isEmpty && (!hasAttemptedInitialLoad || detailLoadInFlight)
   }
 
   private var isAwaitingInitialPrDetail: Bool {
@@ -460,7 +512,7 @@ struct PrDetailView: View {
     .task(id: syncService.activeProjectId ?? syncService.activeAccountProjectId) {
       await syncService.ensureLinearWorkspaceTeamKeys()
     }
-    .onChange(of: snapshot != nil) { _, loaded in
+    .onChange(of: snapshot?.detail != nil) { _, loaded in
       if loaded { openTiming.mark("prDetail.snapshot") }
     }
     .onChange(of: hasLoadedLiveSidecars) { _, loaded in
@@ -951,6 +1003,229 @@ struct PrDetailView: View {
     return Int(routeId.dropFirst(prefix.count))
   }
 
+  private func resolvedGitHubCoordinates(
+    pr: PullRequestListItem?,
+    githubItem: GitHubPrListItem?,
+    routeCoordinates: (repoOwner: String, repoName: String, githubPrNumber: Int)?
+  ) -> (repoOwner: String, repoName: String, githubPrNumber: Int)? {
+    if let routeCoordinates { return routeCoordinates }
+    if let pr, !pr.repoOwner.isEmpty, !pr.repoName.isEmpty, pr.githubPrNumber > 0 {
+      return (pr.repoOwner, pr.repoName, pr.githubPrNumber)
+    }
+    if let githubItem, !githubItem.repoOwner.isEmpty, !githubItem.repoName.isEmpty, githubItem.githubPrNumber > 0 {
+      return (githubItem.repoOwner, githubItem.repoName, githubItem.githubPrNumber)
+    }
+    if let owner = requestedRepoScope?.repoOwner,
+      let name = requestedRepoScope?.repoName,
+      let number = routedPrNumber,
+      number > 0
+    {
+      return (owner, name, number)
+    }
+    return nil
+  }
+
+  /// Legacy host fallback when the connected desktop predates `prs.getMobileGithubDetail`.
+  /// Fetches every snapshot part and sidecar by PR row id, recording failures in
+  /// `unavailableDetailParts` instead of turning errors into silent empty lists.
+  @MainActor
+  private func loadLegacyRowBasedDetail(sidecarPrId: String, snapshotPrId: String?) async {
+    let previous = snapshot
+    let supportsDetail = syncService.supportsRemoteAction("prs.getDetail")
+    let supportsFiles = syncService.supportsRemoteAction("prs.getFiles")
+    let supportsBundle = syncService.supportsRemoteAction("prs.getDetailBundle")
+    let supportsCommits = syncService.supportsRemoteAction("prs.getCommits")
+    let supportsStatus = syncService.supportsRemoteAction("prs.getStatus")
+    let supportsChecks = syncService.supportsRemoteAction("prs.getChecks")
+    let supportsReviews = syncService.supportsRemoteAction("prs.getReviews")
+    let supportsComments = syncService.supportsRemoteAction("prs.getComments")
+    let supportsThreads = syncService.supportsRemoteAction("prs.getReviewThreads")
+    let supportsRuns = syncService.supportsRemoteAction("prs.getActionRuns")
+    let supportsActivity = syncService.supportsRemoteAction("prs.getActivity")
+    let supportsDeployments = syncService.supportsRemoteAction("prs.getDeployments")
+
+    let detailTask: Task<Result<PrDetail?, Error>, Never>? = supportsDetail
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestDetail(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let filesTask: Task<Result<[PrFile], Error>, Never>? = supportsFiles
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestFiles(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let bundleTask: Task<Result<PrDetailBundlePayload, Error>, Never>? = supportsBundle
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestDetailBundle(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let statusTask: Task<Result<PrStatus?, Error>, Never>? = (!supportsBundle && supportsStatus)
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestStatus(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let checksTask: Task<Result<[PrCheck], Error>, Never>? = (!supportsBundle && supportsChecks)
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestChecks(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let reviewsTask: Task<Result<[PrReview], Error>, Never>? = (!supportsBundle && supportsReviews)
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestReviews(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let commentsTask: Task<Result<[PrComment], Error>, Never>? = (!supportsBundle && supportsComments)
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestComments(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let commitsTask: Task<Result<[PrCommit], Error>, Never>? = supportsCommits
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestCommits(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let reviewThreadsTask: Task<Result<[PrReviewThread], Error>, Never>? = supportsThreads
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestReviewThreads(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let actionRunsTask: Task<Result<[PrActionRun], Error>, Never>? = supportsRuns
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestActionRuns(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let activityTask: Task<Result<[PrActivityEvent], Error>, Never>? = supportsActivity
+      ? Task {
+        do { return .success(try await syncService.fetchPullRequestActivity(prId: sidecarPrId)) }
+        catch { return .failure(error) }
+      }
+      : nil
+    let deploymentsTask: Task<[PrDeployment]?, Never>? = supportsDeployments
+      ? Task { try? await syncService.fetchPullRequestDeployments(prId: sidecarPrId) }
+      : nil
+    let capabilitiesTask: Task<PrActionCapabilities?, Never> = Task {
+      (try? await syncService.fetchPrMobileSnapshot())?.capabilities[sidecarPrId]
+    }
+
+    var unavailable: [String] = []
+    var nextDetail = previous?.detail
+    var nextFiles = previous?.files ?? []
+    var nextStatus = previous?.status
+    var nextChecks = previous?.checks ?? []
+    var nextReviews = previous?.reviews ?? []
+    var nextComments = previous?.comments ?? []
+    var nextCommits = previous?.commits
+
+    if let detailTask {
+      switch await detailTask.value {
+      case .success(let value):
+        if let value { nextDetail = value }
+      case .failure:
+        unavailable.append("detail")
+      }
+    }
+    if let filesTask {
+      switch await filesTask.value {
+      case .success(let value): nextFiles = value
+      case .failure: unavailable.append("files")
+      }
+    }
+    if let bundleTask {
+      switch await bundleTask.value {
+      case .success(let bundle):
+        if let s = bundle.status { nextStatus = s }
+        nextChecks = bundle.checks
+        nextReviews = bundle.reviews
+        nextComments = bundle.comments
+      case .failure:
+        unavailable.append(contentsOf: ["status", "checks", "reviews", "comments"])
+      }
+    } else {
+      if let statusTask {
+        switch await statusTask.value {
+        case .success(let value):
+          if let value { nextStatus = value }
+        case .failure: unavailable.append("status")
+        }
+      }
+      if let checksTask {
+        switch await checksTask.value {
+        case .success(let value): nextChecks = value
+        case .failure: unavailable.append("checks")
+        }
+      }
+      if let reviewsTask {
+        switch await reviewsTask.value {
+        case .success(let value): nextReviews = value
+        case .failure: unavailable.append("reviews")
+        }
+      }
+      if let commentsTask {
+        switch await commentsTask.value {
+        case .success(let value): nextComments = value
+        case .failure: unavailable.append("comments")
+        }
+      }
+    }
+    if let commitsTask {
+      switch await commitsTask.value {
+      case .success(let value): nextCommits = value
+      case .failure: unavailable.append("commits")
+      }
+    }
+    if let reviewThreadsTask {
+      switch await reviewThreadsTask.value {
+      case .success(let value): reviewThreads = value
+      case .failure: unavailable.append("review_threads")
+      }
+    }
+    if let actionRunsTask {
+      switch await actionRunsTask.value {
+      case .success(let value): actionRuns = value
+      case .failure: unavailable.append("action_runs")
+      }
+    }
+    if let activityTask {
+      switch await activityTask.value {
+      case .success(let value): activityEvents = value
+      case .failure: unavailable.append("activity")
+      }
+    }
+    if let deploymentsTask, let freshDeployments = await deploymentsTask.value {
+      deployments = freshDeployments
+    }
+    if let freshCapabilities = await capabilitiesTask.value {
+      capabilities = freshCapabilities
+    }
+
+    let merged = PullRequestSnapshot(
+      detail: nextDetail,
+      status: nextStatus,
+      checks: nextChecks,
+      reviews: nextReviews,
+      comments: nextComments,
+      files: nextFiles,
+      commits: nextCommits
+    )
+    if merged.detail != nil || merged.status != nil || !merged.checks.isEmpty || !merged.files.isEmpty || !merged.reviews.isEmpty || !merged.comments.isEmpty {
+      snapshot = merged
+      if let snapshotPrId {
+        await syncService.savePullRequestSnapshotCache(prId: snapshotPrId, snapshot: merged)
+      }
+    }
+    unavailableDetailParts = unavailable
+  }
+
   @MainActor
   private func reload(refreshRemote: Bool = false, includeLiveSidecars: Bool? = nil) async {
     detailLoadInFlight = true
@@ -958,6 +1233,7 @@ struct PrDetailView: View {
     let requestedPrNumber = routedPrNumber
     let routeCoordinates = routedGitHubCoordinates
     let shouldFetchLiveSidecars = isLive && (includeLiveSidecars ?? (refreshRemote || requestedPrNumber != nil))
+    var liveLoadSucceeded = false
 
     do {
       var refreshError: Error?
@@ -990,23 +1266,63 @@ struct PrDetailView: View {
       )
       let snapshotPrId = pr?.id ?? (requestedPrNumber == nil ? prId : nil)
 
-      if pr == nil, let routeCoordinates {
+      if let snapshotPrId {
+        let localSnapshot = try await syncService.fetchPullRequestSnapshot(prId: snapshotPrId)
+        snapshot = prMergeLocalPullRequestSnapshot(local: localSnapshot, current: snapshot)
+      }
+
+      // Fall back to the repo-scoped GitHub snapshot when the PR isn't in the
+      // lane-PR list. This keeps the hero card from collapsing into
+      // "Pull request / @unknown" placeholders without resurrecting legacy
+      // cross-repo snapshot items.
+      if pr == nil && shouldFetchLiveSidecars && routeCoordinates == nil {
+        if fallbackGitHubItem == nil {
+          fallbackGitHubItem = await fetchGitHubFallbackItem(requestedPrNumber: requestedPrNumber)
+        }
         githubItem = fallbackGitHubItem
-        if shouldFetchLiveSidecars {
+      } else if pr != nil {
+        githubItem = nil
+      }
+
+      let coords = resolvedGitHubCoordinates(
+        pr: pr,
+        githubItem: githubItem ?? fallbackGitHubItem,
+        routeCoordinates: routeCoordinates
+      )
+      let sidecarPrId = snapshotPrId ?? githubItem?.linkedPrId ?? prId
+
+      if shouldFetchLiveSidecars {
+        if let coords, syncService.supportsRemoteAction("prs.getMobileGithubDetail") {
+          // Single host round-trip for both mapped and unmapped PRs: fetches
+          // description, files, commits, status, checks, reviews, comments,
+          // review threads, action runs, and activity even when the host's
+          // `pull_request_snapshots` row is missing or only holds partial checks.
+          let deploymentsTask: Task<[PrDeployment]?, Never>? = (pr != nil && syncService.supportsRemoteAction("prs.getDeployments"))
+            ? Task { try? await syncService.fetchPullRequestDeployments(prId: sidecarPrId) }
+            : nil
+          let capabilitiesTask: Task<PrActionCapabilities?, Never>? = pr != nil
+            ? Task { (try? await syncService.fetchPrMobileSnapshot())?.capabilities[sidecarPrId] }
+            : nil
+          defer {
+            deploymentsTask?.cancel()
+            capabilitiesTask?.cancel()
+          }
+
           let mobileDetail = try await syncService.fetchPrMobileGithubDetail(
-            repoOwner: routeCoordinates.repoOwner,
-            repoName: routeCoordinates.repoName,
-            githubPrNumber: routeCoordinates.githubPrNumber
+            repoOwner: coords.repoOwner,
+            repoName: coords.repoName,
+            githubPrNumber: coords.githubPrNumber
           )
           let unavailable = Set(mobileDetail.unavailableParts)
-          let previousSnapshot = snapshot
-          let incomingSnapshot = mobileDetail.snapshot
-          githubItem = mobileDetail.item
-          snapshot = prMergeMobileGithubSnapshot(
-            incoming: incomingSnapshot,
-            previous: previousSnapshot,
+          let merged = prMergeMobileGithubSnapshot(
+            incoming: mobileDetail.snapshot,
+            previous: snapshot,
             unavailableParts: mobileDetail.unavailableParts
           )
+          if pr == nil {
+            githubItem = mobileDetail.item
+          }
+          snapshot = merged
           if !unavailable.contains("review_threads") {
             reviewThreads = mobileDetail.reviewThreads
           }
@@ -1017,85 +1333,36 @@ struct PrDetailView: View {
             activityEvents = mobileDetail.activity
           }
           unavailableDetailParts = mobileDetail.unavailableParts
-          // The aggregate GitHub payload does not include deployments,
-          // capabilities, or group membership. Preserve any enrichment already
-          // loaded for this route instead of treating absent fields as empty.
-          // Partial failures retain the last good values above and use the
-          // normal 25-second freshness window as retry backoff. Explicit Retry
-          // still bypasses the gate immediately.
-          hasLoadedLiveSidecars = true
-        }
-        errorMessage = refreshError?.localizedDescription
-        recomputeDerivedModels()
-        if shouldFetchLiveSidecars {
-          storeWarmCache()
-        }
-        hasAttemptedInitialLoad = true
-        return
-      }
 
-      if let snapshotPrId {
-        snapshot = try await syncService.fetchPullRequestSnapshot(prId: snapshotPrId)
-        // The phone hydrates snapshots only for open PRs and PRs whose lane is
-        // live; a merged PR on an archived lane has none (or one without its
-        // files) until it is asked for. The host sends it for `prs.refresh
-        // { prId }`, so ask once per visit.
-        if shouldFetchLiveSidecars, !refreshRemote, !didRequestSnapshotOnDemand,
-          snapshot == nil || snapshot?.detail == nil || snapshot?.files.isEmpty == true
-        {
-          didRequestSnapshotOnDemand = true
-          isRefreshingSnapshot = true
-          defer { isRefreshingSnapshot = false }
-          if (try? await syncService.refreshPullRequestSnapshots(prId: snapshotPrId)) != nil,
-            let fresh = try await syncService.fetchPullRequestSnapshot(prId: snapshotPrId)
-          {
-            snapshot = fresh
+          if let snapshotPrId {
+            await syncService.savePullRequestSnapshotCache(prId: snapshotPrId, snapshot: merged)
           }
+          if let deploymentsTask, let freshDeployments = await deploymentsTask.value {
+            deployments = freshDeployments
+          }
+          if let capabilitiesTask, let freshCapabilities = await capabilitiesTask.value {
+            capabilities = freshCapabilities
+          }
+          liveLoadSucceeded = true
+        } else {
+          // Legacy host without `prs.getMobileGithubDetail`: fetch row-based
+          // detail, files, status/checks/reviews/comments, commits and sidecars.
+          if let snapshotPrId, !refreshRemote, !didRequestSnapshotOnDemand,
+            snapshot == nil || snapshot?.detail == nil || snapshot?.files.isEmpty == true
+          {
+            didRequestSnapshotOnDemand = true
+            isRefreshingSnapshot = true
+            defer { isRefreshingSnapshot = false }
+            if (try? await syncService.refreshPullRequestSnapshots(prId: snapshotPrId)) != nil,
+              let fresh = try await syncService.fetchPullRequestSnapshot(prId: snapshotPrId)
+            {
+              snapshot = prMergeLocalPullRequestSnapshot(local: fresh, current: snapshot)
+            }
+          }
+          await loadLegacyRowBasedDetail(sidecarPrId: sidecarPrId, snapshotPrId: snapshotPrId)
+          liveLoadSucceeded = true
         }
-      } else {
-        snapshot = nil
       }
-      // Fall back to the repo-scoped GitHub snapshot when the PR isn't in the
-      // lane-PR list. This keeps the hero card from collapsing into
-      // "Pull request / @unknown" placeholders without resurrecting legacy
-      // cross-repo snapshot items.
-      if pr == nil && shouldFetchLiveSidecars {
-        if fallbackGitHubItem == nil {
-          fallbackGitHubItem = await fetchGitHubFallbackItem(requestedPrNumber: requestedPrNumber)
-        }
-        githubItem = fallbackGitHubItem
-      } else if pr != nil {
-        githubItem = nil
-      }
-      let sidecarPrId = snapshotPrId ?? githubItem?.linkedPrId ?? prId
-      let capabilitiesTask: Task<PrActionCapabilities?, Never>? = shouldFetchLiveSidecars ? Task {
-        do {
-          let mobileSnapshot = try await syncService.fetchPrMobileSnapshot()
-          return mobileSnapshot.capabilities[sidecarPrId]
-        } catch {
-          return nil
-        }
-      } : nil
-      let reviewThreadsTask = shouldFetchLiveSidecars ? Task { try? await syncService.fetchPullRequestReviewThreads(prId: sidecarPrId) } : nil
-      let actionRunsTask = shouldFetchLiveSidecars ? Task { try? await syncService.fetchPullRequestActionRuns(prId: sidecarPrId) } : nil
-      let activityTask = shouldFetchLiveSidecars ? Task { try? await syncService.fetchPullRequestActivity(prId: sidecarPrId) } : nil
-      let deploymentsTask = shouldFetchLiveSidecars ? Task { try? await syncService.fetchPullRequestDeployments(prId: sidecarPrId) } : nil
-      if let reviewThreadsTask {
-        reviewThreads = await reviewThreadsTask.value ?? []
-      }
-      if let actionRunsTask {
-        actionRuns = await actionRunsTask.value ?? []
-      }
-      if let activityTask {
-        activityEvents = await activityTask.value ?? []
-      }
-      if let deploymentsTask {
-        deployments = await deploymentsTask.value ?? []
-      }
-      if let capabilitiesTask {
-        capabilities = await capabilitiesTask.value
-      }
-      unavailableDetailParts = []
       errorMessage = refreshError?.localizedDescription
     } catch {
       errorMessage = error.localizedDescription
@@ -1103,11 +1370,11 @@ struct PrDetailView: View {
 
     recomputeDerivedModels()
 
-    if shouldFetchLiveSidecars {
+    if liveLoadSucceeded {
       hasLoadedLiveSidecars = true
-      // Persist a warm entry once a full live load lands so re-opening the PR
-      // (or re-entering the tab) renders instantly from cache while the
-      // freshness gate decides whether to refetch.
+      // Persist a warm entry once a live load settles so re-opening the PR
+      // (or re-entering the tab) renders immediately while the freshness gate
+      // decides whether to refetch.
       storeWarmCache()
     }
     hasAttemptedInitialLoad = true
@@ -1591,14 +1858,19 @@ struct PrDetailView: View {
       description: cleanedDescription,
       digest: digest,
       threadsById: threadsById,
-      isLoadingDescription: isAwaitingPrSnapshot,
+      isLoadingDescription: isAwaitingPrDetail,
+      descriptionState: descriptionState,
+      isLoadingActivity: isLoadingActivity,
       notices: notices,
       files: snapshot?.files ?? [],
-      filesLoading: isRefreshingSnapshot || (!hasLoadedLiveSidecars && isLive),
+      filesLoading: filesLoading,
+      filesUnavailableMessage: filesUnavailableMessage,
       // Files reads the focused machine only, so a lane of another machine
       // cannot open there yet.
       canOpenFiles: !currentPr.laneId.isEmpty && !isWorkRemoteLaneId(currentPr.laneId),
       checks: snapshot?.checks ?? [],
+      checksLoading: checksLoading,
+      checksUnavailableMessage: checksUnavailableMessage,
       overallChecksStatus: snapshot?.status?.checksStatus ?? currentPr.checksStatus,
       checksReason: snapshot?.status?.checksReason ?? currentPr.checksReason,
       missingRequired: snapshot?.status?.checksMissingRequired ?? currentPr.checksMissingRequired ?? [],
@@ -1857,11 +2129,16 @@ struct PrDuoDetailModel {
   var digest: PrConversationDigest
   var threadsById: [String: PrReviewThread]
   var isLoadingDescription = false
+  var descriptionState: PrDescriptionState? = nil
+  var isLoadingActivity = false
   var notices: [PrDuoNotice] = []
   var files: [PrFile]
   var filesLoading = false
+  var filesUnavailableMessage: String? = nil
   var canOpenFiles: Bool
   var checks: [PrCheck]
+  var checksLoading = false
+  var checksUnavailableMessage: String? = nil
   var overallChecksStatus: String?
   var checksReason: String?
   var missingRequired: [String] = []
@@ -2298,6 +2575,9 @@ struct PrDuoDetail<Header: View, Overflow: View>: View {
             onReply: actions.reply,
             onResolve: actions.resolve,
             isLoading: model.isLoadingDescription,
+            descriptionState: model.descriptionState,
+            isLoadingActivity: model.isLoadingActivity,
+            onRetry: model.notices.contains(where: \.isError) ? nil : actions.retry,
             conversation: model.conversation,
             onReact: actions.react,
             onReactionError: actions.reactionFailed,
@@ -2666,6 +2946,8 @@ struct PrDuoDetail<Header: View, Overflow: View>: View {
         canOpenFiles: model.canOpenFiles,
         onOpenFile: actions.openFile,
         onCopyPath: actions.copyPath,
+        unavailableMessage: model.filesUnavailableMessage,
+        onRetry: actions.retry,
         selection: selecting ? $selectedFile : nil
       )
     }
@@ -2748,6 +3030,9 @@ struct PrDuoDetail<Header: View, Overflow: View>: View {
         deployments: model.deployments,
         canRerun: model.canRerun,
         onRerun: actions.rerun,
+        isLoading: model.checksLoading,
+        unavailableMessage: model.checksUnavailableMessage,
+        onRetry: actions.retry,
         selection: selecting ? $selectedCheck : nil
       )
     }

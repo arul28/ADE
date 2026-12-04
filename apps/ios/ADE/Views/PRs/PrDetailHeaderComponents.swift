@@ -1064,7 +1064,11 @@ struct PrPushTickRail: View {
           .presentationCompactAdaptation(.popover)
       }
       .accessibilityElement()
-      .accessibilityLabel("Push \(tick.push.shortSha): \(tick.push.subject)")
+      .accessibilityLabel(
+        tick.push.shortSha.isEmpty
+          ? "\(tick.push.forcePushed ? "Force push" : "Push"): \(tick.push.subject)"
+          : "Push \(tick.push.shortSha): \(tick.push.subject)"
+      )
       .accessibilityAddTraits(.isButton)
       .accessibilityAction { onSelect(tick) }
   }
@@ -1077,10 +1081,14 @@ struct PrPushTickPreview: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 5) {
-        Text(verbatim: tick.push.shortSha)
-          .font(.adeMono(11, weight: .medium))
-          .foregroundStyle(ADEColor.accent)
-        Text("· \(prCompactRelativeTime(tick.push.at))")
+        if !tick.push.shortSha.isEmpty {
+          Text(verbatim: tick.push.shortSha)
+            .font(.adeMono(11, weight: .medium))
+            .foregroundStyle(ADEColor.accent)
+          Text("· \(prCompactRelativeTime(tick.push.at))")
+        } else {
+          Text(prCompactRelativeTime(tick.push.at))
+        }
         if tick.push.commitCount > 1 {
           Text("· \(tick.push.commitCount) commits")
         }
