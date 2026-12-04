@@ -220,6 +220,8 @@ export {
 export const CLOUD_PATHS = {
   access: "/cloud/access",
   account: "/cloud/account",
+  /** `GET`: batched account machines + cloud account state + cloud instances in one Worker call. */
+  bootstrap: "/cloud/bootstrap",
   templates: "/cloud/templates",
   instances: "/cloud/instances",
   ...CLOUD_BILLING_PATHS,
@@ -2206,6 +2208,7 @@ export const CLOUD_PLAN_PAST_DUE_SENTENCE = "DAEX Cloud suspended this machine b
  */
 export const CLOUD_BLOCKED_READ_ROUTES = [
   "/cloud/account",
+  "/cloud/bootstrap",
   "/cloud/chats",
   "/cloud/sessions",
   "/cloud/git",

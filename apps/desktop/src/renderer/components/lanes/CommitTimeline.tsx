@@ -3,7 +3,7 @@ import type { GitCommitSummary, OpenProjectBinding } from "../../../shared/types
 import { CloudArrowUp, CloudCheck, CloudSlash, CloudX } from "@phosphor-icons/react";
 import { COLORS, MONO_FONT } from "./laneDesignTokens";
 import { Banner } from "../ui/notice";
-import { isSameListResult, laneGitListEpoch, readLaneGitListCache, writeLaneGitListCache } from "./laneGitListCache";
+import { isSameListResult, laneGitListEpoch, readLaneGitListCache, readLaneRecentCommitsShared, writeLaneGitListCache } from "./laneGitListCache";
 import { AnchoredTooltip } from "../ui/AnchoredTooltip";
 import { extractError } from "../../lib/format";
 import { useGatedReadEffect } from "../app/pageReadGate";
@@ -106,7 +106,9 @@ export function CommitTimeline({
     setError(null);
     const epochAtStart = laneGitListEpoch();
     try {
-      const rows = await window.ade.git.listRecentCommits({ laneId, limit }, pin);
+      const rows = pin
+        ? await readLaneRecentCommitsShared(laneId, limit, pin)
+        : await window.ade.git.listRecentCommits({ laneId, limit }, pin);
       const next = [...rows].reverse();
       writeLaneGitListCache(cacheScope, epochAtStart, cacheBranchRef, { commits: next });
       if (!isCurrent()) return;

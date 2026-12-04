@@ -1874,6 +1874,70 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       });
     };
   }
+  if (typeof base.getChatEventHistory === "function") {
+    service.openBundle = async (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.openBundle");
+      const sessionId = requireNonEmptyString(record.sessionId, "sessionId");
+      const laneId = typeof record.laneId === "string" && record.laneId.trim() ? record.laneId.trim() : undefined;
+      const maxEvents = readOptionalIntegerActionField(record.maxEvents, "maxEvents");
+      const maxBytes = readOptionalIntegerActionField(record.maxBytes, "maxBytes");
+      const afterOffset = readOptionalIntegerActionField(record.afterOffset, "afterOffset");
+      const historyGeneration = readOptionalIntegerActionField(record.historyGeneration, "historyGeneration");
+      const includeSummary = record.includeSummary === true;
+      const includeSessions = record.includeSessions === true;
+      const includeAiStatus = record.includeAiStatus === true;
+      const includeProjectConfig = record.includeProjectConfig === true;
+      const includeSlashCommands = record.includeSlashCommands === true;
+      const provider = typeof record.provider === "string" && record.provider.trim() ? record.provider.trim() : undefined;
+
+      const historyPromise = Promise.resolve(
+        agentChatService.getChatEventHistory(sessionId, {
+          ...(maxEvents !== undefined ? { maxEvents } : {}),
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+          ...(afterOffset !== undefined ? { afterOffset } : {}),
+          ...(historyGeneration !== undefined ? { historyGeneration } : {}),
+        }),
+      );
+      const summaryPromise = includeSummary && typeof agentChatService.getSessionSummary === "function"
+        ? Promise.resolve(agentChatService.getSessionSummary(sessionId)).catch(() => null)
+        : Promise.resolve(undefined);
+      const sessionsPromise = includeSessions && typeof agentChatService.listSessions === "function"
+        ? Promise.resolve(agentChatService.listSessions(laneId)).catch(() => undefined)
+        : Promise.resolve(undefined);
+      const aiStatusPromise = includeAiStatus && typeof runtime.aiIntegrationService?.getStatus === "function"
+        ? Promise.resolve(runtime.aiIntegrationService.getStatus({ force: false })).catch(() => undefined)
+        : Promise.resolve(undefined);
+      const projectConfigPromise = includeProjectConfig && typeof runtime.projectConfigService?.get === "function"
+        ? Promise.resolve(runtime.projectConfigService.get()).catch(() => undefined)
+        : Promise.resolve(undefined);
+      const slashCommandsPromise = includeSlashCommands && typeof agentChatService.getSlashCommands === "function"
+        ? Promise.resolve(
+            agentChatService.getSlashCommands({
+              sessionId,
+              ...(laneId ? { laneId } : {}),
+              ...(provider ? { provider: provider as never } : {}),
+            }),
+          ).catch(() => undefined)
+        : Promise.resolve(undefined);
+
+      const [history, summary, sessions, aiStatus, projectConfig, slashCommands] = await Promise.all([
+        historyPromise,
+        summaryPromise,
+        sessionsPromise,
+        aiStatusPromise,
+        projectConfigPromise,
+        slashCommandsPromise,
+      ]);
+      return {
+        history,
+        ...(includeSummary ? { summary } : {}),
+        ...(sessions !== undefined ? { sessions } : {}),
+        ...(aiStatus !== undefined ? { aiStatus } : {}),
+        ...(projectConfig !== undefined ? { projectConfig } : {}),
+        ...(slashCommands !== undefined ? { slashCommands } : {}),
+      };
+    };
+  }
   if (typeof agentChatService.getModelCatalog === "function") {
     service.modelCatalog = (args?: unknown) => {
       const catalogArgs = readObjectActionArg(args, "chat.modelCatalog");

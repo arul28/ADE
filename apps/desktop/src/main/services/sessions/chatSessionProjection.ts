@@ -32,6 +32,7 @@ type ChatProjectionServices = {
     getSessionSummary(sessionId: string): Promise<AgentChatSessionSummary | null>;
     getSessionIdentityKey(sessionId: string): Promise<AgentChatIdentityKey | null>;
     getSessionSideChatParentId(sessionId: string): Promise<string | null>;
+    isSessionHiddenFromList?(sessionId: string): Promise<boolean>;
     listArchivedWorkingChats?(laneId: string): TerminalSessionSummary[];
     /** Each tracked agent CLI row's latest move to another machine (a chat's rides its summary). */
     getCliCrossMachineMoves?(sessionIds: readonly string[]): Map<string, AgentChatCrossMachineHandoffRecord>;
@@ -374,8 +375,10 @@ export async function listSessionsWithChatProjection(
           if (parentId && !summarized.has(parentId)) readIds.add(parentId);
         }
         for (const id of readIds) {
-          const hidden = Boolean(await services.agentChatService.getSessionIdentityKey(id))
-            || Boolean(await services.agentChatService.getSessionSideChatParentId(id));
+          const hidden = services.agentChatService.isSessionHiddenFromList
+            ? await services.agentChatService.isSessionHiddenFromList(id)
+            : Boolean(await services.agentChatService.getSessionIdentityKey(id))
+              || Boolean(await services.agentChatService.getSessionSideChatParentId(id));
           if (!hidden) continue;
           const chat = await services.agentChatService.getSessionSummary(id);
           if (chat) allChats.push(chat);

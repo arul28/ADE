@@ -845,6 +845,8 @@ function PrDetailPaneOnMachine({
   const isUnmapped = unmapped && Boolean(githubCoords);
   const coordsRef = React.useRef<PrGithubCoords | null>(githubCoords);
   coordsRef.current = githubCoords;
+  const knownHeadShaRef = React.useRef<string | null>(null);
+  knownHeadShaRef.current = status?.headSha ?? null;
 
   // Each helper picks the row-based call for mapped PRs and the coordinate-based
   // call for unmapped PRs. Identity is stable (deps: pr.id, isUnmapped).
@@ -862,9 +864,12 @@ function PrDetailPaneOnMachine({
     if (isUnmapped && coordsRef.current) return window.ade.prs.getCommitsByGithub(coordsRef.current, ...onPin);
     return typeof window.ade.prs.getCommits === "function" ? window.ade.prs.getCommits(pr.id, ...onPin) : Promise.resolve([]);
   }, [isUnmapped, onPin, pr.id]);
-  const fetchActionRuns = React.useCallback((): Promise<PrActionRun[]> =>
+  const fetchActionRuns = React.useCallback((knownHeadSha?: string | null): Promise<PrActionRun[]> =>
     isUnmapped && coordsRef.current
-      ? window.ade.prs.getActionRunsByGithub(coordsRef.current, ...onPin)
+      ? window.ade.prs.getActionRunsByGithub(
+          knownHeadSha ? { ...coordsRef.current, headSha: knownHeadSha } : coordsRef.current,
+          ...onPin,
+        )
       : window.ade.prs.getActionRuns(pr.id, ...onPin),
   [isUnmapped, onPin, pr.id]);
   const fetchActivity = React.useCallback((): Promise<PrActivityEvent[]> =>
@@ -895,14 +900,11 @@ function PrDetailPaneOnMachine({
     let refusal: GitHubReadNotice | null = null;
     setDetailLoading(options.showLoading ?? !hasVisibleDetailDataRef.current);
     try {
+      let snapshotHydratePromise: Promise<unknown> = Promise.resolve();
       if (options.hydrateSnapshot && !options.forceLive) {
         const contextSnapshot = snapshotHydrationRef.current?.prId === pr.id ? snapshotHydrationRef.current : null;
-        const cachedSnapshot = contextSnapshot ?? (typeof window.ade.prs.listSnapshots === "function"
-          ? (await window.ade.prs.listSnapshots({ prId: pr.id }, ...onPin).catch(() => []))[0]
-          : null);
-        if (requestId !== detailLoadSeqRef.current) return null;
-        if (!isReadStillOwned(copyKey, account)) return null;
-        if (cachedSnapshot) {
+        const applyIfStillCurrent = (cachedSnapshot: typeof contextSnapshot) => {
+          if (!cachedSnapshot || requestId !== detailLoadSeqRef.current || !isReadStillOwned(copyKey, account)) return;
           applySnapshotHydration(cachedSnapshot);
           // The list rows read this PR's split from here instead of GitHub.
           notePrChangeFiles(changeSplitKey, cachedSnapshot.files);
@@ -910,6 +912,15 @@ function PrDetailPaneOnMachine({
             hasVisibleDetailDataRef.current = true;
             setDetailLoading(false);
           }
+        };
+        if (contextSnapshot) {
+          applyIfStillCurrent(contextSnapshot);
+        } else if (typeof window.ade.prs.listSnapshots === "function") {
+          // Run snapshot prefill in parallel with the live reads so live PR
+          // fetches never stall behind a sequential `listSnapshots` IPC hop.
+          snapshotHydratePromise = window.ade.prs.listSnapshots({ prId: pr.id }, ...onPin)
+            .then((snapshots) => applyIfStillCurrent(snapshots[0] ?? null))
+            .catch(() => undefined);
         }
       }
       // What a read returns is kept for the PR whatever happens to this pane:
@@ -951,7 +962,12 @@ function PrDetailPaneOnMachine({
           setCommits(value);
         }))
         .catch(keepOnFailure([]));
-      const actionRunsPromise = fetchActionRuns()
+      const knownHeadSha = !options.forceLive
+        ? (snapshotHydrationRef.current?.prId === pr.id ? snapshotHydrationRef.current.status?.headSha : null)
+          ?? knownHeadShaRef.current
+          ?? null
+        : null;
+      const actionRunsPromise = fetchActionRuns(knownHeadSha)
         .then(keepThenApplyIfCurrent((value) => ({ actionRuns: value }), (value) => {
           setActionRuns(value);
         }))
@@ -987,7 +1003,7 @@ function PrDetailPaneOnMachine({
               )),
             ])
           : Promise.resolve(null);
-      await Promise.allSettled([detailPromise, filesPromise, commitsPromise, actionRunsPromise, statusPromise]);
+      await Promise.allSettled([snapshotHydratePromise, detailPromise, filesPromise, commitsPromise, actionRunsPromise, statusPromise]);
     } catch {
       // silently fail - basic data still available from context
     } finally {

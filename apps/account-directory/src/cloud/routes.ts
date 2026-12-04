@@ -1,6 +1,7 @@
 import { adsOnHere, countStoredFirstProof, firstMessageRoom, freeSmallWayOut, messageTurnIds, nextProofDayAt, noRoomOf, noteActivityReport, noteOutsideAgentWork, proofDayFull, readWakePrice, syncComputerPrice, wakeRateMilli, type ProofAnswer } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
+import { buildAccountMachineListPayload, type Env as DirectoryEnv } from "../directory";
 import { accountTokenStaleResponse, refuseSignedOutMachine } from "../machineGrants";
 import { liveUsedWithPhones } from "./credits";
 import { handleCloudWakeRequest, isCloudWakeRequest, type MacTimedWake } from "../cloudWake";
@@ -109,7 +110,7 @@ import { enforcePhoneAllowance, handleNomacWebhook, handlePhoneViewer, isNomacWe
 import { enforceBlockAfterCreate, handleCloudOwnerRequest, isCloudOwnerRequest } from "./safety";
 import { INSTANCE_LIST_TTL_S, keepInstanceList } from "./instanceListCache";
 import { boundedDisplayText } from "../displayText";
-import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, tooManyRequests } from "./http";
+import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, jsonWithEtag, knowsPricingV3, readJson, tooManyRequests } from "./http";
 import {
   AWAKE_COMPUTER_CAP,
   CLOUD_PLANS,
@@ -2052,7 +2053,7 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
   return json({ exists: await provider.hasTemplate(templateVersion) });
 }
 
-async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
+async function buildInstancesPayload(env: CloudEnv, userId: string, provider: CloudProvider): Promise<{ data: unknown[] }> {
   // The rows and each computer's settled spend this period, from one snapshot.
   const [{ rows, settled: spent }, targets] = await Promise.all([
     listShownComputersWithSpend(env, userId),
@@ -2109,7 +2110,7 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
     }
   }
   const personStopped = await macsStoppedByPerson(env, [...rowById.values()]);
-  return json({
+  return {
     data: all
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
@@ -2119,7 +2120,11 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
         if (macHidden && row && isMacRow(row)) return { ...hiddenMacInstance(row), ...spend };
         return { ...withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id)), ...spend };
       }),
-  });
+  };
+}
+
+async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
+  return json(await buildInstancesPayload(env, userId, provider));
 }
 
 /**
@@ -2514,7 +2519,7 @@ async function routeBilling(request: Request, url: URL, path: string, env: Cloud
  * referral reads, null for the rest (they need no answer about it).
  */
 function freePlanMomentOf(method: string, path: string): "read" | "use" | null {
-  if (method === "GET" && (path === CLOUD_PATHS.account || path === CLOUD_PATHS.referrals)) return "read";
+  if (method === "GET" && (path === CLOUD_PATHS.account || path === CLOUD_PATHS.bootstrap || path === CLOUD_PATHS.referrals)) return "read";
   if (method !== "POST") return null;
   // A phone start settles them in `phones.ts`, once its access is known.
   if (path === CLOUD_PATHS.instances) return "use";
@@ -2541,11 +2546,12 @@ function instanceRouteOf(path: string): { instanceId: string; action: string | u
 
 const CORS_METHODS = "GET, POST, PUT, DELETE";
 // `x-ade-pricing`: the web client says it knows Pricing v3 (`CLOUD_PRICING_HEADER`).
-const CORS_HEADERS = new Set(["authorization", "content-type", "x-ade-correlation-id", "x-ade-pricing"]);
+const CORS_HEADERS = new Set(["authorization", "content-type", "x-ade-correlation-id", "x-ade-pricing", "if-none-match"]);
 
 function withCors(response: Response, origin: string): Response {
   const headers = new Headers(response.headers);
   headers.set("access-control-allow-origin", origin);
+  headers.set("access-control-expose-headers", "ETag");
   headers.set("vary", "Origin");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
@@ -2917,7 +2923,19 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   // A blocked account reads what ADE Cloud keeps for it (GET only, `CLOUD_BLOCKED_READ_ROUTES`) and does nothing.
   if (blocked && !blockedMayRead(request.method, path)) return accountBlocked();
   if (blocked && path === CLOUD_PATHS.account) {
-    return json({ ...(await buildAccountState(env, caller.userId, Date.now(), request)), blocked: true });
+    return await jsonWithEtag(request, { ...(await buildAccountState(env, caller.userId, Date.now(), request)), blocked: true });
+  }
+  if (blocked && path === CLOUD_PATHS.bootstrap) {
+    const nowBlocked = Date.now();
+    const [machines, accountState] = await Promise.all([
+      buildAccountMachineListPayload(env as unknown as DirectoryEnv, caller.userId, nowBlocked),
+      buildAccountState(env, caller.userId, nowBlocked, request),
+    ]);
+    return await jsonWithEtag(request, {
+      machines,
+      account: { ...accountState, blocked: true },
+      instances: null,
+    });
   }
   if (isCloudWakeRequest(url)) {
     // Scheduled work is refused at 0 hours; a timed wake would break the stop.
@@ -2945,13 +2963,35 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   const ctx: CloudRequestContext = { now, waitUntil };
   // One free plan per computer (`freePlan.ts`) and per GitHub account (`freePlanGithub.ts`): settled before the request's own hours check.
   const freePlanMoment = freePlanMomentOf(request.method, path);
+  let preloadedAccount: Awaited<ReturnType<typeof loadAccount>> | undefined;
   if (freePlanMoment || startsComputerElsewhere(request.method, path)) {
-    const account = await loadAccount(env, caller.userId, now);
-    if (freePlanMoment) await settleFreePlanComputer(env, account, readComputerSignal(request), freePlanMoment, ctx);
-    await settleFreePlanGithub(env, account, ctx);
+    preloadedAccount = await loadAccount(env, caller.userId, now);
+    if (freePlanMoment) await settleFreePlanComputer(env, preloadedAccount, readComputerSignal(request), freePlanMoment, ctx);
+    await settleFreePlanGithub(env, preloadedAccount, ctx);
   }
   if (path === CLOUD_PATHS.account) {
-    return request.method === "GET" ? json(await buildAccountState(env, caller.userId, now, request)) : notFound();
+    return request.method === "GET"
+      ? await jsonWithEtag(request, await buildAccountState(env, caller.userId, now, request, { account: preloadedAccount }))
+      : notFound();
+  }
+  if (path === CLOUD_PATHS.bootstrap) {
+    if (request.method !== "GET") return notFound();
+    const includeInstances = url.searchParams.get("instances") !== "0";
+    const [machines, accountState, instancesResult] = await Promise.all([
+      buildAccountMachineListPayload(env as unknown as DirectoryEnv, caller.userId, now),
+      buildAccountState(env, caller.userId, now, request, { account: preloadedAccount }),
+      includeInstances && provider
+        ? buildInstancesPayload(env, caller.userId, provider)
+            .then((value) => ({ ok: true as const, value }))
+            .catch(() => ({ ok: false as const, value: null }))
+        : Promise.resolve({ ok: true as const, value: null }),
+    ]);
+    return await jsonWithEtag(request, {
+      machines,
+      account: accountState,
+      instances: instancesResult.value,
+      ...(!instancesResult.ok ? { instancesError: true } : {}),
+    });
   }
   // The ADE Cloud iPhone: no computer, so no provider (`phones.ts`). A chat link is a write of its own bucket.
   if (path === CLOUD_PATHS.phoneChat && request.method === "POST" && !await takeRequest(env, caller.userId, "phone_chat", now)) return tooManyRequests();
@@ -2984,7 +3024,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   const writeBucket = writeBucketOf(path, request.method);
   if (writeBucket && !await takeRequest(env, caller.userId, writeBucket, now)) return tooManyRequests();
   if (path === CLOUD_PATHS.projectsOverview) {
-    return request.method === "GET" ? handleProjectOverview(url, env, caller.userId, now) : notFound();
+    return request.method === "GET" ? handleProjectOverview(url, env, caller.userId, now, request) : notFound();
   }
   if (path === CLOUD_PATHS.sessions || path.startsWith(`${CLOUD_PATHS.sessions}/`)) return routeSessionCopies(request, url, path, env, caller.userId, now);
   if (path === CLOUD_PATHS.git || path.startsWith(`${CLOUD_PATHS.git}/`)) return routeGitSummaries(request, url, path, env, caller.userId, now);

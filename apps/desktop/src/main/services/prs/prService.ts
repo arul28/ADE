@@ -7592,8 +7592,9 @@ export function createPrService({
 
   const getActionRunsByCoordsUncached = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    const pr = await fetchPr(repo, Number(coords.githubPrNumber));
-    const headSha = asString(pr?.head?.sha);
+    const providedHeadSha = asString(coords.headSha).trim();
+    const headSha = providedHeadSha
+      || asString((await fetchPr(repo, Number(coords.githubPrNumber)))?.head?.sha);
     if (!headSha) return [];
 
     const { data: runsData } = await githubService.apiRequest<any>({

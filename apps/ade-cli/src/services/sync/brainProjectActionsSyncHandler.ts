@@ -94,6 +94,7 @@ import {
   PEER_BACKPRESSURE_BYTES,
   mobileAppTooOldHelloError,
   sendSyncProtocolVersionMismatchAndClose,
+  shouldSkipApplicationCompression,
   SYNC_CHUNKED_ENVELOPES_CAPABILITY,
   SYNC_RUNTIME_ONLY_CAPABILITY,
   SyncProtocolVersionMismatchError,
@@ -474,12 +475,13 @@ function send(
 ): boolean {
   if (ws.readyState !== WS_OPEN) return false;
   try {
-    const compressionCodec = brainPeerCompressionBySocket.get(ws) ?? null;
+    const transportCompresses = shouldSkipApplicationCompression(ws.extensions);
+    const compressionCodec = transportCompresses ? "none" : (brainPeerCompressionBySocket.get(ws) ?? null);
     for (const frame of encodeSyncEnvelopeFrames({
       type,
       requestId,
       payload,
-      compressionThresholdBytes: compressionCodec
+      compressionThresholdBytes: compressionCodec && compressionCodec !== "none"
         ? SYNC_APPLICATION_COMPRESSION_THRESHOLD_BYTES
         : DEFAULT_SYNC_COMPRESSION_THRESHOLD_BYTES,
       compressionCodec: compressionCodec ?? "gzip",
@@ -776,6 +778,30 @@ export function createBrainProjectActionsSyncHandler(
   // for a ping/pong cycle twelve times per minute while no project host existed.
   const heartbeatIntervalMs = Math.max(5_000, Math.floor(args.heartbeatIntervalMs ?? 60_000));
   const pollIntervalMs = Math.max(100, Math.floor(args.pollIntervalMs ?? 1_500));
+  // Share periodic account-lease checks across sockets within one poll window
+  // so N connected peers do not invoke `getAccessToken()` N times per beat.
+  let cachedPeriodicLease: { atMs: number; value: { userId: string | null; ownerUnknown: boolean } } | null = null;
+  let periodicLeaseInFlight: Promise<{ userId: string | null; ownerUnknown: boolean }> | null = null;
+  const getPeriodicAccountLeaseUserId = async (): Promise<{
+    userId: string | null;
+    ownerUnknown: boolean;
+  }> => {
+    const nowMs = Date.now();
+    if (cachedPeriodicLease && nowMs - cachedPeriodicLease.atMs < pollIntervalMs) {
+      return cachedPeriodicLease.value;
+    }
+    if (!periodicLeaseInFlight) {
+      periodicLeaseInFlight = getAccountLeaseUserId()
+        .then((value) => {
+          cachedPeriodicLease = { atMs: Date.now(), value };
+          return value;
+        })
+        .finally(() => {
+          periodicLeaseInFlight = null;
+        });
+    }
+    return await periodicLeaseInFlight;
+  };
   const authTimeoutMs = Math.max(1_000, Math.floor(args.authTimeoutMs ?? BRAIN_SYNC_AUTH_TIMEOUT_MS));
   const pairFailures = createPairFailureTracker();
   // Sealed account adoption, served exactly as the project host serves it.
@@ -1762,8 +1788,9 @@ export function createBrainProjectActionsSyncHandler(
         const expectedOwner = optionalString(peer.pairingRecord?.accountOwnerUserId)
           ?? peer.relayAuthorization?.snapshot()?.ownerUserId
           ?? null;
+        if (!expectedOwner && peer.chatSubscriptions.size === 0) return;
         if (expectedOwner) {
-          const { userId: currentOwner, ownerUnknown } = await getAccountLeaseUserId();
+          const { userId: currentOwner, ownerUnknown } = await getPeriodicAccountLeaseUserId();
           if (!isPeerCurrent(lifecycleGeneration)) return;
           // Unknown ownership is not a mismatch — `null` there means "no
           // answer", not "nobody".
@@ -1783,7 +1810,9 @@ export function createBrainProjectActionsSyncHandler(
             return;
           }
         }
-        await chatSubscriptions.pump(peer, () => isPeerCurrent(lifecycleGeneration));
+        if (peer.chatSubscriptions.size > 0) {
+          await chatSubscriptions.pump(peer, () => isPeerCurrent(lifecycleGeneration));
+        }
       })().finally(() => {
         chatSubscriptionPumpRunning = false;
       });

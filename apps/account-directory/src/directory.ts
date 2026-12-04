@@ -1412,6 +1412,49 @@ async function readHeartbeatWipedDeviceIds(userId: string, ownDeviceId: string, 
   }
 }
 
+export async function buildAccountMachineListPayload(
+  env: Env,
+  userId: string,
+  now: number,
+): Promise<{
+  machines: Array<Record<string, unknown>>;
+  forgotten: Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>;
+  wipes?: Awaited<ReturnType<typeof listMachineWipes>>;
+}> {
+  const windowMs = onlineWindowMs(env);
+  // Issue all four independent reads concurrently (1 D1 RTT instead of 3 sequential).
+  const [machineResult, cloud, forgotten, wipes] = await Promise.all([
+    env.DB.prepare(`
+      select ${MACHINE_ROW_COLUMNS}
+        from machines
+       where user_id = ?
+       -- 500 is the machine-directory cap, matching the client's effective cap.
+       order by last_seen_at desc
+       limit 500
+    `).bind(userId).all<MachineRow>(),
+    cloudComputerTruth(env, userId),
+    forgottenMachines(env, userId),
+    listMachineWipes(env.DB, userId, now).catch((error: unknown) => {
+      reportCloudFailure("directory.machine_wipes_list_failed", {
+        userId,
+        message: scrubString(error instanceof Error ? error.message : String(error)),
+      });
+      return [];
+    }),
+  ]);
+  const rows = machineResult.results ?? [];
+  const machines = rows.map((row) => withCloudTruth({
+    ...machineRecord(row, now),
+    online: typeof row.last_seen_at === "number" && now - row.last_seen_at <= windowMs,
+  }, cloud)).sort((left, right) => {
+    if (left.online !== right.online) return left.online ? -1 : 1;
+    return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
+  });
+  return { machines, forgotten, ...(wipes.length > 0 ? { wipes } : {}) };
+}
+
+const directoryEtagEncoder = new TextEncoder();
+
 async function handleList(
   request: Request,
   env: Env,
@@ -1420,34 +1463,26 @@ async function handleList(
 ): Promise<Response> {
   if (request.method !== "GET") return text("method not allowed", 405);
   const dbStartedAt = performance.now();
-  const rows = (await env.DB.prepare(`
-    select ${MACHINE_ROW_COLUMNS}
-      from machines
-     where user_id = ?
-     -- 500 is the machine-directory cap, matching the client's effective cap.
-     order by last_seen_at desc
-     limit 500
-  `).bind(userId).all<MachineRow>()).results ?? [];
-  const dbDurationMs = performance.now() - dbStartedAt;
   const now = Date.now();
-  const windowMs = onlineWindowMs(env);
-  const [cloud, forgotten] = await Promise.all([cloudComputerTruth(env, userId), forgottenMachines(env, userId)]);
-  const machines = rows.map((row) => withCloudTruth({
-    ...machineRecord(row, now),
-    online: typeof row.last_seen_at === "number" && now - row.last_seen_at <= windowMs,
-  }, cloud)).sort((left, right) => {
-    if (left.online !== right.online) return left.online ? -1 : 1;
-    return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
-  });
-  // Additive: the status of computers this account signed out and wiped.
-  const wipes = await listMachineWipes(env.DB, userId, now).catch((error: unknown) => {
-    reportCloudFailure("directory.machine_wipes_list_failed", {
-      userId,
-      message: scrubString(error instanceof Error ? error.message : String(error)),
-    });
-    return [];
-  });
-  return withServerTiming(json({ machines, forgotten, ...(wipes.length > 0 ? { wipes } : {}) }), authDurationMs, dbDurationMs);
+  const payload = await buildAccountMachineListPayload(env, userId, now);
+  const dbDurationMs = performance.now() - dbStartedAt;
+  const serialized = JSON.stringify(payload);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", directoryEtagEncoder.encode(serialized)));
+  let hex = "";
+  for (let i = 0; i < 12; i += 1) hex += digest[i]!.toString(16).padStart(2, "0");
+  const etag = `"${hex}"`;
+  const ifNoneMatch = request.headers.get("if-none-match")?.trim();
+  if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`)) {
+    return withServerTiming(new Response(null, { status: 304, headers: { etag, "cache-control": "no-store" } }), authDurationMs, dbDurationMs);
+  }
+  return withServerTiming(
+    new Response(serialized, {
+      status: 200,
+      headers: { "content-type": "application/json", "cache-control": "no-store", etag },
+    }),
+    authDurationMs,
+    dbDurationMs,
+  );
 }
 
 /** Most forgotten machines one list answer names, newest first. */
@@ -1962,7 +1997,7 @@ function withCors(response: Response, origin: string): Response {
   headers.set("access-control-allow-origin", origin);
   headers.set(
     "access-control-expose-headers",
-    "Server-Timing, X-ADE-Correlation-ID",
+    "Server-Timing, X-ADE-Correlation-ID, ETag",
   );
   headers.set("vary", "Origin");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
@@ -2139,6 +2174,7 @@ export async function handleRequest(
       header !== "authorization"
         && !(allowsJsonBody && header === "content-type")
         && header !== "x-ade-correlation-id"
+        && header !== "if-none-match"
     )) {
       return finish(text("headers not allowed", 403));
     }
@@ -2147,9 +2183,9 @@ export async function handleRequest(
       headers: {
         "access-control-allow-origin": corsOrigin,
         "access-control-allow-headers": allowsJsonBody
-          ? "authorization, content-type, x-ade-correlation-id"
-          : "authorization, x-ade-correlation-id",
-        "access-control-expose-headers": "X-ADE-Correlation-ID",
+          ? "authorization, content-type, x-ade-correlation-id, if-none-match"
+          : "authorization, x-ade-correlation-id, if-none-match",
+        "access-control-expose-headers": "X-ADE-Correlation-ID, ETag",
         "access-control-allow-methods": `${allowedMethod}, OPTIONS`,
         "access-control-max-age": "600",
         vary: "Origin",

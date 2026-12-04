@@ -12,4 +12,4 @@
 export const CONDITIONAL_ACTION_PARAM = "conditional";
 export const CONDITIONAL_ACTION_IF_NONE_MATCH_PARAM = "ifNoneMatch";
 /** Results shorter than this (as JSON) are sent as they are: not worth a hash or a kept copy. */
-export const CONDITIONAL_ACTION_RESULT_MIN_CHARS = 8 * 1024;
+export const CONDITIONAL_ACTION_RESULT_MIN_CHARS = 1024;

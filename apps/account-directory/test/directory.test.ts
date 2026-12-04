@@ -106,7 +106,7 @@ describe("machine directory", () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe("https://app.ade.dev");
     expect(preflight.headers.get("access-control-allow-headers")).toBe(
-      "authorization, x-ade-correlation-id",
+      "authorization, x-ade-correlation-id, if-none-match",
     );
     expect(preflight.headers.get("x-ade-correlation-id")).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
@@ -134,7 +134,7 @@ describe("machine directory", () => {
     expect(allowed.status).toBe(200);
     expect(allowed.headers.get("access-control-allow-origin")).toBe("https://app.ade.dev");
     expect(allowed.headers.get("access-control-expose-headers")).toBe(
-      "Server-Timing, X-ADE-Correlation-ID",
+      "Server-Timing, X-ADE-Correlation-ID, ETag",
     );
 
     const hostilePreflight = await handleRequest(new Request("https://directory.test/account/machines", {

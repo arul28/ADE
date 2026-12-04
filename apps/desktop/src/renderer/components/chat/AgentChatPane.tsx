@@ -535,7 +535,7 @@ import { describeAutoCreateStart } from "../lanes/laneStartOptions";
 import { autoLaneMachine, originUrlForBinding } from "../lanes/laneMachines";
 import { draftCloneRowTargetId, useDraftMachineSetup } from "./useDraftMachineSetup";
 import { ADE_CLOUD_MACHINE_ID, useAdeCloudComposer, useAdeCloudDraft, type AdeCloudSend } from "./useAdeCloudDraft";
-import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
+import { isAccountAnsweredPin, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { WebCloudSetupCards } from "./launch/WebCloudSetupCards";
 import { startAccountCloudChat } from "../../state/accountCloudLaunches";
 import { readAccountProjectList } from "../../state/useRepositoryCopies";
@@ -649,7 +649,7 @@ import {
   invalidateAgentChatSessionListCache,
   listAgentChatSessionsCached,
 } from "../../lib/agentChatSessionListCache";
-import { getAgentChatSlashCommandsCached, peekAgentChatSlashCommandsCache } from "../../lib/agentChatSlashCommandsCache";
+import { getAgentChatSlashCommandsCached, peekAgentChatSlashCommandsCache, seedAgentChatSlashCommandsCache } from "../../lib/agentChatSlashCommandsCache";
 import {
   AI_STATUS_CACHE_INVALIDATED_EVENT,
   AI_STATUS_CACHE_UPDATED_EVENT,
@@ -657,10 +657,11 @@ import {
   getAiStatusCached,
   invalidateAiDiscoveryCache,
   peekAiStatusCached,
+  seedAiStatusCache,
   type AiStatusCacheInvalidatedEventDetail,
   type AiStatusCacheUpdatedEventDetail,
 } from "../../lib/aiDiscoveryCache";
-import { getProjectConfigCached, onProjectConfigChanged } from "../../lib/projectConfigCache";
+import { getProjectConfigCached, onProjectConfigChanged, seedProjectConfigCache } from "../../lib/projectConfigCache";
 import {
   buildOptimisticChatLaunchSnapshot,
   chatLaunchStore,
@@ -2443,11 +2444,14 @@ export function clearAgentChatSessionViewCacheForSessions(
 // `chatSendStarts.ts`). The entries carry no copy key, so this computer's own
 // chats go too: they are read again on their next open, which a rare account
 // change can afford.
+const openBundleUnsupportedPinKeys = new Set<string>();
+
 registerAccountOwnedCache("agentChatSessionViews", () => {
   // Release first: a release flushes buffered events into the cache.
   releaseAllRetainedChatSessions();
   agentChatSessionViewCacheBySessionId.clear();
   lastLockedSessionSummaryById.clear();
+  openBundleUnsupportedPinKeys.clear();
 });
 
 /**
@@ -9885,6 +9889,11 @@ export function AgentChatPane({
       return [];
     }
     const { runtimePin, catalogPin, runtimeProjectRoot, boundRuntimeKey } = scope;
+    // A resting DAEX Cloud computer is answered from the account server; never
+    // send live AI status or 6-provider model probes until the computer wakes.
+    if (isAccountAnsweredPin(scope.statusPin) || isAccountAnsweredPin(runtimePin)) {
+      return [];
+    }
     if (options?.force === true) {
       invalidateAiDiscoveryCache(runtimeProjectRoot);
     }
@@ -9919,8 +9928,8 @@ export function AgentChatPane({
     }
 
     try {
-      // No machine for the composer: nothing to ask.
-      if (!catalogPin) return [];
+      // No machine for the composer, or a sleeping cloud computer: nothing to ask.
+      if (!catalogPin || isAccountAnsweredPin(catalogPin)) return [];
       const [codexModels, claudeModels, cursorModels, droidModels, museModels, openCodeModels] = await Promise.all([
         getAgentChatModelsCached({ projectRoot: runtimeProjectRoot, provider: "codex", pin: catalogPin }).catch(() => []),
         getAgentChatModelsCached({ projectRoot: runtimeProjectRoot, provider: "claude", pin: catalogPin }).catch(() => []),
@@ -10691,12 +10700,72 @@ export function AgentChatPane({
       };
       try {
         if (typeof agentChatApiRef.current.getEventHistory === "function") {
-          const readSnapshot = (resumeFrom: typeof resume) => withChatPin(chatApiPin(historyPin, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.getEventHistory({
-            sessionId,
-            maxEvents: INITIAL_SELECTED_CHAT_HISTORY_EVENTS,
-            maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
-            ...(resumeFrom ? { afterOffset: resumeFrom.offset, historyGeneration: resumeFrom.generation } : {}),
-          }, chatPin));
+          const resolvedPin = chatApiPin(historyPin, isBoundScopePaneRef.current);
+          const readSnapshot = (resumeFrom: typeof resume) => withChatPin(resolvedPin, async (chatPin) => {
+            // On a live remote/awake-cloud pin, try the single-RTT `chat.openBundle`
+            // on non-resume opens to fetch history + AI status + project config +
+            // slash commands together; older brains fall back to `getEventHistory`.
+            if (
+              !resumeFrom
+              && chatPin?.kind === "remote"
+              && !isAccountAnsweredPin(chatPin)
+              && typeof agentChatApiRef.current.openBundle === "function"
+              && !openBundleUnsupportedPinKeys.has(chatPin.key)
+            ) {
+              try {
+                const bundle = await agentChatApiRef.current.openBundle({
+                  sessionId,
+                  ...(laneId ? { laneId } : {}),
+                  maxEvents: INITIAL_SELECTED_CHAT_HISTORY_EVENTS,
+                  maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
+                  includeAiStatus: !peekAiStatusCached(projectRoot, chatPin),
+                  includeProjectConfig: Boolean(projectRoot),
+                  includeSlashCommands: !peekAgentChatSlashCommandsCache({
+                    projectRoot,
+                    sessionId,
+                  }, chatPin),
+                }, chatPin);
+                if (bundle?.history) {
+                  if (bundle.aiStatus) {
+                    seedAiStatusCache({
+                      projectRoot,
+                      pin: chatPin,
+                      status: bundle.aiStatus as Awaited<ReturnType<typeof window.ade.ai.getStatus>>,
+                    });
+                  }
+                  if (bundle.projectConfig && projectRoot) {
+                    seedProjectConfigCache({
+                      projectRoot,
+                      pin: chatPin,
+                      value: bundle.projectConfig as Awaited<ReturnType<typeof window.ade.projectConfig.get>>,
+                    });
+                  }
+                  if (bundle.slashCommands) {
+                    seedAgentChatSlashCommandsCache(
+                      {
+                        projectRoot,
+                        sessionId,
+                      },
+                      chatPin,
+                      bundle.slashCommands,
+                    );
+                  }
+                  return bundle.history;
+                }
+              } catch (bundleError) {
+                const msg = bundleError instanceof Error ? bundleError.message : String(bundleError);
+                if (/unsupported|unknown action|not found|not allowed/i.test(msg)) {
+                  openBundleUnsupportedPinKeys.add(chatPin.key);
+                }
+              }
+            }
+            return agentChatApiRef.current.getEventHistory({
+              sessionId,
+              maxEvents: INITIAL_SELECTED_CHAT_HISTORY_EVENTS,
+              maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
+              ...(resumeFrom ? { afterOffset: resumeFrom.offset, historyGeneration: resumeFrom.generation } : {}),
+            }, chatPin);
+          });
           // Diagnostics: the last read's ask and answer, for a probe of a chat
           // open (counts only; each read replaces the previous pair).
           markChatHistoryRead("asked", { resume: resume !== null });
@@ -11573,8 +11642,8 @@ export function AgentChatPane({
       // Fire-and-forget: this snapshot only feeds `sendOnEnter`, so awaiting it
       // put a config round trip in front of the session list AND the model
       // catalog on every single boot.
-      // With no project open there is no project config: the default holds.
-      if (projectRoot) {
+      // With no project open or while a cloud computer rests, the default holds.
+      if (projectRoot && !isAccountAnsweredPin(chatRuntimePinRef.current)) {
         void getProjectConfigCached({ projectRoot, pin: chatRuntimePinRef.current })
           .then((snapshot) => {
             if (cancelled) return;
@@ -12259,7 +12328,13 @@ export function AgentChatPane({
     if (!lockedSingleSessionMode) {
       // Re-read the selected transcript on every tab switch so the selected
       // chat can recover from any background event loss instead of relying
-      // solely on the in-memory background buffer.
+      // solely on the in-memory background buffer. When `adopted` is true
+      // (`reconcileDelayMs === 0`), run one forced reconcile instead of two
+      // back-to-back history reads on the same tick.
+      if (restoredFromCache && adopted) {
+        void loadHistory(readableSessionId, { force: true });
+        return;
+      }
       void loadHistory(readableSessionId, refreshOptions);
       if (!restoredFromCache) return;
       const refreshHandle = window.setTimeout(() => {
@@ -12275,6 +12350,12 @@ export function AgentChatPane({
     const hydrateDelayMs = isTileActive
       ? 0
       : 220 + (stableSessionDelayOffset(readableSessionId) % 260);
+    if (restoredFromCache && adopted) {
+      const handle = window.setTimeout(() => {
+        void loadHistory(readableSessionId, { force: true });
+      }, hydrateDelayMs);
+      return () => window.clearTimeout(handle);
+    }
     const handle = window.setTimeout(() => {
       void loadHistory(readableSessionId, refreshOptions);
     }, hydrateDelayMs);
@@ -12516,7 +12597,7 @@ export function AgentChatPane({
   ]);
 
   useEffect(() => {
-    if (!isTileActive) {
+    if (!isTileActive || isAccountAnsweredPin(chatRuntimePinRef.current)) {
       setComputerUseSnapshot(null);
       return;
     }
@@ -12604,6 +12685,10 @@ export function AgentChatPane({
       ? { sessionId: selectedSessionId, projectRoot }
       : { laneId, provider: sessionProvider, projectRoot };
     const pin = selectedSessionId ? chatRuntimePinRef.current : draftExecutionBindingRef.current;
+    if (isAccountAnsweredPin(pin)) {
+      setSdkSlashCommands([]);
+      return;
+    }
     if (!selectedSessionId && draftExecutionBindingRequiredRef.current && !pin) {
       setSdkSlashCommands([]);
       return;

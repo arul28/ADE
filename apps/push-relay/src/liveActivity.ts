@@ -547,53 +547,50 @@ export async function deliverAccountLiveActivity(
   const config = apnsConfig(env);
   if (!config) return;
   const activityId = "agent-runs";
-  const [
-    { contentState, transitionFingerprint, countsFingerprint, count },
-    devicesResult,
-    preferencesRow,
-  ] = await Promise.all([
-      accountActivityContentState(env, userId),
-      // Each device's Live Activity state and update token ride along (both
-      // keyed by user, device and activity, so at most one row each) instead
-      // of two more reads per device.
-      env.DB.prepare(`
-        select device.device_id, device.apns_token, device.push_to_start_token,
-          device.bundle_id, device.aps_environment, device.preferences_json,
-          device.generation, ownership.ownership_epoch,
-          state.started as activity_started,
-          state.fingerprint as activity_fingerprint,
-          state.updated_at as activity_updated_at,
-          token.token as activity_token
-        from attention_devices as device
-        join attention_device_ownership as ownership
-          on ownership.device_id = device.device_id
-          and ownership.user_id = device.user_id
-          and ownership.active = 1
-        left join attention_activity_state as state
-          on state.user_id = device.user_id
-          and state.device_id = device.device_id
-          and state.activity_id = ?
-        left join attention_activity_tokens as token
-          on token.user_id = device.user_id
-          and token.device_id = device.device_id
-          and token.activity_id = ?
-        where device.user_id = ? and device.lease_expires_at > ?
-      `).bind(activityId, activityId, userId, new Date().toISOString()).all<OwnedAttentionDeviceRow & {
-        activity_started: number | null;
-        activity_fingerprint: string | null;
-        activity_updated_at: string | null;
-        activity_token: string | null;
-      }>(),
-      env.DB
-        .prepare("select payload_json from attention_preferences where user_id = ? limit 1")
-        .bind(userId)
-        .first<{ payload_json: string }>(),
-    ]);
+  // Check whether any active iOS Live Activity device is registered before
+  // scanning up to 512 rows of `attention_items` on every 30s machine heartbeat.
+  const [devicesResult, preferencesRow] = await Promise.all([
+    env.DB.prepare(`
+      select device.device_id, device.apns_token, device.push_to_start_token,
+        device.bundle_id, device.aps_environment, device.preferences_json,
+        device.generation, ownership.ownership_epoch,
+        state.started as activity_started,
+        state.fingerprint as activity_fingerprint,
+        state.updated_at as activity_updated_at,
+        token.token as activity_token
+      from attention_devices as device
+      join attention_device_ownership as ownership
+        on ownership.device_id = device.device_id
+        and ownership.user_id = device.user_id
+        and ownership.active = 1
+      left join attention_activity_state as state
+        on state.user_id = device.user_id
+        and state.device_id = device.device_id
+        and state.activity_id = ?
+      left join attention_activity_tokens as token
+        on token.user_id = device.user_id
+        and token.device_id = device.device_id
+        and token.activity_id = ?
+      where device.user_id = ? and device.lease_expires_at > ?
+    `).bind(activityId, activityId, userId, new Date().toISOString()).all<OwnedAttentionDeviceRow & {
+      activity_started: number | null;
+      activity_fingerprint: string | null;
+      activity_updated_at: string | null;
+      activity_token: string | null;
+    }>(),
+    env.DB
+      .prepare("select payload_json from attention_preferences where user_id = ? limit 1")
+      .bind(userId)
+      .first<{ payload_json: string }>(),
+  ]);
+  const devices = devicesResult.results;
+  if (devices.length === 0) return;
+  const { contentState, transitionFingerprint, countsFingerprint, count } = await accountActivityContentState(env, userId);
   const preferences = readPreferences(preferencesRow?.payload_json);
   const accountPreferences = isRecord(preferences.account) ? preferences.account : {};
   const nowSeconds = Math.floor(Date.now() / 1_000);
 
-  for (const device of devicesResult.results) {
+  for (const device of devices) {
     const ownershipEpoch = Number(device.ownership_epoch);
     // Account-wide ActivityKit delivery fails closed unless the current
     // registered device row is still owned by this exact account epoch.

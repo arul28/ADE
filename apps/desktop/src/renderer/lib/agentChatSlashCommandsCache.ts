@@ -82,6 +82,22 @@ export function peekAgentChatSlashCommandsCache(
   return slashCommandCache.get(cacheKey(args, pin))?.value;
 }
 
+export function seedAgentChatSlashCommandsCache(
+  args: AgentChatSlashCommandsArgs,
+  pin: OpenProjectBinding | null,
+  value: AgentChatSlashCommand[],
+  ttlMs = DEFAULT_TTL_MS,
+): void {
+  if (!pin) return;
+  const key = cacheKey(args, pin);
+  const existing = slashCommandCache.get(key);
+  if (existing?.promise) return;
+  slashCommandCache.set(key, {
+    value,
+    expiresAt: Date.now() + ttlMs,
+  });
+}
+
 export function invalidateAgentChatSlashCommandsCache(args?: AgentChatSlashCommandsArgs): void {
   if (!args) {
     slashCommandCache.clear();

@@ -1110,6 +1110,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "getClaudeSessionMessages",
     "getChatEventHistory",
     "getChatEventHistoryPage",
+    "openBundle",
     "getContextUsage",
     "getClaudeUsage",
     "getImageDataUrl",

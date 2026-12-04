@@ -78,6 +78,22 @@ export async function getProjectConfigCached(args: {
   return promise;
 }
 
+export function seedProjectConfigCache(args: {
+  projectRoot?: string | null;
+  pin: OpenProjectBinding | null;
+  value: ProjectConfigSnapshot;
+  ttlMs?: number;
+}): void {
+  if (!args.pin) return;
+  const key = getCacheKey(args.projectRoot, args.pin);
+  const existing = configCache.get(key);
+  if (existing?.promise) return;
+  configCache.set(key, {
+    value: args.value,
+    expiresAt: Date.now() + (args.ttlMs ?? DEFAULT_TTL_MS),
+  });
+}
+
 export function invalidateProjectConfigCache(projectRoot?: string | null): void {
   if (projectRoot == null) {
     configCache.clear();

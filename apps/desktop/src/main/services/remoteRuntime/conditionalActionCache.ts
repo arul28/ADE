@@ -2,9 +2,9 @@ import type { RemoteRuntimeActionRequest } from "../../../shared/types/remoteRun
 
 /**
  * What is kept, the oldest going first: at most this many results, and at most
- * this much of them as JSON. Only results of 8 KB and up are kept at all.
+ * this much of them as JSON. Only results of 1 KB and up are kept at all.
  */
-const MAX_ENTRIES = 48;
+const MAX_ENTRIES = 96;
 const MAX_TOTAL_CHARS = 16 * 1024 * 1024;
 
 type Entry = { targetId: string; etag: string; chars: number; record: Record<string, unknown> };

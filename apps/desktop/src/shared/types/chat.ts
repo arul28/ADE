@@ -8316,3 +8316,33 @@ export type ChatEventsResult = {
   /** Events between `since` and the first one returned were too far back to read. */
   gap?: true;
 };
+
+/**
+ * Arguments for `chat.openBundle`: fetches a chat's recent event history along
+ * with optional session metadata, AI status, project config, and slash commands
+ * in one remote round trip. Older brains that lack `chat.openBundle` fall back
+ * to the individual read actions.
+ */
+export type AgentChatOpenBundleArgs = {
+  sessionId: string;
+  laneId?: string;
+  maxEvents?: number;
+  maxBytes?: number;
+  afterOffset?: number;
+  historyGeneration?: number;
+  includeSummary?: boolean;
+  includeSessions?: boolean;
+  includeAiStatus?: boolean;
+  includeProjectConfig?: boolean;
+  includeSlashCommands?: boolean;
+  provider?: AgentChatProvider;
+};
+
+export type AgentChatOpenBundleResult = {
+  history: AgentChatEventHistorySnapshot;
+  summary?: AgentChatSessionSummary | null;
+  sessions?: AgentChatSessionSummary[];
+  aiStatus?: unknown;
+  projectConfig?: unknown;
+  slashCommands?: AgentChatSlashCommand[];
+};

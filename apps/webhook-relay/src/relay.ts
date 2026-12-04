@@ -1460,18 +1460,19 @@ async function handleGitHubWebhook(request: Request, env: RelayEnv, projectId: s
   const payloadJson = JSON.stringify(slimGitHubPayloadForStorage(githubEvent, payload));
   const repoFullName = repositoryFullName(payload);
   const eventId = githubDelivery || `sha256:${(await sha256Hex(`${githubEvent}:${rawPayloadJson}`)).slice(0, 32)}`;
-  const existing = await env.DB
-    .prepare("select event_id from github_events where project_id = ? and event_id = ? limit 1")
-    .bind(projectId, eventId)
-    .first<{ event_id: string }>();
+  const [existing, accountMapping] = await Promise.all([
+    env.DB
+      .prepare("select event_id from github_events where project_id = ? and event_id = ? limit 1")
+      .bind(projectId, eventId)
+      .first<{ event_id: string }>(),
+    repoFullName
+      ? env.DB
+        .prepare("select account_id from github_app_repositories where repository_key = ? limit 1")
+        .bind(repoFullName.toLowerCase())
+        .first<AccountMappingRow>()
+      : Promise.resolve(null),
+  ]);
   if (existing) return json({ ok: true, duplicate: true, eventId }, { status: 202 });
-
-  const accountMapping = repoFullName
-    ? await env.DB
-      .prepare("select account_id from github_app_repositories where repository_key = ? limit 1")
-      .bind(repoFullName.toLowerCase())
-      .first<AccountMappingRow>()
-    : null;
   const receivedAt = new Date().toISOString();
   await env.DB
     .prepare(`

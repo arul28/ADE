@@ -8,7 +8,7 @@ import {
 import { listSavedChats } from "./chats";
 import { laneWorkOfRow, lastActiveAtOf } from "./diskUsage";
 import { countsOf, listGitSummaries } from "./gitSummaries";
-import { fail, json } from "./http";
+import { fail, jsonWithEtag } from "./http";
 import { projectKeysOf } from "./repositoryAddresses";
 import { laneSizeIdOf } from "./lanesWithoutComputer";
 import { githubOriginOf } from "./launches";
@@ -82,22 +82,24 @@ type LaneKeptRow = {
   created_at: number;
 };
 
-export async function handleProjectOverview(url: URL, env: CloudEnv, userId: string, now: number): Promise<Response> {
+export async function handleProjectOverview(url: URL, env: CloudEnv, userId: string, now: number, request?: Request): Promise<Response> {
   const origin = projectKeyOf(url.searchParams.get("origin"));
   if (!origin) return fail("bad_request", "Name the project's repository as `origin`.", 400);
   const keys = await userKeys(env, userId, now);
   if (!keys) return fail("unavailable", "DAEX Cloud can't read this project right now. Try again soon.", 503);
   // A lane or computer kept under another address of the repository (before a rename, or from a machine that reads the other name) is this project's.
-  const addresses = new Set(await projectKeysOf(env.DB, userId, origin));
+  const addressList = await projectKeysOf(env.DB, userId, origin);
+  const addresses = new Set(addressList);
   const ofProject = (raw: string | null | undefined): boolean => { const key = projectKeyOf(raw); return key != null && addresses.has(key); };
 
   // Both lists are the account's own, indexed by user (`idx_cloud_computers_user`) and bounded.
+  // Pass `addressList` down so chats, sessions, and git summaries don't each re-query `projectKeysOf`.
   const [computers, kept, chats, sessions, git, macShown] = await Promise.all([
     env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 500").bind(userId).all<ComputerRow>(),
     env.DB.prepare("select * from cloud_lanes_without_computer where user_id = ? order by created_at desc limit 500").bind(userId).all<LaneKeptRow>(),
-    listSavedChats(env, keys, userId, { project: origin, limit: OVERVIEW_CHATS }),
-    listSessionRows(env, keys, userId, { project: origin, limit: OVERVIEW_SESSIONS }),
-    listGitSummaries(env, keys, userId, origin),
+    listSavedChats(env, keys, userId, { project: origin, projectKeys: addressList, limit: OVERVIEW_CHATS }),
+    listSessionRows(env, keys, userId, { project: origin, projectKeys: addressList, limit: OVERVIEW_SESSIONS }),
+    listGitSummaries(env, keys, userId, origin, addressList),
     macReaches(env, userId),
   ]);
 
@@ -190,7 +192,7 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
     .map((computer) => ({ instanceId: computer.instance_id, laneId: computer.lane_id ?? null, deletesAt: computer.idle_deletes_at! }))
     .sort((a, b) => a.deletesAt - b.deletesAt);
 
-  return json({
+  const stableOverview = {
     origin,
     lanes: lanes.slice(0, CLOUD_OVERVIEW_MAX_LANES),
     truncated: lanes.length > CLOUD_OVERVIEW_MAX_LANES,
@@ -199,6 +201,9 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
     sessions: visibleSessions,
     git: visibleGit.map(countsOf),
     deletingSoon,
+  };
+  return await jsonWithEtag(request, {
+    ...stableOverview,
     checkedAt: now,
-  } satisfies CloudProjectOverview);
+  } satisfies CloudProjectOverview, 200, stableOverview);
 }

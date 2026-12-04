@@ -312,7 +312,7 @@ export async function listSessionRows(
   env: CloudEnv,
   keys: UserKeys,
   userId: string,
-  filter: { machine?: string | null; notMachine?: string | null; project?: string | null; lane?: string | null; cursor?: string | null; limit?: number },
+  filter: { machine?: string | null; notMachine?: string | null; project?: string | null; projectKeys?: readonly string[]; lane?: string | null; cursor?: string | null; limit?: number },
 ): Promise<{ sessions: CloudSessionRow[]; nextCursor: string | null }> {
   const where = ["user_id = ?"];
   const binds: Array<string | number> = [userId];
@@ -328,7 +328,11 @@ export async function listSessionRows(
     where.push("lane_id = ?");
     binds.push(filter.lane);
   }
-  if (filter.project) {
+  if (filter.projectKeys?.length) {
+    const project = inList("project_key", [...filter.projectKeys]);
+    where.push(project.sql);
+    binds.push(project.bind);
+  } else if (filter.project) {
     const project = inList("project_key", await projectKeysOf(env.DB, userId, filter.project));
     where.push(project.sql);
     binds.push(project.bind);

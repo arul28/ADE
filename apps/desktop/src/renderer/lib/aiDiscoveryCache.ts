@@ -143,6 +143,24 @@ export function peekAiStatusCached(
   return aiStatusCache.get(key)?.value ?? null;
 }
 
+export function seedAiStatusCache(args: {
+  projectRoot: string | null | undefined;
+  pin?: OpenProjectBinding | null;
+  status: AiSettingsStatus;
+}): void {
+  if (!args.status || args.status.placeholder === true) return;
+  const key = statusCacheKey(args.projectRoot, args.pin);
+  const existing = aiStatusCache.get(key);
+  if (existing?.inFlight) return;
+  aiStatusCache.set(key, {
+    value: args.status,
+    timestamp: Date.now(),
+    inFlight: null,
+    includesOpenCodeInventory: existing?.includesOpenCodeInventory ?? false,
+    inFlightIncludesOpenCodeInventory: false,
+  });
+}
+
 export async function getAiStatusCached(args: {
   projectRoot: string | null | undefined;
   /** Skip this cache and make the brain re-probe CLI auth and the shell PATH. */
