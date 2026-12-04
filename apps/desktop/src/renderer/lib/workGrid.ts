@@ -1,3 +1,4 @@
+import { MAX_WORK_GRID_TILES } from "../../shared/workGridLimits";
 import type { WorkGridSet } from "../state/appStore";
 
 /**
@@ -16,7 +17,7 @@ export const GRID_SESSION_DND_MIME = "application/x-ade-grid-session";
  * (chat pane or terminal) with `terminalVisible`, so membership is a direct
  * multiplier on renderer heap; an uncapped set can OOM the ~4 GB renderer.
  */
-export const MAX_WORK_GRID_TILES = 6;
+export { MAX_WORK_GRID_TILES };
 
 function randomId(): string {
   try {

@@ -180,6 +180,13 @@ struct SavedChatFileAttachment: Decodable, Equatable {
   var byteLength: Int
 }
 
+/// A scout's home takes a file whole, up to the host's `LEGACY_MAX_CHAT_ATTACHMENT_BYTES`.
+private let botFileAttachmentMaxBytes = 10 * 1024 * 1024
+
+private struct SavedBotFileAttachment: Decodable {
+  var path: String
+}
+
 /// One bounded slice of a staged attachment (`chat.getAttachmentChunk`).
 struct ChatAttachmentChunk: Decodable, Equatable {
   var base64: String
@@ -4975,6 +4982,8 @@ final class SyncService: ObservableObject {
   /// (guessing from a parent the phone cannot see) is how the desktop's own
   /// comment says NOT to derive it.
   private(set) var sessionParentIdentityKeys: [String: String] = [:]
+  /// Host-stamped `parentBotId`, kept the same way and for the same reason.
+  private var sessionParentBotIds: [String: String] = [:]
   /// The host's `toolUse` and `currentTurnStartedAt` for each session, kept
   /// out of the database for the reason `sessionParentIdentityKeys` is: both
   /// are read-time projections with no `terminal_sessions` column. The row's
@@ -12566,6 +12575,9 @@ final class SyncService: ObservableObject {
       if partialList {
         // Head rows say nothing about the others: add their keys, drop none.
         for session in sessions {
+          if let botId = session.parentBotId, sessionParentBotIds[session.id] != botId {
+            sessionParentBotIds[session.id] = botId
+          }
           guard let key = session.parentIdentityKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty,
                 sessionParentIdentityKeys[session.id] != key else { continue }
           sessionParentIdentityKeys[session.id] = key
@@ -13844,6 +13856,8 @@ final class SyncService: ObservableObject {
         .trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { continue }
       next[session.id] = key
     }
+    let botIds = Dictionary(sessions.compactMap { session in session.parentBotId.map { (session.id, $0) } }) { _, last in last }
+    if botIds != sessionParentBotIds { sessionParentBotIds = botIds }
     guard next != sessionParentIdentityKeys else { return }
     sessionParentIdentityKeys = next
   }
@@ -13895,6 +13909,7 @@ final class SyncService: ObservableObject {
     if next.parentIdentityKey == nil, let key = sessionParentIdentityKeys[session.id] {
       next.parentIdentityKey = key
     }
+    if next.parentBotId == nil { next.parentBotId = sessionParentBotIds[session.id] }
     // The host's tool marks and turn start, the same way (a wire row's own win).
     if let overlay = sessionToolUseOverlay[session.id] {
       if next.toolUse == nil { next.toolUse = overlay.toolUse }
@@ -18686,7 +18701,7 @@ final class SyncService: ObservableObject {
   ) async throws -> SavedChatTempAttachment {
     // A chat's own computer (an ADE Cloud chat's) may not be the focused one:
     // its live link decides, else the focused machine's.
-    if chatSessionId.map({ !canInvokeChatRemoteAction("chat.saveTempAttachment", sessionId: $0) }) ?? true {
+    if chatSessionId.map({ botChatId(for: $0) == nil && !canInvokeChatRemoteAction("chat.saveTempAttachment", sessionId: $0) }) ?? true {
       try requireInvokableRemoteAction("chat.saveTempAttachment")
     }
     var args: [String: Any] = ["dataUrl": dataUrl]
@@ -18695,7 +18710,8 @@ final class SyncService: ObservableObject {
       args["filename"] = trimmedFilename
     }
     return try await sendDecodableCommand(
-      action: "chat.saveTempAttachment",
+      // A scout keeps its chat's files on its own home, not in a project.
+      action: chatSessionId.map { chatActionName("chat.saveTempAttachment", sessionId: $0) } ?? "chat.saveTempAttachment",
       args: args,
       targetProjectId: targetProjectId,
       targetProjectRootPath: targetProjectRootPath,
@@ -18975,6 +18991,24 @@ final class SyncService: ObservableObject {
         userInfo: [NSLocalizedDescriptionKey: "Personal chats accept images only."]
       )
     }
+    if let chatSessionId, botChatId(for: chatSessionId) != nil {
+      guard data.count <= botFileAttachmentMaxBytes else {
+        throw NSError(
+          domain: "ADE",
+          code: 29,
+          userInfo: [NSLocalizedDescriptionKey: "\(filename) is over 10 MB, the most a \(Brand.botNoun)'s chat takes."]
+        )
+      }
+      let scope = chatCommandScope(for: chatSessionId)
+      let saved = try await sendDecodableCommand(
+        action: chatActionName("chat.saveTempAttachment", sessionId: chatSessionId),
+        args: ["base64": data.base64EncodedString(), "filename": filename],
+        targetProjectId: scope.projectId,
+        targetProjectRootPath: scope.rootPath,
+        as: SavedBotFileAttachment.self
+      )
+      return SavedChatFileAttachment(path: saved.path, mimeType: "application/octet-stream", byteLength: data.count)
+    }
     if chatSessionId.map({ $0.isEmpty || !canInvokeChatRemoteAction(workChatFileAttachmentHostAction, sessionId: $0) }) ?? true {
       try requireInvokableRemoteAction(workChatFileAttachmentHostAction)
     }
@@ -19075,7 +19109,7 @@ final class SyncService: ObservableObject {
     guard canInvokeChatRemoteAction("chat.getImageDataUrl", sessionId: sessionId) else { return nil }
     let scope = chatCommandScope(for: sessionId)
     return try await sendDecodableCommand(
-      action: "chat.getImageDataUrl",
+      action: chatActionName("chat.getImageDataUrl", sessionId: sessionId),
       args: ["path": path],
       targetProjectId: scope.projectId,
       targetProjectRootPath: scope.rootPath,
@@ -19086,6 +19120,9 @@ final class SyncService: ObservableObject {
   func chatImageDataUrlForChat(sessionId: String, path: String) async throws -> String {
     if isPersonalChatScope(sessionId: sessionId) {
       return try await personalChatImageDataUrl(path: path)
+    }
+    if botChatId(for: sessionId) != nil, let dataUrl = try await chatScopedImageDataUrl(sessionId: sessionId, path: path) {
+      return dataUrl
     }
     let scope = chatCommandScope(for: sessionId)
     return try await chatImageDataUrl(
@@ -19996,17 +20033,17 @@ final class SyncService: ObservableObject {
     )
   }
 
-  /// A paired viewer may stop its lane's Windows screen. The host advertises
-  /// this separately from controller-only desktop actions: `stopSeat` stops
-  /// either seat (private, or the user's main desktop); an older host has only
-  /// `stopPrivate`, for the private screen. A Mac lane is never a viewer's to stop.
-  func canStopWindowsDesktop(seat: String?, laneId: String) -> Bool {
-    let stopSeat = laneAllowsViewer("macDesktop.stopSeat", laneId: laneId)
+  /// The command that stops the lane's screen on this seat (`laneScreenSeat`),
+  /// or nil when this host takes none from a phone. `stopSeat` is a Windows or
+  /// Linux screen's; an older host has only `stopPrivate`, for a private one.
+  func laneScreenStopCommand(seat: String, laneId: String) -> String? {
+    let commands: [String]
     switch seat {
-    case "shared": return stopSeat
-    case "private": return stopSeat || laneAllowsViewer("macDesktop.stopPrivate", laneId: laneId)
-    default: return false
+    case "mac": commands = ["macDesktop.stop"]
+    case "private": commands = ["macDesktop.stopSeat", "macDesktop.stopPrivate"]
+    default: commands = ["macDesktop.stopSeat"]
     }
+    return commands.first { laneAllowsViewer($0, laneId: laneId) }
   }
 
   /// Asked of the machine that owns the lane, which may not be the focused one.
@@ -20014,35 +20051,18 @@ final class SyncService: ObservableObject {
     laneCommandDescriptor(action, laneId: laneId)?.policy.allowsPhone == true
   }
 
-  func windowsDesktopStop(laneId: String, seat: String?) async throws {
-    guard canStopWindowsDesktop(seat: seat, laneId: laneId) else {
-      throw NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "This host cannot stop the Windows screen from here."])
+  func stopLaneScreen(laneId: String, seat: String) async throws {
+    guard let command = laneScreenStopCommand(seat: seat, laneId: laneId) else {
+      throw NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "This machine cannot stop its screen from here.", "ADEErrorCode": "unsupported_action"])
     }
-    let trimmed = laneId.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
-      throw NSError(domain: "ADE", code: 6, userInfo: [NSLocalizedDescriptionKey: "No lane was selected."])
-    }
-    _ = try await sendCommand(
-      action: laneAllowsViewer("macDesktop.stopSeat", laneId: trimmed) ? "macDesktop.stopSeat" : "macDesktop.stopPrivate",
-      args: ["laneId": trimmed],
-      disconnectOnTimeout: false,
-      timeoutNanoseconds: Self.workToolsRequestTimeoutNanoseconds,
-      attemptedLiveFailurePolicy: .preserveForManualRetry
-    )
+    // The host first saves a running recording, for up to 10 seconds, and then quits the apps.
+    _ = try await sendCommand(action: command, args: ["laneId": laneId],
+      disconnectOnTimeout: false, timeoutNanoseconds: 30_000_000_000,
+      attemptedLiveFailurePolicy: .preserveForManualRetry)
   }
 
-  /// Linux screen actions are negotiated with the lane's owning machine.
   func canManageLinuxDesktop(_ action: String, laneId: String) -> Bool {
     laneCommandDescriptor(action, laneId: laneId)?.policy.allowsPhone == true
-  }
-
-  func linuxDesktopStop(laneId: String) async throws {
-    guard canManageLinuxDesktop("macDesktop.stopSeat", laneId: laneId) else {
-      throw NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "This machine cannot stop the Linux screen from here.", "ADEErrorCode": "unsupported_action"])
-    }
-    _ = try await sendCommand(action: "macDesktop.stopSeat", args: ["laneId": laneId],
-      disconnectOnTimeout: false, timeoutNanoseconds: Self.workToolsRequestTimeoutNanoseconds,
-      attemptedLiveFailurePolicy: .preserveForManualRetry)
   }
 
   func linuxDesktopCloseWindow(laneId: String, windowId: Int) async throws {
@@ -27525,6 +27545,7 @@ final class SyncService: ObservableObject {
     // A scout chat's action (`chatActionName`): one `bots.call` on the
     // scout's home, which the caller's target already names. Never queued.
     if let call = botsCallParsePseudoAction(action) {
+      if call.method == "chat.send" { await BotsStore.shared.chatOpening(call.botId) }
       return try await sendCommand(
         action: "bots.call",
         args: ["botId": call.botId, "method": call.method, "args": rawArgs],
@@ -27857,6 +27878,7 @@ final class SyncService: ObservableObject {
       // Project-scoped for the same reason the summary cache is: a session id
       // from another project must never lend its lineage to a row here.
       sessionParentIdentityKeys.removeAll()
+      sessionParentBotIds.removeAll()
       sessionToolUseOverlay.removeAll()
       sessionToolUseStamps.removeAll()
     }
@@ -28154,6 +28176,20 @@ final class SyncService: ObservableObject {
     args: [String: Any],
     targetProjectId: String? = nil
   ) async throws -> Any {
+    if let sessionId = SyncFleetTaskRoute.botChat, args["artifactId"] != nil,
+       action == "readArtifact" || action == "readArtifactRange" {
+      let scope = chatCommandScope(for: sessionId)
+      // An older home has no such read: the open project is asked, as before.
+      if let answer = try? await sendCommand(
+        action: chatActionName("chat.readProof", sessionId: sessionId),
+        args: args,
+        targetProjectId: scope.projectId,
+        targetProjectRootPath: scope.rootPath
+      ) {
+        return answer
+      }
+      try Task.checkCancellation()
+    }
     var args = args
     // A lane whose machine became the focused one: the focused host knows it
     // by its plain id.

@@ -4,8 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sceneThreePlugin } from "./vite.sceneThree";
+import { startupReport } from "./vite.startupReport";
+import { phosphorPrunePlugin } from "./vite.phosphorPrune";
+import { webclientBootChunks } from "./vite.webclientBootChunks";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appBootChunks = webclientBootChunks();
 
 /**
  * Cloudflare Pages serves the site from the outDir root: the entry must be
@@ -230,7 +234,23 @@ if (posthogProjectToken && !/^phc_[A-Za-z0-9_-]{8,}$/.test(posthogProjectToken))
 export default defineConfig({
   root: "src/renderer",
   base: "/",
-  plugins: [react(), webClientDevEntry(), devTestSession(), cloudflarePagesOutput(), sceneThreePlugin()],
+  plugins: [
+    react(),
+    webClientDevEntry(),
+    devTestSession(),
+    cloudflarePagesOutput(),
+    sceneThreePlugin(),
+    phosphorPrunePlugin([
+      path.resolve(__dirname, "src/renderer"),
+      path.resolve(__dirname, "src/shared"),
+    ]),
+    appBootChunks.plugin,
+    startupReport({
+      entryHtml: path.resolve(__dirname, "src/renderer/webclient.html"),
+      reportFile: path.resolve(__dirname, "dist/web-client-startup.json"),
+      repoRoot: path.resolve(__dirname, "../.."),
+    }),
+  ],
   server: {
     host: true,
     port: 5174,
@@ -275,12 +295,148 @@ export default defineConfig({
     // uploaded, then deleted before deploy (see deploy-web.yml).
     sourcemap: process.env.ADE_BUILD_SOURCEMAPS === "1" ? "hidden" : false,
     cssMinify: "lightningcss",
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         index: path.resolve(__dirname, "src/renderer/webclient.html"),
         // Framed by ade-app.dev/open; its own small entry (see webclient/linkStatus).
         "link-status": path.resolve(__dirname, "src/renderer/link-status.html"),
-      }
+      },
+      output: {
+        // Coalesce micro-chunks by layer without pulling lazy workspace code
+        // into the signed-out startup bundle. Without this, Rolldown emits
+        // hundreds of <5 KB chunks (160+ individual icon files, ~30 Radix
+        // primitives, ~40 markdown helpers, ~25 boot helpers).
+        codeSplitting: {
+          groups: [
+            {
+              // Keep Rolldown's CJS/ESM runtime helpers in a tiny shared chunk
+              // rather than letting them land inside a lazy vendor group like
+              // `vendor-router`, which would force every chunk to import it.
+              name: "runtime-helpers",
+              priority: 70,
+              test: /^\0/,
+            },
+            {
+              name: "vendor-react",
+              priority: 60,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                return (
+                  /\/node_modules\/(react|react-dom|scheduler)\//.test(norm)
+                  && !/react-dom[-/]server|react-dom[-/]static|server\.browser/.test(norm)
+                );
+              },
+            },
+            {
+              name: "vendor-icons-gate",
+              priority: 55,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                if (!norm.includes("/node_modules/@phosphor-icons/react/")) return false;
+                return (
+                  norm.includes("/dist/lib/")
+                  || /(AppleLogo|ArrowRight|CircleNotch|GithubLogo|WarningCircle|IconBase|IconContext)\./.test(norm)
+                );
+              },
+            },
+            {
+              name: "vendor-radix",
+              priority: 50,
+              test: /[\\/]node_modules[\\/]@radix-ui[\\/]/,
+            },
+            {
+              name: "vendor-router",
+              priority: 50,
+              test: /[\\/]node_modules[\\/](react-router|react-router-dom|@remix-run[\\/]router)[\\/]/,
+            },
+            {
+              name: "vendor-state",
+              priority: 50,
+              test: /[\\/]node_modules[\\/](zustand|use-sync-external-store)[\\/]/,
+            },
+            {
+              name: "vendor-tanstack",
+              priority: 50,
+              test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+            },
+            {
+              name: "vendor-markdown",
+              priority: 50,
+              test: /[\\/]node_modules[\\/](react-markdown|remark-|rehype-|unified|unist-|mdast-|hast-|micromark|vfile|property-information|comma-separated-tokens|space-separated-tokens|trim-lines|decode-named-character-reference|character-entities|bail|trough|is-plain-obj|devlop|ccount|escape-string-regexp|markdown-table|longest-streak|zwitch)[\\/]/,
+            },
+            {
+              // Coalesce Phosphor icon leaf modules by the exact set of entries
+              // that import them so each page only downloads the icons it uses
+              // without firing 100+ tiny per-icon HTTP requests.
+              name: "vendor-icons",
+              priority: 45,
+              entriesAware: true,
+              entriesAwareMergeThreshold: 40_000,
+              test: /[\\/]node_modules[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](csr|defs)[\\/]/,
+            },
+            {
+              name: "webclient-boot",
+              priority: 40,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                return (
+                  /\/src\/renderer\/webclient\/(account\/(client|sessionStore|devTestSession)|preConnectAnalytics|sync\/envStore|shell\/(ScreenShell|shellTokens|cloudPlanLink|pendingTarget|linkStash)|adapter\/account)\.tsx?$/.test(norm)
+                  || /\/src\/shared\/(brand|packageChannel|accountDirectory|codedError|expectedError|webClientPaths|latestByTrack|cloudClientHeaders|clientUpdateGate|sentry\/(capture|logBridge|guardrails|expectedFailure|scrub))\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/lib\/(webClientMode|adeAvailability|scrollingIndicator|animationPhaseAlignment|staleChunkReload)\.tsx?$/.test(norm)
+                  || /\/apps\/account-directory\/src\/(clientMinimumContract|latestReleasesContract|cloud\/(billingPaths|errorCodes|pricingHeader))\.ts$/.test(norm)
+                );
+              },
+            },
+            {
+              // Coalesce the signed-out sign-in screen's ~25 small shared chunks
+              // (backdrop, scene, appearance, Clerk sign-in) into one chunk so
+              // first paint does not pay 25+ extra HTTP round trips.
+              name: "webclient-gate",
+              priority: 38,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                return (
+                  /\/src\/renderer\/components\/onboarding\/(WebSignInGate|GlassSignInCard|ClerkSignInPanel|GateBackdrop|useSignInFlow)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/components\/app\/AppearanceRoot\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/components\/ui\/AdeWordmark\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/components\/terminals\/(WorkToolPickerBackdrop|workToolPickerBackdropRenderer|workToolPickerBackdropShader|backdropCanvasPool)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/scene\/(useScene|scenePalette|SceneImageLayer|scenePreferences|sceneLibrary|sceneMedia|sceneResolver|sceneStorage)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/webclient\/account\/(clerkFrontendApi|clerkCaptcha|useClerkSignIn)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/lib\/(account|accountLogin|platform|format|formatting)\.tsx?$/.test(norm)
+                  || /\/src\/renderer\/state\/appearanceStore\.tsx?$/.test(norm)
+                  || /\/src\/shared\/theme\.ts$/.test(norm)
+                );
+              },
+            },
+            {
+              // Coalesce the signed-in web client sync/workspace/adapter layer
+              // into one chunk (excluding the boot modules above and `shell/`)
+              // so signed-in startup does not make 70+ small HTTP requests.
+              name: "webclient-sync",
+              priority: 35,
+              test: (id) => {
+                const norm = id.replace(/\\/g, "/");
+                if (/\/src\/renderer\/webclient\/(sync\/envStore|adapter\/account)\.ts$/.test(norm)) return false;
+                return (
+                  /\/src\/renderer\/webclient\/(sync|workspace|adapter)\//.test(norm)
+                  || /\/src\/renderer\/webclient\/account\/(cloudApi|leaseMonitor)\.ts$/.test(norm)
+                );
+              },
+            },
+            {
+              // Merge remaining small third-party libraries strictly by exact
+              // entry set (`entriesAwareMergeThreshold: 0`) so signed-out never
+              // pulls workspace libraries while shared pages avoid micro-chunks.
+              name: "vendor-misc",
+              priority: 30,
+              entriesAware: true,
+              entriesAwareMergeThreshold: 0,
+              test: /[\\/]node_modules[\\/]/,
+            },
+            ...appBootChunks.groups,
+          ],
+        },
+      },
     }
   }
 });

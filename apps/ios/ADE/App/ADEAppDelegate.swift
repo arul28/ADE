@@ -327,7 +327,7 @@ extension ADEAppDelegate: UNUserNotificationCenterDelegate {
 // MARK: - Orientation lock
 
 /// An app-wide orientation limit that one view can set for as long as it is on
-/// screen. The macOS desktop viewer sets `.landscape` during Take control and
+/// screen. The macOS desktop viewer sets `.landscape` during Take over and
 /// puts `.all` back when control ends or the viewer closes. A view that sets it
 /// must also call `setNeedsUpdateOfSupportedInterfaceOrientations()` so UIKit
 /// reads the new value.

@@ -24,16 +24,15 @@ import {
 import { cn } from "../ui/cn";
 import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { LinearMark, LINEAR_BRAND } from "../lanes/linearBrand";
-import { LinearPaneModal } from "./LinearPaneModal";
 import { requestIssueCreate } from "../../lib/issueCreateRequests";
+import { preloadIssueLaunchHost } from "./IssueLaunchHost";
 import { useIssueTopBarPreferences } from "../issues/issueTopBarPreferences";
-import {
-  clearLinearQuickViewSelection,
-  LinearIssueBrowser,
-  linearBrowserIssueToLaneIssue,
-  type BatchProgress,
-} from "./LinearIssueBrowser";
+import type { BatchProgress } from "./LinearIssueBrowser";
+import { linearBrowserIssueToLaneIssue } from "./linearIssueBrowserModel";
 import { buildLinearLaunchIssue, findIssueConflicts } from "../../lib/linearBatchLaunch";
+
+const LinearPaneModal = React.lazy(() => import("./LinearPaneModal").then((m) => ({ default: m.LinearPaneModal })));
+const LinearIssueBrowser = React.lazy(() => import("./LinearIssueBrowser").then((m) => ({ default: m.LinearIssueBrowser })));
 import {
   getIssueLaunchProgress,
   requestIssueLaunch,
@@ -382,6 +381,7 @@ export function LinearQuickViewButton({
   }, [loadVisibility, visible, activeProjectRoot, visibilityRetryIntervalMs, shouldAutoCheckVisibility, accountAnswered]);
 
   const openQuickView = useCallback(() => {
+    preloadIssueLaunchHost();
     if (cachedQuickViewRef.current) {
       setQuickView(cachedQuickViewRef.current);
     }
@@ -389,7 +389,7 @@ export function LinearQuickViewButton({
   }, []);
 
   const close = useCallback(() => {
-    clearLinearQuickViewSelection(activeProjectRoot);
+    void import("./LinearIssueBrowser").then((m) => m.clearLinearQuickViewSelection(activeProjectRoot)).catch(() => undefined);
     setOpen(false);
   }, [activeProjectRoot]);
 
@@ -498,44 +498,48 @@ export function LinearQuickViewButton({
     <>
       {showTrigger && visible && topBarPreferences.linear ? trigger : null}
 
-      <LinearPaneModal
-        open={open}
-        ariaLabel="Linear quick view"
-        quickView={quickView}
-        loading={browserLoading}
-        onRefresh={() => setRefreshKey((key) => key + 1)}
-        onNew={() => requestIssueCreate({ provider: "linear", origin: "pane" })}
-        newTitle="New Linear issue"
-        onClose={close}
-        footer={(
-          <MenuSettingsFooter
-            entryId="integrations.linear-top-bar"
-            label="Linear settings…"
-            onBeforeNavigate={close}
-            className="w-auto"
-          />
-        )}
-      >
-        <LinearIssueBrowser
-          projectRoot={project?.rootPath}
-          actionLabel="Create lane"
-          actionBusyLabel="Creating lane"
-          refreshKey={refreshKey}
-          onIssueAction={async () => undefined}
-          onConnectionVisibilityChange={setVisible}
-          onOpenLinearSettings={openLinearSettings}
-          onQuickViewChange={(data) => {
-            cachedQuickViewRef.current = data;
-            setQuickView(data);
-          }}
-          onLoadingChange={setBrowserLoading}
-          batchActions={{
-            onBatchLaunch: handleBatchLaunchOpen,
-            conflicts,
-            batchProgress,
-          }}
-        />
-      </LinearPaneModal>
+      {open ? (
+        <React.Suspense fallback={null}>
+          <LinearPaneModal
+            open={open}
+            ariaLabel="Linear quick view"
+            quickView={quickView}
+            loading={browserLoading}
+            onRefresh={() => setRefreshKey((key) => key + 1)}
+            onNew={() => requestIssueCreate({ provider: "linear", origin: "pane" })}
+            newTitle="New Linear issue"
+            onClose={close}
+            footer={(
+              <MenuSettingsFooter
+                entryId="integrations.linear-top-bar"
+                label="Linear settings…"
+                onBeforeNavigate={close}
+                className="w-auto"
+              />
+            )}
+          >
+            <LinearIssueBrowser
+              projectRoot={project?.rootPath}
+              actionLabel="Create lane"
+              actionBusyLabel="Creating lane"
+              refreshKey={refreshKey}
+              onIssueAction={async () => undefined}
+              onConnectionVisibilityChange={setVisible}
+              onOpenLinearSettings={openLinearSettings}
+              onQuickViewChange={(data) => {
+                cachedQuickViewRef.current = data;
+                setQuickView(data);
+              }}
+              onLoadingChange={setBrowserLoading}
+              batchActions={{
+                onBatchLaunch: handleBatchLaunchOpen,
+                conflicts,
+                batchProgress,
+              }}
+            />
+          </LinearPaneModal>
+        </React.Suspense>
+      ) : null}
 
     </>
   );

@@ -1407,6 +1407,8 @@ indirect enum WorkTimelinePayload: Equatable {
   case backgroundJobRun(WorkBackgroundJobRunModel)
   /// One scheduled wake/cron/loop line, merged in place by its schedule id.
   case scheduledWork(WorkScheduledWorkSnapshot)
+  /// A scout's bookkeeping between two messages, as one line (`ctoThreadEntries`).
+  case ctoNotes(CtoNotesModel)
   case pendingQuestion(WorkPendingQuestionModel)
   case pendingPermission(WorkPendingPermissionModel)
   /// Plan-approval gate: agent has finished planning and is waiting for the
@@ -1484,6 +1486,9 @@ extension WorkTimelinePayload: Hashable {
       hasher.combine(model)
     case .scheduledWork(let model):
       hasher.combine(21)
+      hasher.combine(model)
+    case .ctoNotes(let model):
+      hasher.combine(23)
       hasher.combine(model)
     case .pendingQuestion(let model):
       hasher.combine(14)

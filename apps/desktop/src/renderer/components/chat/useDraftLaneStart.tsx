@@ -14,7 +14,7 @@ import {
   laneRecipeName,
   type CreateLanePrefill,
   type NewLaneDraftConfig,
-} from "../lanes/CreateLaneDialogHost";
+} from "../lanes/createLaneRecipe";
 import { MenuSettingsFooter, openSettingsLink, settingsLinkTarget } from "../ui/MenuSettingsFooter";
 import { DraftLaneStartPopover, DraftLaneStartText } from "./DraftLaneStartPopover";
 import type { ChatNoticeAction } from "./chatNotice";

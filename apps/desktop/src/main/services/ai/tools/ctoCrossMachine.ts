@@ -147,6 +147,57 @@ export function isReadOnlyAdeActionName(action: string): boolean {
 }
 
 /**
+ * Reads whose names do not start with a read verb (`lane_launch_status`), so
+ * the verb rule takes them for changes. Exact names only: anything not listed
+ * still asks. A new read in one of these shapes goes here.
+ *
+ * Left out on purpose, so they keep asking: the person's own data (texts,
+ * notes, mail, calendar, contacts, passwords) and reads that start something
+ * (a cloud phone, a sign-in).
+ */
+const OTHER_READ_ADE_ACTIONS: Readonly<Record<string, readonly string[]>> = {
+  account: ["status"],
+  account_settings: ["deletedKeys"],
+  account_vault: ["pendingKeys"],
+  ai: ["jevStatus", "museBinaryStatus", "pinnedToolStatus", "cursorAuthStatus", "opencodeAccounts", "opencodeAuthMethods", "piLoginProviders"],
+  android_emulator: ["deviceLeaseStatus", "recordList"],
+  app_control: ["windows"],
+  archive: ["summary"],
+  automation_planner: ["validateDraft"],
+  automations: ["linearIngressGetStatus", "webhookList", "webhookListDeliveries", "webhookGetDelivery"],
+  budget: ["checkBudget"],
+  chat: ["modelCatalog", "fileSearch", "codexFuzzyFileSearch"],
+  cloud: [
+    "access", "status", "hours", "limits", "lanes", "lane_show", "lane_git", "lane_launch_status", "project_overview",
+    "saved_chats_list", "saved_chats_read", "saved_chat_machine", "sessions_list", "session_read", "backups_list", "jobs_list",
+    "cloud_sign_in_status", "kept_lane_move_preview", "kept_lane_move_status",
+  ],
+  composio_apps: ["catalog"],
+  file: ["blame", "quickOpen"],
+  github: ["detectRepo"],
+  integration_connect: ["status"],
+  ios_simulator: ["deviceList", "deviceLeaseStatus", "runtimeList", "derivedDataList", "recordList", "recordingsTotalBytes"],
+  lane: [
+    "checkBranchName", "diagnosticsGetLaneHealth", "diagnosticsGetStatus", "oauthGetStatus", "oauthListSessions",
+    "portGetLease", "portListConflicts", "portListLeases", "proxyGetPreviewInfo", "proxyGetStatus",
+  ],
+  lane_share: ["moveList", "moveReceiveStatus", "movePackStatus"],
+  linear_issue_tracker: ["fetchIssueById", "fetchIssuesByIds", "fetchIssueComments"],
+  mcp_registry: ["chatStatus"],
+  project_config: ["diffAgainstDisk", "validate"],
+  provider_logins: ["status"],
+  proxy: ["status"],
+  search: ["query", "indexStatus"],
+  storage: ["cleanupPreview", "deletedLaneChatsSummary"],
+  terminal: ["activeForChat"],
+};
+
+/** Does this action only read? Anything unknown counts as a change. */
+export function isReadOnlyAdeAction(domain: string, action: string): boolean {
+  return isReadOnlyAdeActionName(action) || Boolean(OTHER_READ_ADE_ACTIONS[domain.trim()]?.includes(action.trim()));
+}
+
+/**
  * The most the generic action tools hand back to the model. The transport has
  * its own, much larger cap; this one keeps a single answer from filling the
  * CTO's context.

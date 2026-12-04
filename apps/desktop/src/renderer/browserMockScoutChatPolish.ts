@@ -9,7 +9,7 @@ import { normalizeChatReactionPart } from "../shared/types/chat";
 const POLISH_BASE_MS = Date.now() - 8 * 60_000;
 
 export function browserMockScoutChatPolishEvents(sessionId: string, enabled: boolean): any[] {
-  if (!enabled || sessionId !== "mock-cto-session") return [];
+  if (!enabled || (sessionId !== "mock-cto-session" && !/^bot_.*-chat$/.test(sessionId))) return [];
   let tick = 0;
   let seq = 1;
   const at = () => new Date(POLISH_BASE_MS + (tick += 12_000)).toISOString();
@@ -226,6 +226,7 @@ export function browserMockScoutChatPolishEvents(sessionId: string, enabled: boo
     turnId: "polish-t4",
     text: "Also check the build numbers before we tag.",
   });
+  push({ type: "user_message_reaction", targetKey: "message:polish-u3", emoji: "👍", turnId: "polish-t4" });
   push({
     type: "text",
     messageId: "polish-m4",

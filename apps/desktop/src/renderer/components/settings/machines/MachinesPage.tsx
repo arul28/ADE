@@ -94,51 +94,20 @@ function MachinesList() {
     return connected && machine.online && machineUpdateTargetVersion(connected, known) != null;
   }).length;
   const summary = [
-    online === total ? "All online" : `${online} online — ${total - online} offline`,
+    online === total ? "All online" : `${online} online, ${total - online} offline`,
     onBeta > 0 ? `${machines.length - onBeta} on Stable, ${onBeta} on Beta` : "All on Stable",
   ];
-  const lineup = machines.slice(0, showCloud ? 4 : 5);
   return (
     <div className="ade-mx" id="machines-list" data-settings-anchor="machines-list">
-      <section className="ade-mx-hero ade-mx-hero--list">
-        <div className="ade-mx-hero-wash" aria-hidden />
-        <div className="ade-mx-lineup" aria-hidden>
-          {lineup.map((machine, index) => {
-            const fact = facts.get(machine.machineId);
-            const name = machineDisplayName(machine, machineNames, thisMachineName, laneComputers);
-            return (
-              <span key={machine.machineId} className="ade-mx-lineup-tile" style={{ "--i": index } as CSSProperties}>
-                <MachineAvatar
-                  colorKey={fact?.colorKey ?? machine.machineId}
-                  name={name}
-                  platform={fact?.platform ?? "unknown"}
-                  formFactor={machineFormFactor({ name })}
-                  size={60}
-                  dimmed={!machine.online && !machine.isThisMachine}
-                />
-              </span>
-            );
-          })}
-          {showCloud ? (
-            <span className="ade-mx-lineup-tile" style={{ "--i": lineup.length } as CSSProperties}>
-              <AdeCloudTile size={60} dimmed={!cloudOnline} />
-            </span>
-          ) : null}
-        </div>
-        <div className="ade-mx-hero-text">
-          <div className="ade-mx-hero-title">{total === 1 ? "1 machine" : `${total} machines`}</div>
-          <div className="ade-mx-hero-chips">
-            {summary.map((line) => <span key={line} className="ade-mx-hero-chip">{line}</span>)}
-            {behind > 0 ? (
-              // The updates themselves are on General, one row per machine.
-              <button type="button" className="ade-mx-hero-chip" data-tone="accent" onClick={() => openTab("general", "update-other-machines")}>
-                {behind === 1 ? "1 can update" : `${behind} can update`}
-                <ArrowRight size={10} weight="bold" aria-hidden />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      </section>
+      <div className="ade-mx-summary">
+        <span>{summary.join(" · ")}</span>
+        {behind > 0 ? (
+          // The updates themselves are on General, one row per machine.
+          <button type="button" className="ade-modern-btn" data-size="sm" onClick={() => openTab("general", "update-other-machines")}>
+            {behind === 1 ? "1 can update" : `${behind} can update`}
+          </button>
+        ) : null}
+      </div>
 
       <div className="ade-mx-list" role="list">
         {machines.map((machine) => (

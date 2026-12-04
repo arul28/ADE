@@ -190,9 +190,9 @@ function MachineProvidersSection({
   // carries `pin` (null = the tab's binding); the page is
   // remounted per machine, so a pin never changes under a live closure.
   const { pin, isThisMachine, machineName } = useSettingsMachineScope();
-  // The project's AI config on this machine (disabled providers, local model
-  // servers, custom slugs) is the one part of the page that is the project's:
-  // it goes to this repository's copy there, never the machine route (which
+  // The AI config on this machine (local model servers, custom slugs, and the
+  // providers turned off, which count for every project there) is saved
+  // through a project: it goes to this repository's copy there, never the machine route (which
   // does not answer `PROJECT_AI_CONFIG_ACTION`). Everything else is the
   // computer's, on `pin`. Null with no copy there: nothing to edit.
   const projectPin = useSettingsProjectPin();
@@ -905,8 +905,7 @@ function MachineProvidersSection({
       invalidateAiDiscoveryCache();
       showToast({ tone: "success", title: `${descriptor?.label ?? provider} ${disabled ? "disabled" : "enabled"}` });
       await refreshStatus({ force: false, silent: true });
-      // The project's copy owns the switch, and its chats' model lists drop or
-      // regain the provider.
+      // The computer's chats drop or regain the provider in their model lists.
       void refreshRuntimeCatalogsForMachine(projectPin);
     } catch (err) {
       toastActionError("Couldn't update the provider", err);

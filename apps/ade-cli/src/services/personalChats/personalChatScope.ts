@@ -24,6 +24,7 @@ import {
   validatePersonalHostCwd,
 } from "../../../../desktop/src/main/services/chat/personalHostPaths";
 import type { AdeRuntime } from "../../bootstrap";
+import type { AccountSettingsStore } from "../account/accountSettingsStore";
 import type { BufferedEvent, EventBufferDrainResult } from "../../eventBuffer";
 import { resolveMachineAdeLayout, resolvePersonalChatsStateRoot } from "../projects/machineLayout";
 import { asObject, requiredString, type ObjectArgs } from "./rpcArgs";
@@ -86,6 +87,8 @@ type PersonalChatScopeOptions = {
    * personal-chat surface, no automations, and sync forced off.
    */
   runtimeProfile?: "chat" | "embedded";
+  /** The account settings store, or null on a brain that does not sync. */
+  computerSettings?: () => AccountSettingsStore | null;
 };
 
 
@@ -550,7 +553,7 @@ export class PersonalChatScope {
       case "send":
         await this.requirePersonalSession(service, readSessionId(args));
         this.claimForAssistant(service, readSessionId(args), args);
-        result = await service.sendMessage(withUntrustedChatMetadata(withoutAssistantClaim(args)) as never);
+        result = await service.sendMessage(withUntrustedChatMetadata(withoutAssistantClaim(args)) as never, { routeActiveToSteer: true });
         break;
       case "steer":
         await this.requirePersonalSession(service, readSessionId(args));
@@ -1046,6 +1049,7 @@ export class PersonalChatScope {
       runtimeProfile: this.options.runtimeProfile ?? "chat",
       publishPushEvents: false,
       syncRuntime: { enabled: false },
+      ...(this.options.computerSettings ? { computerSettings: this.options.computerSettings } : {}),
     });
   }
 

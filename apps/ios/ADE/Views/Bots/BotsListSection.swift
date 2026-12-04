@@ -1,7 +1,7 @@
 import SwiftUI
 
-// The Scouts tab's top part: every scout on the account, above the plain
-// project-less chats (`PersonalChatsScreen(scouts: true)`). The list reads
+// The Scouts page's scouts: every scout on the account, above the plain
+// project-less chats (`PersonalChatsScreen`). The list reads
 // the account registry on appear, on a relay settings change and when the
 // app comes to the front; it never polls.
 
@@ -42,6 +42,30 @@ extension View {
   }
 }
 
+extension View {
+  /// The row the Duo's detail column shows, as Work and Lanes mark theirs.
+  func scoutsRowSelected(_ selected: Bool) -> some View {
+    background {
+      if selected {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(ADEColor.accent.opacity(0.12))
+          .padding(.horizontal, 6)
+      }
+    }
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+/// The small pin beside a pinned scout's or chat's name.
+struct BotsPinMark: View {
+  var body: some View {
+    Image(systemName: "pin.fill")
+      .font(.system(size: 9))
+      .foregroundStyle(ADEColor.textMuted)
+      .accessibilityHidden(true)
+  }
+}
+
 /// Pin or Unpin, for a row's menu and its leading swipe.
 struct BotsPinButton: View {
   let pinned: Bool
@@ -53,20 +77,131 @@ struct BotsPinButton: View {
   }
 }
 
-/// The scouts, as rows of the Scouts list (`PersonalChatsScreen`'s `List`):
-/// "Needs you", then "Pinned" (scouts and plain chats mixed, in pin order),
-/// then the rest.
+/// The Scouts page's two sections, Scouts and Chats (desktop `RailSections`).
+/// Both headers always stay on screen and each list scrolls on its own, so
+/// the top of the chats is in sight however many scouts there are. A collapsed
+/// section drops to the bottom, as its header alone. `showsAll` (a search)
+/// opens both, and keeps the person's choice for after it.
+struct ScoutsSections<Scouts: View, Chats: View>: View {
+  let showsAll: Bool
+  let scoutCount: Int
+  let needsYou: Int
+  let chatCount: Int
+  let onRefresh: () async -> Void
+  @ViewBuilder var scouts: () -> Scouts
+  @ViewBuilder var chats: () -> Chats
+
+  private enum Part: String { case scouts, chats }
+
+  @AppStorage("ade.bots.scoutsCollapsed") private var scoutsCollapsed = false
+  @AppStorage("ade.bots.chatsCollapsed") private var chatsCollapsed = false
+  @ScaledMetric(relativeTo: .footnote) private var headerHeight: CGFloat = 40
+  @State private var height: CGFloat = 0
+  @State private var contentHeight: [Part: CGFloat] = [:]
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private func collapsed(_ part: Part) -> Bool {
+    !showsAll && (part == .scouts ? scoutsCollapsed : chatsCollapsed)
+  }
+
+  /// With both open, Scouts takes what it needs up to half the room, and more
+  /// when the chats leave some over. Chats fills the rest.
+  private var scoutsHeight: CGFloat {
+    let room = max(0, height - 2 * headerHeight)
+    let half = floor(room / 2)
+    let left = contentHeight[.chats].map { room - $0 } ?? half
+    return min(contentHeight[.scouts] ?? half, max(half, left))
+  }
+
+  var body: some View {
+    let open = [Part.scouts, .chats].filter { !collapsed($0) }
+    let docked = [Part.scouts, .chats].filter { collapsed($0) }
+    VStack(spacing: 0) {
+      ForEach(open, id: \.self) { part in
+        header(part, ruled: part != open.first)
+        list(part)
+          .frame(height: part == .scouts && open.count == 2 ? scoutsHeight : nil)
+      }
+      if open.isEmpty { Spacer(minLength: 0) }
+      ForEach(docked, id: \.self) { part in
+        header(part, ruled: true)
+      }
+    }
+    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+  }
+
+  private func header(_ part: Part, ruled: Bool) -> some View {
+    let isCollapsed = collapsed(part)
+    let title = part == .scouts ? Brand.botsTabLabel : "Chats"
+    let count = part == .scouts ? scoutCount : chatCount
+    return Button {
+      guard !showsAll else { return }
+      ADEHaptics.light()
+      withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+        if part == .scouts { scoutsCollapsed.toggle() } else { chatsCollapsed.toggle() }
+      }
+    } label: {
+      HStack(spacing: 7) {
+        Image(systemName: "chevron.down")
+          .font(.system(size: 10, weight: .bold))
+          .foregroundStyle(ADEColor.textMuted)
+          .rotationEffect(.degrees(isCollapsed ? -90 : 0))
+        Text(title)
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(ADEColor.textSecondary)
+        Spacer(minLength: 8)
+        if part == .scouts, isCollapsed, needsYou > 0 {
+          ADEKitTag(text: needsYou == 1 ? "Needs you" : "\(needsYou) need you", tone: .warn)
+        }
+        if count > 0 {
+          Text("\(count)")
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(ADEColor.textMuted)
+        }
+      }
+      .padding(.horizontal, ADEKit.inset)
+      .frame(height: headerHeight)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .overlay(alignment: .top) {
+      if ruled { Rectangle().fill(ADEKit.rule).frame(height: 0.75) }
+    }
+    .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+    .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+    .accessibilityAddTraits(.isHeader)
+  }
+
+  private func list(_ part: Part) -> some View {
+    List {
+      if part == .scouts { scouts() } else { chats() }
+    }
+    // Flat rows, like every other list column; the list's own separators are
+    // off (each row draws its hairline) so swipe and menus work per row.
+    .listStyle(.plain)
+    .scrollContentBackground(.hidden)
+    .environment(\.defaultMinListRowHeight, 1)
+    .contentMargins(.vertical, 0, for: .scrollContent)
+    .scrollIndicators(.hidden)
+    .scrollBounceBehavior(.basedOnSize)
+    .refreshable { await onRefresh() }
+    .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, next in
+      if next > 0, contentHeight[part] != next { contentHeight[part] = next }
+    }
+  }
+}
+
+/// The scouts, as rows of their section, in desktop's order (`botRailOrder`):
+/// the ones waiting on the person, the pinned ones, then the rest.
 struct BotsListSection: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
   @ObservedObject var store: BotsStore
   let searchText: String
+  /// The scout a wide display's detail column shows.
+  var isSelected: (String) -> Bool = { _ in false }
   let onNewScout: () -> Void
   let onOpenScout: (String) -> Void
-  /// Pin ids of the plain chats the Chats list shows now (a chat pin shows
-  /// only while its machine lists the chat), and how to draw one.
-  var listedChatPins: Set<String> = []
-  var pinnedChat: (_ pinId: String, _ ruleAbove: Bool) -> AnyView = { _, _ in AnyView(EmptyView()) }
 
   @State private var pendingDelete: BotSummary?
   @State private var deleteError: String?
@@ -76,33 +211,27 @@ struct BotsListSection: View {
     return store.bots.filter { needle.isEmpty || $0.name.lowercased().contains(needle) || ($0.project?.name.lowercased().contains(needle) ?? false) }
   }
 
-  /// Desktop `botRailSections`: scouts waiting on the person float up under
-  /// "Needs you" (the longest waiting first); then the pins, in pin order
-  /// (a pinned scout that needs you stays under "Needs you"); the rest
-  /// follow, the most recently active first. Same rows; only the order changes.
-  private var sections: (waiting: [BotSummary], pinned: [String], rest: [BotSummary]) {
+  private var ordered: [BotSummary] {
     // Each date is read once, not per comparison.
     func at(_ text: String?) -> Date? { text.flatMap(BotRegistry.parseISODate) }
-    func ordered(_ keyed: [(bot: BotSummary, at: Date)], newestFirst: Bool) -> [BotSummary] {
-      keyed.sorted { a, b in
-        if a.at != b.at { return newestFirst ? a.at > b.at : a.at < b.at }
-        let order = a.bot.name.localizedCompare(b.bot.name)
-        return order == .orderedSame ? a.bot.id < b.bot.id : order == .orderedAscending
-      }.map(\.bot)
+    let pins = Dictionary(store.pins.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    typealias Keyed = (bot: BotSummary, part: Int, key: Double)
+    let keyed: [Keyed] = visible.map { bot in
+      if bot.status?.needsYou == true {
+        // The longest waiting first.
+        return (bot, 0, (at(bot.status?.needsYouSince) ?? .distantFuture).timeIntervalSince1970)
+      }
+      if let pin = pins[bot.id] { return (bot, 1, Double(pin)) }
+      // The most recently active first.
+      let last = at(bot.status?.lastReplyAt) ?? at(bot.record.createdAt) ?? .distantPast
+      return (bot, 2, -last.timeIntervalSince1970)
     }
-    let shown = visible
-    let waiting = shown.filter { $0.status?.needsYou == true }
-    let waitingIds = Set(waiting.map(\.id))
-    let shownIds = Set(shown.map(\.id))
-    let pinned = store.pins.filter { BotRegistry.isBotId($0) ? shownIds.contains($0) && !waitingIds.contains($0) : listedChatPins.contains($0) }
-    let pinnedIds = Set(pinned)
-    let rest = shown.filter { $0.status?.needsYou != true && !pinnedIds.contains($0.id) }
-      .map { (bot: $0, at: at($0.status?.lastReplyAt) ?? at($0.record.createdAt) ?? .distantPast) }
-    return (
-      ordered(waiting.map { (bot: $0, at: at($0.status?.needsYouSince) ?? .distantFuture) }, newestFirst: false),
-      pinned,
-      ordered(rest, newestFirst: true)
-    )
+    return keyed.sorted { a, b in
+      if a.part != b.part { return a.part < b.part }
+      if a.key != b.key { return a.key < b.key }
+      let order = a.bot.name.localizedCompare(b.bot.name)
+      return order == .orderedSame ? a.bot.id < b.bot.id : order == .orderedAscending
+    }.map(\.bot)
   }
 
   @ViewBuilder
@@ -113,6 +242,7 @@ struct BotsListSection: View {
     } label: {
       BotRow(bot: bot, home: homeView(bot), pinned: pinned)
     }
+    .scoutsRowSelected(isSelected(bot.id))
     .buttonStyle(ADEKitRowButtonStyle())
     .adeContextMenu {
       BotsPinButton(pinned: pinned) { Task { await store.setPinned(bot.id, !pinned) } }
@@ -129,13 +259,6 @@ struct BotsListSection: View {
     .botsListRow(ruleAbove: ruleAbove)
   }
 
-  @ViewBuilder
-  private func rows(_ bots: [BotSummary]) -> some View {
-    ForEach(Array(bots.enumerated()), id: \.element.id) { index, bot in
-      row(bot, ruleAbove: index > 0)
-    }
-  }
-
   private func homeView(_ bot: BotSummary) -> BotHomeView {
     #if DEBUG
     if let fixture = store.fixtureHomeViews[bot.id] { return fixture }
@@ -143,62 +266,28 @@ struct BotsListSection: View {
     return syncService.botHomeView(bot)
   }
 
-  /// The open project's name while its CTO has no scout record, else nil.
+  /// The open project's name when its machine is from before scouts: its CTO
+  /// has no scout page there. A newer machine makes the record itself.
   private var legacyCtoProjectName: String? {
-    guard store.loaded, searchText.isEmpty, let project = syncService.activeProject else { return nil }
+    guard !syncService.supportsRemoteAction("bots.call"), syncService.supportsRemoteAction("cto.getState"),
+          store.loaded, searchText.isEmpty, let project = syncService.activeProject else { return nil }
     if let id = syncService.activeProjectCtoBotId, store.bot(id) != nil { return nil }
     if store.registry.isDeleted(syncService.activeProjectCtoBotId ?? "") { return nil }
     return project.displayName
   }
 
   var body: some View {
-    let sections = sections
-    let waiting = store.loaded ? sections.waiting : []
-    let pinned = store.loaded ? sections.pinned : []
     // Each part is list rows (no stack around them), so every row has its
     // own menu and swipe.
     Group {
-      // Scouts waiting on the person float up under "Needs you"; the
-      // section is gone when nobody waits.
-      if !waiting.isEmpty {
-        BotsSectionHeader(title: "Needs you", count: waiting.count)
-          .botsListRow()
-        rows(waiting)
-      }
-      if !pinned.isEmpty {
-        BotsSectionHeader(title: "Pinned", count: pinned.count)
-          .padding(.top, waiting.isEmpty ? 0 : 4)
-          .botsListRow()
-        ForEach(Array(pinned.enumerated()), id: \.element) { index, id in
-          if BotRegistry.isBotId(id) {
-            if let bot = store.bot(id) { row(bot, ruleAbove: index > 0) }
-          } else {
-            pinnedChat(id, index > 0)
-          }
-        }
-      }
-      BotsSectionHeader(title: Brand.botsTabLabel, count: waiting.isEmpty && pinned.isEmpty ? store.bots.count : sections.rest.count) {
-        Button(action: onNewScout) {
-          Image(systemName: "plus")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(ADEColor.textPrimary)
-            .frame(width: 44, height: 36)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("New \(Brand.botNoun)")
-      }
-      // Under another part the gap matches the one above "Chats" (14): the +
-      // button's 36 pt target already puts 10 above the title.
-      .padding(.top, waiting.isEmpty && pinned.isEmpty ? 0 : 4)
       // One dialog for the list, on a row that is always there.
-      .botDeleteConfirmation(bot: $pendingDelete, store: store, error: $deleteError)
-      .botsListRow()
+      Color.clear.frame(height: 0)
+        .botDeleteConfirmation(bot: $pendingDelete, store: store, error: $deleteError)
+        .botsListRow()
       if let projectName = legacyCtoProjectName {
-        // The open project's CTO before it has a scout record (an older
-        // brain): its own CTO screen, on its project's home machine.
+        // Its own CTO screen, on its project's home machine.
         NavigationLink {
-          CtoRootScreen(isTabActive: true, pushed: true)
+          CtoRootScreen()
         } label: {
           LegacyCtoRow(name: "\(projectName) CTO", awaiting: syncService.ctoAttention.isAwaitingInput)
         }
@@ -264,7 +353,7 @@ struct BotsListSection: View {
         .disabled(!searchText.isEmpty)
         .botsListRow(ruleAbove: legacyCtoProjectName != nil)
       } else {
-        ForEach(Array(sections.rest.enumerated()), id: \.element.id) { index, bot in
+        ForEach(Array(ordered.enumerated()), id: \.element.id) { index, bot in
           row(bot, ruleAbove: index > 0 || legacyCtoProjectName != nil)
         }
       }
@@ -278,39 +367,6 @@ struct BotsListSection: View {
           .botsListRow()
       }
     }
-  }
-}
-
-/// The small header over each part of the Scouts list.
-struct BotsSectionHeader<Trailing: View>: View {
-  let title: String
-  var count: Int? = nil
-  @ViewBuilder var trailing: () -> Trailing
-
-  var body: some View {
-    HStack(alignment: .center, spacing: 6) {
-      Text(title)
-        .font(.footnote.weight(.semibold))
-        .foregroundStyle(ADEColor.textSecondary)
-      if let count, count > 0 {
-        Text("\(count)")
-          .font(.footnote.monospacedDigit())
-          .foregroundStyle(ADEColor.textMuted)
-      }
-      Spacer(minLength: 8)
-      trailing()
-    }
-    .padding(.leading, ADEKit.inset)
-    .padding(.trailing, 6)
-    .padding(.top, 10)
-    .accessibilityElement(children: .contain)
-    .accessibilityAddTraits(.isHeader)
-  }
-}
-
-extension BotsSectionHeader where Trailing == EmptyView {
-  init(title: String, count: Int? = nil) {
-    self.init(title: title, count: count, trailing: { EmptyView() })
   }
 }
 
@@ -362,9 +418,14 @@ struct BotRow: View {
               .foregroundStyle(ADEColor.textMuted)
           }
           Spacer(minLength: 8)
+          if pinned { BotsPinMark() }
           if !stacksTime {
             if bot.badges.needsYou {
-              ADEKitTag(text: "Needs you", tone: .warn)
+              // A narrow column keeps the name and shows the state as a dot.
+              ViewThatFits(in: .horizontal) {
+                ADEKitTag(text: "Needs you", tone: .warn).fixedSize()
+                Circle().fill(ADEColor.warning).frame(width: 8, height: 8)
+              }
             } else if let at = bot.status?.lastReplyAt {
               timeText(at)
                 .fixedSize()
@@ -395,7 +456,7 @@ struct BotRow: View {
   }
 
   private func timeText(_ at: String) -> some View {
-    Text(relativeTimestamp(at))
+    Text(prCompactRelativeTime(at))
       .font(.caption2.monospacedDigit())
       .foregroundStyle(ADEColor.textMuted)
       .lineLimit(1)

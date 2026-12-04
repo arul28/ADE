@@ -3219,6 +3219,7 @@ export type SyncRemoteCommandAction =
   | "lanes.setDefaultTemplate"
   | "lanes.getNewLaneDefaults"
   | "lanes.setNewLaneDefaults"
+  | "lanes.setComputerBranchNames"
   | "lanes.getDeleteRisk"
   | "lanes.getReclaimRisk"
   | "lanes.initEnv"

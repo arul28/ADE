@@ -14,6 +14,8 @@ import { formatModelMentionToken } from "./modelMentions";
 export const QUICK_SLOT_COUNT = 9;
 
 export const QUICK_SLOTS_STORAGE_KEY = "ade.quickSlots.v1";
+/** The account row: the storage key's own name. */
+export const QUICK_SLOTS_ACCOUNT_KEY = "quickSlots.v1";
 
 /** The command ids the shipped defaults name. Other commands use their own ids. */
 export const QUICK_SLOT_COMMAND_IDS = {

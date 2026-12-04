@@ -240,7 +240,7 @@ Var adePowerShell
   Pop $0
   ${If} $0 != 0
     DetailPrint "Step 1 of 2 failed with exit code $0."
-    MessageBox MB_ICONSTOP|MB_OK "DAEX could not configure its terminal command or background startup.$\r$\n$\r$\nThe setup step exited with code $0. Run the installer again. If it fails the same way, install from PowerShell with:$\r$\n$\r$\nirm https://ade-app.dev/install.ps1 | iex$\r$\n$\r$\nThat path prints the full error." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "DAEX could not configure its terminal command or background startup.$\r$\n$\r$\nThe setup step exited with code $0. Run the installer again. If it fails the same way, install from PowerShell with:$\r$\n$\r$\nirm https://daex.dev/install.ps1 | iex$\r$\n$\r$\nThat path prints the full error." /SD IDOK
     ${If} $adeHadPreviousInstall != "1"
       DetailPrint "Rolling back the incomplete DAEX installation..."
       ExecWait '"$INSTDIR\${UNINSTALL_FILENAME}" /currentuser /S' $3

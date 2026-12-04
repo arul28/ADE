@@ -1317,6 +1317,15 @@ struct WorkStructuredQuestionCard: View {
   /// it from the viewport with no such feedback path.
   var maxCardHeight: CGFloat = 0
 
+  /// In a scout's chat the card is the scout's: its face and its name.
+  @Environment(\.ctoBotAvatar) private var scoutAvatar
+  @Environment(\.ctoLiveModel) private var scoutLive
+
+  private var askerLine: String {
+    if scoutAvatar != nil, let name = scoutLive?.name, !name.isEmpty { return "\(name) asks" }
+    return question.providerHeaderVerb(fallbackProvider: fallbackProvider)
+  }
+
   /// Resolved asking provider: the parsed question source, else the session
   /// fallback. Drives the header verb, logo, and per-provider accent.
   private var resolvedProvider: String? {
@@ -1418,8 +1427,11 @@ struct WorkStructuredQuestionCard: View {
         }
       }
 
-      bottomChrome
-        .background(chromeHeightReader(WorkQuestionBottomChromeHeightKey.self))
+      // Nothing to type and no footer: an empty row would still take its spacing.
+      if !answersByTap {
+        bottomChrome
+          .background(chromeHeightReader(WorkQuestionBottomChromeHeightKey.self))
+      }
     }
     .adeGlassCard(cornerRadius: 18, padding: Self.cardPadding)
     .overlay(
@@ -1454,7 +1466,7 @@ struct WorkStructuredQuestionCard: View {
       persistDrafts()
     }
     .accessibilityElement(children: .contain)
-    .accessibilityLabel("\(workChatSurfaceProviderName(resolvedProvider)) asks. \(activeQuestion.question)")
+    .accessibilityLabel("\(askerLine). \(activeQuestion.question)")
   }
 
   /// Change fingerprint for the autosave debounce. Hash-based rather than a
@@ -1560,21 +1572,32 @@ struct WorkStructuredQuestionCard: View {
     }
   }
 
+  /// Allow or Deny and nothing to type: a tap on either answers, so Decline
+  /// and Send would only repeat them.
+  private var answersByTap: Bool {
+    !isPaged && !activeQuestion.multiSelect && !activeQuestion.allowsFreeform && onDismiss == nil
+      && activeQuestion.options.contains { $0.value == "deny" }
+  }
+
   /// Provider-identified header: logo + "{Provider} asks" verb. Replaces the
   /// old clock-icon "Input needed · Claude" treatment from the desktop redesign.
   /// Kept out of the scroll region so the card always identifies itself.
   @ViewBuilder
   private var providerRow: some View {
     HStack(spacing: 8) {
-      WorkProviderBareLogo(
-        provider: resolvedProvider,
-        fallbackSymbol: providerIcon(resolvedProvider ?? ""),
-        tint: providerAccent,
-        size: 18
-      )
-      Text(question.providerHeaderVerb(fallbackProvider: fallbackProvider))
+      if let scoutAvatar {
+        BotAvatarView(look: scoutAvatar.look, size: 24, state: .still)
+      } else {
+        WorkProviderBareLogo(
+          provider: resolvedProvider,
+          fallbackSymbol: providerIcon(resolvedProvider ?? ""),
+          tint: providerAccent,
+          size: 18
+        )
+      }
+      Text(askerLine)
         .font(.caption.weight(.semibold))
-        .foregroundStyle(providerAccent)
+        .foregroundStyle(scoutAvatar == nil ? providerAccent : ADEColor.textPrimary)
       Spacer(minLength: 0)
     }
     .accessibilityHidden(true)
@@ -1584,7 +1607,7 @@ struct WorkStructuredQuestionCard: View {
   private var headerRow: some View {
     VStack(alignment: .leading, spacing: 8) {
       // Optional kicker: the question's short `header` shown above the prompt.
-      if let header = activeQuestion.header, !header.isEmpty {
+      if let header = activeQuestion.header, !header.isEmpty, !(answersByTap && scoutAvatar != nil) {
         Text(header.uppercased())
           .font(.caption2.weight(.bold))
           .tracking(0.6)
@@ -1619,7 +1642,13 @@ struct WorkStructuredQuestionCard: View {
   @ViewBuilder
   private func questionPage(_ q: WorkPendingQuestion) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let impact = q.impact, !impact.isEmpty {
+      if let impact = q.impact, !impact.isEmpty, scoutAvatar != nil {
+        // Where it runs, quiet, as on the desktop.
+        Text(impact)
+          .font(.caption)
+          .foregroundStyle(ADEColor.textSecondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      } else if let impact = q.impact, !impact.isEmpty {
         WorkStructuredQuestionMetaRow(
           icon: "exclamationmark.triangle",
           label: "Impact",

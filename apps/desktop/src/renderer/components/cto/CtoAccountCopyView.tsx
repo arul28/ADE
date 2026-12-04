@@ -78,7 +78,7 @@ export function CtoCopyBody({
   );
   const tail = copy.tail.trim();
   return (
-    <section className="ade-cto-copy" aria-label="The CTO's saved copy" data-testid="cto-account-copy">
+    <section className="ade-cto-copy" aria-label="Saved copy" data-testid="cto-account-copy">
       <p className="ade-cto-copy-note">
         {saved ? `${saved} from ${homeName || "its home computer"}.` : "Saved from its home computer."}
         {" "}Reading this doesn't wake it.

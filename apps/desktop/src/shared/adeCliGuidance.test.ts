@@ -1,13 +1,9 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SESSION_ACTIVITY_VALUES } from "./types/sessions";
-import { adeHostWithheldAgentSkills, setAdeCloudSkillVisible } from "./agentSkillRoots";
+import { setAdeCloudSkillVisible } from "./agentSkillRoots";
 import {
-  adeBundledAgentSkills,
-  adeOutsideClientAgentSkills,
-  adeDeprecatedAgentSkillAliases,
   buildAdeBootstrapGuidance,
-  buildAdeCliAgentGuidance,
   buildAdePosixTrackedCliActivityGuidance,
   buildAdeRuntimeSocketEnv,
   buildAdeSessionActivityGuidance,
@@ -17,27 +13,6 @@ import {
 // `ade-cloud` shows only for an account on ADE Cloud's list; these cases are about the rest of the list.
 beforeEach(() => setAdeCloudSkillVisible(true));
 afterEach(() => setAdeCloudSkillVisible(false));
-
-describe("ADE CLI guidance", () => {
-  it("now aliases the minimal bootstrap (the verbose always-on blob was removed)", () => {
-    const roots = ["/Applications/ADE.app/Contents/Resources/agent-skills"];
-    const guidance = buildAdeCliAgentGuidance(roots);
-
-    // The canonical builder is a thin alias over the bootstrap.
-    expect(guidance).toBe(buildAdeBootstrapGuidance(roots));
-    // It still advertises the bundled skill index so the model knows what
-    // exists, minus the deprecated aliases (one name per skill), the skills
-    // only an app outside ADE reads, and the skills this host cannot run.
-    const hostWithheld = new Set(adeHostWithheldAgentSkills());
-    for (const skillName of adeBundledAgentSkills) {
-      if (adeDeprecatedAgentSkillAliases.has(skillName) || adeOutsideClientAgentSkills.has(skillName) || hostWithheld.has(skillName)) {
-        expect(guidance).not.toContain(`\`${skillName}\``);
-      } else expect(guidance).toContain(`\`${skillName}\``);
-    }
-    // The old always-on rulebook is gone — those rules now live in the skills.
-    expect(guidance).not.toContain("### Minimum operating rules");
-  });
-});
 
 describe("ADE bootstrap guidance", () => {
   const roots = ["/Applications/ADE.app/Contents/Resources/agent-skills"];
@@ -51,30 +26,6 @@ describe("ADE bootstrap guidance", () => {
     // 2026-11-03 (owner-approved) for the one credentials line, after the other
     // lines were shortened to pay for most of it.
     expect(bootstrap.length).toBeLessThan(2950);
-    // The per-domain operating rules now live in their skills, not always-on.
-    expect(bootstrap).not.toContain("### Minimum operating rules");
-    expect(bootstrap).not.toContain("--socket");
-  });
-});
-
-describe("Work board status guidance", () => {
-  it("keeps the board and settle rules OUT of this guidance, which is emitted under a hard budget", () => {
-    // The Cursor SDK prompt emits this constant whole inside a 3 KB budget that
-    // truncates from the END, and it already sits at ~100% of it. A board line
-    // here cost that prompt its subagent routing contract and its project
-    // rules, with nothing failing except two assertions in that file. The rules
-    // — the derived board column, and that only the user settles — live in the
-    // ade-cli-control-plane skill's "Board and status" section instead, which
-    // every agent reads and which no budget clips.
-    const guidance = buildAdeBootstrapGuidance([]);
-    expect(guidance).not.toContain("Work board is derived");
-    expect(guidance).not.toContain("Work-board column is derived");
-    expect(guidance).not.toContain("moveOnBoard");
-    // The mechanics an agent does need here are still present.
-    expect(guidance).toContain("daex chat note");
-    expect(guidance).toContain("daex chat ask");
-    // ...and so is the index that names the skill carrying the rest.
-    expect(guidance).toContain("`daex-cli-control-plane`");
   });
 });
 

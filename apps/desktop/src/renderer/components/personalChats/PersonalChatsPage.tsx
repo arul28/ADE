@@ -25,12 +25,20 @@ import { Banner } from "../ui/notice";
 import { ContextMenu, type ContextMenuEntry } from "../ui/ContextMenu";
 import { confirmDialog } from "../ui/dialog/confirm";
 import { showToast } from "../app/toast/toastStore";
-import { AgentChatPane, type AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
+import type { AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
+const AgentChatPane = React.lazy(() =>
+  import("../chat/AgentChatPane").then((m) => ({ default: m.AgentChatPane })),
+);
 import { AgentChatApiProvider } from "../chat/agentChatApi";
-import { ChatBuiltInBrowserPanel } from "../chat/ChatBuiltInBrowserPanel";
 import { DraftMachinePicker } from "../chat/DraftMachinePicker";
-import { PersonalTerminalPanel } from "./PersonalTerminalPanel";
-import { ChatRailRow, ProjectlessSidebar } from "./ProjectlessSidebar";
+
+const ChatBuiltInBrowserPanel = React.lazy(() =>
+  import("../chat/ChatBuiltInBrowserPanel").then((m) => ({ default: m.ChatBuiltInBrowserPanel })),
+);
+const PersonalTerminalPanel = React.lazy(() =>
+  import("./PersonalTerminalPanel").then((m) => ({ default: m.PersonalTerminalPanel })),
+);
+import { ProjectlessSidebar, type RailTop } from "./ProjectlessSidebar";
 import { CHAT_HEADER_BUTTON, sessionPreview, sessionTitle } from "./sessionHelpers";
 import { SuggestionChips } from "./SuggestionChips";
 import { resolvePersonalChatsCatalogTargetKey, usePersonalChatPaneScope } from "./usePersonalChatPaneScope";
@@ -58,7 +66,6 @@ import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { BRAND } from "../../../shared/brand";
 import { botChatPinId } from "../../../shared/botRegistry";
 import { refreshBots, updateBotPins, useBotPins } from "../../state/botsStore";
-import type { BotRailPinnedChats } from "../bots/BotRailList";
 import { BotsFrontFaceIcon } from "../bots/BotsCluster";
 import type { BotId } from "../../../shared/types/bots";
 
@@ -107,16 +114,6 @@ function copyToClipboard(text: string, what: string): void {
   });
 }
 
-function groupLabel(value: string | null | undefined): string {
-  const timestamp = value ? Date.parse(value) : NaN;
-  if (!Number.isFinite(timestamp)) return "Older";
-  const days = Math.floor((Date.now() - timestamp) / 86_400_000);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
-  if (days < 7) return "Previous 7 days";
-  return "Older";
-}
-
 /** The chat last open, across every machine, kept as its row id. */
 const LAST_OPEN_SCOPE = "all-machines";
 
@@ -128,7 +125,7 @@ export type PersonalChatsPageProps = {
    * a scout is open `content` takes the chat pane's place. Picking a chat or
    * starting one calls `onChatOpened` (the tab goes back to its chat route).
    */
-  railTop?: (query: string, pinnedChats: BotRailPinnedChats) => React.ReactNode;
+  railTop?: (query: string) => RailTop;
   content?: React.ReactNode | null;
   onChatOpened?: () => void;
   onNewBot?: () => void;
@@ -423,28 +420,13 @@ export function PersonalChatsPage({
       .sort((left, right) => pinOrder.get(left.rowId)! - pinOrder.get(right.rowId)!),
     [filtered, pinOrder],
   );
-  const grouped = useMemo(() => {
-    const groups = new Map<string, PersonalChatRow[]>();
-    for (const session of filtered) {
-      if (pinOrder.has(session.rowId)) continue;
-      const label = groupLabel(session.lastActivityAt);
-      groups.set(label, [...(groups.get(label) ?? []), session]);
-    }
-    // In the Scouts tab pinned chats sit in the list's Pinned section, with
-    // the pinned scouts; on its own the page leads with them.
-    const recency = [...groups.entries()];
-    return !railTop && pinnedRows.length ? [["Pinned", pinnedRows] as [string, PersonalChatRow[]], ...recency] : recency;
-  }, [filtered, pinOrder, pinnedRows, railTop]);
-
-  // The rail's rows in the order they are drawn: what a shift-click range and
-  // the arrow keys walk.
-  const orderedIds = useMemo(
-    () => [
-      ...(railTop ? pinnedRows.map((session) => session.rowId) : []),
-      ...grouped.flatMap(([, rows]) => rows.map((session) => session.rowId)),
-    ],
-    [grouped, pinnedRows, railTop],
+  // The rail's chats in the order they are drawn, pinned ones first: what a
+  // shift-click range and the arrow keys walk.
+  const railRows = useMemo(
+    () => [...pinnedRows, ...filtered.filter((session) => !pinOrder.has(session.rowId))],
+    [filtered, pinOrder, pinnedRows],
   );
+  const orderedIds = useMemo(() => railRows.map((session) => session.rowId), [railRows]);
   const sessionsById = useMemo(
     () => new Map(sessions.map((session) => [session.rowId, session] as const)),
     [sessions],
@@ -879,14 +861,12 @@ export function PersonalChatsPage({
   const showInBrowserTab = browserAvailable && selectedOnBoundMachine
     && (selectedBrowsingSince != null || browserDockChatId === selectedSessionId);
   const showReconnecting = Boolean(error) && !isWebClientMode() && paneMachineId != null && paneMachineId !== THIS_MACHINE_ID;
-  // The rail's footer: every machine whose chats are listed, and how its read went.
-  const machineStatuses = useMemo(
-    () => machines.map((machine) => ({
-      id: machine.id,
-      name: machine.name,
-      status: loadByMachine[machine.id]?.status ?? ("ok" as const),
-      message: loadByMachine[machine.id]?.message ?? null,
-    })),
+  // The machines whose chats could not be read: a short list is never a silent one.
+  const unreadMachines = useMemo(
+    () => machines.flatMap((machine) => {
+      const load = loadByMachine[machine.id];
+      return load?.status === "error" ? [{ id: machine.id, name: machine.name, message: load.message ?? null }] : [];
+    }),
     [loadByMachine, machines],
   );
   const title = selectedSession ? sessionTitle(selectedSession) : "New chat";
@@ -897,42 +877,16 @@ export function PersonalChatsPage({
     if (!event.shiftKey && !event.metaKey && !event.ctrlKey) onChatOpened?.();
   }, [handleRowClick, onChatOpened]);
   const cancelRename = useCallback(() => setRenamingId(null), []);
-  // The pinned chats the Scouts list draws in its Pinned section, beside the pinned scouts.
-  const pinnedChats = useMemo<BotRailPinnedChats>(() => {
-    const byPin = new Map<string, PersonalChatRow>();
-    for (const session of pinnedRows) {
-      const pinId = pinIdOf(session);
-      if (pinId) byPin.set(pinId, session);
-    }
-    return {
-      ids: new Set(byPin.keys()),
-      render: (pinId) => {
-        const session = byPin.get(pinId);
-        if (!session) return null;
-        return (
-          <ChatRailRow
-            session={session}
-            active={!content && session.rowId === selectedId}
-            picked={multiSelectedIds.has(session.rowId)}
-            renaming={renamingId === session.rowId}
-            menuOpen={rowMenu?.anchorId === session.rowId}
-            onRowClick={onRailRowClick}
-            onRowContextMenu={openRowMenu}
-            onRenameCommit={renameSession}
-            onRenameCancel={cancelRename}
-          />
-        );
-      },
-    };
-  }, [cancelRename, content, multiSelectedIds, onRailRowClick, openRowMenu, pinIdOf, pinnedRows, renameSession, renamingId, rowMenu?.anchorId, selectedId]);
 
   return (
     <div className="ade-chat-scene relative flex h-full min-h-0 text-fg" data-testid="personal-chats-page" data-target={paneTargetKey}>
       <ChatSceneBackdrop />
       <ProjectlessSidebar
         standalone={standalone}
-        machines={machineStatuses}
-        grouped={grouped}
+        unreadMachines={unreadMachines}
+        onRetryMachines={() => { for (const machine of unreadMachines) void refreshMachine(machine.id); }}
+        rows={railRows}
+        pinnedIds={pinOrder}
         loading={loading}
         query={query}
         onQueryChange={setQuery}
@@ -950,7 +904,7 @@ export function PersonalChatsPage({
         onListKeyDown={handleListKeyDown}
         onNewChat={() => { clearSelection(); selectSession(null); onChatOpened?.(); }}
         onNewBot={onNewBot}
-        railTop={railTop?.(query, pinnedChats)}
+        railTop={railTop?.(query)}
         onBack={() => navigate("/work")}
         mobileListOpen={mobileListOpen}
       />
@@ -1037,6 +991,7 @@ export function PersonalChatsPage({
             {loading && selectedId == null && catalog == null ? (
               <div className="flex h-full items-center justify-center"><SpinnerGap size={22} className="animate-spin text-muted-fg/35" /></div>
             ) : (
+              <React.Suspense fallback={<div className="flex h-full items-center justify-center"><SpinnerGap size={22} className="animate-spin text-muted-fg/35" /></div>}>
               <AgentChatPane
                 key={`${paneTargetKey}:${paneGeneration}`}
                 laneId={null}
@@ -1081,6 +1036,7 @@ export function PersonalChatsPage({
                   messagePlaceholder: "Ask anything, or have the agent do it…",
                 }}
               />
+              </React.Suspense>
             )}
           </div>
           {/* The panels sit outside the pane, so they get the same API scope:
@@ -1089,19 +1045,23 @@ export function PersonalChatsPage({
           <AgentChatApiProvider scope={chatScope}>
             {toolPanel === "browser" ? (
               <div className="w-[min(44%,560px)] min-w-[340px] border-l border-fg/[0.07] bg-bg max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:w-[min(92%,560px)] max-lg:shadow-2xl">
-                <ChatBuiltInBrowserPanel
-                  sessionId={selectedSessionId}
-                  projectRootOverride={null}
-                  onInsertDraft={insertIntoComposer}
-                  onAddContext={addBrowserContextToComposer}
-                  onAddAttachment={attachToComposer}
-                  onAttachTab={(tab) => insertIntoComposer(formatBrowserTabMentionToken(tab))}
-                />
+                <React.Suspense fallback={null}>
+                  <ChatBuiltInBrowserPanel
+                    sessionId={selectedSessionId}
+                    projectRootOverride={null}
+                    onInsertDraft={insertIntoComposer}
+                    onAddContext={addBrowserContextToComposer}
+                    onAddAttachment={attachToComposer}
+                    onAttachTab={(tab) => insertIntoComposer(formatBrowserTabMentionToken(tab))}
+                  />
+                </React.Suspense>
               </div>
             ) : null}
             {toolPanel === "terminal" ? (
               <div className="w-[min(44%,560px)] min-w-[340px] border-l border-fg/[0.07] bg-bg max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:w-[min(92%,560px)] max-lg:shadow-2xl">
-                <PersonalTerminalPanel chatSessionId={selectedSessionId} bridge={terminalBridge} onClose={() => setToolPanel(null)} />
+                <React.Suspense fallback={null}>
+                  <PersonalTerminalPanel chatSessionId={selectedSessionId} bridge={terminalBridge} onClose={() => setToolPanel(null)} />
+                </React.Suspense>
               </div>
             ) : null}
           </AgentChatApiProvider>

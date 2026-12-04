@@ -4,9 +4,10 @@ DAEX Cloud lets a person use DAEX fully with no computer of their own.
 
 - Every signed-in account has one machine named DAEX Cloud, in every machine
   list and "Run on" menu on web, iPhone and desktop.
-- Each cloud lane has its own Linux computer (an Agent 37 instance) running the
-  DAEX brain, signed in to the account with nothing to type. To the rest of DAEX
-  it is an ordinary remote machine ([remote runtime](../remote-runtime/README.md)).
+- Each cloud lane has its own computer (Linux on Agent 37, or a Mac on NoMac)
+  running the DAEX brain, signed in to the account with nothing to type. To the
+  rest of DAEX it is an ordinary remote machine
+  ([remote runtime](../remote-runtime/README.md)).
   Clients never show these computers one by one.
 - A computer sleeps when its work stops. Asleep is not offline. **Reading never
   wakes it** (the account server keeps copies); **doing** (send, run, Git)
@@ -100,8 +101,9 @@ Image: `infra/ade-cloud/` (see its README).
 - **Every provider call goes through `CloudProvider`.** A lint rule
   (`apps/desktop/eslint.config.mjs`) stops main-process code other than
   `cloudAccess.ts` from importing the server provider.
-- User-facing text says DAEX Cloud; "Powered by Agent 37" on the settings page
-  is the only provider mention.
+- User-facing text says DAEX Cloud, not its providers. The privacy policy
+  (`apps/web/src/app/pages/PrivacyPage.tsx`) names each one: change it when a
+  provider changes.
 - **Account calls take no pin; lane work does** (plans, credits, the computer
   list, sleep, create and saved copies are `window.ade.cloud`, the `cloud`
   action domain, `/cloud/*`).
@@ -668,9 +670,17 @@ is owed, sends Gravity that chat's last message and reply.
   (`ad_retry` 60, `fm_ad_retry` 200 in Free Models chats: half the first
   requests', so the first requests' limits are as before and both together
   stay under one and a half times them); with that count used up, or
-  Gravity down, the send's no card is the turn's. A card once kept is never replaced: a
-  screen of another placement (the desktop sent, the iPhone or the web asks
-  at the reply's end) gets no card, as before. A request still out when the
+  Gravity down, the send's no card is the turn's. A card once kept is never
+  replaced, and shows once, on whichever surface's reply's-end ask reaches it
+  first (`markTurnShown`, one statement on the row's `shown_by`): the
+  desktop sent, the person reads the reply on the iPhone, and the iPhone shows
+  the desktop's card (in the same format only, without Gravity's design, which
+  was drawn for the desktop's renderer; its tracked links count for the
+  desktop's placement). The desktop then gets no card for that reply, and the
+  other way round. No request, proof or meter reset comes of it: the reading
+  ask was already a card request that read the kept answer. A row kept before
+  `shown_by` (null), and a timed or routed card, show on their own placement
+  only. A request still out when the
   reply's end asks is waited for, once per ask and from its start: every ask
   is answered within 8 s (the apps wait 10 s), and makes a request of its own
   only with 6.5 s still left (4 s for Gravity's answer, 1.5 s for the icon, a
@@ -1481,7 +1491,9 @@ sends.
    requests at once never both pass the last room.
 8. **One turn, at most two requests and one card.** The second request goes
    only after the first answered no card (or its claim died), under one
-   claim; a kept card is never replaced.
+   claim; a kept card is never replaced. It shows once: the first surface
+   whose reply's-end ask marks it shown (one statement) is the only one that
+   draws it.
 9. **A count moves only with its own row.** A proof's rows go in first, in
    one statement; only the request that wrote them moves the windows and day
    counts, once per message, and each only while that row is still there, so

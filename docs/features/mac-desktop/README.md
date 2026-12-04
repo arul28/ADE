@@ -33,6 +33,7 @@ Native helper: `apps/desktop/native/ADEDesktopDriver/` (SwiftPM). Below, `Core/`
 | `Core/GestureGate.swift` | Parks ops that could corrupt a held real drag. |
 | `Core/InputLease.swift`, `Geometry.swift`, `BackgroundEventRecord.swift`, `ScrollDelta.swift`, `WindowReadiness.swift`, `WaitCondition.swift`, `TypeCommand.swift`, `WindowHitTest.swift`, `LaneShortcut.swift`, `PendingRequestTracker.swift`, `IdleGapCompressor.swift` | Pure pieces: lease refusal, display geometry and arrangement, background focus records, scroll deltas, AX readiness backoff, waits, `type` parsing, hit tests, ⌘W/⌘Q for lane apps, one reply per request, idle-gap cut. |
 | `Exe/main.swift`, `InputCommands.swift`, `RunLoopPump.swift` | NDJSON loop and dispatch (stdout is protocol, logs to stderr), the `input` op, waits that pump the run loop. |
+| `Exe/ScreenPulse.swift` | The changing pixel that gives a cloud Mac's viewers their first picture. |
 | `Exe/VirtualDisplayHost.swift`, `ObjCDynamic.swift`, `DisplayLayout.swift`, `DisplayRelocation.swift`, `PointerFence.swift` | Private virtual-display classes via the ObjC runtime, display layout, following re-arranged displays, the pointer fence. |
 | `Exe/WindowControl.swift`, `WindowWatcher.swift`, `AppLauncher.swift` | Window enumeration, parking, the per-pid watcher and sweep, `app.launch`. |
 | `Exe/AccessibilityDriver.swift`, `RealInput.swift`, `BackgroundInput.swift`, `PhysicalInput.swift`, `Permissions.swift` | AX actions and process-targeted keys; leased `CGEvent` posts; background input; physical idle time; permission probes. |
@@ -50,7 +51,7 @@ Native helper: `apps/desktop/native/ADEDesktopDriver/` (SwiftPM). Below, `Core/`
 | `.../macDesktop/macDesktopActionDomain.ts` | The `mac_desktop` action domain and platform gate. |
 | `apps/desktop/src/main/services/native/nativeHelperPaths.ts` | `resolveMacDesktopDriverBinary` (`ADE_MAC_DESKTOP_DRIVER_PATH` override, executables only). |
 | `apps/ade-cli/src/cliMacDesktop.ts`, `cliMacDesktopFormat.ts` | `daex screen` / `daex mac-desktop` plans and text output. |
-| `apps/desktop/src/renderer/components/chat/ChatMacDesktopPanel.tsx`, `useMacDesktopPanelController.ts`, `MacDesktopPaneView.tsx`, `MacDesktopFullscreenView.tsx`, `MacDesktopStatusStrip.tsx`, `MacDesktopPermissionCard.tsx`, `MacDesktopStateCard.tsx`, `MacDesktopStopConfirm.tsx`, `macDesktopStatusStore.ts` | The pane. |
+| `apps/desktop/src/renderer/components/chat/ChatMacDesktopPanel.tsx`, `useMacDesktopPanelController.ts`, `MacDesktopPaneView.tsx`, `MacDesktopFullscreenView.tsx`, `MacDesktopStatusStrip.tsx`, `MacDesktopPermissionCard.tsx`, `MacDesktopStateCard.tsx`, `ScreenTakeOver.tsx`, `ScreenStopQuestion.tsx`, `macDesktopStopCopy.ts`, `useMacDesktopSurfaceInput.ts`, `macDesktopStatusStore.ts` | The pane. |
 | `.../chat/useMacDesktopLiveView.ts`, `macDesktopLiveViewLease.ts`, `apps/desktop/src/renderer/components/device/h264FrameGate.ts` | Live view, the ref-counted one-decoder-per-lane lease, the keyframe gate. |
 | `apps/desktop/src/renderer/components/work/MacDesktopMiniPlayer.tsx`, `shared/FloatingPlayer.tsx`, `shared/RecordingReceipt.tsx` | Floating player and the shell and receipts it shares with Apple. |
 | `apps/ios/ADE/Views/Work/MacDesktop*.swift` | Phone card, live mount, viewer, stream math. |
@@ -429,28 +430,45 @@ refused input, missing grant, "Video stopped." with Reconnect). Recording shows 
 pill and then a "Saved to proof" receipt (`shared/RecordingReceipt.tsx`).
 
 On a running DAEX Cloud Mac (the chat's pin names a lane computer with `os:
-"mac"` in the lane index), the picture is NoMac's own viewer in a frame
-(`useCloudMacEmbed`, `CloudMacEmbedView.tsx`), drawn in the pane and in full
-screen, and the pane's H.264 stream never starts, so the Mac encodes no video
-for it. The link comes from the account server
-(`window.ade.cloud.macView`, an account call with no pin;
-[DAEX Cloud](../ade-cloud/README.md#the-daex-cloud-mac-behind-a-switch)) and
-only `https://nomac.app/mac/view/...` is framed (`isNoMacViewUrl`). It starts
-watch only: a clear layer covers the frame, and hovering (or tabbing to) it
-brings up **Take over**, which asks for a controlling link and holds the
-lane's input lease so the agent waits. While controlling, the chrome row's
-**Watch only** goes back and gives the lease up. A link is asked for again a
-minute before it ends; a refresh that fails while the shown link still works
-keeps it and tries again in 15 s; a failed first link shows its reason with
-Retry. An older account server (404) falls back to the H.264 stream. A local
-Mac and a paired Mac of the person's own never ask for a link. The phone's
-viewer does the same (`CloudMacScreenModel`, `CloudMacScreenWebView` in
-`MacDesktopViewerSupport.swift`): watching, a tap opens the menu; the menu's
-Take over / Watch only switch the link.
+"mac"` in the lane index), the picture is NoMac's own viewer page, and the
+pane's H.264 stream never starts, so the Mac encodes no video for it. The link
+comes from the account server (`window.ade.cloud.macView`, an account call with
+no pin; [DAEX Cloud](../ade-cloud/README.md#the-daex-cloud-mac-behind-a-switch))
+and only `https://nomac.app/mac/view/...` is framed (`isNoMacViewUrl`).
+
+- **One frame per Mac** (`cloudMacScreen.ts`), outside React. The pane, full
+  screen and the floating player are places for it (`CloudMacScreenPlace`); it
+  moves between them with `moveBefore`, which keeps the page running. NoMac
+  allows two viewers per Mac and waits longer after each refused try, so never
+  give a place its own frame. With no place left it stays connected for 30 s.
+- **Live means a picture.** The desktop app adds a small reporter to the page
+  (`cloudMacViewPage.ts`) that posts whether it draws the Mac. With no picture
+  for 12 s the frame opens again with a new link; after four times the person
+  gets Reconnect and it tries every 30 s. The web client can't read the page, so it has none of
+  this and shows the page as it is.
+- **A still screen sends a new viewer nothing.** NoMac's first picture comes
+  with the next change on the Mac's screen, so the driver changes one nearly
+  clear pixel every second there (`ScreenPulse.swift`). Without it a viewer
+  waited for the menu bar clock's next minute.
+- **Take over** shows on hover (or on Tab) while watching. It asks for a
+  controlling link and holds the lane's input lease so the agent waits;
+  **Return to agent** or Escape gives both back. When the lease ends any other way, or someone
+  else takes control of the Mac, the frame goes back to watching.
+- A link is asked for again a minute before it ends; a refresh that fails while
+  the shown link still works keeps it and tries again in 15 s. An older account
+  server (404) falls back to the H.264 stream. A local Mac and a paired Mac of
+  the person's own never ask for a link.
+
+The phone's viewer uses the same links (`CloudMacScreenModel`,
+`NoMacViewerWebView`): watching, a tap opens the menu; the menu's Take over /
+Return to agent switch the link. That is a new page, so the last picture stays over
+it until the new one draws.
 
 Pointer, wheel and key listeners are native DOM listeners on the surface, not
 React props: the decoder canvas is a React portal, and portal synthetic events
-bubble to the wrong owner. The first click takes control. Real pointer events go
+bubble to the wrong owner. Watching sends nothing: **Take over** (centred on
+hover, and in the toolbar) takes the input lease, and **Return to agent** or
+Escape gives it back. Real pointer events go
 through the HID tap (a `postToPid` mouse event carries window number 0 and is
 dropped); keys go by `postToPid` to the lane's frontmost process. "Full screen"
 inside the Work sidebar is the pane's own maximise (`workToolsMaximize`), so
@@ -462,7 +480,8 @@ nothing remounts.
 status dot, hover bar with Open in pane, picture in picture, Close). It shows
 for the chat in front when that chat may see the desktop and the pane is not
 showing it (`macDesktopFloatState`). The hover bar names who drives. Picture in
-picture uses `enterCanvasPictureInPicture` while the player holds the decoder.
+picture uses `enterCanvasPictureInPicture` while the player holds the decoder; a
+cloud Mac's player shows the shared frame and asks its page instead.
 A chat or CLI that drives the desktop shows a screen mark on its Work row and
 header ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)),
 held while it has the input lease. The web read-only view shows Recording and

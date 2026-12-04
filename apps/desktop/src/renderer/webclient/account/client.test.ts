@@ -9,6 +9,7 @@ import {
 } from "../../../shared/accountDirectory";
 import { MemoryStorage } from "../sync/envStore";
 import { BrowserAccountClient, readBrowserAccountConfig } from "./client";
+import { webAccountCloudApi } from "./cloudApi";
 import { BrowserAccountSessionStore } from "./sessionStore";
 import { CLOUD_PATHS, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION } from "../../../../../account-directory/src/cloud/contract";
 
@@ -912,7 +913,7 @@ describe("BrowserAccountClient", () => {
     await client.cloudRequest({ method: "GET", path: CLOUD_PATHS.account });
     await client.cloudRequest({ method: "GET", path: CLOUD_PATHS.access });
     await client.cloudRequest({ method: "POST", path: CLOUD_PATHS.billingPortal, body: {} });
-    await client.cloudApi()!.account();
+    await webAccountCloudApi(client)!.account();
     expect([...sent.keys()].map((key) => key.split(" ").slice(0, 2).join(" "))).toEqual([
       `GET ${CLOUD_PATHS.account}`, `GET ${CLOUD_PATHS.access}`, `POST ${CLOUD_PATHS.billingPortal}`, `GET ${CLOUD_PATHS.account}`,
     ]);

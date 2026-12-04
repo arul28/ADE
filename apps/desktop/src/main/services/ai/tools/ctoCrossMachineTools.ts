@@ -19,12 +19,13 @@ import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
 import {
   clampActionListForModel,
   clampMachineResultForModel,
-  isReadOnlyAdeActionName,
+  isReadOnlyAdeAction,
   type CtoCrossMachineDeps,
   type CtoMachineTarget,
   type CtoProjectTarget,
   type CtoRemoteActionCall,
 } from "./ctoCrossMachine";
+import { BRAND } from "../../../../shared/brand";
 import { executableTool } from "./executableTool";
 import { DEFAULT_ADE_TOOL_BUDGET_MS, REMOTE_CALL_ALLOWANCE_MS } from "./toolDeadline";
 
@@ -58,6 +59,17 @@ export type CtoRemoteChat = Partial<AgentChatSessionSummary> & { sessionId: stri
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** "To restart it." as it reads after "wants to": no "to", capital or full stop of its own. */
+function plainPurpose(purpose: string): string {
+  const text = purpose.trim().replace(/^to\s+/i, "").replace(/[.\s]+$/, "");
+  return /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+}
+
+/** `lane_launch_cancel` and `setAutoMerge` as words. */
+function actionWords(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
 }
 
 export function asRemoteLanes(raw: unknown): CtoRemoteLane[] {
@@ -191,8 +203,12 @@ export type CtoCrossMachineToolDeps = {
   confirmDestructive: (args: {
     title: string;
     description: string;
+    /** A quiet second line on the card. */
+    note?: string;
     detail?: Record<string, unknown>;
   }) => Promise<{ success: false; error: string } | null>;
+  /** The scout's name, as the person knows it. */
+  scoutName?: (() => string) | null;
 };
 
 export type CtoRemoteChatSpawn = {
@@ -509,8 +525,8 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
     description:
       "Run one DAEX action on any machine on the account (your full remote surface: everything `daex actions run` exposes), "
       + "in this project's checkout on that machine. The machine's own policy decides what is allowed and its refusal is "
-      + "returned verbatim. Reads (get*/list*/read*/search*/preview*…) run straight away; anything else asks the user to "
-      + "confirm first. Actions that return secrets or tokens are refused. Use it to answer questions about another machine "
+      + "returned verbatim. Reads run straight away; anything else asks the user to confirm first, with your `purpose` as the "
+      + "question, so pass it for anything that changes something. Actions that return secrets or tokens are refused. Use it to answer questions about another machine "
       + "directly; prefer the typed tools (listLanes, spawnChat, …) when one fits. Call listMachineActions to find the action "
       + "and its input.",
     inputSchema: z.object({
@@ -519,6 +535,10 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
       action: z.string().trim().min(1).describe("Action name in that domain, e.g. 'list', 'getStatus'."),
       args: z.record(z.string(), z.unknown()).optional().describe("Object arguments (what --input-json would carry)."),
       arg: z.union([z.string(), z.number(), z.boolean()]).optional().describe("A single scalar argument, for actions that take one instead of args."),
+      purpose: z.string().trim().min(1).max(240).optional().describe(
+        "For a change: what it does and why, for the user, in plain words with no action names or ids. It completes "
+        + "\"<your name> wants to …\", e.g. \"stop the cloud lane that is stuck, so it stops using credits\".",
+      ),
       timeoutSeconds: z.number().int().positive().max(180).optional().describe("Wait this long for the answer. Default 30."),
     }),
     // The machine's own timeout plus connecting; the approval card, when one
@@ -528,7 +548,7 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         DEFAULT_ADE_TOOL_BUDGET_MS,
         (timeoutSeconds ?? RUN_MACHINE_ACTION_DEFAULT_TIMEOUT_SECONDS) * 1000 + REMOTE_CALL_ALLOWANCE_MS,
       ),
-    execute: async ({ machine, domain, action, args, arg, timeoutSeconds }) => {
+    execute: async ({ machine, domain, action, args, arg, purpose, timeoutSeconds }) => {
       if (!deps.crossMachine) return { success: false, error: NOT_REACHABLE };
       // Before anything connects: the result would put a secret in the transcript.
       if (isSecretBearingAdeAction(domain, action)) {
@@ -538,12 +558,21 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         };
       }
       try {
+        const readOnly = isReadOnlyAdeAction(domain, action);
+        // A person can't decide on an action's name, so the card needs the reason.
+        if (!readOnly && !purpose) {
+          return {
+            success: false,
+            error: `${domain}.${action} changes something, so the user is asked first. Call again with purpose: what it does and why, in plain words.`,
+          };
+        }
         const target = await targetFor(deps.crossMachine, machine);
-        const readOnly = isReadOnlyAdeActionName(action);
-        if (!readOnly) {
+        if (!readOnly && purpose) {
           const declined = await deps.confirmDestructive({
-            title: `Run ${domain}.${action} on ${target.name}`,
-            description: `The CTO wants to run ${domain}.${action} on ${target.name}${target.isThisMachine ? " (this machine)" : ""}. This can change things there.`,
+            title: `A change on ${target.name}`,
+            description: `${deps.scoutName?.() ?? `Your ${BRAND.BOT_NOUN}`} wants to ${plainPurpose(purpose)}.`,
+            // The scout's words say why; this line is the app's own, so they can't hide what runs.
+            note: `On ${target.name}: ${actionWords(domain)}, “${actionWords(action)}”.`,
             detail: {
               machine: target.name,
               domain,

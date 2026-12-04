@@ -1,16 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowClockwise as RefreshCw, ArrowSquareOut, Gauge } from "@phosphor-icons/react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowClockwise as RefreshCw, Gauge } from "@phosphor-icons/react";
 import type {
   AiProviderConnections,
   UsageProvider,
   UsageSnapshot,
 } from "../../../shared/types";
-import { navigateToAppTarget } from "../../lib/openExternal";
 import { subscribeUsagePopoverRequests } from "../../lib/usagePopover";
 import { cn } from "../ui/cn";
 import { HeaderSheet } from "../app/HeaderSheet";
 import { headerUsageProviders } from "./usageLimitModel";
-import { UsageLimitsBand } from "./UsageLimitsBand";
 import {
   USAGE_DIVIDER_COLOR_CLASS,
   USAGE_HAIRLINE_CLASS,
@@ -24,7 +22,6 @@ import {
 import { providerColor } from "./providerColors";
 import { formatUpdatedAge } from "./usageWindowFormat";
 import { useAppStore } from "../../state/appStore";
-import { usageProviderLogo } from "../terminals/ToolLogos";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
@@ -32,16 +29,13 @@ import {
 import { useUsageSnapshot } from "./useUsageSnapshot";
 import { useUsageHeaderPreferences } from "./usageHeaderPreferences";
 import { humanizeProvider } from "./usageProviderNames";
-import { HeaderCloudPanel, HeaderCloudRing, headerCloudTitle } from "./HeaderCloudMeter";
+import { HeaderCloudRing, headerCloudTitle } from "./HeaderCloudMeter";
 import { useCloudAccount } from "../../state/cloudAccountStore";
-import { UsageMonthCard } from "./UsageMonthCard";
-import { useRecentStats } from "../projects/ProjectWelcomeHome";
+import { LazyUsageProviderLogo as ProviderLogo } from "./LazyUsageProviderLogo";
 
-
-function ProviderLogo({ provider, size = 14 }: { provider: UsageProvider; size?: number }) {
-  const Logo = usageProviderLogo(provider);
-  return <Logo size={size} />;
-}
+const HeaderUsagePopoverContent = lazy(() =>
+  import("./HeaderUsagePopoverContent").then((m) => ({ default: m.HeaderUsagePopoverContent })),
+);
 
 const WARNING_COLOR = "var(--color-warning)";
 
@@ -483,34 +477,18 @@ export function HeaderUsageControl({
         }
         onClose={() => setOpen(false)}
       >
-        <div className="flex flex-col gap-3 px-3 pb-3 pt-2">
-          {cloudAccount ? <HeaderCloudPanel state={cloudAccount} onNavigate={() => setOpen(false)} /> : null}
-          <HeaderMonthRecap />
-          <UsageLimitsBand nowMs={nowMs} usage={usage} />
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              navigateToAppTarget({ kind: "settings", tab: "stats", anchor: "ade-usage" });
-            }}
-            className="usage-popover-foot"
-          >
-            Open Usage
-            <ArrowSquareOut size={12} weight="regular" />
-          </button>
-        </div>
+        {open ? (
+          <Suspense fallback={null}>
+            <HeaderUsagePopoverContent
+              cloudAccount={cloudAccount}
+              nowMs={nowMs}
+              usage={usage}
+              onClose={() => setOpen(false)}
+            />
+          </Suspense>
+        ) : null}
       </HeaderSheet>
     </>
   );
-}
-
-/**
- * This month across every machine, from the account-wide stats Home reads
- * too (one cached read in main). Mounted only while the popover is open.
- */
-function HeaderMonthRecap() {
-  const stats = useRecentStats();
-  if (!stats || stats === "unavailable") return null;
-  return <UsageMonthCard stats={stats} compact />;
 }
 

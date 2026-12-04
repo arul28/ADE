@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// The live picture of one desktop browser tab in the Work tools sheet, and
-/// "Take control": while it is on, a tap clicks the page, a vertical drag
+/// "Take over": while it is on, a tap clicks the page, a vertical drag
 /// scrolls it, and the field under the picture types into it.
 ///
 /// The sheet owns the poll (`workTools.readBrowserTabFrame`) and hands this
@@ -28,6 +28,8 @@ struct WorkToolsBrowserLiveCard: View {
   var phoneSize: Binding<Bool>? = nil
   /// Why the desktop keeps its own size although phone size is on.
   var sizeNote: String? = nil
+  /// Why the page did not load; the picture is then a plain white page.
+  var loadError: String? = nil
 
   @State private var typed = ""
   @State private var dragIsScroll = false
@@ -43,12 +45,20 @@ struct WorkToolsBrowserLiveCard: View {
 
   var body: some View {
     ADEKitCard(title: "Live", hint: hint) {
-      if canControl {
+      // A failed load shows a note, not the page, so there is nothing to tap.
+      if canControl, loadError?.isEmpty != false {
         controlToggle
       }
     } content: {
       VStack(alignment: .leading, spacing: 10) {
-        picture
+        if let loadError, !loadError.isEmpty {
+          Label("This page did not load: \(loadError). If it is a dev server, it may have stopped.", systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(ADEColor.warning)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+          picture
+        }
         if let phoneSize {
           sizeToggle(phoneSize)
         }
@@ -66,6 +76,9 @@ struct WorkToolsBrowserLiveCard: View {
     .onChange(of: canControl) { _, allowed in
       if !allowed { inControl = false }
     }
+    .onChange(of: loadError) { _, failed in
+      if failed?.isEmpty == false { inControl = false }
+    }
   }
 
   private var hint: String? {
@@ -81,7 +94,7 @@ struct WorkToolsBrowserLiveCard: View {
       if !inControl { fieldFocused = false }
     } label: {
       Label(
-        inControl ? "In control" : "Take control",
+        inControl ? "In control" : "Take over",
         systemImage: inControl ? "hand.point.up.left.fill" : "hand.point.up.left"
       )
       .font(.caption.weight(.semibold))
@@ -94,7 +107,7 @@ struct WorkToolsBrowserLiveCard: View {
       )
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(inControl ? "Stop controlling the browser" : "Take control of the browser")
+    .accessibilityLabel(inControl ? "Stop controlling the browser" : "Take over the browser")
   }
 
   private func sizeToggle(_ phoneSize: Binding<Bool>) -> some View {

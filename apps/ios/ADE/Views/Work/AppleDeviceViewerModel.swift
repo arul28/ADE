@@ -23,7 +23,13 @@ struct AppleViewerSpeed: Equatable {
 @MainActor
 final class AppleDeviceViewerModel: ObservableObject {
   @Published private(set) var status: AppleDeviceStatus?
-  @Published private(set) var mode: AppleDeviceViewerMode = .watching
+  @Published private(set) var mode: AppleDeviceViewerMode = .watching {
+    didSet {
+      guard mode != oldValue, let syncService else { return }
+      agentHold.set(mode == .controlling, chatSessionId: chatSessionId, noun: "simulator", using: syncService)
+    }
+  }
+  private let agentHold = DeviceAgentHold()
   /// A sentence the view flashes once (control ended, a gesture refused).
   @Published private(set) var notice: String?
   /// The machine the lane lives on, when it is not the focused one.
@@ -416,5 +422,49 @@ final class AppleDeviceViewerModel: ObservableObject {
       endpoint: syncService.appleStreamEndpoint(laneId: laneId),
       unreachableMessage: "Your Mac sent an address this phone can't reach."
     )
+  }
+}
+
+/// Asks the chat's agent to leave the device alone while the person drives it
+/// from this phone, as the desktop's `useToolHandoff` does: only a note that
+/// joins a running turn, never one that starts a turn.
+@MainActor
+final class DeviceAgentHold {
+  private var told: (chatSessionId: String, noun: String)?
+  private var last: Task<Void, Never>?
+
+  func set(_ holding: Bool, chatSessionId: String?, noun: String, using service: SyncService) {
+    let previous = last
+    last = Task {
+      // In order, so a quick take over and return never reach the agent swapped.
+      await previous?.value
+      if holding {
+        guard told == nil, let chatSessionId else { return }
+        if (try? await note("The person took over the \(noun); leave it alone until they hand it back.", to: chatSessionId, using: service)) == true {
+          told = (chatSessionId, noun)
+        }
+      } else if let held = told {
+        told = nil
+        // The agent waits for this note, so a failed one is sent again.
+        for _ in 0..<4 {
+          if (try? await note("The person is done with the \(held.noun); you can use it again.", to: held.chatSessionId, using: service)) != nil { break }
+          try? await Task.sleep(for: .seconds(3))
+        }
+      }
+    }
+  }
+
+  private func note(_ text: String, to sessionId: String, using service: SyncService) async throws -> Bool {
+    let summary = try await service.fetchChatSummary(sessionId: sessionId)
+    guard summary.status == "active" else { return false }
+    let modes = workChatManualSteerDispatchModes(
+      session: nil,
+      summary: summary,
+      hostSupportsOpenCodeSteer: service.supportsOpenCodeInboxSteer,
+      hostHasProviderProfiles: service.supportsChatRemoteAction("chat.setGoal", sessionId: sessionId)
+    )
+    guard modes.contains(.inline) else { return false }
+    _ = try await service.steerChatSession(sessionId: sessionId, text: text, dispatchMode: "inline")
+    return true
   }
 }

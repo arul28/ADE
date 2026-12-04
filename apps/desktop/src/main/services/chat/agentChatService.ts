@@ -5096,6 +5096,17 @@ function codexNotificationDedupKey(payload: JsonRpcEnvelope): string | null {
   }
 }
 
+/**
+ * Claude Code's own "a prompt opened" notices ("Claude needs your permission
+ * to use AskUserQuestion", "Claude is waiting for your input"). The chat
+ * already shows that prompt as its own card, so the notice only repeats it.
+ */
+const CLAUDE_PROMPT_OPENED_NOTICE = /^Claude (?:needs your permission(?: to use \S+)?|is waiting for your input)\.?$/;
+
+function isClaudePromptOpenedNotice(text: string): boolean {
+  return CLAUDE_PROMPT_OPENED_NOTICE.test(text.trim());
+}
+
 function shouldSkipDuplicateCodexNotification(runtime: CodexRuntime, payload: JsonRpcEnvelope): boolean {
   const key = codexNotificationDedupKey(payload);
   if (!key) return false;
@@ -14309,7 +14320,7 @@ export function createAgentChatService(args: {
    * profile (side jobs, embedders, personal chats), get none: those callers
    * decide their own servers.
    */
-  const registryMcpServersForLaunch = (managed: ManagedChatSession): CallerMcpServers | null => {
+  const registryMcpServersForChat = (managed: ManagedChatSession): { servers: CallerMcpServers; gaps: string[] } | null => {
     const adeHome = args.machineAdeHome?.trim();
     if (!adeHome) return null;
     if (managed.session.strictMcpConfig === true || managed.session.sessionProfile === "light") return null;
@@ -14318,34 +14329,42 @@ export function createAgentChatService(args: {
     if (isPersonalSession(managed.session)) {
       const isCloud = isAdeCloudComputer();
       const machineKey = readLocalMachineKey(adeHome);
-      if (!hasActiveComposioApps(adeHome, { machineKey, isCloud, isPersonalChat: true })) return null;
       const support = registryMcpSupport(managed.session.provider);
       if (!support || support.unsupportedTransports.includes("stdio")) return null;
-      return withScoutAppsSubject(managed, chatUserMcp.registryServers(chatMcpTarget(managed), {
-        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(undefined, { isPersonalChat: true }),
-      }));
+      return {
+        servers: hasActiveComposioApps(adeHome, { machineKey, isCloud, isPersonalChat: true })
+          ? { [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(undefined, { isPersonalChat: true }) }
+          : {},
+        gaps: [],
+      };
     }
+    // The real vault reader: a server held back for a missing sign-in must
+    // read as held back in the "changed since launch" check too.
     const registry = resolveMcpRegistryForLaunch({
       adeHome,
       projectRoot: args.projectRoot,
       provider: managed.session.provider,
       readSecret: (vaultKey) => args.readAccountSecret?.(vaultKey) ?? null,
     });
-    const passed = withScoutAppsSubject(
-      managed,
-      registry.servers ? chatUserMcp.registryServers(chatMcpTarget(managed), registry.servers) : null,
-    );
+    return { servers: registry.servers ?? {}, gaps: mcpRegistryLaunchNotices(registry) };
+  };
+
+  /** Those servers as the provider gets them; the first read in a runtime's life is recorded as its launch. */
+  const registryMcpServersForLaunch = (managed: ManagedChatSession): CallerMcpServers | null => {
+    const registry = registryMcpServersForChat(managed);
+    if (!registry) return null;
+    const passed = withScoutAppsSubject(managed, chatUserMcp.registryServers(chatMcpTarget(managed), registry.servers));
     // The first read in a runtime's life is its launch; later reads in the
     // same epoch (redaction, status lookups) see what it already runs.
     const epoch = runtimeTeardownEpoch(managed);
     if (mcpRegistryLaunchedBySession.get(managed)?.epoch !== epoch) {
       mcpRegistryLaunchedBySession.set(managed, {
         epoch,
-        targets: new Map(Object.entries(registry.servers ?? {}).map(([name, server]) => [name, mcpRegistryTarget(server)])),
+        targets: new Map(Object.entries(registry.servers).map(([name, server]) => [name, mcpRegistryTarget(server)])),
         passed: new Set(Object.keys(passed ?? {})),
       });
     }
-    const gaps = mcpRegistryLaunchNotices(registry);
+    const { gaps } = registry;
     const key = gaps.join("\n");
     if (!key) {
       mcpRegistryNoticeBySession.delete(managed.session.id);
@@ -14372,18 +14391,10 @@ export function createAgentChatService(args: {
   const mcpRegistryChatStatus = (sessionId: string): { missing: string[]; changed: string[]; removed: string[] } => {
     const none = { missing: [], changed: [], removed: [] };
     const managed = managedSessions.get(sessionId);
-    const adeHome = args.machineAdeHome?.trim();
-    if (!managed || !managed.runtime || !adeHome) return none;
+    if (!managed || !managed.runtime) return none;
     const launched = mcpRegistryLaunchedBySession.get(managed);
     if (!launched || launched.epoch !== runtimeTeardownEpoch(managed)) return none;
-    // The real vault reader: a server held back for a missing sign-in must
-    // read as held back here too, not as a new server the chat lacks.
-    const current = resolveMcpRegistryForLaunch({
-      adeHome,
-      projectRoot: args.projectRoot,
-      provider: managed.session.provider,
-      readSecret: (vaultKey) => args.readAccountSecret?.(vaultKey) ?? null,
-    }).servers ?? {};
+    const current = registryMcpServersForChat(managed)?.servers ?? {};
     const callerOwns = (name: string) => Object.hasOwn(managed.session.mcpServers ?? {}, name);
     const removed = [...launched.passed].filter((name) => !Object.hasOwn(current, name) && !callerOwns(name)).sort();
     const added: CallerMcpServers = {};
@@ -14394,6 +14405,33 @@ export function createAgentChatService(args: {
     const leftOut = chatUserMcp.registryServersLeftToProvider(chatMcpTarget(managed), added);
     const missing = Object.keys(added).filter((name) => !leftOut.has(name)).sort();
     return { missing, changed: missing.filter((name) => launched.targets.has(name)), removed };
+  };
+
+  /**
+   * A message is about to start a turn in an idle chat whose agent runs an
+   * older list of integrations: its process ends here, so this turn starts one
+   * with the current list and resumes the conversation. Checked only when a
+   * turn starts, so a new integration wakes no idle chat. A chat with a turn,
+   * background jobs or an open question keeps its process; the composer's
+   * "Refresh chat" stays the manual way.
+   */
+  const refreshIntegrationsBeforeTurn = (managed: ManagedChatSession): void => {
+    if (!managed.runtime || cursorSessionRunsInCloud(managed.session)) return;
+    if (loginRestartBusy(managed) || totalBackgroundWork(runtimeBackgroundWork(managed.runtime)) > 0) return;
+    try {
+      const { missing, removed } = mcpRegistryChatStatus(managed.session.id);
+      if (!missing.length && !removed.length) return;
+      teardownRuntime(managed, "restart", { backgroundLossTurnImminent: true });
+      logger.info("agent_chat.integrations_refreshed", {
+        sessionId: managed.session.id,
+        provider: managed.session.provider,
+        added: missing.length,
+        removed: removed.length,
+      });
+    } catch (error) {
+      // The turn runs on the list it has.
+      logger.warn("agent_chat.integrations_refresh_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
+    }
   };
 
   /** The caller's servers on top of the registry's: a caller that names a server keeps its own definition. */
@@ -17949,7 +17987,8 @@ export function createAgentChatService(args: {
               loadedToolPacks: () => managed.ctoToolPacks,
               // Destructive CTO tools raise the SAME approval card an agent's
               // tool call raises; the user answers it through `approveToolUse`.
-              requestApproval: async ({ title, description, detail }) => {
+              scoutName: () => scoutName(scout.botId),
+              requestApproval: async ({ title, description, note, detail }) => {
                 // The user's time on the card is not the tool's working time,
                 // so the tool's deadline stops while it is open; the card has
                 // its own, much longer cap.
@@ -17961,13 +18000,14 @@ export function createAgentChatService(args: {
                   source: "ade",
                   questions: [{
                     id: "tool_decision",
-                    header: "Tool approval",
+                    header: "Needs your OK",
                     question: description,
+                    ...(note ? { impact: note } : {}),
                     options: [
-                      { label: "Allow", value: "allow", recommended: true },
+                      { label: "Allow", value: "allow" },
                       { label: "Deny", value: "deny" },
                     ],
-                    allowsFreeform: true,
+                    allowsFreeform: false,
                   }],
                   providerMetadata: { toolApproval: true, detail: detail ?? null },
                   eventDescription: description,
@@ -34093,6 +34133,14 @@ export function createAgentChatService(args: {
                 type: "text" as const,
                 text: stringifyExecutableToolOutput(result),
               }],
+              // `noReply`, or a reaction that is the whole answer: the turn is
+              // over. Without this Claude Code asks the model once more, sees no
+              // text, and tells it to write some ("your previous response had no
+              // visible output"), which is the filler a quiet turn must not have.
+              ...((name === "noReply" || name === "react") && managed.ctoTurn?.quiet
+                && (result as { success?: unknown } | null)?.success === true
+                ? { _meta: { "claude/endTurn": true } }
+                : {}),
             };
           } catch (error) {
             return {
@@ -37933,7 +37981,7 @@ export function createAgentChatService(args: {
 
     if (msg.type === "system" && record.subtype === "notification") {
       const text = compactString(record.text);
-      if (!text) return;
+      if (!text || isClaudePromptOpenedNotice(text)) return;
       const priority = compactString(record.priority) ?? "medium";
       emitChatEvent(managed, {
         type: "system_notice",
@@ -39821,7 +39869,7 @@ export function createAgentChatService(args: {
         if (msg.type === "system" && (msg as any).subtype === "notification") {
           const noticeMsg = msg as any;
           const text = typeof noticeMsg.text === "string" ? noticeMsg.text.trim() : "";
-          if (text.length > 0) {
+          if (text.length > 0 && !isClaudePromptOpenedNotice(text)) {
             const priority = typeof noticeMsg.priority === "string" ? noticeMsg.priority : "medium";
             emitChatEvent(managed, {
               type: "system_notice",
@@ -69656,6 +69704,40 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * Start the turn a steer opens on an idle chat, and return once the provider
+   * took the message. The provider paths resolve only when their turn ends, so
+   * a caller that awaited them (a scout's `steerChat`, another machine) waited
+   * out the whole turn and timed out on a message that had arrived. A failure
+   * before the provider took it still rejects; a later one shows in the chat.
+   */
+  const startSteeredTurn = async (
+    prepared: PreparedSendMessage,
+    onAcceptedDispatch: (() => void) | undefined,
+  ): Promise<void> => {
+    let accepted = false;
+    await new Promise<void>((resolve, reject) => {
+      prepared.onBackendDispatched = () => {
+        if (accepted) return;
+        accepted = true;
+        onAcceptedDispatch?.();
+        resolve();
+      };
+      executePreparedSendMessage(prepared).then(resolve, (error: unknown) => {
+        if (!accepted) {
+          reject(error);
+          return;
+        }
+        logger.warn("agent_chat.steered_turn_failed", {
+          sessionId: prepared.sessionId,
+          provider: prepared.managed.session.provider,
+          error: getErrorMessage(error),
+        });
+        emitDispatchedSendFailure(prepared, error);
+      });
+    });
+  };
+
+  /**
    * Send a steer the live turn refused as its own turn, on the SAME row.
    *
    * The row may already read `accepted`, so the turn's user message carries
@@ -69670,7 +69752,6 @@ export function createAgentChatService(args: {
     onAcceptedDispatch: (() => void) | undefined,
   ): Promise<void> => {
     prepared.steerId = steer.steerId;
-    prepared.onBackendDispatched = onAcceptedDispatch;
     // `onDispatched` runs right after the turn emits its user message.
     let rowSettled = false;
     const onDispatched = prepared.onDispatched;
@@ -69679,7 +69760,7 @@ export function createAgentChatService(args: {
       onDispatched?.();
     };
     try {
-      await executePreparedSendMessage(prepared);
+      await startSteeredTurn(prepared, onAcceptedDispatch);
     } catch (error) {
       if (!rowSettled) failAcceptedSteerRow(managed, steer, undefined);
       throw error;
@@ -75458,6 +75539,7 @@ export function createAgentChatService(args: {
     // MCP servers queued mid-turn whose turn ended without a `done` (a
     // crashed or torn-down runtime) go in before this turn launches.
     applyPendingCallerMcpReplacement(managed, "next_turn");
+    refreshIntegrationsBeforeTurn(managed);
     if (!options?.pastedPromptAlreadyMaterialized) {
       args = await materializePastedTextPrompt(args);
     }
@@ -76287,6 +76369,8 @@ export function createAgentChatService(args: {
     assertContinuityDispatchAllowed(managed);
     // After the last await above: the turn the caller named is still the one.
     assertExpectedTurn(managed, expandedArgs.expectedTurnId);
+    // A steer into an idle chat starts a turn.
+    refreshIntegrationsBeforeTurn(managed);
     // The CTO thread has a steer queue cap of zero. Everything reaching it —
     // child reports, scheduled wakes, peer notes — is context that is only
     // useful now, so a delivery that would have been staged for the next turn
@@ -76496,8 +76580,7 @@ export function createAgentChatService(args: {
       if (!preparedSteer) {
         return { steerId, queued: false };
       }
-      preparedSteer.onBackendDispatched = options?.onAcceptedDispatch;
-      await executePreparedSendMessage(preparedSteer);
+      await startSteeredTurn(preparedSteer, options?.onAcceptedDispatch);
       return { steerId, queued: false };
     }
 
@@ -76610,8 +76693,7 @@ export function createAgentChatService(args: {
         allowPendingInput: options?.allowPendingInput,
       });
       if (!preparedSteer) return { steerId, queued: false };
-      preparedSteer.onBackendDispatched = options?.onAcceptedDispatch;
-      await executePreparedSendMessage(preparedSteer);
+      await startSteeredTurn(preparedSteer, options?.onAcceptedDispatch);
       return { steerId, queued: false };
     }
 
@@ -76738,8 +76820,7 @@ export function createAgentChatService(args: {
               await sendRefusedSteerAsOwnTurn(managed, preparedSteer, refusedRow, options?.onAcceptedDispatch);
               return { steerId, queued: false };
             } else {
-              preparedSteer.onBackendDispatched = options?.onAcceptedDispatch;
-              await executePreparedSendMessage(preparedSteer);
+              await startSteeredTurn(preparedSteer, options?.onAcceptedDispatch);
               return { steerId, queued: false };
             }
           }
@@ -76786,8 +76867,7 @@ export function createAgentChatService(args: {
       if (!preparedSteer) {
         return { steerId, queued: false };
       }
-      preparedSteer.onBackendDispatched = options?.onAcceptedDispatch;
-      await executePreparedSendMessage(preparedSteer);
+      await startSteeredTurn(preparedSteer, options?.onAcceptedDispatch);
       return { steerId, queued: false };
     }
 
@@ -76904,8 +76984,7 @@ export function createAgentChatService(args: {
         allowPendingInput: options?.allowPendingInput,
       });
       if (!preparedSteer) return { steerId, queued: false };
-      preparedSteer.onBackendDispatched = options?.onAcceptedDispatch;
-      await executePreparedSendMessage(preparedSteer);
+      await startSteeredTurn(preparedSteer, options?.onAcceptedDispatch);
       return { steerId, queued: false };
     }
 
@@ -77137,8 +77216,7 @@ export function createAgentChatService(args: {
       if (!preparedSteer) {
         return { steerId, queued: false };
       }
-      preparedSteer.onBackendDispatched = options?.onAcceptedDispatch;
-      await executePreparedSendMessage(preparedSteer);
+      await startSteeredTurn(preparedSteer, options?.onAcceptedDispatch);
       return { steerId, queued: false };
     }
 
@@ -77464,9 +77542,6 @@ export function createAgentChatService(args: {
     if (!preparedSteer) {
       return { steerId, queued: false };
     }
-    if (managed.session.provider === "opencode") {
-      preparedSteer.onBackendDispatched = options?.onAcceptedDispatch;
-    }
     // An ACP agent that takes a message into its running turn (Devin's
     // mid-turn prompts, Grok's interject) gets the inline steer there. A
     // refusal falls through to the queue below with the fallback notice, or,
@@ -77593,7 +77668,10 @@ export function createAgentChatService(args: {
       });
       return { steerId, queued: false };
     }
-    await executePreparedSendMessage(preparedSteer);
+    await startSteeredTurn(
+      preparedSteer,
+      managed.session.provider === "opencode" ? options?.onAcceptedDispatch : undefined,
+    );
     return { steerId, queued: false };
   };
 
@@ -85480,7 +85558,10 @@ export function createAgentChatService(args: {
       normalizeSessionNativePermissionControls(managed.session, resolveChatConfig());
       managed.selectedExecutionLaneId = selectedExecutionLaneId ?? managed.selectedExecutionLaneId;
       refreshReconstructionContext(managed);
-      await refreshHeadShaStartForManagedExecutionLane(managed);
+      // Behind the answer: a person opening the scout must not wait on Git.
+      void refreshHeadShaStartForManagedExecutionLane(managed).catch((error) => {
+        logger.warn("agent_chat.identity_head_sha_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
+      });
       persistChatState(managed);
 
       if (managed.session.status === "ended") {
@@ -95160,6 +95241,7 @@ export function createAgentChatService(args: {
     if (sessionTurnCollectors.has(sessionId)) {
       throw turnInFlightError(`Session '${sessionId}' already has an active background turn.`);
     }
+    refreshIntegrationsBeforeTurn(managed);
     const prepared = prepareSendMessage({
       sessionId,
       text,
@@ -97968,6 +98050,22 @@ ${schedule.prompt}`
       const cli = agentCliActions.target(respondArgs?.sessionId, "answer");
       if (cli && await cliCardInputs.respond(respondArgs)) return;
       return cli ? await agentCliActions.respondToInput(cli, respondArgs) : await respondToInput(respondArgs);
+    },
+    /**
+     * The person's answer to a card DAEX drew itself (a saved pick on the
+     * secret or sign-in card). Never falls through to a CLI's own prompt: a
+     * card that closed meanwhile is an error, not an "allow" keypress.
+     */
+    respondToDaexCard: async (respondArgs: AgentChatRespondToInputArgs) => {
+      const cli = agentCliActions.target(respondArgs?.sessionId, "answer");
+      if (!cli) {
+        // DAEX's own cards wait in `localPendingInputs`; anything else is gone.
+        const open = managedSessions.get(respondArgs.sessionId.trim())?.localPendingInputs.has(respondArgs.itemId.trim());
+        if (!open) throw new AdeExpectedError("This card was already answered or closed.", "user");
+        return await respondToInput(respondArgs);
+      }
+      if (await cliCardInputs.respond(respondArgs)) return;
+      throw new AdeExpectedError("This card was already answered or closed.", "user");
     },
     clearAsk,
     getDeviceSources,

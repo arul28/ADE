@@ -7,7 +7,8 @@
  * error line under it, and a one-line receipt in the transcript. Styles:
  * `integrationConnectCard.css` (`ade-icc-*`).
  */
-import React, { useState, type KeyboardEvent, type ReactNode } from "react";
+import React, { useCallback, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { flushSync } from "react-dom";
 import { CheckCircle, Eye, EyeSlash, GearSix, Prohibit, X } from "@phosphor-icons/react";
 import { isImeComposing } from "../../lib/imeComposition";
 import { ProviderLogo } from "../shared/ProviderLogos";
@@ -27,6 +28,9 @@ export function CardFieldInput({
   disabled,
   autoFocus,
   testId,
+  inputRef,
+  autoComplete,
+  tools,
 }: {
   kind: "secret" | "text" | "url" | "email";
   label: string;
@@ -38,8 +42,14 @@ export function CardFieldInput({
   disabled: boolean;
   autoFocus: boolean;
   testId: string;
+  inputRef?: Ref<HTMLInputElement>;
+  /** Overrides the default (`new-password` for a key): a sign-in asks `current-password`. */
+  autoComplete?: string;
+  /** More buttons inside the field (a key button); `mask` hides a shown key now. */
+  tools?: (mask: () => void) => ReactNode;
 }) {
   const [revealed, setRevealed] = useState(false);
+  const mask = useCallback(() => flushSync(() => setRevealed(false)), []);
   const secret = kind === "secret";
   return (
     <span className="ade-icc-input" data-secret={secret ? "true" : undefined} title={title}>
@@ -49,7 +59,8 @@ export function CardFieldInput({
         value={value}
         disabled={disabled}
         autoFocus={autoFocus}
-        autoComplete={secret ? "new-password" : kind === "email" ? "email" : "off"}
+        ref={inputRef}
+        autoComplete={autoComplete ?? (secret ? "new-password" : kind === "email" ? "email" : "off")}
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
@@ -62,6 +73,7 @@ export function CardFieldInput({
           onSubmit();
         }}
       />
+      {tools?.(mask)}
       {secret ? (
         <button
           type="button"

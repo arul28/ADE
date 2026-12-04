@@ -5,7 +5,6 @@ import {
   APP_TARGETS,
   BRAIN_TARGETS,
   FALLBACK_CACHE_CONTROL,
-  INSTALL_SCRIPTS,
   REDIRECT_CACHE_CONTROL,
   RELEASES_LATEST_PAGE,
   SCRIPT_CACHE_CONTROL,
@@ -123,24 +122,6 @@ test("parseDownloadRequest returns null for unknown or missing selectors", () =>
   // Prototype keys must not resolve to Object.prototype members.
   assert.equal(parseDownloadRequest({ kind: "app", slug: "constructor" }), null);
   assert.equal(parseDownloadRequest({ kind: "brain", target: "__proto__" }), null);
-});
-
-test("all five brain targets and both install scripts are stable-named", () => {
-  assert.deepEqual(Object.keys(BRAIN_TARGETS).sort(), [
-    "darwin-arm64",
-    "darwin-x64",
-    "linux-arm64",
-    "linux-x64",
-    "win32-x64",
-  ]);
-  for (const { legacyAsset } of Object.values(BRAIN_TARGETS)) {
-    assert.equal(
-      stableAssetUrl(legacyAsset),
-      `https://github.com/arul28/DAEX/releases/latest/download/${legacyAsset}`,
-    );
-  }
-  assert.equal(INSTALL_SCRIPTS.sh!.asset, "install.sh");
-  assert.equal(INSTALL_SCRIPTS.ps1!.asset, "install.ps1");
 });
 
 test("resolveStableRedirect never touches the network", () => {

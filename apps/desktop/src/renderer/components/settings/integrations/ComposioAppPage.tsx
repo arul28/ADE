@@ -73,7 +73,8 @@ function Account({
 
   const commitLabel = async () => {
     const trimmed = label.trim();
-    if (trimmed === (connection.label || "")) return;
+    // The field shows the account's own address until the person names it; that is not a name they typed.
+    if (trimmed === (connection.label || "") || (!connection.label && trimmed === connection.accountHint)) return;
     setSavingLabel(true);
     try {
       await enqueueUpdate({ label: trimmed });
@@ -83,7 +84,7 @@ function Account({
   };
 
   const { tone: statusTone, text: statusText } = CONNECTION_STATUS_VIEW[connection.status];
-  const hint = connection.accountHint && connection.accountHint !== connection.label ? connection.accountHint : null;
+  const hint = connection.accountHint && connection.accountHint !== label.trim() ? connection.accountHint : null;
   const projectsScope = normalizeProjectsScope(connection.projects);
 
   const save = (patch: Parameters<ComposioConnectionsState["update"]>[1]) => {

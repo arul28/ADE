@@ -26,9 +26,6 @@ enum DuoToolTab: String, CaseIterable, Identifiable, Hashable {
   /// Opening a pull request for the chat's lane (desktop opens it where the
   /// PR shows).
   case createPr
-  /// The CTO's settings (identity, model, home machine, memory), beside the
-  /// CTO thread: desktop's CTO settings page.
-  case ctoSettings
 
   var id: String { rawValue }
 
@@ -43,7 +40,6 @@ enum DuoToolTab: String, CaseIterable, Identifiable, Hashable {
     case .proof: return "Proof"
     case .pr: return "Pull Request"
     case .createPr: return "New Pull Request"
-    case .ctoSettings: return "CTO Settings"
     }
   }
 
@@ -59,7 +55,6 @@ enum DuoToolTab: String, CaseIterable, Identifiable, Hashable {
     case .proof: return "photo.on.rectangle.angled"
     case .pr: return "arrow.triangle.pull"
     case .createPr: return "plus"
-    case .ctoSettings: return "gearshape"
     }
   }
 
@@ -67,7 +62,7 @@ enum DuoToolTab: String, CaseIterable, Identifiable, Hashable {
   var isTool: Bool {
     switch self {
     case .simulator, .android, .macDesktop, .appControl, .browser: return true
-    case .chatInfo, .proof, .pr, .createPr, .ctoSettings: return false
+    case .chatInfo, .proof, .pr, .createPr: return false
     }
   }
 
@@ -888,7 +883,7 @@ struct DuoWatchControlSwitch: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(controlling ? "Stop controlling" : "Watching")
+    .accessibilityLabel(controlling ? "Return to agent" : "Watching")
     .accessibilityAddTraits(controlling ? [] : .isSelected)
 
     controlCell
@@ -937,7 +932,7 @@ struct DuoWatchControlSwitch: View {
       .accessibilityHint(controlBlocker.map { "Control is unavailable: \($0)" }
         ?? "Touch and hold to drive it with your touches.")
       .accessibilityAddTraits(controlling ? .isSelected : [])
-      .accessibilityAction(named: "Take control") {
+      .accessibilityAction(named: "Take over") {
         guard controlEnabled, !controlling else { return }
         onBeginControl()
       }

@@ -17,41 +17,7 @@
   position: absolute;
   inset: 0;
   z-index: 0;
-  background:
-    radial-gradient(55% 140% at 6% 0%, color-mix(in srgb, var(--mx-color) 26%, transparent), transparent 70%),
-    radial-gradient(45% 120% at 96% 100%, color-mix(in srgb, #2bc4b4 16%, transparent), transparent 72%),
-    var(--kit-panel-bg);
-}
-.ade-mx-hero--machine .ade-mx-hero-wash {
-  background:
-    radial-gradient(60% 150% at 4% 0%, color-mix(in srgb, var(--mx-color) 34%, transparent), transparent 72%),
-    radial-gradient(40% 120% at 100% 100%, color-mix(in srgb, var(--mx-color) 14%, transparent), transparent 72%),
-    var(--kit-panel-bg);
-}
-.ade-mx-hero--list {
-  display: flex;
-  align-items: center;
-  gap: 26px;
-  padding: 24px 28px;
-}
-.ade-mx-lineup {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex: none;
-}
-/* The tiles stand in a row, each a little in front of the last. */
-.ade-mx-lineup-tile {
-  display: inline-flex;
-  border-radius: 17px;
-  background: var(--color-card);
-  box-shadow:
-    0 1px 0 color-mix(in srgb, var(--color-fg) 10%, transparent) inset,
-    0 14px 26px -16px rgba(0, 0, 0, 0.75);
-  transform: translateY(calc(var(--i) * 3px));
-}
-.ade-mx-lineup-tile + .ade-mx-lineup-tile {
-  margin-left: -8px;
+  background: var(--kit-panel-bg);
 }
 .ade-mx-hero-text,
 .ade-mx-detail-row {
@@ -625,4 +591,14 @@ button.ade-mx-hero-chip {
 .ade-copy-scope-column .ade-copy-scope,
 .ade-copy-scope-block .ade-copy-scope {
   margin-bottom: 0;
+}
+
+.ade-mx-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 26px;
+  font-size: 12px;
+  color: var(--kit-text-2);
 }

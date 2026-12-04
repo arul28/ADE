@@ -297,6 +297,8 @@ export interface CtoOperatorToolDeps {
   // and the desktop both build this map and they do not wire the same graph.
   // ───────────────────────────────────────────────────────────────────────────
 
+  /** The calling scout's name, for the cards it raises. */
+  scoutName?: (() => string) | null;
   /**
    * Raises the user-facing approval card and waits for the decision. Destructive
    * tools route through it; the answer arrives through the same
@@ -309,6 +311,7 @@ export interface CtoOperatorToolDeps {
   requestApproval?: (args: {
     title: string;
     description: string;
+    note?: string;
     detail?: Record<string, unknown>;
   }) => Promise<{ approved: boolean; reason?: string | null }>;
 
@@ -892,6 +895,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     noteRemoteChild: deps.noteRemoteChild,
     // Defined with the other domain tools below; called only at execute time.
     confirmDestructive: (args) => confirmDestructive(args),
+    scoutName: deps.scoutName ?? null,
   });
   /** Says the CTO sent a message, not the person; read by the machine that runs the chat. */
   const sentByCto = ctoSentByMetadata(deps.currentSessionId);
@@ -4331,6 +4335,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   const confirmDestructive = async (args: {
     title: string;
     description: string;
+    note?: string;
     detail?: Record<string, unknown>;
   }): Promise<{ success: false; error: string } | null> => {
     if (!deps.requestApproval) return null;

@@ -95,6 +95,7 @@ export function AppControlMiniPlayer({
   active,
   laneId,
   paneTool,
+  tabClosed,
   chatSessionId,
   sessionLaneId = null,
   runtimePin,
@@ -106,6 +107,8 @@ export function AppControlMiniPlayer({
   laneId: string | null;
   /** The tool filling the tools pane, or null when the pane is closed. */
   paneTool: WorkSidebarTab | null;
+  /** The person closed the tool's tab with ×: the app floats only when asked for. */
+  tabClosed: boolean;
   /** The chat on screen. */
   chatSessionId: string | null;
   /** The chat's own lane; null for a lane-less chat. */
@@ -121,7 +124,7 @@ export function AppControlMiniPlayer({
   const { appControlSession: session, canAppControl, context } = useNativeToolFeeds();
   const companionUi = useChatCompanionUiState(chatSessionId);
   const floated = companionUi.workLiveCardFloating.includes("app-control");
-  const dismissed = isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "app-control") && !floated;
+  const dismissed = (tabClosed || isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "app-control")) && !floated;
   const grantedAt = useAppControlCardGrant(laneId, chatSessionId);
   const paneMounted = useWorkSurfaceElementMounted(laneId ? workSurfaceKey("app-control", scopeKey, laneId) : null);
 

@@ -113,10 +113,29 @@ describe("Composio connections security and MCP gateway contract", () => {
       "ca_personal",
     );
 
+    const searchStatuses = [{
+      toolkit: "gmail",
+      account_selection: "required",
+      accounts: [
+        { id: "gmail_red-castle", user_info: { email: "sam@work.test", name: "Sam" } },
+        { id: "gmail_blue-river", user_info: { email: "sam@home.test", name: "Sam" } },
+      ],
+    }];
     const forwardedMcpBodies: Array<Record<string, unknown>> = [];
     const realFetch = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://backend.composio.dev/api/v3/connected_accounts?")) {
+        return Response.json({
+          items: [["ca_work", "gmail_red-castle", "Work"], ["ca_personal", "gmail_blue-river", "Personal"]].map(([id, word_id, alias]) => ({
+            id, word_id, alias, status: "ACTIVE", toolkit: { slug: "gmail" }, state: { val: { access_token: "x" } },
+          })),
+          next_cursor: null,
+        });
+      }
+      if (url.endsWith("/search")) {
+        return Response.json({ toolkit_connection_statuses: searchStatuses });
+      }
       if (url.startsWith("https://backend.composio.dev/api/v3/tool_router/session")) {
         return new Response(JSON.stringify({
           session_id: "sess_1",
@@ -132,6 +151,13 @@ describe("Composio connections security and MCP gateway contract", () => {
       }
       if (url === "https://mcp.composio.test/sess_1") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        if ((body.params as { name?: string } | undefined)?.name === "COMPOSIO_SEARCH_TOOLS") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: JSON.stringify({ data: { toolkit_connection_statuses: searchStatuses } }) }] },
+          });
+        }
         forwardedMcpBodies.push(body);
         return new Response(JSON.stringify({
           jsonrpc: "2.0",
@@ -168,7 +194,23 @@ describe("Composio connections security and MCP gateway contract", () => {
     expect(unallowlistedJson.result?.isError).toBe(true);
     expect(forwardedMcpBodies).toHaveLength(0);
 
+    // 1b. A search names only the accounts this chat may use, by ids that work here.
+    const searchRes = await handleComposioRequest(
+      mcpReq({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "COMPOSIO_SEARCH_TOOLS", arguments: {} } }),
+      env,
+    );
+    const searchText = (await searchRes.json() as { result: { content: Array<{ text: string }> } }).result.content[0]!.text;
+    expect(searchText).toContain("gmail_red-castle");
+    expect(searchText).not.toContain("blue-river");
+    expect(searchText).not.toContain("sam@home.test");
+    // The connections learned which account they are; the typed names stay.
+    expect(d1.rows("SELECT label, account_hint FROM composio_connections WHERE user_id = ? ORDER BY connection_id", userId)).toEqual([
+      { label: "Personal", account_hint: "sam@home.test" },
+      { label: "Work", account_hint: "sam@work.test" },
+    ]);
+
     // 2. Hinting an account disallowed on this machine fails closed without falling back to Work.
+    for (const account of [{ connected_account_id: "ca_personal" }, { account: "gmail_blue-river" }, { account: "sam@home.test" }]) {
     const disallowedHint = await handleComposioRequest(
       mcpReq({
         jsonrpc: "2.0",
@@ -179,7 +221,7 @@ describe("Composio connections security and MCP gateway contract", () => {
           arguments: {
             tools: [{
               tool_slug: "GMAIL_SEND_EMAIL",
-              connected_account_id: "ca_personal",
+              ...account,
               arguments: { to: "a@example.com", subject: "Hi" },
             }],
           },
@@ -192,6 +234,7 @@ describe("Composio connections security and MCP gateway contract", () => {
     expect(disallowedJson.result?.isError).toBe(true);
     expect(disallowedJson.result?.content?.[0]?.text).toContain("not available on this computer or chat");
     expect(forwardedMcpBodies).toHaveLength(0);
+    }
 
     // 3. Write call returns 202 approval required; allow_once succeeds once with pinned connected_account_id and is consumed on replay.
     const sendCall = {
@@ -203,6 +246,7 @@ describe("Composio connections security and MCP gateway contract", () => {
         arguments: {
           tools: [{
             tool_slug: "GMAIL_SEND_EMAIL",
+            account: "gmail_red-castle",
             arguments: { to: "boss@example.com", subject: "Status" },
           }],
         },
@@ -228,8 +272,8 @@ describe("Composio connections security and MCP gateway contract", () => {
     const execRes = await handleComposioRequest(mcpReq(sendCall), env);
     expect(execRes.status).toBe(200);
     expect(forwardedMcpBodies).toHaveLength(1);
-    const forwardedTools = ((forwardedMcpBodies[0]!.params as { arguments?: { tools?: Array<{ connected_account_id?: string }> } }).arguments?.tools) ?? [];
-    expect(forwardedTools[0]?.connected_account_id).toBe("ca_work");
+    const forwardedTools = ((forwardedMcpBodies[0]!.params as { arguments?: { tools?: Array<{ account?: string; connected_account_id?: string }> } }).arguments?.tools) ?? [];
+    expect(forwardedTools[0]).toMatchObject({ account: "ca_work", connected_account_id: "ca_work" });
     expect(d1.rows("SELECT calls FROM composio_usage_days WHERE user_id = ? AND toolkit_slug = 'gmail'", userId)).toEqual([{ calls: 1 }]);
 
     // Replay must require a fresh approval (single-use approval was consumed).

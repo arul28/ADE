@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import {
+  ACCOUNT_SCOPE_ALL,
+  accountDeviceSettingKey,
+  accountRepoScopeKey,
+  splitAccountDeviceSettingKey,
+} from "../../../shared/accountSettingsScope";
 import {
   DEFAULT_LANE_BRANCH_PATTERN,
   LEGACY_LANE_BRANCH_PATTERN,
@@ -11,19 +16,28 @@ import {
 } from "../../../shared/laneBranchName";
 import {
   DEFAULT_LANE_START,
+  isSavableDefaultLaneStart,
+  normalizeLaneStart,
   normalizeNewLaneDefaults,
+  sameLaneStart,
+  type LaneStart,
   type NewLaneDefaults,
 } from "../../../shared/laneStart";
 import { NO_DEFAULT_LANE_TEMPLATE } from "../../../shared/types";
 import type {
   LaneBranchFallbackConfig,
+  LaneBranchNames,
+  LaneBranchNaming,
   LaneBranchVarConfig,
   LaneTemplate,
+  NewLaneProjects,
   NewLaneSettingsScope,
   ProjectConfigSnapshot,
 } from "../../../shared/types";
 import { canonicalGitOriginUrl } from "../github/githubSshAlias";
 import type { Logger } from "../logging/logger";
+import { AdeExpectedError } from "../../../shared/expectedError";
+import { createLaneTemplateSecrets, type LaneTemplateSecrets } from "./laneTemplateSecrets";
 import { readGitOriginUrlFromConfigOrGit } from "../projects/recentProjectSummary";
 import { pathKey } from "../shared/pathCompare";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
@@ -34,6 +48,9 @@ import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 export type NewLaneAccountStore = {
   get(scope: string, key: string): unknown;
   set(scope: string, key: string, value: unknown): unknown;
+  /** Only an account store has these: they hold what differs per computer. */
+  list?(scope: string): ReadonlyArray<{ key: string; value: unknown }>;
+  remove?(scope: string, key: string): unknown;
 };
 
 /**
@@ -108,6 +125,28 @@ const TEMPLATES_KEY = "lanes.templates";
 // `DEFAULTS_KEY` in its own shape and would drop them.
 const BRANCH_VARS_KEY = "lanes.newLaneBranchVars";
 const BRANCH_FALLBACK_KEY = "lanes.newLaneBranchFallback";
+// Pattern, variables and fallback in one row, so a place never mixes two
+// schemes. In the `all` scope: the names every project uses. As
+// `device.<id>.<this>`, in `all` or under a repository: one computer's own.
+const BRANCH_NAMES_KEY = "lanes.branchNames";
+// Where new lanes start in every project (`all` scope). A project that follows
+// it keeps its last start in `DEFAULTS_KEY` for older versions, with
+// `startFollowsAll` beside it.
+const START_KEY = "lanes.newLaneStart";
+
+function asBranchNaming(value: unknown): LaneBranchNaming | null {
+  if (!isRecord(value) || typeof value.branchPattern !== "string") return null;
+  const vars = normalizeLaneBranchVarConfigs(value.branchVars);
+  return {
+    branchPattern: normalizeLaneBranchPattern(value.branchPattern),
+    ...(Object.keys(vars).length ? { branchVars: vars } : {}),
+    ...(isRecord(value.branchFallback) ? { branchFallback: normalizeLaneBranchFallback(value.branchFallback) } : {}),
+  };
+}
+
+function sameNaming(a: LaneBranchNaming | undefined, b: LaneBranchNaming | undefined): boolean {
+  return JSON.stringify(asBranchNaming(a)) === JSON.stringify(asBranchNaming(b));
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -141,6 +180,10 @@ export function createNewLaneSettingsStore(args: {
   /** False when `store` is the per-computer file stand-in rather than the account. */
   accountBacked?: boolean;
   readOriginUrl: () => string | null;
+  /** Which computer this is, as `setComputerBranchNames` names it; null when unknown. */
+  computer?: () => string | null;
+  /** Keeps keys and passwords inside templates on this computer. Only for an account-backed store. */
+  templateSecrets?: LaneTemplateSecrets | null;
   legacy: () => {
     baseSource?: "local" | "remote" | null;
     defaultTemplateId?: string | null;
@@ -148,7 +191,14 @@ export function createNewLaneSettingsStore(args: {
   };
   logger?: Pick<Logger, "warn"> | null;
 }) {
-  const location = (): { scope: string; readScopes: readonly string[]; suffix: string; kind: NewLaneSettingsScope["kind"]; repo: string | null } => {
+  const location = (): {
+    scope: string;
+    readScopes: readonly string[];
+    suffix: string;
+    kind: NewLaneSettingsScope["kind"];
+    repo: string | null;
+    signedIn: boolean;
+  } => {
     let origin: string | null = null;
     try {
       origin = args.readOriginUrl();
@@ -171,12 +221,13 @@ export function createNewLaneSettingsStore(args: {
         suffix: "",
         kind: args.accountBacked === false ? "this-computer" : "account-repo",
         repo: repoScope.slice("repo:".length),
+        signedIn: status.signedIn,
       };
     }
     // Keyed on the path as the platform compares it, so `C:\Repo` and
     // `c:/repo` are the same project on Windows.
     const hash = createHash("sha256").update(pathKeyAcrossDataFolderMove(pathKey(args.projectRoot))).digest("hex").slice(0, 16);
-    return { scope: ACCOUNT_SCOPE_ALL, readScopes: [ACCOUNT_SCOPE_ALL], suffix: `.local.${hash}`, kind: "this-computer", repo: null };
+    return { scope: ACCOUNT_SCOPE_ALL, readScopes: [ACCOUNT_SCOPE_ALL], suffix: `.local.${hash}`, kind: "this-computer", repo: null, signedIn: false };
   };
 
   const read = (key: string): unknown => {
@@ -197,9 +248,22 @@ export function createNewLaneSettingsStore(args: {
     }
   };
 
+  const save = (scope: string, key: string, value: unknown): void => {
+    if (args.store.set(scope, key, value) === false) {
+      throw new AdeExpectedError("This wasn't saved to your account. Check that you're signed in.", "user");
+    }
+  };
+
   const write = (key: string, value: unknown): void => {
     const where = location();
-    args.store.set(where.scope, `${key}${where.suffix}`, value);
+    save(where.scope, `${key}${where.suffix}`, value);
+  };
+
+  const writeTemplates = (templates: LaneTemplate[]): void => {
+    const split = args.templateSecrets?.split(templates);
+    write(TEMPLATES_KEY, split?.clean ?? templates);
+    // After the account took them: a refused save must not lose the secrets here.
+    split?.keepSecrets();
   };
 
   const legacyDefaults = (): NewLaneDefaults => {
@@ -241,6 +305,98 @@ export function createNewLaneSettingsStore(args: {
     };
   };
 
+  /** Only a repository on the account has other computers and other projects to share with. */
+  const onAccount = (): boolean => location().kind === "account-repo" && Boolean(args.store.list && args.store.remove);
+
+  const readAll = (key: string): unknown => {
+    if (!onAccount()) return undefined;
+    try {
+      return args.store.get(ACCOUNT_SCOPE_ALL, key);
+    } catch (error) {
+      args.logger?.warn("lanes.new_lane_settings.read_failed", { key, error: error instanceof Error ? error.message : String(error) });
+      return undefined;
+    }
+  };
+
+  /** Every address: an older row of a renamed repository would come back. */
+  const removeFrom = (scopes: readonly string[], key: string): void => {
+    for (const scope of scopes) {
+      if (args.store.get(scope, key) !== undefined && args.store.remove!(scope, key) === false) {
+        throw new AdeExpectedError("This wasn't removed from your account. Check that you're signed in.", "user");
+      }
+    }
+  };
+
+  /** The computers with names of their own in these scopes; the first scope wins. */
+  const computerRows = (scopes: readonly string[]): Map<string, LaneBranchNaming> => {
+    const found = new Map<string, LaneBranchNaming>();
+    if (!onAccount()) return found;
+    try {
+      for (const scope of scopes) {
+        for (const row of args.store.list!(scope)) {
+          const split = splitAccountDeviceSettingKey(row.key);
+          if (split?.key !== BRANCH_NAMES_KEY || found.has(split.deviceId)) continue;
+          const naming = asBranchNaming(row.value);
+          if (naming) found.set(split.deviceId, naming);
+        }
+      }
+    } catch (error) {
+      args.logger?.warn("lanes.new_lane_settings.read_failed", {
+        key: BRANCH_NAMES_KEY,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return found;
+  };
+
+  const writeComputerRows = (scope: string, readScopes: readonly string[], computers: LaneBranchNames["computers"]): void => {
+    for (const computer of computerRows(readScopes).keys()) {
+      if (!computers.some((entry) => entry.computer === computer)) removeFrom(readScopes, accountDeviceSettingKey(computer, BRANCH_NAMES_KEY)!);
+    }
+    for (const { computer, naming } of computers) {
+      const key = accountDeviceSettingKey(computer, BRANCH_NAMES_KEY);
+      if (!key) throw new Error("Name the computer these branch names are for.");
+      const next = asBranchNaming(naming);
+      if (JSON.stringify(args.store.get(scope, key)) !== JSON.stringify(next)) save(scope, key, next);
+    }
+  };
+
+  /** The names saved for this project, or null when it has none of its own. */
+  const projectBranchNaming = (): LaneBranchNaming | null => {
+    const pattern = savedBranchPattern();
+    const fields = savedBranchVarFields();
+    return pattern === null && Object.keys(fields).length === 0
+      ? null
+      : { branchPattern: pattern ?? DEFAULT_LANE_BRANCH_PATTERN, ...fields };
+  };
+  const allBranchNaming = (): LaneBranchNaming | null => asBranchNaming(readAll(BRANCH_NAMES_KEY));
+
+  /**
+   * First with a value wins: this project on the computer, this project, the
+   * computer, every project, the default.
+   */
+  const branchNames = (): LaneBranchNames & { projects: NewLaneProjects } => {
+    const project = projectBranchNaming();
+    const here = computerRows(location().readScopes);
+    const computers = project ? here : new Map([...computerRows([ACCOUNT_SCOPE_ALL]), ...here]);
+    return {
+      projects: project || here.size ? "this" : "all",
+      everywhere: project ?? allBranchNaming() ?? { branchPattern: DEFAULT_LANE_BRANCH_PATTERN },
+      computers: [...computers].map(([computer, naming]) => ({ computer, naming })),
+    };
+  };
+
+  /** Where this project's lanes start when it has a start of its own, saved or from its old config. */
+  const projectStart = (): LaneStart | null => {
+    const stored = read(DEFAULTS_KEY);
+    if (stored === undefined || stored === null) return args.legacy().baseSource ? legacyDefaults().start : null;
+    return isRecord(stored) && stored.startFollowsAll === true ? null : normalizeNewLaneDefaults(stored).start;
+  };
+  const allStart = (): LaneStart | null => {
+    const start = normalizeLaneStart(readAll(START_KEY));
+    return start && isSavableDefaultLaneStart(start) ? start : null;
+  };
+
   return {
     scope(): NewLaneSettingsScope {
       const where = location();
@@ -249,13 +405,83 @@ export function createNewLaneSettingsStore(args: {
 
     /** New lanes moved from the old `ade/` default to `daex/`; no pattern was picked since. */
     branchPatternMovedFromOldDefault(): boolean {
-      return oldDefaultBranchPattern();
+      return oldDefaultBranchPattern() && !allBranchNaming();
     },
 
+    /** Whether this account can share these settings with its other projects. */
+    canShareWithProjects(): boolean {
+      return onAccount() && location().signedIn;
+    },
+
+    /** Which projects this project's start is shared with. */
+    startProjects(): NewLaneProjects {
+      return projectStart() ? "this" : "all";
+    },
+
+    /** What every computer shares. Writes start from this; a new lane uses `getDefaultsHere`. */
     getDefaults(): NewLaneDefaults {
       const stored = read(DEFAULTS_KEY);
       const defaults = stored === undefined || stored === null ? legacyDefaults() : normalizeNewLaneDefaults(stored);
-      return { ...defaults, branchPattern: savedBranchPattern() ?? DEFAULT_LANE_BRANCH_PATTERN, ...savedBranchVarFields() };
+      return { start: projectStart() ?? allStart() ?? DEFAULT_LANE_START, templateId: defaults.templateId, ...branchNames().everywhere };
+    },
+
+    /** The shared defaults with this computer's own branch names, when it has some. */
+    getDefaultsHere(): NewLaneDefaults {
+      const { start, templateId, ...everywhere } = this.getDefaults();
+      const here = args.computer?.() ?? null;
+      const own = here ? branchNames().computers.find((entry) => entry.computer === here)?.naming : undefined;
+      return { start, templateId, ...(own ?? everywhere) };
+    },
+
+    /** The shared branch names and the computers that differ; null for a project kept on this computer. */
+    getBranchNames(): (LaneBranchNames & { projects: NewLaneProjects }) | null {
+      return onAccount() ? branchNames() : null;
+    },
+
+    /**
+     * Replaces the branch names, for every project or for this one. For every
+     * project, this project's own go away; other projects keep theirs.
+     */
+    setBranchNames({ projects, everywhere, computers }: LaneBranchNames & { projects: NewLaneProjects }): void {
+      if (!onAccount()) {
+        throw new AdeExpectedError("This project is saved on this computer only, so its branch names can't differ per computer. Add a remote and sign in first.", "user");
+      }
+      const where = location();
+      if (projects === "this") {
+        const before = branchNames();
+        const sameNames = sameNaming(before.everywhere, everywhere);
+        const sameComputers = before.computers.length === computers.length
+          && before.computers.every((entry) => sameNaming(entry.naming, computers.find(({ computer }) => computer === entry.computer)?.naming));
+        // "Only this project" with nothing else changed takes every line as it is.
+        const switching = before.projects === "all" && sameNames && sameComputers;
+        if (!projectBranchNaming() && !switching && sameNames) {
+          // Only what changed is this project's: the other computers keep
+          // following what they use in every project.
+          const here = computerRows(where.readScopes);
+          const followed = computerRows([ACCOUNT_SCOPE_ALL]);
+          const changed = computers.filter(({ computer, naming }) => here.has(computer) || !sameNaming(followed.get(computer), naming));
+          // One taken off the list shares these names here, whatever it uses elsewhere.
+          const left = [...followed.keys()].filter((id) => !computers.some((entry) => entry.computer === id));
+          writeComputerRows(where.scope, where.readScopes, [...changed, ...left.map((computer) => ({ computer, naming: everywhere }))]);
+          return;
+        }
+        this.setDefaults(
+          { ...this.getDefaults(), branchPattern: everywhere.branchPattern },
+          { patternPicked: true, branchVars: everywhere.branchVars ?? null, branchFallback: everywhere.branchFallback ?? null },
+        );
+        writeComputerRows(where.scope, where.readScopes, computers);
+        return;
+      }
+      if (!where.signedIn) throw new AdeExpectedError("Sign in to share branch names with your other projects.", "user");
+      save(ACCOUNT_SCOPE_ALL, BRANCH_NAMES_KEY, asBranchNaming(everywhere));
+      writeComputerRows(ACCOUNT_SCOPE_ALL, [ACCOUNT_SCOPE_ALL], computers);
+      const combined = read(DEFAULTS_KEY);
+      if (isRecord(combined) && combined.branchPattern !== undefined) {
+        const { branchPattern: _removed, ...rest } = combined;
+        write(DEFAULTS_KEY, rest);
+      }
+      for (const key of [BRANCH_PATTERN_KEY, BRANCH_PATTERN_CHOSEN_KEY, BRANCH_VARS_KEY, BRANCH_FALLBACK_KEY]) removeFrom(where.readScopes, key);
+      writeComputerRows(where.scope, where.readScopes, []);
     },
 
     /**
@@ -266,6 +492,9 @@ export function createNewLaneSettingsStore(args: {
      * `branchVars` / `branchFallback`: left out keeps the saved value, null
      * clears it. (`next.branchVars` is ignored: a save of the start carries
      * what it read, and must not rewrite them.)
+     *
+     * `startProjects`: who `next.start` is for. Left out, a changed start is
+     * this project's own.
      */
     setDefaults(
       next: NewLaneDefaults,
@@ -273,41 +502,66 @@ export function createNewLaneSettingsStore(args: {
         patternPicked?: boolean;
         branchVars?: Record<string, LaneBranchVarConfig> | null;
         branchFallback?: LaneBranchFallbackConfig | null;
+        startProjects?: NewLaneProjects;
       } = {},
     ): NewLaneDefaults {
       const normalized = normalizeNewLaneDefaults(next);
+      const before = this.getDefaults();
       const saved = savedBranchPattern();
       // Otherwise only a pattern that differs from the one in effect is a
       // pick; a save of the start or template carries the pattern it was
       // shown, and must not turn the default into a stored choice.
-      const picked = options.patternPicked === true || normalized.branchPattern !== (saved ?? DEFAULT_LANE_BRANCH_PATTERN);
+      let picked = options.patternPicked === true || normalized.branchPattern !== before.branchPattern;
+      let { branchVars, branchFallback } = options;
+      const all = allBranchNaming();
+      if (all && !projectBranchNaming() && (picked || branchVars !== undefined || branchFallback !== undefined)) {
+        // The project followed every project's names and now gets its own:
+        // the parts this save leaves out stay as they were.
+        picked = true;
+        branchVars = branchVars === undefined ? all.branchVars ?? null : branchVars;
+        branchFallback = branchFallback === undefined ? all.branchFallback ?? null : branchFallback;
+      }
       const pattern = picked ? normalized.branchPattern : saved;
+      const startFollowsAll = options.startProjects
+        ? options.startProjects === "all"
+        : !projectStart() && sameLaneStart(normalized.start, before.start);
+      if (options.startProjects === "all") {
+        if (!this.canShareWithProjects()) throw new AdeExpectedError("Sign in to share this with your other projects.", "user");
+        save(ACCOUNT_SCOPE_ALL, START_KEY, normalized.start);
+      }
       // The combined object keeps a chosen pattern too, for brains that read
       // it from there; without one, an older brain uses its own default.
-      write(DEFAULTS_KEY, { start: normalized.start, templateId: normalized.templateId, ...(pattern ? { branchPattern: pattern } : {}) });
+      write(DEFAULTS_KEY, {
+        start: normalized.start,
+        templateId: normalized.templateId,
+        ...(pattern ? { branchPattern: pattern } : {}),
+        ...(startFollowsAll ? { startFollowsAll: true } : {}),
+      });
       if (picked) {
         // The pattern before the marker: if the marker write fails, a picked
         // `ade/{slug}` reads as the default rather than an unpicked one as a choice.
         write(BRANCH_PATTERN_KEY, normalized.branchPattern);
         write(BRANCH_PATTERN_CHOSEN_KEY, true);
       }
-      if (options.branchVars !== undefined) {
-        const vars = normalizeLaneBranchVarConfigs(options.branchVars);
+      if (branchVars !== undefined) {
+        const vars = normalizeLaneBranchVarConfigs(branchVars);
         write(BRANCH_VARS_KEY, Object.keys(vars).length ? vars : null);
       }
-      if (options.branchFallback !== undefined) {
-        write(BRANCH_FALLBACK_KEY, options.branchFallback ? normalizeLaneBranchFallback(options.branchFallback) : null);
+      if (branchFallback !== undefined) {
+        write(BRANCH_FALLBACK_KEY, branchFallback ? normalizeLaneBranchFallback(branchFallback) : null);
       }
-      return { ...normalized, branchPattern: pattern ?? DEFAULT_LANE_BRANCH_PATTERN, ...savedBranchVarFields() };
+      return this.getDefaults();
     },
 
     /** The account copy of this project's templates; the old per-computer list until one is saved. */
     getTemplates(): LaneTemplate[] {
-      return asTemplates(read(TEMPLATES_KEY)) ?? args.legacy().templates ?? [];
+      const saved = asTemplates(read(TEMPLATES_KEY));
+      if (!saved) return args.legacy().templates ?? [];
+      return args.templateSecrets?.join(saved) ?? saved;
     },
 
     setTemplates(templates: LaneTemplate[]): void {
-      write(TEMPLATES_KEY, templates);
+      writeTemplates(templates);
     },
 
     /**
@@ -325,11 +579,11 @@ export function createNewLaneSettingsStore(args: {
           // Without the pattern: nobody chose one, so the project keeps
           // following the default (it moved from `ade/` to `daex/`).
           const { branchPattern: _unchosen, ...legacyChoices } = legacyDefaults();
-          write(DEFAULTS_KEY, legacyChoices);
+          write(DEFAULTS_KEY, { ...legacyChoices, ...(legacy.baseSource ? {} : { startFollowsAll: true }) });
           adopted.defaults = true;
         }
         if (legacy.templates?.length && read(TEMPLATES_KEY) == null) {
-          write(TEMPLATES_KEY, legacy.templates);
+          writeTemplates(legacy.templates);
           adopted.templates = true;
         }
       } catch (error) {
@@ -374,13 +628,19 @@ export function createProjectNewLaneSettings(args: {
   logger: Pick<Logger, "warn">;
   /** The host's own origin reader (the desktop's is cached and never starts git). */
   readOriginUrl?: () => string | null;
+  /** Which computer this is (`createNewLaneSettingsStore`). */
+  computer?: () => string | null;
 }): NewLaneSettingsStore {
   const readOriginUrl = createCachedProjectOriginReader(args.projectRoot, args.readOriginUrl);
   return createNewLaneSettingsStore({
     projectRoot: args.projectRoot,
     store: args.accountStore ?? createFileNewLaneAccountStore(path.join(args.adeDir, "new-lane-settings.json")),
     accountBacked: Boolean(args.accountStore),
+    templateSecrets: args.accountStore
+      ? createLaneTemplateSecrets(path.join(args.adeDir, "secrets", "lane-template-secrets.json"))
+      : null,
     readOriginUrl,
+    computer: args.computer,
     legacy: () => legacyNewLaneSettingsFromConfig(args.projectConfigService.get()),
     logger: args.logger,
   });

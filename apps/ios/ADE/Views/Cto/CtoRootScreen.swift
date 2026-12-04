@@ -1,19 +1,15 @@
 import SwiftUI
 import UIKit
 
-/// Top-level CTO tab. The tab body IS the CTO chat: one always-on agent
-/// thread, headed by a floating pill (the CTO's live avatar, its name and one
+/// A project CTO on a machine from before scouts, pushed from the Scouts list
+/// (a newer one is a scout: `BotScreen`). One always-on agent thread, headed
+/// by a floating pill (the CTO's live avatar, its name and one
 /// status word) that opens its profile. Until a model that can steer a live
 /// turn has been picked, the CTO sleeps on a welcome page in the thread's
 /// place.
 struct CtoRootScreen: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
-  @Environment(\.duoLayout) private var duo
-  var isTabActive = true
-  /// Pushed onto another stack (the Scouts list, for a project CTO with no
-  /// scout record yet): no stack of its own, and the thread pops back.
-  var pushed = false
 
   @StateObject private var store = CtoStore()
   @StateObject private var live = CtoLiveModel()
@@ -31,18 +27,13 @@ struct CtoRootScreen: View {
   @State private var showingHomeChooser = false
   /// "Moved from …" after a move that took the CTO's account copy.
   @State private var moveNote: ADEToastMessage?
-
-  /// The pane beside the CTO thread on a wide display (Chat Info, CTO
-  /// Settings), the same model Work's chat column owns.
-  @StateObject private var duoPane = DuoWorkPaneModel()
   /// The Duo's closed display, held upright: its rail beside the thread, so
   /// the composer lines up with the rail's bottom, as in a Work chat.
   @State private var compactEdgeRail = false
 
   var body: some View {
-    wideBody
-      .task(id: "\(isTabActive)|\(syncService.activeProjectId ?? "")") {
-        guard isTabActive else { return }
+    page
+      .task(id: syncService.activeProjectId ?? "") {
         wireLive()
         // The CTO follows the project's home machine; a change there reloads.
         let previousHome = syncService.ctoHomeMachineKey
@@ -111,18 +102,12 @@ struct CtoRootScreen: View {
   }
 
   @ViewBuilder
-  private var wideBody: some View {
+  private var page: some View {
     if case .thread = currentContent, !waking, !syncService.ctoHomeNeedsChoice {
       CtoSessionDestinationView(
-        navigationChrome: pushed ? .pushedDetail : .embedded,
-        duoPane: pushed ? nil : duoPane,
-        duoPaneOpen: pushed ? false : duoPane.isOpen,
         title: store.name,
         live: live,
-        store: store,
-        duoSettings: { [store, live] in
-          AnyView(CtoSettingsScreen(store: store, live: live, embedded: true))
-        }
+        store: store
       )
       .environmentObject(syncService)
       .tint(live.look.ctoAccent)
@@ -132,53 +117,25 @@ struct CtoRootScreen: View {
       } action: { hasRail in
         if compactEdgeRail != hasRail { compactEdgeRail = hasRail }
       }
-      .environment(\.duoWorkFamily, ctoWorkFamily)
-    } else if pushed {
-        content
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .tint(live.look.ctoAccent)
-          .adeScreenBackground()
-          .navigationTitle("")
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            DuoHubBackToolbarItem()
-            if store.snapshot != nil {
-              ToolbarItem(placement: .topBarTrailing) {
-                Button { sheet = .settings(nil) } label: {
-                  Label("\(store.name) settings", systemImage: "gearshape")
-                }
-              }
-            }
-            DuoAppTabsToolbar()
-          }
     } else {
-      NavigationStack {
-        content
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .tint(live.look.ctoAccent)
-          .adeScreenBackground()
-          .navigationTitle("")
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            DuoHubBackToolbarItem()
-            if store.snapshot != nil {
-              ToolbarItem(placement: .topBarTrailing) {
-                Button { sheet = .settings(nil) } label: {
-                  Label("\(store.name) settings", systemImage: "gearshape")
-                }
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .tint(live.look.ctoAccent)
+        .adeScreenBackground()
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          DuoHubBackToolbarItem()
+          if store.snapshot != nil {
+            ToolbarItem(placement: .topBarTrailing) {
+              Button { sheet = .settings(nil) } label: {
+                Label("\(store.name) settings", systemImage: "gearshape")
               }
             }
-            DuoAppTabsToolbar()
           }
-      }
+          DuoAppTabsToolbar()
+        }
     }
-  }
-
-  /// Where the thread's panes open: beside it on a wide window held flat,
-  /// stacked over it when the window is narrow or the fold is bent.
-  private var ctoWorkFamily: DuoFamily {
-    if !duo.isWide { return .tall }
-    return duo.fold.isStacked && duo.bend > 0 ? .tall : .wide
   }
 
   // MARK: - Content
@@ -380,7 +337,6 @@ struct CtoRootScreen: View {
   }
 
   private var ctoLiveReloadKey: String? {
-    guard isTabActive else { return nil }
     switch syncService.connectionState {
     case .connected:
       return "live-\(syncService.localStateRevision)"

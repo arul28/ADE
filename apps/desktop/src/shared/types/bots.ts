@@ -435,8 +435,10 @@ export type BotQueuedSend = {
   wake: { state: "awake" | "waking" | "launching" | "moving"; launchId: string | null };
 };
 
+/** The account's queue took it. A message that joined a running turn answers `queued` too, with a `steerId` and no `messageId`. */
 export function isBotQueuedSend(value: unknown): value is BotQueuedSend {
-  return Boolean(value) && typeof value === "object" && (value as { queued?: unknown }).queued === true;
+  return Boolean(value) && typeof value === "object" && (value as { queued?: unknown }).queued === true
+    && typeof (value as { messageId?: unknown }).messageId === "string";
 }
 
 /**

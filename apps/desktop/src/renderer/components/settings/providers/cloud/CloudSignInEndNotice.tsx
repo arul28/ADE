@@ -16,13 +16,19 @@
  * signs in again or adds a key. Dismissed, it stays away until a sign-in
  * changes state (once per state).
  */
+import { lazy, Suspense } from "react";
 import type { NavigateFunction } from "react-router-dom";
 import type { CloudSignInEnd } from "../../../../../shared/cloudSignIns";
 import { useAdeCloudEnabled, useCloudSignInEnd } from "../../../../state/cloudAccess";
-import { ProviderLogo } from "../../../shared/ProviderLogos";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../../../ui/notice";
 import { adeCloudSettingsSearch } from "../../SettingsMachineScope";
 import { adeCloudEndNoticeWords } from "./adeCloudEndNotice";
+
+// Only loaded when a pass/key expiry notice actually shows, keeping the full
+// provider logo + model registry graph out of the initial workspace shell.
+const LazyProviderLogo = lazy(() =>
+  import("../../../shared/ProviderLogos").then((m) => ({ default: m.ProviderLogo })),
+);
 
 /** Settings › Providers › ADE Cloud › Claude with the renew sheet for one pass, or the key's provider page. */
 function actionRoute(end: CloudSignInEnd): string {
@@ -41,7 +47,11 @@ export function CloudSignInEndNotice({ navigate }: { navigate: NavigateFunction 
           // Warning, also for an ended pass: it is the plan's normal end, not an ADE failure to report.
           tone: "warning",
           // The notice is about the provider: its logo, as for any integration's notice.
-          icon: <ProviderLogo family={end.kind === "key" ? end.provider : "claude"} size={13} />,
+          icon: (
+            <Suspense fallback={null}>
+              <LazyProviderLogo family={end.kind === "key" ? end.provider : "claude"} size={13} />
+            </Suspense>
+          ),
           title: words.title,
           detail: words.detail,
           actions: [{ label: words.action, variant: "primary", onClick: () => navigate(actionRoute(end)) }],

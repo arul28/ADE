@@ -461,7 +461,7 @@ function BotActivityTab({
           </div>
           {memory.error && !memory.memory && !memory.loading
             ? <BotReadFailed what="its open work" message={memory.error} onRetry={() => void refreshMemory()} />
-            : <CtoOpenWorkList items={memory.memory?.openWork ?? []} onChange={onOpenWork} compact />}
+            : <CtoOpenWorkList items={memory.memory?.openWork ?? []} onChange={onOpenWork} ownerName={bot.name} compact />}
         </section>
       ) : home.kind === "none" ? (
         <CtoEmptyLine icon={<Coffee size={14} />} hint="Choose where it lives in the Computer tab">No home yet</CtoEmptyLine>

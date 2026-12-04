@@ -28,6 +28,18 @@ export type ProjectSecretSetArgs = {
   storage?: ProjectSecretStorage;
 };
 
+/**
+ * `project_secret.answerWithSaved`: answer the open secret card (`itemId` in
+ * chat `sessionId`) with an item already in Passwords & Secrets on the
+ * chat's machine. `delivery` is required when the card asks where it goes.
+ */
+export type ProjectSecretAnswerWithSavedArgs = {
+  sessionId: string;
+  itemId: string;
+  savedItemId: string;
+  delivery?: "secrets" | "file";
+};
+
 export type ProjectSecretGetArgs = {
   name: string;
 };

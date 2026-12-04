@@ -232,6 +232,9 @@ struct CtoToolChip: Identifiable, Hashable {
   let verb: String
   let text: String?
   var detail: String? = nil
+  /// The whole text and detail, for the notes sheet.
+  var full: String? = nil
+  var fullDetail: String? = nil
   let failed: Bool
   /// `started` on another machine or ADE Cloud only: where the chat runs, so
   /// its row can open it there. Nil for every other chip.
@@ -386,6 +389,7 @@ func ctoChip(for card: WorkToolCardModel, suppressedTrackedSessionIds: Set<Strin
   let kind: CtoChipKind
   let text: String?
   var detail: String? = nil
+  var fullDetail: String? = nil
   switch name {
   case "scheduleWork":
     kind = .scheduled
@@ -408,6 +412,7 @@ func ctoChip(for card: WorkToolCardModel, suppressedTrackedSessionIds: Set<Strin
     text = primary ?? outcome
     if let primary, let outcome, outcome != primary {
       detail = ctoClipWords(outcome, max: 64)
+      fullDetail = outcome
     }
   default:
     return nil
@@ -418,6 +423,8 @@ func ctoChip(for card: WorkToolCardModel, suppressedTrackedSessionIds: Set<Strin
     verb: failed ? kind.failedVerb : kind.verb,
     text: text.map { ctoClipWords($0) },
     detail: detail,
+    full: text,
+    fullDetail: fullDetail,
     failed: failed
   )
 }
@@ -624,101 +631,52 @@ func ctoLatestStepWords(_ members: [WorkToolGroupMember]) -> String? {
   return nil
 }
 
-// MARK: - Chips
+// MARK: - Notes line
 
-/// The CTO's state changes as quiet chips: "Scheduled · Daily check-in",
-/// "Tracking · Ship the release notes". One line each.
-struct CtoToolChipsRow: View {
-  let chips: [CtoToolChip]
-  let accent: Color
-  /// Opens a chat the CTO started on another machine (`WorkSessionDestinationView.openRemoteSpawnedChat`).
-  var onOpenRemote: (@MainActor (CtoRemoteSpawn) -> Void)? = nil
-  /// Same-turn `trackWork` metadata keyed by chat session id (for remote/cloud spawns).
-  var trackedBySessionId: [String: CtoTrackedChatInfo] = [:]
+/// Everything a scout did for its own bookkeeping between two messages: to-dos,
+/// routines, and what it learned. The thread draws it as one quiet line.
+struct CtoNotesModel: Hashable {
+  var chips: [CtoToolChip] = []
+  var learned: [WorkCtoLearnedModel] = []
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      ForEach(chips) { chip in
-        if let remote = chip.remote {
-          CtoRemoteTaskRow(
-            chip: chip,
-            remote: remote,
-            tracked: remote.sessionId.flatMap { trackedBySessionId[$0] },
-            accent: accent,
-            onOpen: onOpenRemote
-          )
-        } else {
-          CtoToolChipView(chip: chip, accent: accent)
-        }
+  /// What didn't work is news: it keeps a line of its own.
+  var failed: [CtoToolChip] { chips.filter(\.failed) }
+  var quiet: [CtoToolChip] { chips.filter { !$0.failed } }
+
+  /// One thing names itself; more than one names what changed.
+  var summary: String {
+    let quiet = quiet
+    let changes = learned.flatMap(\.changes)
+    if quiet.count + changes.count == 1 {
+      if let chip = quiet.first { return [chip.verb, chip.text].compactMap { $0 }.joined(separator: " · ") }
+      if let change = changes.first {
+        // A project note says only that it was saved; its text is a tap away.
+        return change.area == .projectNotes ? change.verb : "\(change.verb) · \(ctoClipWords(change.text, max: 80))"
       }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.vertical, 2)
+    var areas: [String] = []
+    func add(_ area: String) { if !areas.contains(area) { areas.append(area) } }
+    for chip in quiet {
+      switch chip.kind {
+      case .tracking, .done: add("to-dos")
+      case .scheduled, .cancelled, .paused, .resumed: add("schedule")
+      case .started: break
+      }
+    }
+    for change in changes {
+      switch change.area {
+      case .projectNotes, .userNotes: add("notes")
+      case .rules: add("rules")
+      case .skill: add("skills")
+      }
+    }
+    return "Updated its \(ListFormatter.localizedString(byJoining: areas))"
   }
 }
 
-struct CtoToolChipView: View {
-  let chip: CtoToolChip
-  let accent: Color
-
-  private var tint: Color { chip.failed ? ADEColor.warning : accent }
-
-  private var accessibilityText: String {
-    var parts = [chip.verb]
-    if let text = chip.text { parts.append(text) }
-    if let detail = chip.detail { parts.append(detail) }
-    return parts.joined(separator: " — ")
-  }
-
-  var body: some View {
-    HStack(spacing: 6) {
-      Image(systemName: chip.failed ? "exclamationmark.triangle" : chip.kind.symbol)
-        .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(tint)
-      Text(chip.verb)
-        .font(.footnote.weight(.semibold))
-        .foregroundStyle(ADEColor.textPrimary.opacity(0.82))
-        .fixedSize()
-      if let text = chip.text {
-        Text(text)
-          .font(.footnote)
-          .foregroundStyle(ADEColor.textSecondary)
-          .lineLimit(1)
-          .truncationMode(.tail)
-      }
-      if let detail = chip.detail {
-        Text("— \(detail)")
-          .font(.footnote)
-          .foregroundStyle(ADEColor.textSecondary.opacity(0.74))
-          .lineLimit(1)
-          .truncationMode(.tail)
-      }
-    }
-    .padding(.horizontal, 10)
-    .frame(minHeight: 28)
-    .background(tint.opacity(0.11), in: Capsule())
-    .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.5))
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(accessibilityText)
-  }
-}
-
-// MARK: - Learned
-
-/// What one turn learned, as one line in the thread like the "Tracking" and
-/// "Scheduled" chips. Project notes show only the short label ("Saved a note",
-/// "Updated a note", "Dropped a note") with no note text until tapped; rules
-/// and notes about the person keep one clean line of text visible on the pill.
-/// A tap opens the full text with Undo per change (desktop `CtoLearnedRow`).
-struct CtoLearnedCard: View {
-  let model: WorkCtoLearnedModel
-  let accent: Color
-  var live: CtoLiveModel? = nil
-
-  @State private var open = false
-
-  private static func verb(for change: CtoLearnedChange) -> String {
-    switch (change.area, change.op) {
+private extension CtoLearnedChange {
+  var verb: String {
+    switch (area, op) {
     case (.projectNotes, .added): return "Saved a note"
     case (.projectNotes, .changed): return "Updated a note"
     case (.projectNotes, .removed): return "Dropped a note"
@@ -733,100 +691,229 @@ struct CtoLearnedCard: View {
     case (.skill, .removed): return "Deleted a skill"
     }
   }
+}
 
-  private static func singleLine(_ text: String) -> String {
-    text
-      .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-      .joined(separator: " ")
+/// The note a schedule's own row stands for, when no `scheduleWork` call says it.
+private func ctoScheduleChip(_ snapshot: WorkScheduledWorkSnapshot) -> CtoToolChip {
+  let status = snapshot.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  var kind = CtoChipKind.scheduled
+  var verb: String?
+  var failed = false
+  switch status {
+  case "failed", "missed", "error": (verb, failed) = ("Couldn't run", true)
+  case "cancelled", "stopped": kind = .cancelled
+  case "paused": kind = .paused
+  case "running": verb = "Running"
+  case "fired", "completed": verb = "Ran"
+  default: break
   }
+  return CtoToolChip(
+    id: "schedule:\(snapshot.id)", kind: kind, verb: verb ?? kind.verb,
+    text: ctoClipWords(snapshot.title), full: snapshot.title, failed: failed
+  )
+}
 
-  private var isProjectNotesOnly: Bool {
-    !model.changes.isEmpty && model.changes.allSatisfy { $0.area == .projectNotes }
-  }
-
-  private var primary: CtoLearnedChange? {
-    model.changes.first(where: { $0.area != .projectNotes }) ?? model.changes.first
-  }
-
-  private var labelText: String {
-    guard let primary else { return "Learned" }
-    if isProjectNotesOnly {
-      if model.changes.count == 1 { return Self.verb(for: primary) }
-      if model.changes.allSatisfy({ $0.op == .added }) { return "Saved \(model.changes.count) notes" }
-      if model.changes.allSatisfy({ $0.op == .removed }) { return "Dropped \(model.changes.count) notes" }
-      return "Updated \(model.changes.count) notes"
+/// The CTO thread's rows: what it hides is gone, and each run of bookkeeping
+/// rows with no message between them is one `ctoNotes` row.
+func ctoThreadEntries(
+  _ entries: [WorkTimelineRenderEntry],
+  activity: WorkTurnToolActivityIndex,
+  spawns: CtoTurnTrackedSpawns
+) -> [WorkTimelineRenderEntry] {
+  let suppressed = spawns.suppressedSessionIdsByTurn
+  func chips(_ entry: WorkTimelineEntry) -> [CtoToolChip]? {
+    switch entry.payload {
+    case .toolGroup(let group):
+      return ctoChips(for: group.members, suppressedTrackedSessionIds: group.turnId.flatMap { suppressed[$0] })
+    case .turnEndMarker(let marker):
+      return ctoChips(for: activity.completedByTurnId[marker.turnId]?.members ?? [], suppressedTrackedSessionIds: suppressed[marker.turnId])
+    default:
+      return nil
     }
-    return Self.verb(for: primary)
   }
 
-  private var previewText: String? {
-    guard !isProjectNotesOnly, let primary else { return nil }
-    let line = Self.singleLine(primary.text)
-    return line.isEmpty ? nil : line
+  var drawn: [(entry: WorkTimelineRenderEntry, source: WorkTimelineEntry?, chips: [CtoToolChip]?)] = []
+  // What the scout's own calls already say ("Scheduled · Recheck PR #482").
+  var said: Set<String> = []
+  for entry in entries {
+    guard case .entry(let source) = entry.payload else {
+      drawn.append((entry, nil, nil))
+      continue
+    }
+    let chips = chips(source)
+    if let chips {
+      if chips.isEmpty { continue }
+      for chip in chips where !chip.failed { if let text = chip.text { said.insert("\(chip.verb) \(text)") } }
+    } else if ctoThreadHidesEntry(source) {
+      continue
+    }
+    drawn.append((entry, source, chips))
   }
 
-  private var moreCount: Int {
-    guard !isProjectNotesOnly else { return 0 }
-    return max(0, model.changes.count - 1)
+  var rows: [WorkTimelineRenderEntry] = []
+  var run: (first: WorkTimelineRenderEntry, source: WorkTimelineEntry, notes: CtoNotesModel)?
+  func flush() {
+    guard let open = run else { return }
+    run = nil
+    let id = "cto-notes:\(open.first.id)"
+    let entry = WorkTimelineEntry(id: id, timestamp: open.source.timestamp, rank: open.source.rank, payload: .ctoNotes(open.notes), turnId: open.source.turnId)
+    rows.append(WorkTimelineRenderEntry(id: id, sourceEntryId: open.first.sourceEntryId, timestamp: open.first.timestamp, payload: .entry(entry)))
   }
-
-  private var allUndone: Bool { !model.changes.isEmpty && model.changes.allSatisfy(\.undone) }
-
-  private var accessibilitySummary: String {
-    var parts = [labelText]
-    if let previewText { parts.append(previewText) }
-    if moreCount > 0 { parts.append("+\(moreCount) more") }
-    return parts.joined(separator: ": ")
+  for (entry, source, chips) in drawn {
+    var notes = CtoNotesModel()
+    switch source?.payload {
+    case .scheduledWork(let snapshot):
+      let chip = ctoScheduleChip(snapshot)
+      // Only the same news twice is dropped: a later pause, cancel or run stays.
+      if let text = chip.text, said.contains("\(chip.verb) \(text)") { continue }
+      notes.chips = [chip]
+    case .eventCard(let card) where card.ctoLearned != nil:
+      notes.learned = card.ctoLearned.map { [$0] } ?? []
+    default:
+      notes.chips = chips ?? []
+    }
+    // A chat started on another machine is a task row, so its group stays a row.
+    guard let source, !notes.chips.isEmpty || !notes.learned.isEmpty, !notes.chips.contains(where: { $0.remote != nil }) else {
+      flush()
+      rows.append(entry)
+      continue
+    }
+    if run == nil { run = (entry, source, CtoNotesModel()) }
+    run?.notes.chips += notes.chips
+    run?.notes.learned += notes.learned
   }
+  flush()
+  return rows
+}
+
+/// A group that started a chat on another machine: its task row, then the rest
+/// of what it did as the notes line.
+struct CtoToolChipsRow: View {
+  let chips: [CtoToolChip]
+  let accent: Color
+  /// Opens a chat the CTO started on another machine (`WorkSessionDestinationView.openRemoteSpawnedChat`).
+  var onOpenRemote: (@MainActor (CtoRemoteSpawn) -> Void)? = nil
+  /// Same-turn `trackWork` metadata keyed by chat session id (for remote/cloud spawns).
+  var trackedBySessionId: [String: CtoTrackedChatInfo] = [:]
 
   var body: some View {
-    Button {
-      open = true
-    } label: {
-      HStack(spacing: 6) {
-        Image(systemName: "lightbulb")
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(accent)
-        Text(labelText)
-          .font(.footnote.weight(.semibold))
-          .foregroundStyle(ADEColor.textPrimary.opacity(0.82))
-          .strikethrough(allUndone && previewText == nil, color: ADEColor.textMuted)
-          .fixedSize()
-        if let previewText {
-          Text(previewText)
-            .font(.footnote)
-            .foregroundStyle(ADEColor.textSecondary)
-            .strikethrough(allUndone || primary?.op == .removed, color: ADEColor.textMuted)
-            .lineLimit(1)
-            .truncationMode(.tail)
-        }
-        if moreCount > 0 {
-          Text("+\(moreCount)")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(ADEColor.textMuted)
-            .fixedSize()
+    let notes = CtoNotesModel(chips: chips.filter { $0.remote == nil })
+    VStack(alignment: .leading, spacing: 6) {
+      ForEach(chips) { chip in
+        if let remote = chip.remote {
+          CtoRemoteTaskRow(
+            chip: chip,
+            remote: remote,
+            tracked: remote.sessionId.flatMap { trackedBySessionId[$0] },
+            accent: accent,
+            onOpen: onOpenRemote
+          )
         }
       }
-      .padding(.horizontal, 10)
-      .frame(minHeight: 28)
-      .background(accent.opacity(0.11), in: Capsule())
-      .overlay(Capsule().strokeBorder(accent.opacity(0.18), lineWidth: 0.5))
-      .contentShape(Capsule())
-      .frame(minHeight: 44)
-      .contentShape(Rectangle())
+      if !notes.chips.isEmpty { CtoNotesLine(model: notes, accent: accent) }
     }
-    .buttonStyle(.plain)
-    .padding(.vertical, -8)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityLabel(accessibilitySummary)
-    .accessibilityHint("Shows details, with Undo.")
-    .accessibilityIdentifier("Cto.Learned")
+    .padding(.vertical, 2)
+  }
+}
+
+/// "Updated its to-dos and schedule ›". A tap lists each thing in full, with
+/// Undo for what it learned.
+struct CtoNotesLine: View {
+  let model: CtoNotesModel
+  let accent: Color
+  var live: CtoLiveModel? = nil
+
+  @State private var open = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      ForEach(model.failed) { chip in
+        Label {
+          Text([chip.verb, chip.text].compactMap { $0 }.joined(separator: " · "))
+        } icon: {
+          Image(systemName: "exclamationmark.triangle")
+        }
+        .font(.footnote)
+        .foregroundStyle(ADEColor.warning)
+        .lineLimit(2)
+      }
+      if !model.quiet.isEmpty || !model.learned.isEmpty {
+        Button {
+          open = true
+        } label: {
+          HStack(spacing: 5) {
+            Text(model.summary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+            Image(systemName: "chevron.right")
+              .font(.system(size: 8, weight: .semibold))
+          }
+          .font(.caption)
+          .foregroundStyle(ADEColor.textMuted)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -13)
+        .accessibilityLabel(model.summary)
+        .accessibilityHint("Shows the details.")
+        .accessibilityIdentifier("Cto.Notes")
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .sheet(isPresented: $open) {
-      CtoLearnedList(model: model, accent: accent, live: live)
+      CtoNotesSheet(model: model, accent: accent, live: live)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(ADEColor.pageBackground)
     }
+  }
+}
+
+private struct CtoNotesSheet: View {
+  let model: CtoNotesModel
+  let accent: Color
+  var live: CtoLiveModel? = nil
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        ForEach(model.chips) { chip in
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: chip.failed ? "exclamationmark.triangle" : chip.kind.symbol)
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(chip.failed ? ADEColor.warning : accent)
+              .frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(chip.verb)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(ADEColor.textSecondary)
+              if let text = chip.full ?? chip.text {
+                Text(text)
+                  .font(.footnote)
+                  .foregroundStyle(ADEColor.textPrimary)
+              }
+              if let detail = chip.fullDetail ?? chip.detail {
+                Text(detail)
+                  .font(.footnote)
+                  .foregroundStyle(ADEColor.textSecondary)
+              }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+          }
+          .accessibilityElement(children: .combine)
+        }
+        ForEach(model.learned, id: \.learnId) { learned in
+          CtoLearnedList(model: learned, accent: accent, live: live)
+        }
+      }
+      .padding(.horizontal, 20)
+      .padding(.top, 26)
+      .padding(.bottom, 16)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .scrollBounceBehavior(.basedOnSize)
   }
 }
 
@@ -849,37 +936,30 @@ private struct CtoLearnedList: View {
 
   var body: some View {
     let canUndo = canUndo
-    ScrollView {
-      VStack(alignment: .leading, spacing: 10) {
-        HStack(spacing: 6) {
-          Image(systemName: "lightbulb")
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(accent)
-          Text("Learned")
-            .font(.headline)
-            .foregroundStyle(ADEColor.textPrimary)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(model.changes) { change in
-            row(change, canUndo: canUndo)
-          }
-        }
-        if let note {
-          Text(note)
-            .font(.caption)
-            .foregroundStyle(ADEColor.textMuted)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.updatesFrequently)
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Image(systemName: "lightbulb")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(accent)
+        Text("Learned")
+          .font(.headline)
+          .foregroundStyle(ADEColor.textPrimary)
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(model.changes) { change in
+          row(change, canUndo: canUndo)
         }
       }
-      .padding(.horizontal, 20)
-      .padding(.top, 22)
-      .padding(.bottom, 16)
-      .frame(maxWidth: .infinity, alignment: .leading)
+      if let note {
+        Text(note)
+          .font(.caption)
+          .foregroundStyle(ADEColor.textMuted)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityAddTraits(.updatesFrequently)
+      }
     }
-    .scrollBounceBehavior(.basedOnSize)
   }
 
   private func opWord(_ op: CtoLearnedOp) -> String? {
@@ -1169,27 +1249,17 @@ func ctoThreadHidesCard(_ card: WorkEventCardModel) -> Bool {
 /// spacing) behind: every tool, command, file-change, background-job and
 /// proof row, and the turn-end stats. What stays is the conversation: the
 /// replies and the person's messages, questions and approvals that wait on
-/// the person, real errors, the spawn rows, and the state chips (Scheduled,
-/// Tracking, Done) a tool group or turn end carries. A failed turn keeps its
-/// fold, so what went wrong can still be opened.
-func ctoThreadHidesEntry(
-  _ entry: WorkTimelineEntry,
-  activity: WorkTurnToolActivityIndex,
-  suppressedTrackedSessionIdsByTurn: [String: Set<String>] = [:]
-) -> Bool {
+/// the person, real errors, the spawn rows, and the notes a tool group or turn
+/// end carries (`ctoThreadEntries`). A failed turn keeps its fold, so what
+/// went wrong can still be opened.
+func ctoThreadHidesEntry(_ entry: WorkTimelineEntry) -> Bool {
   switch entry.payload {
   case .eventCard(let card):
     return ctoThreadHidesCard(card)
   case .toolCard, .commandCard, .fileChangeCard, .changedFiles, .backgroundJob, .backgroundJobRun, .proof:
     return true
-  case .toolGroup(let group):
-    let suppressed = group.turnId.flatMap { suppressedTrackedSessionIdsByTurn[$0] }
-    return ctoChips(for: group.members, suppressedTrackedSessionIds: suppressed).isEmpty
   case .subagent(let row):
     return row.kind == .backgroundCommand
-  case .turnEndMarker(let marker):
-    let suppressed = suppressedTrackedSessionIdsByTurn[marker.turnId]
-    return ctoChips(for: activity.completedByTurnId[marker.turnId]?.members ?? [], suppressedTrackedSessionIds: suppressed).isEmpty
   case .turnFold(let model):
     return model.status != "failed"
   default:

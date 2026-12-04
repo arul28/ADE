@@ -26,7 +26,7 @@ import { cloudMacOfferOf, cloudMacProviderRefusal, cloudMacTimeAt, type CloudCom
 import { pickCloudDefaultTier } from "../../lib/cloudDefaultTier";
 import { useAdeCloudLaneComputers, type AdeCloudLaneComputer } from "../../state/adeCloudLaneIndex";
 import { useCloudMachines } from "../remoteTargets/useCloudMachines";
-import { laneRecipeName, type NewLaneDraftConfig } from "../lanes/CreateLaneDialogHost";
+import { laneRecipeName, type NewLaneDraftConfig } from "../lanes/createLaneRecipe";
 import { originUrlForBinding, projectOriginMemoryVersion, subscribeProjectOriginMemory } from "../lanes/laneMachines";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { ADE_CLOUD_FREE_SPACE_ANCHOR, ADE_CLOUD_PLAN_ANCHOR, adeCloudSettingsRoute } from "../settings/settingsHash";

@@ -164,7 +164,7 @@ import type {
 } from "../shared/types/remoteMcp";
 import type { ProviderCompactionSettings } from "../shared/compactionSettings";
 import type { ProviderInstanceSettingsPatch } from "../shared/types/providerInstances";
-import type { PasswordItemSummary, PasswordsStatus } from "../shared/types/passwords";
+import type { PasswordItemSummary, PasswordSecretSaveInput, PasswordsStatus } from "../shared/types/passwords";
 import type {
   ApiCredentialGetArgs,
   ApiCredentialListArgs,
@@ -209,6 +209,7 @@ import { EMPTY_SUGGESTIONS_STATE, SUGGESTIONS_STORAGE_KEY, type SuggestionsState
 import { ONBOARDING_PROGRESS_STORAGE_KEY, type OnboardingProgress } from "./onboarding/onboardingProgress";
 import { resetOnboardingTiers } from "./onboarding/resetOnboardingTiers";
 import { MOCK_STREAM_URL, createMockAndroidEmulator } from "./browserMockAndroid";
+import { createMockMacScreen } from "./browserMockMacScreen";
 import { applyBrowserMockCloud } from "./browserMockCloud";
 import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
@@ -1648,7 +1649,7 @@ function browserMockBotRows(): BotRegistryRowInput[] {
     add("bot", id, { v: 1, id, kind, name, look, createdAt: at(createdMinutesAgo), createdBy: { kind: "person" } });
   const status = (id: string, homeDeviceId: string, patch: Partial<BotStatus>) =>
     add("status", id, {
-      v: 1, homeDeviceId, sessionId: `${id}-chat`, lastReplySeq: 4, lastReplyAt: at(12), needsYou: false,
+      v: 1, homeDeviceId, sessionId: browserMockScoutSessionId(id), lastReplySeq: 4, lastReplyAt: at(12), needsYou: false,
       needsYouSince: null, working: false, activity: null, updatedAt: at(1), ...patch,
     });
   const { cto, release, inbox, research } = BROWSER_MOCK_BOT_IDS;
@@ -1677,6 +1678,17 @@ function browserMockBotRows(): BotRegistryRowInput[] {
   add("brain", research, { modelId: "anthropic/claude-sonnet-5-5", reasoningEffort: "medium" });
   status(research, "dev_scout_cloud", { lastReplySeq: 2 });
   add("read", research, { seq: 2 });
+  // `?mockLongRail`: twenty more scouts (and thirty chats), so the rail's two lists scroll.
+  if (browserMockFlag("mockLongRail")) {
+    const animals = ["fox", "owl", "bunny", "bear", "lion", "dog", "cat"] as const;
+    const colors = ["orange", "indigo", "pink", "teal"] as const;
+    for (let index = 0; index < 20; index += 1) {
+      const id = `bot_${`long${String.fromCharCode(97 + index)}`.padEnd(26, "d")}`;
+      bot(id, "bot", `Team Scout ${index + 1}`, { animal: animals[index % animals.length]!, color: colors[index % colors.length]! } as BotLook, 60 * 24 * (10 + index));
+      add("project", id, null);
+      add("home", id, { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: at(60) });
+    }
+  }
   // `?mockPins`: the account pinned a scout and a chat on this computer (`mk_studio`).
   if (browserMockFlag("mockPins")) {
     rows.push({ scope: BOT_SETTING_SCOPE, key: BOT_PINS_SETTING_KEY, value: { v: 1, ids: [research, "chat:mk_studio:personal-mock-trip"] }, updatedAt: at(1) });
@@ -1686,7 +1698,8 @@ function browserMockBotRows(): BotRegistryRowInput[] {
 
 /** `?mockPins`: a few plain chats on this computer, so pinning and "Make this a scout" have rows. */
 function browserMockSeedPersonalChats(): any[] {
-  if (!browserMockFlag("mockPins")) return [];
+  const longRail = browserMockFlag("mockLongRail");
+  if (!browserMockFlag("mockPins") && !longRail) return [];
   const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
   const chat = (sessionId: string, title: string, preview: string, minutesAgo: number, provider = "claude") => ({
     sessionId, title, goal: null, summary: null, lastOutputPreview: preview, provider,
@@ -1699,6 +1712,8 @@ function browserMockSeedPersonalChats(): any[] {
     chat("personal-mock-plan", "Plan the Q1 launch", "Here's a week-by-week outline.", 20),
     chat("personal-mock-trip", "Lisbon trip ideas", "Three neighbourhoods to stay in.", 60 * 26, "codex"),
     chat("personal-mock-notes", "Inbox triage helper", "I sorted the 14 threads into three piles.", 60 * 24 * 4),
+    ...(longRail ? Array.from({ length: 30 }, (_, index) =>
+      chat(`personal-mock-long-${index}`, `Research note ${index + 1}`, "The summary is ready.", 60 * 24 * (6 + index), index % 2 ? "codex" : "claude")) : []),
   ];
 }
 
@@ -1789,6 +1804,14 @@ function browserMockParam(name: string): string | null {
   }
 }
 
+/** A scout's chat: its status and its home name the same one. The project's CTO has the CTO page's chat. */
+function browserMockScoutSessionId(botId: string): string {
+  return botId === BROWSER_MOCK_BOT_IDS.cto ? "mock-cto-session" : `${botId}-chat`;
+}
+
+/** Read at load: opening a scout changes the address. */
+const BROWSER_MOCK_SLOW_SCOUT_MS = Number(browserMockParam("mockSlowScout") ?? 0);
+
 /** The machine `?mockRemoteWork` names; this window starts with no connection to it. */
 const BROWSER_MOCK_REMOTE_WORK_MACHINE_KEY = "mk_mbp_97";
 const BROWSER_MOCK_REMOTE_WORK_TARGET_ID = "mock-mbp-97";
@@ -1817,6 +1840,10 @@ const BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS = {
   lanes: [],
   hostIsLocal: false,
 };
+
+const browserMockMacScreen = (browserMockParam("mockRemoteWork") === null
+  ? createMockMacScreen(BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS)
+  : null) as any;
 
 /** `?mockRemoteWork`'s machine: a Mac whose screen for the work copy is off. */
 function browserMockRemoteMacDesktopStatus() {
@@ -5741,6 +5768,12 @@ let MOCK_NEW_LANE_DEFAULTS = {
   primaryBranch: "main",
   branchPrefix: "ade/",
   branchUser: "arul-sharma",
+  branchNames: {
+    everywhere: { branchPattern: "ade/{slug}" } as any,
+    computers: [] as Array<{ computer: string; naming: any }>,
+    projects: "all" as "all" | "this",
+  },
+  startProjects: "all" as "all" | "this",
 };
 
 // ── Rebase Needs (all urgency categories) ─────────────────────
@@ -7557,6 +7590,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           });
           return { ok: true as const, value: null };
         },
+        remove: async (args: { scope: string; key: string }) => {
+          rows.delete(rowKey(args.scope, args.key));
+          return { ok: true as const, value: null };
+        },
         sync: async () => ({ ok: true as const, value: null }),
       };
     })(),
@@ -7580,6 +7617,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         },
       ];
       return {
+        // `?mockNewIntegration`: every chat's agent started before this integration was added.
+        chatStatus: async () => ({ missing: browserMockFlag("mockNewIntegration") ? ["Notion"] : [], changed: [], removed: [] }),
         context: async () => ({ deviceOffKey: "device.browser-mock.mcp.off", repoScope: "repo:github.com/ade/browser-preview", cached: null }),
         check: async (args: { servers: Array<{ name: string; transport: string; command?: string; envNames: string[]; headerNames: string[] }> }) => ({
           ok: true as const,
@@ -7650,6 +7689,21 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           allowedActions: ["GMAIL_CREATE_EMAIL_DRAFT"],
           createdAt: Date.now() - 86_400_000,
           updatedAt: Date.now() - 3_600_000,
+        },
+        {
+          // Never named by the person: it shows the app's own address.
+          id: "ca_demo_gmail_personal",
+          toolkitSlug: "gmail",
+          label: "",
+          accountHint: "alex.rivera@gmail.com",
+          status: "active" as const,
+          where: { mode: "everywhere" as const, machines: [] as string[] },
+          projects: { mode: "all" as const, projects: [] as string[], personalChats: true },
+          permissions: { read: "auto" as const, write: "ask" as const, delete: "ask" as const },
+          permissionMode: "tiered" as const,
+          allowedActions: [] as string[],
+          createdAt: Date.now() - 43_200_000,
+          updatedAt: Date.now() - 43_200_000,
         },
         {
           id: "ca_demo_slack",
@@ -8095,6 +8149,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         machineKind: "desktop",
         cloudEnabled,
         itemCount: enabled ? items.length : null,
+        secretsForSeveralProjects: true,
       });
       return {
         status: async () => status(),
@@ -8136,7 +8191,28 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           else items.push(saved);
           return saved;
         },
-        saveSecret: async (args: { id?: string; name: string; projectScope: string | null; deviceOnly?: boolean }) => {
+        saveSecret: async (args: PasswordSecretSaveInput) => {
+          if (args.copies) {
+            const { projectScopes, ids } = args.copies;
+            const deviceOnly = items.find((item) => ids.includes(item.id))?.deviceOnly ?? args.deviceOnly === true;
+            for (const id of ids) items.splice(items.findIndex((item) => item.id === id), 1);
+            const stamp = Date.now();
+            const copies = projectScopes.map((projectScope, index): PasswordItemSummary => ({
+              id: `pw-secret-${stamp}-${index}`,
+              kind: "secret",
+              title: args.name,
+              sites: [],
+              username: null,
+              hasPassword: true,
+              hasTotp: false,
+              projectScope,
+              ...(projectScopes.length > 1 ? { copyGroup: `pw-group-${stamp}` } : {}),
+              deviceOnly,
+              updatedAt: new Date(stamp).toISOString(),
+            }));
+            items.push(...copies);
+            return copies[0]!;
+          }
           const saved: PasswordItemSummary = {
             id: args.id ?? `pw-secret-${items.length + 1}`,
             kind: "secret",
@@ -8164,7 +8240,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         importSecrets: async (args: { entries: Array<{ name: string }> }) => ({ imported: args.entries.map((entry) => entry.name), replaced: [] }),
         exportSecrets: async () => ({ filePath: "~/Downloads/ade-secrets.env", secretCount: items.filter((item) => item.kind === "secret").length }),
         chooseEnvFile: async () => null,
-        projects: async () => [{ scope: "repo:github.com/ade/preview", name: "preview", rootPath: "/preview" }],
+        projects: async () => ["preview", "website", "mobile"].map((name) => ({ scope: `repo:github.com/ade/${name}`, name, rootPath: `/${name}` })),
         sync: async () => undefined,
       };
     })(),
@@ -8833,7 +8909,13 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         account: null,
         checkedAt: now,
       }),
-      updateConfig: resolvedArg(undefined),
+      updateConfig: async (config: any) => {
+        const ai = BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective.ai;
+        BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective = {
+          ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective,
+          ai: { ...ai, ...config, chat: { ...ai?.chat, ...config?.chat } },
+        };
+      },
       getProviderContextInventory: async (args: GetProviderContextInventoryArgs) => browserMockProviderContextInventory(args),
       opencodeAuthMethods: resolved({ methods: {} }),
       opencodeOAuthStart: resolvedArg({ url: "", method: "auto", instructions: "" } as any),
@@ -9629,12 +9711,19 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       getTemplate: resolvedArg(null),
       getNewLaneDefaults: async () => MOCK_NEW_LANE_DEFAULTS,
       setNewLaneDefaults: async (args: { defaults: any }) => {
-        const defaults = { ...MOCK_NEW_LANE_DEFAULTS.defaults, ...args.defaults };
+        const { startProjects = MOCK_NEW_LANE_DEFAULTS.startProjects, ...patch } = args.defaults;
+        const defaults = { ...MOCK_NEW_LANE_DEFAULTS.defaults, ...patch };
         MOCK_NEW_LANE_DEFAULTS = {
           ...MOCK_NEW_LANE_DEFAULTS,
+          startProjects,
           defaults,
           branchPrefix: renderLaneBranchPrefix(defaults.branchPattern, MOCK_NEW_LANE_DEFAULTS.branchUser),
         };
+        MOCK_NEW_LANE_DEFAULTS = { ...MOCK_NEW_LANE_DEFAULTS, branchNames: { ...MOCK_NEW_LANE_DEFAULTS.branchNames, everywhere: defaults } };
+        return MOCK_NEW_LANE_DEFAULTS;
+      },
+      setComputerBranchNames: async (branchNames: any) => {
+        MOCK_NEW_LANE_DEFAULTS = { ...MOCK_NEW_LANE_DEFAULTS, branchNames };
         return MOCK_NEW_LANE_DEFAULTS;
       },
       getDefaultTemplate: resolvedArg(null),
@@ -9829,7 +9918,16 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           }
           const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
           switch (method) {
-            case "ensureSession": return await ade().cto.ensureSession(args ?? {});
+            case "ensureSession": {
+              // `?mockSlowScout=8000`: the scout's home answers the opening call this late.
+              const late = BROWSER_MOCK_SLOW_SCOUT_MS;
+              if (late > 0) await new Promise((resolve) => setTimeout(resolve, late));
+              {
+                const session = await ade().cto.ensureSession(args ?? {});
+                // The chat its status names, as a real home answers.
+                return { ...session, id: browserMockScoutSessionId(botId) };
+              }
+            }
             case "getState": return await ade().cto.getState({});
             case "getMemory": return await ade().cto.getMemory();
             case "getAttention": return await ade().cto.getAttention();
@@ -9878,7 +9976,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             };
             // The events a scout's chat buffered: replay persisted mock events past cursor.
             case "chat.streamEvents": {
-              const sid = botId === BROWSER_MOCK_BOT_IDS.cto ? "mock-cto-session" : `${botId}-chat`;
+              const sid = browserMockScoutSessionId(botId);
               const sent = browserMockSentEvents.get(sid) ?? [];
               const cursor = Math.max(0, Number((args as any)?.cursor ?? 0) || 0);
               return { events: sent.slice(cursor), nextCursor: sent.length, hasMore: false };
@@ -9914,8 +10012,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       };
     })(),
     personalChats: {
-      call: async ({ action, args = {} }: any) => {
+      call: async ({ action, args = {} }: any, target?: { machineId: string }) => {
         let result: any = null;
+        // `?mockUnreadMachine`: one of the other machines does not answer.
+        if (action === "list" && browserMockFlag("mockUnreadMachine") && target?.machineId === "mock-remote") throw new Error("The machine did not answer.");
         if (action === "list") {
           result = browserMockPersonalChats.filter(
             (chat) => args.includeArchived === true || !chat.archivedAt,
@@ -11280,7 +11380,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
      * the Work pane reads the capability on mount, and an undefined namespace
      * would throw there rather than hide a tool.
      */
-    macDesktop: {
+    macDesktop: browserMockMacScreen ?? {
       getStatus: async (_args?: unknown, pin?: OpenProjectBinding | null) => (pin?.kind === "remote" && pin.targetId === BROWSER_MOCK_REMOTE_WORK_TARGET_ID
         ? browserMockRemoteMacDesktopStatus()
         : BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS) as any,
@@ -12783,13 +12883,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     projectConfig: {
       get: resolved(BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT),
       validate: resolvedArg({ ok: true, issues: [] as any[] }),
-      // Keeps the lane cleanup rules a save writes, so Settings → Disk space →
-      // Rules shows them after its reload in the preview.
+      // Keeps the lane cleanup rules and pull request settings a save writes,
+      // so Settings shows them after its reload in the preview.
       save: async (args: any) => {
-        if (args?.local && "laneCleanup" in args.local) {
-          const laneCleanup = args.local.laneCleanup ?? {};
-          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local, laneCleanup };
-          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective, laneCleanup };
+        for (const part of ["laneCleanup", "github"]) {
+          if (!args?.local || !(part in args.local)) continue;
+          const saved = { [part]: args.local[part] ?? {} };
+          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.local, ...saved };
+          BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective = { ...BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT.effective, ...saved };
         }
         return BROWSER_MOCK_PROJECT_CONFIG_SNAPSHOT;
       },
@@ -12912,8 +13013,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     onUpdateEvent: noop,
     // No minimum in the preview (`?mockUpdateGate=` sets one).
     clientUpdateGate: {
-      getState: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://ade-app.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
-      refresh: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://ade-app.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
+      getState: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://daex.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
+      refresh: resolved({ self: { required: false }, minimum: null, latest: { stable: null, beta: null }, downloadUrl: "https://daex.dev/download", install: "updater", packageManagerCommand: null, answeredAt: null }),
       onChange: noop,
     },
     music: createBrowserMockMusic(),

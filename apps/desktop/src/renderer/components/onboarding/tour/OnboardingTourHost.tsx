@@ -50,7 +50,6 @@ import { TourFinishCard } from "./TourFinishCard";
 import { TOUR_WATCH_IGNORE_STREAMING_CONTENT, watchTourDom, type TourWatch } from "./tourWatch";
 import { useGoTo } from "../spotlight/useGoTo";
 import { captureOnboarding } from "../../../onboarding/onboardingAnalytics";
-import { useOnboardingSync } from "../../../onboarding/onboardingSync";
 import { settingsTabLabel } from "../../settings/settingsManifest";
 import "./onboardingTour.css";
 
@@ -93,8 +92,6 @@ const CARD_WIDTH = 300;
 const CARD_GAP = 14;
 
 export function OnboardingTourHost() {
-  // Always mounted, desktop and ADE Web: onboarding follows the account from here.
-  useOnboardingSync();
   const [progress, setProgress] = useState(readOnboardingProgress);
   useEffect(() => subscribeOnboardingProgress(() => setProgress(readOnboardingProgress())), []);
   const inProject = useAppStore((state) => state.project != null && !state.showWelcome);

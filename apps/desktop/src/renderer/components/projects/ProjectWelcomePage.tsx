@@ -24,15 +24,14 @@ import {
   type ContextMenuEntry,
   type ContextMenuState,
 } from "../ui/ContextMenu";
-import { ProjectIconDialog, type ProjectIconDialogTarget } from "./ProjectIconDialog";
-import { CloneLocallyDialog, type CloneLocallyTarget } from "./CloneLocallyDialog";
+import type { ProjectIconDialogTarget } from "./ProjectIconDialog";
+import type { CloneLocallyTarget } from "./CloneLocallyDialog";
 import { openProjectCopy } from "./AddProjectForm";
 import { useAddProjectRequest } from "../../state/addProjectRequest";
 import { useAppStore } from "../../state/appStore";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { WorkToolPickerBackdrop } from "../terminals/WorkToolPickerBackdrop";
 import { COLORS } from "../lanes/laneDesignTokens";
-import { CommandPalette } from "../app/CommandPalette";
 import { webStoppedTabCopies } from "../app/webResumeOwnedTabs";
 import { Banner } from "../ui/notice";
 import {
@@ -59,7 +58,6 @@ import {
   WebZeroMachines,
   webZeroMachinesNotice,
 } from "./ProjectWelcomeWebNotices";
-import { MergeWorktreeProjectDialog } from "./MergeWorktreeProjectDialog";
 import type {
   OpenProjectBinding,
   RecentProjectSummary,
@@ -80,6 +78,18 @@ import { BRAND } from "../../../shared/brand";
 // Edit mode's toolbar, gallery and appearance sliders: loaded the first time
 // someone customizes the page, never on the boot path.
 const HomeEditTools = lazy(() => import("../home/HomeEditTools"));
+const CommandPalette = lazy(() =>
+  import("../app/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const ProjectIconDialog = lazy(() =>
+  import("./ProjectIconDialog").then((m) => ({ default: m.ProjectIconDialog })),
+);
+const CloneLocallyDialog = lazy(() =>
+  import("./CloneLocallyDialog").then((m) => ({ default: m.CloneLocallyDialog })),
+);
+const MergeWorktreeProjectDialog = lazy(() =>
+  import("./MergeWorktreeProjectDialog").then((m) => ({ default: m.MergeWorktreeProjectDialog })),
+);
 
 function recentKey(rp: RecentProjectSummary): string {
   return recentProjectLocationKey(rp);
@@ -1002,30 +1012,44 @@ export function ProjectWelcomePage() {
         onClose={closeRowMenu}
         label="Project"
       />
-      <ProjectIconDialog target={iconDialogTarget} onClose={closeIconDialog} />
-      <CloneLocallyDialog
-        target={cloneLocallyTarget}
-        onClose={() => setCloneLocallyTarget(null)}
-        onOpenProject={openProjectCopy}
-      />
-
-      {mergeTarget ? (
-        <MergeWorktreeProjectDialog
-          recent={mergeTarget}
-          recentKey={recentKey(mergeTarget)}
-          onClose={() => setMergeTarget(null)}
-          onRecentsUpdated={(next) => {
-            setRecentProjects(next);
-            setMergeTarget(null);
-          }}
-        />
+      {iconDialogTarget ? (
+        <Suspense fallback={null}>
+          <ProjectIconDialog target={iconDialogTarget} onClose={closeIconDialog} />
+        </Suspense>
+      ) : null}
+      {cloneLocallyTarget ? (
+        <Suspense fallback={null}>
+          <CloneLocallyDialog
+            target={cloneLocallyTarget}
+            onClose={() => setCloneLocallyTarget(null)}
+            onOpenProject={openProjectCopy}
+          />
+        </Suspense>
       ) : null}
 
-      <CommandPalette
-        open={projectBrowserOpen}
-        onOpenChange={setProjectBrowserOpen}
-        intent="project-add"
-      />
+      {mergeTarget ? (
+        <Suspense fallback={null}>
+          <MergeWorktreeProjectDialog
+            recent={mergeTarget}
+            recentKey={recentKey(mergeTarget)}
+            onClose={() => setMergeTarget(null)}
+            onRecentsUpdated={(next) => {
+              setRecentProjects(next);
+              setMergeTarget(null);
+            }}
+          />
+        </Suspense>
+      ) : null}
+
+      {projectBrowserOpen ? (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={projectBrowserOpen}
+            onOpenChange={setProjectBrowserOpen}
+            intent="project-add"
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

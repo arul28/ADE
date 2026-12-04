@@ -905,7 +905,9 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       }
       case "stream-error": {
         if (!laneId) return;
-        streaming.recordError(laneId, asNullableString(event.message) ?? "The desktop encoder failed.");
+        // The Windows helper keeps capturing after an error (a locked PC
+        // resumes on unlock); on macOS and Linux the capture has ended.
+        streaming.recordError(laneId, asNullableString(event.message) ?? "The desktop encoder failed.", !isWindowsSeat);
         return;
       }
       case "recording-interrupted": {
@@ -1402,6 +1404,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     const had = ownership.hasDisplay(laneId);
     destroyingLanes.add(laneId);
     try {
+      if (reason === "stopped" || reason === "idle") await recording.saveBeforeClose(laneId);
       streaming.forgetLane(laneId);
       recording.forgetLane(laneId);
       observations.forgetLane(laneId);
@@ -1457,7 +1460,9 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   /** True when the lane's display has sat unwatched and unused past the idle window. */
   const isIdle = (laneId: string, atMs: number): boolean => {
     const display = ownership.getDisplay(laneId);
-    if (!display) return false;
+    // A DAEX Cloud Mac's screen is the computer's own, and its provider's
+    // viewers are not counted here. The computer stops by its own idle rule.
+    if (!display || isCloudMacSeat) return false;
     // A screen a chat on another machine opened (its work copy's lane), or a
     // scout's own screen (owned by its id), has no person here to close what
     // it left open, so open windows only lengthen its idle window. Stopping it
@@ -1965,6 +1970,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
         laneId,
         controllerId: args.controllerId,
         controllerLabel: args.controllerLabel ?? null,
+        ownPointer: args.ownPointer === true,
       });
       if (!decision.ok) throw new MacDesktopError(decision.code, decision.message);
       await pushLease(laneId, decision.lease);
@@ -2099,7 +2105,8 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
      */
     async releaseIfUnused(laneId: string): Promise<{ released: boolean }> {
       const trimmed = laneId?.trim();
-      if (!trimmed || !seatSupported || disposed) return { released: false };
+      // A DAEX Cloud Mac's screen stays: see `isIdle`.
+      if (!trimmed || !seatSupported || disposed || isCloudMacSeat) return { released: false };
       const unused = (): boolean => {
         const display = ownership.getDisplay(trimmed);
         return Boolean(display)

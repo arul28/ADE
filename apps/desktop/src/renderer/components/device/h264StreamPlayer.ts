@@ -47,6 +47,11 @@ export type H264StreamSource =
     kind: "http";
     url: string;
     /**
+     * Once records flow, a body that brings none for this long has ended. Only
+     * for a host that sends at least one record a second on a still screen.
+     */
+    quietMs?: number;
+    /**
      * Sent as `authorization: bearer <token>`. The Apple helper's frame
      * server authorises on that header and strips the query string before it
      * matches the path, so a token carried in the URL is never read and the
@@ -165,6 +170,7 @@ async function* readHttpBody(
   bearerToken: string | null,
   name: string,
   signal: AbortSignal,
+  quietMs: number | undefined,
 ): AsyncGenerator<Uint8Array> {
   const response = await fetch(url, {
     signal,
@@ -182,9 +188,15 @@ async function* readHttpBody(
   const body = response.body;
   if (!body) throw new Error(`The ${name} sent no body.`);
   const reader = body.getReader();
+  let received = false;
   for (;;) {
-    const { done, value } = await reader.read();
+    // A cancelled read answers `done`, so a body that went quiet ends like one the host closed.
+    const quiet = quietMs && received ? setTimeout(() => void reader.cancel().catch(() => undefined), quietMs) : null;
+    const { done, value } = await reader.read().finally(() => {
+      if (quiet) clearTimeout(quiet);
+    });
     if (done) return;
+    received = true;
     if (value) yield value;
   }
 }
@@ -515,7 +527,7 @@ export function createH264StreamPlayer(options: H264StreamPlayerOptions): H264St
       try {
         const chunks = source.kind === "socket"
           ? readSocket(source.url, name, abort.signal)
-          : readHttpBody(source.url, source.bearerToken ?? null, name, abort.signal);
+          : readHttpBody(source.url, source.bearerToken ?? null, name, abort.signal, source.quietMs);
         const parser = createVideoRecordParser();
         for await (const value of chunks) {
           if (!current()) break;

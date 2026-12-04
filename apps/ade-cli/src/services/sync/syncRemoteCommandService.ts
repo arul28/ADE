@@ -144,6 +144,7 @@ import type {
   AgentChatModelCatalogArgs,
   AgentChatSuggestLaneNameArgs,
   NewLaneDefaultsPatch,
+  SetComputerBranchNamesArgs,
   AgentChatModelCatalogMode,
   AgentChatModelCatalogRefreshProvider,
   AgentChatParallelLaunchState,
@@ -4743,8 +4744,15 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
       if (raw.branchFallback !== null && !isRecord(raw.branchFallback)) throw new Error("lanes.setNewLaneDefaults branchFallback must be an object or null.");
       defaults.branchFallback = raw.branchFallback as NewLaneDefaultsPatch["branchFallback"];
     }
+    if (raw.startProjects !== undefined) {
+      if (raw.startProjects !== "all" && raw.startProjects !== "this") throw new Error('lanes.setNewLaneDefaults startProjects must be "all" or "this".');
+      defaults.startProjects = raw.startProjects;
+    }
     return await args.laneService.setNewLaneDefaults({ defaults });
   });
+  // Checked by the lane service, which also takes the older one-computer shape.
+  register("lanes.setComputerBranchNames", { viewerAllowed: true }, async (payload) =>
+    args.laneService.setComputerBranchNames(payload as SetComputerBranchNamesArgs));
   // The template reads above shipped without their writes, so a remote client
   // could list templates and "save" one into nothing.
   register("lanes.saveTemplate", { viewerAllowed: true, queueable: true }, async (payload) => {
@@ -7023,7 +7031,12 @@ function registerMacDesktopRemoteCommands({
       const laneId = requireString(payload.laneId, "macDesktop.takeControl requires laneId.");
       const holderId = deriveMacDesktopHolderId(payload.controllerId, context, "macDesktop.takeControl");
       const controllerLabel = asTrimmedString(payload.controllerLabel) ?? "Web viewer";
-      const lease = await macDesktopService.takeControl({ laneId, controllerId: holderId, controllerLabel });
+      const lease = await macDesktopService.takeControl({
+        laneId,
+        controllerId: holderId,
+        controllerLabel,
+        ownPointer: payload.ownPointer === true,
+      });
       rememberMacDesktopConnectionLease(connectionLeases, context.connectionId!, laneId, holderId);
       return lease;
     });

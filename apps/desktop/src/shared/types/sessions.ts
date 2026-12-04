@@ -582,6 +582,8 @@ export type TerminalSessionSummary = {
    * parent or an ordinary chat parent, so "absent" is the single no-op value.
    */
   parentIdentityKey?: string | null;
+  /** The scout whose chat started this one (`parentIdentityKey` is then `cto`); absent for a project's CTO. */
+  parentBotId?: string | null;
   /** Cursor Cloud agent id when this chat is a live view of a cloud agent. */
   cursorCloudAgentId?: string | null;
   /**

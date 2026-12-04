@@ -15,9 +15,15 @@ import { Banner } from "../ui/notice";
 import { clearMacDesktopFrame, useMacDesktopFrame } from "../chat/macDesktopFrameStore";
 import { H264StreamView } from "../device/H264StreamView";
 import { useMacDesktopLiveView } from "../chat/useMacDesktopLiveView";
+import { isMacMainDisplay } from "../chat/cloudMacEmbed";
+import { CLOUD_MAC_PLACE_PRIORITY, CloudMacScreenPlace } from "../chat/CloudMacEmbedView";
+import { useCloudMacEmbed, useCloudMacPictureInPicture, type CloudMacEmbed } from "../chat/useCloudMacEmbed";
+import { useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
+import { isAdeAvailable } from "../../lib/adeAvailability";
 import { MAC_DESKTOP_LIVE_VIEW_CARD_PRIORITY } from "../chat/macDesktopLiveViewLease";
 import { macDesktopErrorText } from "../chat/macDesktopErrorText";
 import { closeWorkLiveCardForChat, useChatCompanionUiState } from "../chat/chatCompanionUiState";
+import { useSharedDesktopNotice } from "./useSharedDesktopNotice";
 import {
   noteFloatingWorkSurfaceShown,
   useWorkSurfaceElementMounted,
@@ -92,7 +98,11 @@ function useMacDesktopChatScope(args: {
   /** Apply a recording status this player fetched itself (its Stop's answer). */
   noteRecording: (status: MacDesktopRecordingStatus | null | undefined) => void;
   displayKey: string | null;
+  /** The lane's display is its Mac's main screen; null until a display is known. */
+  mainDisplay: boolean | null;
   displayGone: boolean;
+  /** The first read failed, so nothing says which display it is. */
+  displayUnread: boolean;
   /** Apply a status this player fetched itself (the Off state's Start). */
   noteStatus: (status: MacDesktopStatus | null | undefined) => void;
 } {
@@ -102,12 +112,17 @@ function useMacDesktopChatScope(args: {
   const [capture, setCapture] = useState<MacDesktopCaptureState>(NO_MAC_CAPTURE);
   const recording = capture.startedAt != null;
   const [displayKey, setDisplayKey] = useState<string | null>(null);
-  const [displayGone, setDisplayGone] = useState(false);
+  const [mainDisplay, setMainDisplay] = useState<boolean | null>(null);
+  /** The lane copy whose display is gone: never read for the next lane. */
+  const [goneCopy, setGoneCopy] = useState<string | null>(null);
+  const [displayUnread, setDisplayUnread] = useState(false);
   // Read through a ref so a caller passing a fresh pin object each render cannot
   // re-issue the stream read; only the pin's key is a dependency.
   const pinRef = useRef(runtimePin);
   pinRef.current = runtimePin;
   const pinKey = runtimePin?.key ?? null;
+  const copyKey = `${pinKey ?? ""}::${laneId ?? ""}`;
+  const displayGone = goneCopy === copyKey;
 
   useEffect(() => {
     const api = window.ade?.macDesktop;
@@ -117,10 +132,13 @@ function useMacDesktopChatScope(args: {
       setLease(null);
       setCapture(NO_MAC_CAPTURE);
       setDisplayKey(null);
-      setDisplayGone(false);
+      setGoneCopy(null);
       return undefined;
     }
     let cancelled = false;
+    /** An event already said which display there is: the first read is older. */
+    let displayTold = false;
+    setDisplayUnread(false);
     void api.getStreamStatus?.({ laneId }, pinRef.current)
       .then((status) => {
         if (!cancelled) setViewerChatSessionIds(status?.viewerChatSessionIds ?? []);
@@ -134,10 +152,14 @@ function useMacDesktopChatScope(args: {
         if (cancelled) return;
         setLease(leaseOf(status?.lease));
         setCapture(macCaptureOf(status?.recording));
+        if (displayTold) return;
         setDisplayKey(workLiveMacDesktopSessionKey(status?.display));
-        if (status) setDisplayGone(!status.display);
+        setMainDisplay(status?.display ? isMacMainDisplay(status.display) : null);
+        if (status) setGoneCopy(status.display ? null : copyKey);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setDisplayUnread(true);
+      });
     const unsubscribe = api.onEvent?.((event: MacDesktopEventPayload) => {
       if (
         event.type === "stream-started"
@@ -160,14 +182,17 @@ function useMacDesktopChatScope(args: {
       }
       if (event.type === "display-created") {
         if (event.display.laneId === laneId) {
+          displayTold = true;
           setDisplayKey(workLiveMacDesktopSessionKey(event.display));
-          setDisplayGone(false);
+          setMainDisplay(isMacMainDisplay(event.display));
+          setGoneCopy(null);
         }
         return;
       }
       if (event.type === "display-destroyed" && event.laneId === laneId) {
+        displayTold = true;
         setDisplayKey(null);
-        setDisplayGone(true);
+        setGoneCopy(copyKey);
         // A recording cannot outlive its display; the stop event may never come.
         // A demo already being made is still being made.
         setCapture((current) => ({ startedAt: null, makingDemo: current.makingDemo }));
@@ -181,12 +206,13 @@ function useMacDesktopChatScope(args: {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [chatSessionId, enabled, laneId, pinKey]);
+  }, [chatSessionId, copyKey, enabled, laneId, pinKey]);
 
   const noteStatus = useCallback((status: MacDesktopStatus | null | undefined) => {
     if (!status?.display || status.display.laneId !== laneId) return;
     setDisplayKey(workLiveMacDesktopSessionKey(status.display));
-    setDisplayGone(false);
+    setMainDisplay(isMacMainDisplay(status.display));
+    setGoneCopy(null);
   }, [laneId]);
 
   const noteRecording = useCallback((status: MacDesktopRecordingStatus | null | undefined) => {
@@ -202,7 +228,9 @@ function useMacDesktopChatScope(args: {
     capture,
     noteRecording,
     displayKey,
+    mainDisplay: displayKey ? mainDisplay : null,
     displayGone,
+    displayUnread,
     noteStatus,
   };
 }
@@ -239,6 +267,8 @@ export function MacDesktopMiniPlayer({
   active,
   laneId,
   paneTool,
+  tabClosed,
+  onEnded,
   chatSessionId,
   sessionLaneId = null,
   runtimePin,
@@ -257,6 +287,10 @@ export function MacDesktopMiniPlayer({
   sessionLaneId?: string | null;
   /** The tool filling the tools pane, or null when the pane is closed. */
   paneTool: WorkSidebarTab | null;
+  /** The person closed the tool's tab with ×: the screen floats only when asked for. */
+  tabClosed: boolean;
+  /** The lane's display is gone, so that × is over. */
+  onEnded: (tool: WorkSidebarTab) => void;
   /** The chat on screen. Only a chat that may see the lane's desktop gets it. */
   chatSessionId: string | null;
   runtimePin: OpenProjectBinding | null;
@@ -321,7 +355,11 @@ export function MacDesktopMiniPlayer({
   // per-chat marker, so the two can never disagree.
   const companionUi = useChatCompanionUiState(chatSessionId);
   const floated = companionUi.workLiveCardFloating.includes("mac-desktop");
-  const dismissed = isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "mac-desktop") && !floated;
+  const dismissed = (tabClosed || isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "mac-desktop")) && !floated;
+  useEffect(() => {
+    if (tabClosed && macScope.displayGone) onEnded(desktopTool);
+  }, [desktopTool, macScope.displayGone, onEnded, tabClosed]);
+  useSharedDesktopNotice({ laneId, runtimePin, tabClosed, displayGone: macScope.displayGone });
 
   /**
    * The lane's one decoder, held by this player while nobody shows the pane.
@@ -330,19 +368,28 @@ export function MacDesktopMiniPlayer({
    * moment the pane goes away the player is promoted and decodes, so frames
    * keep reaching `macDesktopFrameStore` and the chat stays a stream viewer.
    */
+  const wanted = Boolean(
+    active
+    && laneId
+    && chatSessionId
+    && authorized
+    && !dismissed
+    // Nothing to decode: the Off state shows instead.
+    && !off
+    && supported,
+  );
+  /** A DAEX Cloud Mac: the same live frame the pane shows (`cloudMacScreen`), never a second video. */
+  const cloudLane = useAdeCloudLaneForBinding(runtimePin ?? boundBinding);
+  const cloudMacId = cloudLane?.os === "mac" ? cloudLane.instanceId : null;
+  const cloudMac = useCloudMacEmbed({
+    instanceId: cloudMacId,
+    laneId,
+    enabled: wanted && desktopTool === "mac-desktop" && macScope.mainDisplay === true && !macScope.displayGone,
+  });
   const live = useMacDesktopLiveView({
     laneId,
     runtimePin,
-    enabled: Boolean(
-      active
-      && laneId
-      && chatSessionId
-      && authorized
-      && !dismissed
-      // Nothing to decode: the Off state shows instead.
-      && !off
-      && supported,
-    ),
+    enabled: wanted && !cloudMac.active && (!cloudMacId || macScope.mainDisplay != null || macScope.displayUnread),
     chatSessionId,
     priority: MAC_DESKTOP_LIVE_VIEW_CARD_PRIORITY,
     // "No picture from the display" holds no encoder; Retry asks again.
@@ -359,14 +406,14 @@ export function MacDesktopMiniPlayer({
     supported,
     authorized,
     dismissed,
-    hasPicture: Boolean(storedFrame) || decoderPlaying,
+    hasPicture: Boolean(storedFrame) || decoderPlaying || cloudMac.phase === "ready",
     off,
     floated,
     // From the start, not from the address: a re-dial clears the address, and
     // keyed on it the player blinked out and back on every retry. Not once the
     // display is gone: a player nobody floated leaves with it. A player that
     // gave up has let go of the stream and still says so.
-    decoding: (live.status !== "idle" || live.gaveUp) && !macScope.displayGone,
+    decoding: (live.status !== "idle" || live.gaveUp || cloudMac.phase === "ready" || cloudMac.phase === "error") && !macScope.displayGone,
     paneTool,
     paneMounted,
   });
@@ -444,6 +491,7 @@ export function MacDesktopMiniPlayer({
       onScreenKey={workSurfaceKey(MAC_DESKTOP_CARD_ON_SCREEN_KEY, scopeKey, laneId)}
       visible={visible}
       live={live}
+      cloudMac={cloudMac.active ? cloudMac : null}
       storedFrame={storedFrame?.dataUrl ?? null}
       storedSize={storedFrame ? { width: storedFrame.width, height: storedFrame.height } : null}
       ownerLabel={source.ownerLabel}
@@ -466,6 +514,7 @@ function MacDesktopMiniPlayerBox({
   onScreenKey,
   visible,
   live,
+  cloudMac,
   storedFrame,
   storedSize,
   ownerLabel,
@@ -488,6 +537,8 @@ function MacDesktopMiniPlayerBox({
   /** False while hidden (the pane shows the desktop): mounted, so it keeps its place. */
   visible: boolean;
   live: ReturnType<typeof useMacDesktopLiveView>;
+  /** The lane is on a DAEX Cloud Mac: its one live frame is the picture. */
+  cloudMac: CloudMacEmbed | null;
   storedFrame: string | null;
   storedSize: FloatingPlayerSize | null;
   ownerLabel: string | null;
@@ -501,9 +552,13 @@ function MacDesktopMiniPlayerBox({
   onClose: () => void;
 }) {
   const decoderHostRef = useRef<HTMLDivElement | null>(null);
-  const pip = useCanvasPictureInPicture(() => decoderHostRef.current?.querySelector("canvas"));
+  const canvasPip = useCanvasPictureInPicture(() => decoderHostRef.current?.querySelector("canvas"));
+  const cloudMacPip = useCloudMacPictureInPicture(cloudMac?.screen ?? null);
+  const pip = cloudMac ? cloudMacPip : canvasPip;
   const stopPip = pip.stop;
-  const decoderPlaying = Boolean(live.url) && live.status === "playing";
+  const decoderPlaying = cloudMac ? cloudMac.pictureStatus === "playing" : Boolean(live.url) && live.status === "playing";
+  const pictureShown = decoderPlaying || cloudMac?.pageShown === true;
+  const noPicture = cloudMac ? cloudMac.gaveUp || cloudMac.phase === "error" : live.gaveUp || live.status === "error";
 
   const source = floatingPlayerSourceSize(live.dimensions ?? storedSize, DESKTOP_FALLBACK);
   const [initial] = useState(readMacDesktopMiniPlayerChoice);
@@ -517,8 +572,8 @@ function MacDesktopMiniPlayerBox({
   // The player lost the decoder (the pane took it back, the player was closed,
   // the display went away): the PiP window would freeze on the last frame.
   useEffect(() => {
-    if (pip.active && !live.url) stopPip();
-  }, [live.url, pip.active, stopPip]);
+    if (pip.active && !live.url && !cloudMac) stopPip();
+  }, [cloudMac, live.url, pip.active, stopPip]);
 
   // `ade ui show floating-mac-desktop` answers "shown" only while this is set.
   const shown = visible || pip.active;
@@ -550,7 +605,7 @@ function MacDesktopMiniPlayerBox({
         onClose();
       }}
       pip={{
-        supported: isWorkLivePictureInPictureSupported(),
+        supported: isWorkLivePictureInPictureSupported() && (!cloudMac || isAdeAvailable(window.ade?.cloud?.macViewPictureInPicture)),
         ready: decoderPlaying,
         onToggle: () => (pip.active ? stopPip() : void pip.enter()),
       }}
@@ -587,10 +642,15 @@ function MacDesktopMiniPlayerBox({
             className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain"
           />
         ) : null}
-        {live.url ? (
+        {cloudMac?.screen && cloudMac.phase === "ready" ? (
+          // Under the drag layer: the frame itself takes no pointer here.
+          <div className={cn("pointer-events-none absolute inset-0", pictureShown ? null : "opacity-0")}>
+            <CloudMacScreenPlace screen={cloudMac.screen} priority={CLOUD_MAC_PLACE_PRIORITY.card} />
+          </div>
+        ) : live.source ? (
           <div ref={decoderHostRef} data-mac-mini-decoder="" className="pointer-events-none absolute inset-0">
             <H264StreamView
-              source={{ kind: "http", url: live.url }}
+              source={live.source}
               reconnectNonce={live.reconnectNonce}
               onStatus={live.onStatus}
               onDimensions={live.onDimensions}
@@ -599,7 +659,7 @@ function MacDesktopMiniPlayerBox({
             />
           </div>
         ) : null}
-        {!decoderPlaying && !off && (live.gaveUp || live.status === "error") ? (
+        {!pictureShown && !off && noPicture ? (
           /* The stream sent no picture, or failed. Said over the last frame
              too: a still picture must not pass for a live one. */
           <div
@@ -615,12 +675,12 @@ function MacDesktopMiniPlayerBox({
               )}
               // The picture moves the player; this button must not.
               onPointerDown={(event) => event.stopPropagation()}
-              onClick={live.restart}
+              onClick={cloudMac ? cloudMac.retry : live.restart}
             >
               Retry
             </button>
           </div>
-        ) : !storedFrame && !decoderPlaying && !off ? (
+        ) : !storedFrame && !pictureShown && !off ? (
           <p
             data-mac-mini-connecting=""
             className="absolute inset-0 flex items-center justify-center font-sans text-[12px] text-fg/70"

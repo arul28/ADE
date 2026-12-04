@@ -14,6 +14,13 @@ func macDesktopIsMainDisplay(_ display: WorkToolsMacDesktopDisplay?) -> Bool {
   return origin.x == 0 && origin.y == 0
 }
 
+/// What a waiting line calls the computer whose screen this is.
+func macDesktopHostName(_ desktop: WorkToolsMacDesktopState?) -> String {
+  guard let desktop else { return "this lane's machine" }
+  if desktop.linuxDesktop != nil { return "the Linux computer" }
+  return desktop.windowsDesktop == nil ? "the Mac" : "the PC"
+}
+
 /// Turns host errors into phone copy. Mac Desktop driver errors cross the
 /// runtime boundary as `CODE: message`, while sync commands can also carry the
 /// code separately in `ADEErrorCode`. Strip either form before displaying it.
@@ -55,18 +62,54 @@ func macDesktopVisibleMessage(_ rawMessage: String?, code explicitCode: String? 
   }
 }
 
-/// The phone's Stop for a Windows screen, in the desktop's words
-/// (`STOP_CONFIRM_COPY` in `MacDesktopStopConfirm.tsx`), per seat.
-let windowsPrivateStopAction = "Stop the private Windows screen"
-let windowsPrivateStopConsequence = "The private screen signs out, and apps this lane opened there close, even with unsaved work."
-let windowsSharedStopAction = "Stop using your main Windows desktop"
-let windowsSharedStopConsequence = "The agent stops working on your desktop, and windows it moved off-screen come back."
+/// The lane's screen as Stop sees it: `mac`, `linux`, `private` or `shared`.
+/// Nil while there is none.
+func laneScreenSeat(_ desktop: WorkToolsMacDesktopState?) -> String? {
+  guard let desktop, desktop.display != nil else { return nil }
+  if desktop.linuxDesktop != nil { return "linux" }
+  return desktop.windowsDesktop == nil ? "mac" : windowsDesktopSeat(desktop.windowsDesktop, display: desktop.display)
+}
 
-/// The confirm title and consequence for stopping a seat (`private` | `shared`).
-func windowsDesktopStopCopy(seat: String?) -> (action: String, consequence: String) {
-  seat == "shared"
-    ? (windowsSharedStopAction, windowsSharedStopConsequence)
-    : (windowsPrivateStopAction, windowsPrivateStopConsequence)
+/// Hand mirror of `SCREEN_STOP_LABELS` (desktop `macDesktopStopCopy.ts`).
+func laneScreenStopLabel(seat: String) -> String {
+  switch seat {
+  case "linux": return "Stop Linux Desktop"
+  case "private": return "Stop the private Windows screen"
+  case "shared": return "Stop using your main Windows desktop"
+  default: return "Stop Mac Desktop"
+  }
+}
+
+/// What a person can lose when the screen stops, or nil: Stop asks only when
+/// there is something. Hand mirror of desktop `screenStopLoss`.
+func laneScreenStopLoss(seat: String, laneId: String, windows: [WorkToolsMacDesktopWindow]?) -> String? {
+  guard let windows else { return "Apps open on it quit, even with unsaved work." }
+  let ownScreen = seat == "linux" || seat == "private"
+  let lane = workParseRemoteLaneId(laneId)?.laneId ?? laneId
+  var apps: [String] = []
+  for window in windows where (window.laneId ?? lane) == lane && (ownScreen || (window.origin ?? "ade_launched") == "ade_launched") {
+    if !apps.contains(window.appName) { apps.append(window.appName) }
+  }
+  guard let last = apps.last else { return nil }
+  if apps.count == 1 { return "\(last) quits, even with unsaved work." }
+  let named = apps.count > 3 ? Array(apps.prefix(2)) + ["\(apps.count - 2) more apps"] : apps
+  return "\(named.dropLast().joined(separator: ", ")) and \(named[named.count - 1]) quit, even with unsaved work."
+}
+
+extension View {
+  /// Stop's question, shown while `loss` says what would be lost.
+  func laneScreenStopQuestion(seat: String?, loss: Binding<String?>, onStop: @escaping () -> Void) -> some View {
+    let label = laneScreenStopLabel(seat: seat ?? "mac")
+    return confirmationDialog(
+      "\(label)?",
+      isPresented: Binding(get: { loss.wrappedValue != nil }, set: { if !$0 { loss.wrappedValue = nil } }),
+      titleVisibility: .visible,
+      presenting: loss.wrappedValue
+    ) { _ in
+      Button(label, role: .destructive, action: onStop)
+      Button("Keep running", role: .cancel) {}
+    } message: { Text($0) }
+  }
 }
 
 func macDesktopVisibleMessage(for error: Error, hostIsWindows: Bool = false) -> String {
@@ -127,7 +170,8 @@ struct MacDesktopViewerOverlay: Equatable {
 func macDesktopViewerOverlay(
   phase: MacDesktopLiveSession.Phase,
   hasFrame: Bool,
-  hostError: String?
+  hostError: String?,
+  hostName: String = "the Mac"
 ) -> MacDesktopViewerOverlay? {
   let hostMessage = macDesktopVisibleMessage(hostError)
   switch phase {
@@ -139,7 +183,7 @@ func macDesktopViewerOverlay(
     return hasFrame ? nil : MacDesktopViewerOverlay(message: "Not connected.", busy: false, offersReconnect: true)
   case .connecting:
     return MacDesktopViewerOverlay(
-      message: hasFrame ? "Reconnecting…" : "Connecting to the Mac…",
+      message: hasFrame ? "Reconnecting…" : "Connecting to \(hostName)…",
       busy: true,
       offersReconnect: false
     )
@@ -193,16 +237,16 @@ struct MacDesktopViewerOrientation: Equatable {
   /// The orientation when the viewer opened. A turn the viewer made itself
   /// goes back to this on close.
   var openedIn: UIInterfaceOrientation = .portrait
-  /// Where the phone was when Take control forced landscape. Nil while not
+  /// Where the phone was when Take over forced landscape. Nil while not
   /// in control.
   private(set) var restoreAfterControl: UIInterfaceOrientation?
-  /// True after Take control turned the phone.
+  /// True after Take over turned the phone.
   private(set) var turnedByViewer = false
 
-  /// Take control holds landscape until Return.
+  /// Take over holds landscape until Return.
   var locksLandscape: Bool { restoreAfterControl != nil }
 
-  /// Take control: remember the orientation, then ask for landscape. A phone
+  /// Take over: remember the orientation, then ask for landscape. A phone
   /// that is already in landscape stays on the side it is on.
   mutating func beginControl(current: UIInterfaceOrientation) -> UIInterfaceOrientationMask? {
     guard restoreAfterControl == nil else { return nil }
@@ -212,7 +256,7 @@ struct MacDesktopViewerOrientation: Equatable {
     return .landscape
   }
 
-  /// Return: the orientation from before Take control.
+  /// Return: the orientation from before Take over.
   mutating func endControl() -> UIInterfaceOrientationMask? {
     guard let previous = restoreAfterControl else { return nil }
     restoreAfterControl = nil

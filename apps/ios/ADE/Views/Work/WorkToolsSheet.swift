@@ -144,6 +144,8 @@ struct WorkToolsSheet: View {
   var previewPendingCloseTabId: String?
   /// Shows `previewFrame` as the live picture, with Take control.
   var previewLiveBrowser = false
+  /// DEBUG fixture: the live tab's page failed to load, with this reason.
+  var previewLiveLoadError: String? = nil
   #endif
 
   /// The host serves live frames of a browser tab.
@@ -358,7 +360,8 @@ struct WorkToolsSheet: View {
               inControl: $browserInControl,
               send: { event in sendBrowserInput(event, tabId: tabId) },
               phoneSize: desktopIgnoresPhoneSize ? nil : $browserPhoneSize,
-              sizeNote: browserPhoneSize ? liveFrameInfo?.viewportNote : nil
+              sizeNote: browserPhoneSize ? liveFrameInfo?.viewportNote : nil,
+              loadError: liveFrameInfo?.loadError?.description
             )
           } else {
             lastFrameCard
@@ -611,7 +614,9 @@ struct WorkToolsSheet: View {
 
   private var footerHint: String {
     guard tool == .browser else { return "Control from the desktop" }
-    if liveFrame != nil, canControlBrowser { return "Take control to tap, scroll and type in the page." }
+    if liveFrame != nil, canControlBrowser, liveFrameInfo?.loadError == nil {
+      return "Take control to tap, scroll and type in the page."
+    }
     return canCloseTabs ? "Close tabs here. Browse from the desktop." : "Control from the desktop"
   }
 
@@ -635,6 +640,12 @@ struct WorkToolsSheet: View {
     if previewLiveBrowser {
       liveFrame = previewFrame
       liveFrameTabId = previewFrame == nil ? nil : tabId
+      if let previewLiveLoadError {
+        liveFrameInfo = WorkToolsBrowserTabFrame(
+          tabId: tabId,
+          loadError: WorkToolsBrowserTabLoadError(code: -102, description: previewLiveLoadError)
+        )
+      }
       return
     }
     #endif

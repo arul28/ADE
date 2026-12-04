@@ -1345,6 +1345,8 @@ export const IPC = {
   cloudSetPhoneProvider: "ade.cloud.setPhoneProvider",
   /** A signed NoMac view link for a running DAEX Cloud Mac's screen (`CloudMacViewLink`, or null from an older server). Account level: no pin. */
   cloudMacView: "ade.cloud.macView",
+  /** Opens or closes the picture-in-picture window of a NoMac view page this window frames. This window only: no pin. */
+  cloudMacViewPictureInPicture: "ade.cloud.macViewPictureInPicture",
   cloudPickPlanCleanup: "ade.cloud.pickPlanCleanup",
   /** Enters a friend's invite (a link or a code) for this account (`CloudInviteRedeemOutcome`). Account level: no pin. */
   cloudRedeemInvite: "ade.cloud.redeemInvite",
@@ -1445,6 +1447,11 @@ export const IPC = {
   passwordsCall: "ade.passwords.call",
   /** Settings › Passwords & Secrets: Reveal / Copy after Touch ID or Windows Hello, on this computer. */
   passwordsReveal: "ade.passwords.reveal",
+  /**
+   * A card's key button on a Mac (Sonoma or later): a native menu under the
+   * password field, which macOS fills with AutoFill → Passwords. The window's own UI: no pin.
+   */
+  passwordsAppleAutofillMenu: "ade.passwords.appleAutofillMenu",
   /** Passwords & Secrets: pick a .env file on this computer; its entries come back to choose from. */
   passwordsChooseEnvFile: "ade.passwords.chooseEnvFile",
   /** Passwords & Secrets: this computer's projects, by the key their secrets are saved under. */

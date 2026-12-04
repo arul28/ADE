@@ -33,9 +33,6 @@ import { cn } from "../ui/cn";
 // The players' code loads when a device floats (WorkDeviceMiniPlayers).
 import { AppleDeviceMiniPlayer, AndroidDeviceMiniPlayer } from "./WorkDeviceMiniPlayers";
 import { useWorkShowRequests } from "./useWorkShowRequests";
-import { AppleShutdownConfirmHost } from "../apple/AppleShutdownConfirm";
-import { AndroidShutdownConfirmHost } from "../android/AndroidShutdownConfirm";
-import { MacDesktopStopConfirmHost } from "../chat/MacDesktopStopConfirm";
 import { NativeToolFeedsProvider } from "./NativeToolFeedsContext";
 import { useRemoteDeviceTabs } from "./useRemoteDeviceTabs";
 import { useWorkSidebarTool } from "./useWorkSidebarTool";
@@ -1573,12 +1570,13 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     setTool: setWorkSidebarTool,
     showTool: showWorkSidebarTool,
     addTool: addWorkSidebarTool,
+    closedTools: closedWorkTools,
     closeTool: closeWorkSidebarTool,
+    noteToolEnded: noteWorkToolEnded,
   } = useWorkSidebarTool(
     activeLaneId,
     workToolsLanePin,
-    // The chat the pane's tools are attached to, so closing a tab can stop the
-    // tool with the right owner.
+    // The chat the pane's tools are attached to.
     contextTarget?.kind === "chat" ? contextTarget.sessionId : null,
   );
 
@@ -1613,6 +1611,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     activeLaneId,
     workSidebarVisible,
     workSidebarTool,
+    closedWorkTools,
     setWorkSidebarTool,
     showWorkSidebarTool,
   });
@@ -2125,6 +2124,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
               active={active}
               laneId={activeLaneId}
               activeTool={workSidebarVisible ? workSidebarTool : null}
+              closedTools={closedWorkTools}
+              onToolEnded={noteWorkToolEnded}
               // The chat you are reading. The card only shows sessions owned by
               // it; a CLI session is not a chat, so its tools are held back too.
               chatSessionId={activeWorkSession && isChatToolType(activeWorkSession.toolType)
@@ -2142,16 +2143,6 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             <AppleDeviceMiniPlayer onOpenInPane={openAppleTool} surface={appleMiniPlayerSurface} />
             {/* The Android slot: one emulator floats beside the Apple device. */}
             <AndroidDeviceMiniPlayer onOpenInPane={openAndroidTool} surface={appleMiniPlayerSurface} />
-            {/*
-              §B3's "Shut down {device}?" — mounted beside the player because
-              they are the same story: one asks before the tab close powers the
-              device off, the other catches it when the pane merely closes. It
-              renders nothing until something asks.
-            */}
-            <AppleShutdownConfirmHost />
-            <AndroidShutdownConfirmHost />
-            {/* The Mac Desktop tab's "Stop Mac Desktop?", for the same reason. */}
-            <MacDesktopStopConfirmHost />
           </div>
           {/* Resize handle stays a row-level sibling so its width math is correct. */}
           {workSidebarVisible && !workToolsMaximized ? (
@@ -2239,6 +2230,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       sortedLanes,
       setWorkSidebarTool,
       closeWorkSidebarTool,
+      closedWorkTools,
+      noteWorkToolEnded,
       workSidebarTool,
       workSidebarOpenTools,
       work.workSidebarWidthPct,

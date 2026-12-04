@@ -6,6 +6,7 @@ import { sceneThreePlugin } from "./vite.sceneThree";
 import { linearPreloadHelperPlugin } from "./vite.preloadHelper";
 import { asciiChunksPlugin } from "./vite.asciiChunks";
 import { bootChunks } from "./vite.bootChunks";
+import { phosphorPrunePlugin } from "./vite.phosphorPrune";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -83,6 +84,10 @@ export default defineConfig(({ mode }) => ({
     react(),
     skipBrowserMockSnapshotForAppWindow(),
     sceneThreePlugin(),
+    phosphorPrunePlugin([
+      path.resolve(__dirname, "src/renderer"),
+      path.resolve(__dirname, "src/shared"),
+    ]),
     // The Electron build only: the website demo (`--mode demo`) keeps Vite's helper.
     // `ADE_VITE_PRELOAD_HELPER=vite` builds with Vite's own helper, for an A/B.
     ...(mode !== "demo" && process.env.ADE_VITE_PRELOAD_HELPER !== "vite" ? [linearPreloadHelperPlugin()] : []),

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { JiraMark, JIRA_BRAND } from "../lanes/jiraBrand";
-import { LinearPaneModal, type IssuePaneBrand } from "../app/LinearPaneModal";
+import type { IssuePaneBrand } from "../app/LinearPaneModal";
 import { requestIssueCreate } from "../../lib/issueCreateRequests";
 import {
   clearPendingJiraIssuesPaneRequest,
@@ -10,10 +10,12 @@ import {
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { cn } from "../ui/cn";
 import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
-import { JiraIssuesPane } from "./JiraIssuesPane";
 import { useIssueTopBarPreferences } from "./issueTopBarPreferences";
 import { useJiraConnectionStatus } from "./jiraIssueStore";
 import { useActiveRepositoryReader } from "../../state/repositoryScope";
+
+const LinearPaneModal = React.lazy(() => import("../app/LinearPaneModal").then((m) => ({ default: m.LinearPaneModal })));
+const JiraIssuesPane = React.lazy(() => import("./JiraIssuesPane").then((m) => ({ default: m.JiraIssuesPane })));
 
 const JIRA_PANE_BRAND: IssuePaneBrand = {
   surface: JIRA_BRAND.surface,
@@ -95,35 +97,37 @@ export function JiraIssuesButton({
   return (
     <>
       {showTrigger && visible ? trigger : null}
-      {status?.connected && status.siteUrl ? (
-        <LinearPaneModal
-          open={open}
-          ariaLabel="Jira issues"
-          brand={JIRA_PANE_BRAND}
-          mark={<JiraMark size={14} />}
-          headerTitle={siteLabel}
-          headerSubtitle={status.email ?? "Connected"}
-          loading={loading}
-          refreshTitle="Refresh Jira issues"
-          closeTitle="Close Jira issues"
-          onRefresh={() => {
-            setRefreshKey((key) => key + 1);
-            void refresh();
-          }}
-          onNew={() => requestIssueCreate({ provider: "jira", origin: "pane" })}
-          newTitle="New Jira issue"
-          onClose={() => setOpen(false)}
-          footer={(
-            <MenuSettingsFooter
-              entryId="integrations.jira-top-bar"
-              label="Jira settings…"
-              onBeforeNavigate={() => setOpen(false)}
-              className="w-auto"
-            />
-          )}
-        >
-          <JiraIssuesPane siteUrl={status.siteUrl} refreshKey={refreshKey} pin={pin} />
-        </LinearPaneModal>
+      {status?.connected && status.siteUrl && open ? (
+        <React.Suspense fallback={null}>
+          <LinearPaneModal
+            open={open}
+            ariaLabel="Jira issues"
+            brand={JIRA_PANE_BRAND}
+            mark={<JiraMark size={14} />}
+            headerTitle={siteLabel}
+            headerSubtitle={status.email ?? "Connected"}
+            loading={loading}
+            refreshTitle="Refresh Jira issues"
+            closeTitle="Close Jira issues"
+            onRefresh={() => {
+              setRefreshKey((key) => key + 1);
+              void refresh();
+            }}
+            onNew={() => requestIssueCreate({ provider: "jira", origin: "pane" })}
+            newTitle="New Jira issue"
+            onClose={() => setOpen(false)}
+            footer={(
+              <MenuSettingsFooter
+                entryId="integrations.jira-top-bar"
+                label="Jira settings…"
+                onBeforeNavigate={() => setOpen(false)}
+                className="w-auto"
+              />
+            )}
+          >
+            <JiraIssuesPane siteUrl={status.siteUrl} refreshKey={refreshKey} pin={pin} />
+          </LinearPaneModal>
+        </React.Suspense>
       ) : null}
     </>
   );

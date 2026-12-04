@@ -1386,6 +1386,7 @@ describe("createCtoOperatorTools", () => {
       machine: "Studio",
       domain: "automation_planner",
       action: "simulate",
+      purpose: "try the new automation",
     } as never) as any;
 
     expect(onHome).toMatchObject({ success: true, machineId: "home-id", isThisMachine: true, readOnly: true });

@@ -404,11 +404,11 @@ and published atomically to `<ade home>/runtime-sidecars/<tag>/<target>/`.
 ## Standalone runtime install
 
 ```bash
-curl -fsSL https://ade-app.dev/install.sh | sh
+curl -fsSL https://daex.dev/install.sh | sh
 ```
 
 ```powershell
-irm https://ade-app.dev/install.ps1 | iex
+irm https://daex.dev/install.ps1 | iex
 ```
 
 `apps/web/api/install.ts` proxies the release assets. The script
@@ -721,7 +721,7 @@ closed.
 - **Where.** Connections (machine rows and the connection status), Work and
   Chat (the session list, the chat pane and composer, and the open-failure
   banner for that machine), the web client,
-  and iOS (Settings › Machines rows, the account machine list, the connection
+  and iOS (Settings › Your computers rows, the account machine list, the connection
   card, the Work machine chip). iOS skips the "wake it?" prompt for a machine
   that is updating.
 

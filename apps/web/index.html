@@ -4,17 +4,100 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <script>
-      // One address to remember: a signed-in visitor to ade-app.dev/ goes straight to the web app.
-      // ADE Web sets `ade_signed_in=1` on .ade-app.dev at sign-in and clears it at sign-out or when
-      // its session is gone (webclient/account/client.ts, writeSignedInMarker). It carries no token,
-      // so it only picks the page. Only a bare "/" redirects: never a section (#...) or `?home` (the app's "ADE website" link).
+      // One address to remember: a signed-in visitor to "/" goes straight to the web app.
+      // DAEX on the web sets `ade_signed_in=1` on .ade-app.dev at sign-in and clears it at sign-out or
+      // when its session is gone (webclient/account/client.ts, writeSignedInMarker). It carries no token,
+      // so it only picks the page. Only a bare "/" redirects: never a section (#...) or `?home` (the app's website link).
+      //
+      // daex.dev can't read that cookie. It remembers that this browser opened the web app from here, and only
+      // then asks ade-app.dev (`?from=daex.dev`), which opens the app or sends the visitor back (`?home=signed-out`).
       (function () {
         try {
+          var OPENED_APP = "daex.opened-web-app.v1";
           var host = location.hostname;
-          if (host !== "ade-app.dev" && host !== "www.ade-app.dev") return;
-          // A section link (/#features) or `?home` asks for the website itself.
-          if (location.pathname !== "/" || location.hash || /(^|[?&])home(=|&|$)/.test(location.search.slice(1))) return;
-          if (/(?:^|;\s*)ade_signed_in=1(?:;|$)/.test(document.cookie)) location.replace("https://app.ade-app.dev/");
+          var query = new URLSearchParams(location.search);
+          var bare = location.pathname === "/" && !location.hash && !query.has("home");
+          // `src/main.tsx` draws nothing on a page that is leaving: no flash, and no visit counted.
+          var leave = function (url) {
+            document.documentElement.dataset.leaving = "true";
+            location.replace(url);
+          };
+
+          if (host === "ade-app.dev" || host === "www.ade-app.dev") {
+            var signedIn = bare && /(?:^|;\s*)ade_signed_in=1(?:;|$)/.test(document.cookie);
+            var asked = bare && query.get("from") === "daex.dev";
+            var optedOut = false;
+            var carried = false;
+            try {
+              optedOut = localStorage.getItem("ade.analytics.enabled.v1") === "false";
+              carried = !!localStorage.getItem("ade.analytics.opt-out-carried.v1");
+            } catch (e) {}
+            // An analytics opt-out saved here is handed to daex.dev once (`setMarketingAnalyticsEnabled` re-arms it),
+            // and with every visitor sent back there. Links that only work on this domain stay here.
+            var handOver =
+              optedOut &&
+              (!carried || (asked && !signedIn)) &&
+              window.top === window &&
+              !/^\/(open|invite|pair|device)(\/|$)/.test(location.pathname);
+            if (signedIn && !handOver) {
+              leave("https://app.ade-app.dev/");
+            } else if (asked || handOver) {
+              query.delete("from");
+              if (signedIn) query.set("to", "app");
+              else if (asked) query.set("home", "signed-out");
+              if (handOver) {
+                localStorage.setItem("ade.analytics.opt-out-carried.v1", "true");
+                query.set("analytics", "off");
+              }
+              if (asked) {
+                // Without a referrer, so the visit doesn't count as one that ade-app.dev sent.
+                var meta = document.createElement("meta");
+                meta.name = "referrer";
+                meta.content = "no-referrer";
+                document.head.appendChild(meta);
+              }
+              leave("https://daex.dev" + location.pathname + "?" + query + location.hash);
+            }
+            return;
+          }
+
+          if (host !== "daex.dev") return;
+          if (query.get("analytics") === "off") {
+            // Never over a choice made on this domain.
+            if (localStorage.getItem("ade.analytics.enabled.v1") === null) localStorage.setItem("ade.analytics.enabled.v1", "false");
+            query.delete("analytics");
+            var rest = query.toString();
+            history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+          }
+          if (query.get("to") === "app") {
+            localStorage.setItem(OPENED_APP, "true");
+            leave("https://app.ade-app.dev/");
+            return;
+          }
+          if (query.get("home") === "signed-out") {
+            localStorage.removeItem(OPENED_APP);
+            history.replaceState(null, "", "/");
+          } else if (query.has("home")) {
+            localStorage.setItem(OPENED_APP, "true");
+          } else if (
+            bare &&
+            !location.search &&
+            localStorage.getItem(OPENED_APP) &&
+            // Back and reload keep the website that was there.
+            performance.getEntriesByType("navigation")[0].type === "navigate"
+          ) {
+            leave("https://ade-app.dev/?from=daex.dev");
+            return;
+          }
+          var remember = function (event) {
+            var link = event.target instanceof Element && event.target.closest('a[href^="https://app.ade-app.dev"]');
+            if (!link || event.button > 1) return;
+            try {
+              localStorage.setItem(OPENED_APP, "true");
+            } catch (e) {}
+          };
+          document.addEventListener("click", remember, true);
+          document.addEventListener("auxclick", remember, true);
         } catch (e) {}
       })();
     </script>
@@ -31,8 +114,8 @@
       content="One app for every AI coding agent, on every machine you own. DAEX Cloud keeps your agents working with the laptop closed, with unlimited Small cloud computers on the free plan."
     />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://ade-app.dev" />
-    <meta property="og:image" content="https://ade-app.dev/og-image.png" />
+    <meta property="og:url" content="https://daex.dev" />
+    <meta property="og:image" content="https://daex.dev/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
 
@@ -42,7 +125,7 @@
       name="twitter:description"
       content="One app for every AI coding agent, on every machine you own. DAEX Cloud keeps your agents working with the laptop closed, with unlimited Small cloud computers on the free plan."
     />
-    <meta name="twitter:image" content="https://ade-app.dev/og-image.png" />
+    <meta name="twitter:image" content="https://daex.dev/og-image.png" />
 
     <meta name="theme-color" content="#0a0a0f" />
 

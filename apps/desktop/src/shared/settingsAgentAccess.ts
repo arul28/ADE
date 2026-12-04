@@ -1,27 +1,25 @@
 /**
- * Which settings an agent may change, and which only the person may.
+ * Which settings an agent may change, which need the person's yes first, and
+ * which only the person may change.
  *
- * Two lists, one rule:
- *  - **Agents can** change the setup of the work itself: how lanes start and
- *    stay current, lane templates, the notes agents keep, and (outside the
- *    Settings pages) the project config's test suites, automations, overlays
- *    and environments.
- *  - **Only you** change everything else: who can see your work, sign-ins and
- *    keys, money, what agents may do on your computer, the computer itself,
- *    anything that deletes your data, and how ADE works for you.
+ *  - **Agents can** change any setting in `settingValues.ts` with no `ask`,
+ *    and the setup of the work (lane templates, test suites, automations).
+ *  - **Agents ask** for the ones with an `ask` reason: a card in their chat.
+ *  - **Only you** change the rest: sign-ins and keys, the account, and
+ *    settings that have no row in `settingValues.ts` yet.
  *
- * A setting on neither list is a preference, so a new setting is "only you"
- * until someone puts it on the agent list. A listed id must name a manifest
- * entry, once: the iOS catalog generator checks that in CI.
+ * A listed id must name a manifest entry, once: the iOS catalog generator
+ * checks that in CI.
  *
- * This file is the WORDING and the chip's lock. The refusals themselves live
- * in the brain: `ADE_ACTION_CTO_ONLY` / `ADE_ACTION_USER_ONLY` / the person-only
- * config writes in `main/services/adeActions/actionPolicy.ts`. An agent's
- * instructions are never the boundary.
+ * This file is the WORDING and the chip's lock. The card and the refusals live
+ * in the brain (`main/services/settings/settingValuesService.ts`,
+ * `main/services/adeActions/actionPolicy.ts`). An agent's instructions are
+ * never the boundary.
  */
 
-import { MCP_CATALOGUE } from "./mcpCatalogue";
+import { MCP_CATALOGUE_SETTINGS_INDEX } from "./mcpCatalogueIndex";
 import { mcpCatalogueSettingsEntryId } from "./settingsManifest";
+import { SETTING_ASK_REASONS, SETTING_VALUES } from "./settingValues";
 
 export type SettingOwnerOnlyReason =
   | "publishing"
@@ -34,6 +32,7 @@ export type SettingOwnerOnlyReason =
 
 export type SettingAgentAccess =
   | { agent: "can" }
+  | { agent: "asks"; explanation: string }
   | { agent: "owner-only"; reason: SettingOwnerOnlyReason; explanation: string };
 
 /** One plain line per reason: what the chip's card and `ade settings find` say. */
@@ -47,14 +46,9 @@ export const SETTING_OWNER_ONLY_EXPLANATION: Record<SettingOwnerOnlyReason, stri
   preference: "It is your preference.",
 };
 
-/** Settings an agent may change. Everything else is only the person's. */
+/** Settings an agent may change through another command than `daex settings set`. */
 const AGENT_CAN_CHANGE: readonly string[] = [
   "lanes-git.lanes",
-  "lanes-git.new-lane-start",
-  // The pattern and its variables (`branchVars`): no variable source runs
-  // code, so an agent may set the whole naming scheme up for the person.
-  "lanes-git.new-lane-branch-pattern",
-  "lanes-git.lane-templates",
 ];
 
 const OWNER_ONLY: Record<Exclude<SettingOwnerOnlyReason, "preference">, readonly string[]> = {
@@ -68,7 +62,7 @@ const OWNER_ONLY: Record<Exclude<SettingOwnerOnlyReason, "preference">, readonly
     "mcp.servers",
     "mcp.found",
     // Each quick setup adds a server with its keys or sign-in.
-    ...MCP_CATALOGUE.filter((entry) => !entry.native).map((entry) => mcpCatalogueSettingsEntryId(entry.id)),
+    ...MCP_CATALOGUE_SETTINGS_INDEX.map(([id]) => mcpCatalogueSettingsEntryId(id)),
     "agents.providers",
     "agents.accounts",
     "agents.provider.claude",
@@ -150,10 +144,13 @@ const OWNER_ONLY: Record<Exclude<SettingOwnerOnlyReason, "preference">, readonly
 
 const ACCESS_BY_ID: ReadonlyMap<string, SettingAgentAccess> = (() => {
   const map = new Map<string, SettingAgentAccess>();
-  for (const id of AGENT_CAN_CHANGE) map.set(id, { agent: "can" });
   for (const [reason, ids] of Object.entries(OWNER_ONLY) as Array<[SettingOwnerOnlyReason, readonly string[]]>) {
     for (const id of ids) map.set(id, { agent: "owner-only", reason, explanation: SETTING_OWNER_ONLY_EXPLANATION[reason] });
   }
+  for (const entry of SETTING_VALUES) {
+    map.set(entry.entryId, entry.ask ? { agent: "asks", explanation: SETTING_ASK_REASONS[entry.ask] } : { agent: "can" });
+  }
+  for (const id of AGENT_CAN_CHANGE) map.set(id, { agent: "can" });
   return map;
 })();
 
@@ -163,10 +160,7 @@ const PREFERENCE: SettingAgentAccess = {
   explanation: SETTING_OWNER_ONLY_EXPLANATION.preference,
 };
 
-/**
- * Whether an agent may change a setting. Anything not named above is a
- * preference: the person's to choose, and never an agent's by default.
- */
+/** Whether an agent may change a setting. Anything not named above is the person's. */
 export function settingAgentAccess(entryId: string): SettingAgentAccess {
   return ACCESS_BY_ID.get(entryId) ?? PREFERENCE;
 }
@@ -178,7 +172,7 @@ export function settingAgentAccess(entryId: string): SettingAgentAccess {
  */
 export function settingIsProtected(entryId: string): boolean {
   const access = settingAgentAccess(entryId);
-  return access.agent === "owner-only" && access.reason !== "preference";
+  return access.agent === "asks" || (access.agent === "owner-only" && access.reason !== "preference");
 }
 
 /**

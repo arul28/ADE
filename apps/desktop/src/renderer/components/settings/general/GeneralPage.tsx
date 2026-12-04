@@ -149,7 +149,7 @@ function ThisMachineCard({
   const fact = thisMachine ? facts.get(thisMachine.machineId) : undefined;
   return (
     <section className="kit-card ade-gen-card">
-      <CardHead icon={<Desktop size={14} />} title="This machine" action="Machines" onAction={onOpen} />
+      <CardHead icon={<Desktop size={14} />} title="This machine" action="Your computers" onAction={onOpen} />
       <div className="kit-card-body ade-gen-card-body">
         <div className="ade-gen-ident">
           <MachineAvatar

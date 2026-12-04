@@ -960,6 +960,29 @@ struct NewLaneDefaultsSnapshot: Codable, Equatable {
   var branchPrefix: String?
   /// The host's git user name, for the `{user}` branch pattern preset.
   var branchUser: String?
+  /// Branch names when computers can have their own; `defaults` then holds the
+  /// host's. Absent from older hosts.
+  var branchNames: LaneBranchNames? = nil
+
+  /// The names every computer shares: what a save changes.
+  var withSharedBranchNames: NewLaneDefaultsSnapshot {
+    guard let shared = branchNames?.everywhere else { return self }
+    var snapshot = self
+    snapshot.defaults.branchPattern = shared.branchPattern
+    snapshot.defaults.branchVars = shared.branchVars
+    snapshot.defaults.branchFallback = shared.branchFallback
+    return snapshot
+  }
+}
+
+struct LaneBranchNames: Codable, Equatable {
+  var everywhere: LaneBranchNaming
+}
+
+struct LaneBranchNaming: Codable, Equatable {
+  var branchPattern: String
+  var branchVars: [String: LaneBranchVarConfig]?
+  var branchFallback: LaneBranchFallbackConfig?
 }
 
 struct DeviceMarker: Codable, Identifiable, Equatable, Hashable {
@@ -7949,6 +7972,9 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   /// `TerminalSessionSummary.parentIdentityKey` in
   /// `apps/desktop/src/shared/types/sessions.ts`.
   var parentIdentityKey: String? = nil
+  /// The scout that started this chat, when one did. Host-stamped, like
+  /// `parentIdentityKey`; a project CTO from before scouts has none.
+  var parentBotId: String? = nil
   /// Spawn lineage projected from the chat record or CLI resume metadata.
   /// Same-lane `spawnKind == .subagent` chats nest under this parent in the
   /// by-lane Work list. Older hosts omit both keys.
@@ -8048,6 +8074,7 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.cursorCloudAgentId == rhs.cursorCloudAgentId,
       lhs.cursorRuntime == rhs.cursorRuntime,
       lhs.parentIdentityKey == rhs.parentIdentityKey,
+      lhs.parentBotId == rhs.parentBotId,
       lhs.orchestrationParentSessionId == rhs.orchestrationParentSessionId,
       lhs.launchedBySessionId == rhs.launchedBySessionId,
       lhs.spawnKind == rhs.spawnKind,
@@ -8115,6 +8142,7 @@ extension TerminalSessionSummary {
     case cursorCloudAgentId
     case cursorRuntime
     case parentIdentityKey
+    case parentBotId
     case orchestrationParentSessionId
     case launchedBySessionId
     case spawnKind
@@ -8179,6 +8207,7 @@ extension TerminalSessionSummary {
     cursorCloudAgentId = try container.decodeIfPresent(String.self, forKey: .cursorCloudAgentId)
     cursorRuntime = try container.decodeIfPresent(String.self, forKey: .cursorRuntime)
     parentIdentityKey = try container.decodeIfPresent(String.self, forKey: .parentIdentityKey)
+    parentBotId = try container.decodeIfPresent(String.self, forKey: .parentBotId)
     orchestrationParentSessionId = try container.decodeIfPresent(String.self, forKey: .orchestrationParentSessionId)
     launchedBySessionId = try container.decodeIfPresent(String.self, forKey: .launchedBySessionId)
     spawnKind = try container.decodeIfPresent(AgentChatSpawnKind.self, forKey: .spawnKind)
@@ -10291,6 +10320,15 @@ struct WorkToolsBrowserTabFrame: Codable, Equatable {
   /// An HTTP sign-in the page waits on. The phone shows a sign-in sheet and
   /// answers with `WorkToolsBrowserTabInputEvent.httpAuth`. Nil from an older host.
   var pendingHttpAuth: WorkToolsHttpAuthChallenge?
+  /// Why the page did not load. The desktop paints a failed load as a plain
+  /// white page, so the card says why instead. Nil from an older host.
+  var loadError: WorkToolsBrowserTabLoadError?
+}
+
+/// A tab's failed page load, from `WorkToolsBrowserTabFrame.loadError`.
+struct WorkToolsBrowserTabLoadError: Codable, Equatable {
+  var code: Int?
+  var description: String?
 }
 
 /// The phone's picture of a tab, in points, and the screen scale. Sent with
@@ -10436,6 +10474,9 @@ struct WorkToolsMacDesktopWindow: Codable, Equatable, Identifiable {
   var id: Int
   var appName: String
   var title: String?
+  var laneId: String? = nil
+  /// `ade_launched`: DAEX opened the app here, and Stop quits it.
+  var origin: String? = nil
 }
 
 /// Who is driving the lane's screen. `holder` is `agent` or `user`; an unknown

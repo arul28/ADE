@@ -1181,6 +1181,7 @@ export function Device3DView(props: Device3DViewProps) {
     <div ref={hostRef} className={cn("relative h-full w-full min-h-0 min-w-0", props.className)}>
       <canvas
         ref={canvasRef}
+        data-device-picture=""
         tabIndex={props.interactive ? 0 : -1}
         aria-label={props.ariaLabel}
         role="application"

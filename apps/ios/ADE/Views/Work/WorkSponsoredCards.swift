@@ -398,6 +398,9 @@ struct WorkSponsoredDockSlot: View {
   let sessionId: String
   /// A turn runs now: the previous reply's card stays.
   let turnActive: Bool
+  /// A question, approval or permission waits on the person: no card, not
+  /// even the one a running turn keeps from the previous reply.
+  var waitingOnPerson = false
   /// The latest finished turn (fresh), or nil while one runs.
   let turn: CloudSponsoredTurn?
   @ObservedObject var slot: WorkSponsoredSlotModel
@@ -426,7 +429,7 @@ struct WorkSponsoredDockSlot: View {
   }
 
   private var shown: WorkSponsoredPlacedAd? {
-    guard instanceId != nil || freeModels != nil, let kept, kept.turnId == turn?.turnId || turnActive,
+    guard !waitingOnPerson, instanceId != nil || freeModels != nil, let kept, kept.turnId == turn?.turnId || turnActive,
           workSponsoredPlacedAllowed(kept, slot: slot, store: store, account: accountStore, freeModels: freeModels) else { return nil }
     return kept
   }
@@ -776,7 +779,7 @@ struct WorkSponsoredConsentCard: View {
 
   private var howItWorks: some View {
     Button {
-      if let url = URL(string: "https://ade-app.dev/privacy#sponsored") { UIApplication.shared.open(url) }
+      if let url = URL(string: "https://daex.dev/privacy#sponsored") { UIApplication.shared.open(url) }
     } label: {
       HStack(spacing: 3) {
         Text("How it works")

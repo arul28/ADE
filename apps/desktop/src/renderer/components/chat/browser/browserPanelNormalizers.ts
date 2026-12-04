@@ -251,6 +251,16 @@ export function normalizeTabHandoff(value: unknown): BuiltInBrowserTabHandoff | 
   };
 }
 
+/**
+ * Whether main said the page is on screen, or null when the payload does not
+ * say. `normalizeStatus` falls back to the previous value for a missing field,
+ * which is right for display and wrong for "main's answer": an older main's
+ * partial event carries no `visible` at all.
+ */
+export function reportedVisibility(value: unknown): boolean | null {
+  return isRecord(value) && typeof value.visible === "boolean" ? value.visible : null;
+}
+
 export function normalizeStatus(value: unknown, previous: BuiltInBrowserStatus | null): BuiltInBrowserStatus {
   if (!isRecord(value)) {
     return {

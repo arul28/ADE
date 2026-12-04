@@ -4190,8 +4190,8 @@ export const SessionListPane = React.memo(function SessionListPane({
               className="mx-1.5 mb-1.5 border-l border-fg/[0.08] px-2 py-1 text-[10px] leading-relaxed text-muted-fg/65"
               data-testid="archived-lane-explanation"
             >
-              This lane is archived, but these chats are not. Restore the lane under Settings › This computer ›
-              Archive, or archive the chats.
+              This lane is archived, but these chats are not. Restore the lane under Settings › Deleted &amp;
+              Archived, or archive the chats.
             </div>
             {renderHandoffCards(laneHandoffJobs)}
             {renderLaneSessionLists(laneId, list)}

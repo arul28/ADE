@@ -1,6 +1,10 @@
 import { encodeCodedErrorMessage, parseCodedErrorMessage } from "../../../shared/codedError";
 import { fetchDevTestSessionToken } from "./devTestSession";
-import { CLOUD_PATHS } from "../../../../../account-directory/src/cloud/contract";
+import {
+  CLOUD_ACCESS_PATH,
+  CLOUD_ACCOUNT_PATH,
+  CLOUD_BILLING_PATHS as CLOUD_BILLING_PATH_MAP,
+} from "../../../../../account-directory/src/cloud/billingPaths";
 import { LATEST_RELEASES_PATH, type LatestReleasesResponse } from "../../../../../account-directory/src/latestReleasesContract";
 import { ACCOUNT_DELETE_PATH } from "../../../../../account-directory/src/clientMinimumContract";
 import { validVersionOn } from "../../../shared/latestByTrack";
@@ -8,7 +12,7 @@ import { captureError } from "../../../shared/sentry/capture";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 // Loaded on the first read, so the signed-out page does not pay for it.
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../../../shared/accountProject";
-import { createCloudApiClient, type CloudApiClient } from "../../../shared/cloudApiClient";
+import type { CloudApiClientOptions } from "../../../shared/cloudApiClient";
 import { cloudClientHeaders } from "../../../shared/cloudClientHeaders";
 import {
   ACCOUNT_MACHINE_CLOUD_COMPUTER_CODE,
@@ -69,13 +73,7 @@ const USERINFO_REQUEST_TIMEOUT_MS = 3_000;
 const DIRECTORY_MUTATION_TIMEOUT_MS = 8_000;
 /** The desktop waits as long for ADE Cloud (`cloudServerProvider.ts`). */
 const CLOUD_REQUEST_TIMEOUT_MS = 20_000;
-const CLOUD_BILLING_PATHS: ReadonlySet<string> = new Set([
-  CLOUD_PATHS.billingCheckout,
-  CLOUD_PATHS.billingPortal,
-  CLOUD_PATHS.billingFreeUnlock,
-  CLOUD_PATHS.billingExtraHours,
-  CLOUD_PATHS.billingPlanCleanup,
-]);
+const CLOUD_BILLING_PATHS: ReadonlySet<string> = new Set(Object.values(CLOUD_BILLING_PATH_MAP));
 const REMOVAL_TIMEOUT_MESSAGE =
   "Removal timed out. Refresh Your computers — if it's still listed, try again.";
 const ACTIVITY_PURGE_FAILED_MESSAGE =
@@ -1147,7 +1145,7 @@ export class BrowserAccountClient {
     body?: Record<string, unknown>;
   }): Promise<{ status: number; body: unknown }> {
     const allowed = request.method === "GET"
-      ? request.path === CLOUD_PATHS.access || request.path === CLOUD_PATHS.account
+      ? request.path === CLOUD_ACCESS_PATH || request.path === CLOUD_ACCOUNT_PATH
       : CLOUD_BILLING_PATHS.has(request.path);
     if (!allowed) throw new Error(encodeCodedErrorMessage("invalid_args", "That account call is not allowed here."));
     // A checkout asks Stripe several things in a row; 8 s is too short for it.
@@ -1186,17 +1184,16 @@ export class BrowserAccountClient {
   }
 
   /**
-   * ADE Cloud's server routes for a browser with no computer (launches, their
-   * queued messages, the account's cloud sign-ins, the model list), with this
-   * browser's own account token. The token goes to the account directory and
-   * nowhere else; null when sign-in isn't configured.
+   * Authenticated transport for DAEX Cloud server routes (`webAccountCloudApi`
+   * in `./cloudApi.ts`). Returning transport options rather than calling
+   * `createCloudApiClient` here keeps the cloud API contract out of the
+   * signed-out entry bundle.
    */
-  cloudApi(): CloudApiClient | null {
+  cloudApiTransport(): CloudApiClientOptions | null {
     const config = this.config;
     if (!config) return null;
-    if (this.cloudApiClient?.baseUrl === config.directoryBaseUrl) return this.cloudApiClient.client;
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const client = createCloudApiClient({
+    return {
       baseUrl: config.directoryBaseUrl,
       accessToken: async () => {
         const startedFor = this.sessionUserId();
@@ -1230,12 +1227,8 @@ export class BrowserAccountClient {
         return await send({ ...headers, authorization: `Bearer ${fresh}` });
       },
       timeoutMs: CLOUD_REQUEST_TIMEOUT_MS,
-    });
-    this.cloudApiClient = { baseUrl: config.directoryBaseUrl, client };
-    return client;
+    };
   }
-
-  private cloudApiClient: { baseUrl: string; client: CloudApiClient } | null = null;
 
   /** A directory call whose path the caller already checked; one retry after a 401. */
   private async allowedDirectoryRequest(request: {

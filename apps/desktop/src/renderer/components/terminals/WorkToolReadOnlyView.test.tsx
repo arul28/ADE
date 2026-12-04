@@ -332,7 +332,7 @@ describe("WorkToolReadOnlyView", () => {
     const startButton = await screen.findByRole("button", { name: "Start desktop" });
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
     fireEvent.click(startButton);
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ laneId: "lane-1" }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ laneId: "lane-1" }, LANE_PIN));
   });
 
   it("does not offer Start once the display exists, and Stop carries the lane", async () => {
@@ -350,7 +350,7 @@ describe("WorkToolReadOnlyView", () => {
     expect(await screen.findByRole("button", { name: "Stop" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Start desktop" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    await waitFor(() => expect(stop).toHaveBeenCalledWith({ laneId: "lane-1" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith({ laneId: "lane-1" }, LANE_PIN));
   });
 
   /* ── Web takeover ─────────────────────────────────────────────────────── */
@@ -428,7 +428,6 @@ describe("WorkToolReadOnlyView", () => {
     // The affordance and the hint change together: the host advertised both
     // halves, so the pane must not still claim control is elsewhere.
     const takeButton = await screen.findByTestId("mac-desktop-web-takeover");
-    expect(screen.getByText("Take control here, or watch from the desktop")).toBeTruthy();
 
     // Fake timers only after the initial load: `findBy` drives its own clock.
     vi.useFakeTimers();
@@ -439,7 +438,7 @@ describe("WorkToolReadOnlyView", () => {
       laneId: "lane-1",
       controllerId: expect.any(String),
       controllerLabel: "DAEX Web",
-    });
+    }, LANE_PIN);
     expect(screen.getByTestId("mac-desktop-web-takeover-banner").textContent).toContain("You have control");
     expect(screen.getByTestId("mac-desktop-web-owner").textContent).toBe("You have control");
     expect(screen.getByText("Return to agent")).toBeTruthy();
@@ -452,7 +451,7 @@ describe("WorkToolReadOnlyView", () => {
     expect(api.renewLease).toHaveBeenCalledWith({
       laneId: "lane-1",
       controllerId: api.takeControl.mock.calls[0]?.[0]?.controllerId,
-    });
+    }, LANE_PIN);
   });
 
   it("badges who drives the lane and whether it is recording", async () => {
@@ -512,7 +511,7 @@ describe("WorkToolReadOnlyView", () => {
       expect(api.returnControl).toHaveBeenCalledWith({
         laneId: "lane-1",
         controllerId: api.takeControl.mock.calls[0]?.[0]?.controllerId,
-      });
+      }, LANE_PIN);
       expect(screen.queryByTestId("mac-desktop-web-takeover-banner")).toBeNull();
     } finally {
       delete (document as unknown as { visibilityState?: unknown }).visibilityState;
@@ -593,7 +592,7 @@ describe("WorkToolReadOnlyView", () => {
           silent: true,
         }),
       },
-    });
+    }, LANE_PIN);
   });
 
   it("returns control on Escape and does not type that key into the lane", async () => {
@@ -616,7 +615,7 @@ describe("WorkToolReadOnlyView", () => {
     await waitFor(() => expect(api.returnControl).toHaveBeenCalledWith({
       laneId: "lane-1",
       controllerId: api.takeControl.mock.calls[0]?.[0]?.controllerId,
-    }));
+    }, LANE_PIN));
     const calls = api.input.mock.calls.map((entry) => (entry[0] as { call?: { kind?: string } })?.call);
     expect(calls.some((call) => call?.kind === "releaseInput")).toBe(true);
     expect(calls.some((call) => call?.kind === "press")).toBe(false);

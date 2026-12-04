@@ -366,10 +366,10 @@ function useWebSessionLimitReached(): number | null {
 }
 
 /**
- * The landing site. `?home` keeps it from sending a signed-in visitor straight
- * back here (it reads the `ade_signed_in` cookie on "/").
+ * The landing site. `?home` asks for the website itself, should its "/" send a
+ * signed-in visitor straight back here (see apps/web/index.html).
  */
-const ADE_WEBSITE_URL = "https://ade-app.dev/?home";
+const ADE_WEBSITE_URL = "https://daex.dev/?home";
 
 function HostedConnectionsPanel({
   machineId = null,

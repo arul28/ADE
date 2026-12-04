@@ -134,6 +134,8 @@ export type ComposioConnectionRecord = {
   label: string;
   /** Optional account email/username hint returned by Composio. */
   accountHint: string | null;
+  /** The id the app search gives agents ("gmail_red-castle"); null until read, "" when there is none. */
+  wordId?: string | null;
   status: ComposioConnectionStatus;
   where: ComposioWhereScope;
   projects: ComposioProjectsScope;

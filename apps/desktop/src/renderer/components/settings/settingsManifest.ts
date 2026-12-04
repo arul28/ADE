@@ -12,6 +12,7 @@ import {
   SETTINGS_ENTRIES,
   SETTINGS_TABS,
   isAdeCloudSettingEntry,
+  findSettingsEntries,
   scoreSettingsEntry,
   settingsEntryById,
   type SettingEntry,
@@ -45,7 +46,7 @@ export function isSettingAvailable(entry: SettingEntry): boolean {
     // a project-scoped setting has nowhere to write, so it is hidden here as
     // it is on the web client with no bound machine.
     if (standaloneSettingsResolver?.() ?? false) {
-      return entry.webOnly !== true && entry.scope !== "account-repo" && entry.scope !== "machine-repo";
+      return entry.webOnly !== true && entry.needsProject !== true && entry.scope !== "account-repo" && entry.scope !== "machine-repo";
     }
     return entry.webOnly !== true;
   }
@@ -184,11 +185,15 @@ export function settingsGroupsForTab(tab: SettingsTabId): string[] {
 export function searchSettingsEntries(query: string): SettingEntry[] {
   const q = query.trim();
   if (!q) return [];
-  return availableSettingsEntries()
+  const phrase = availableSettingsEntries()
     .map((entry) => ({ entry, score: scoreSettingsEntry(entry, q) }))
     .filter((row): row is { entry: SettingEntry; score: number } => row.score !== null)
     .sort((left, right) => left.score - right.score)
     .map((row) => row.entry);
+  // People type words, not our titles: "names for branches" finds Branch names.
+  if (phrase.length > 0 && !/\s/.test(q)) return phrase;
+  const found = new Set(phrase);
+  return [...phrase, ...findSettingsEntries(q, 20, (entry) => !isSettingAvailable(entry)).filter((entry) => !found.has(entry))];
 }
 
 /**

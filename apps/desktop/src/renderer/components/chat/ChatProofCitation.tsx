@@ -7,8 +7,14 @@ import { proofRecordedBeforeRequestLine, readProofProvenance } from "../../../sh
 import { projectArtifactAbsolutePath } from "../../../shared/artifactStreamUrl";
 import { Button } from "../ui/Button";
 import { cn } from "../ui/cn";
-import { ArtifactLightbox, ProofPreviewFailureNotice } from "./ChatComputerUsePanel";
 import { DemoChapters } from "./DemoChapters";
+
+const ArtifactLightbox = React.lazy(() =>
+  import("./ChatComputerUsePanel").then((m) => ({ default: m.ArtifactLightbox })),
+);
+const ProofPreviewFailureNotice = React.lazy(() =>
+  import("./ChatComputerUsePanel").then((m) => ({ default: m.ProofPreviewFailureNotice })),
+);
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { threadMediaAttributes } from "./threadCommentAnchors";
 import { chatMachineMediaSentence, chatMachineReach, useChatMachineWake } from "./useChatMachineWake";
@@ -18,6 +24,7 @@ import {
   isVideoArtifact,
   useArtifactPreview,
 } from "./useArtifactPreview";
+import { useChatPaneScope } from "./agentChatApi";
 import { withChatPin } from "./chatMachinePin";
 import { BRAND } from "../../../shared/brand";
 import { SavedProofPicture, useSavedChatProof } from "./SavedChatProof";
@@ -87,10 +94,15 @@ type CitedArtifactState =
 function useCitedProofArtifact(artifactId: string, enabled = true): CitedArtifactState {
   const { artifactsById } = useContext(ProofCitationContext);
   const scope = useChatRuntimeScope();
+  const paneScope = useChatPaneScope();
+  // A scout's chat: its home answers, never the tab's machine.
+  const ownProof = paneScope?.kind === "bot" ? paneScope.proof ?? null : undefined;
   const known = artifactsById.get(artifactId) ?? null;
   const [fetched, setFetched] = useState<{ key: string; lookup: CitedArtifactLookup } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const machineKey = `${JSON.stringify(scope.pin ?? null)}:${scope.rootPath ?? ""}`;
+  const machineKey = ownProof === undefined
+    ? `${JSON.stringify(scope.pin ?? null)}:${scope.rootPath ?? ""}`
+    : `${paneScope?.modelCatalogScopeKey}:${ownProof ? "live" : "off"}`;
   const key = `${machineKey}|${artifactId}`;
   // A failed lookup is not kept, so the pinned machine coming back asks again
   // instead of leaving the card on "couldn't load" until a remount.
@@ -110,8 +122,12 @@ function useCitedProofArtifact(artifactId: string, enabled = true): CitedArtifac
     const reusable = cached && !(online && !cached.startedOnline && !cached.settled);
     let pending = reusable ? cached.promise : null;
     if (!pending) {
-      pending = withChatPin(scope.pin, (pin) => window.ade.computerUse.listArtifacts({ artifactId, limit: 1 }, pin))
-        .then((rows): CitedArtifactLookup => ({ ok: true, artifact: rows.find((row) => row.id === artifactId) ?? null }))
+      const read = ownProof === undefined
+        ? withChatPin(scope.pin, (pin) => window.ade.computerUse.listArtifacts({ artifactId, limit: 1 }, pin))
+          .then((rows) => rows.find((row) => row.id === artifactId) ?? null)
+        : ownProof?.get(artifactId) ?? Promise.reject(new Error("The scout's home can't answer."));
+      pending = read
+        .then((artifact): CitedArtifactLookup => ({ ok: true, artifact }))
         .catch((): CitedArtifactLookup => ({ ok: false }));
       fetchedArtifacts.set(key, { promise: pending, startedOnline: online, settled: false });
     }
@@ -127,7 +143,7 @@ function useCitedProofArtifact(artifactId: string, enabled = true): CitedArtifac
     return () => {
       cancelled = true;
     };
-  }, [artifactId, attempt, enabled, key, known, online, scope.pin]);
+  }, [artifactId, attempt, enabled, key, known, online, ownProof, scope.pin]);
 
   if (known) return { status: "ready", artifact: known };
   if (!fetched || fetched.key !== key) return { status: "loading" };
@@ -226,7 +242,11 @@ function CitedProofMedia({
       ) : failed && saved.status === "ready" ? (
         <SavedProofPicture proof={saved.proof} label={text} compact={compact} onWake={retryLabel === "Wake" ? retry : null} />
       ) : failed ? (
-        <span className="block"><ProofPreviewFailureNotice failureText={failureText} onRetry={retry} retryLabel={retryLabel} /></span>
+        <span className="block">
+          <React.Suspense fallback={null}>
+            <ProofPreviewFailureNotice failureText={failureText} onRetry={retry} retryLabel={retryLabel} />
+          </React.Suspense>
+        </span>
       ) : preview && image ? (
         <button
           type="button"
@@ -273,15 +293,17 @@ function CitedProofMedia({
         </span>
       ) : null}
       {lightboxOpen && preview ? (
-        <ArtifactLightbox
-          artifact={artifact}
-          preview={fullPreview ?? preview}
-          placeholder={preview}
-          failed={failed}
-          failureText={failureText}
-          onMediaError={onMediaError}
-          onClose={() => setLightboxOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <ArtifactLightbox
+            artifact={artifact}
+            preview={fullPreview ?? preview}
+            placeholder={preview}
+            failed={failed}
+            failureText={failureText}
+            onMediaError={onMediaError}
+            onClose={() => setLightboxOpen(false)}
+          />
+        </React.Suspense>
       ) : null}
     </span>
   );
@@ -300,6 +322,7 @@ export function CitedProofSlot({ artifactId, caption, compact, fallback }: {
   fallback?: React.ReactNode;
 }) {
   const scope = useChatRuntimeScope();
+  const paneScope = useChatPaneScope();
   const machine = useChatMachineWake();
   const reach = chatMachineReach(machine);
   // A cloud chat's picture comes from the account's saved copy first, its
@@ -368,7 +391,7 @@ export function CitedProofSlot({ artifactId, caption, compact, fallback }: {
     // A cloud computer asleep or deleted says so; anything else is a failed read.
     const text = reach
       ? `${chatMachineMediaSentence(reach, "proof", scope.machineName, machine.error, machine.mac)}${reach === "waking" ? "" : cited}`
-      : `Couldn't load this proof from ${scope.isRemote ? scope.machineName : "this computer"}.${cited}`;
+      : `Couldn't load this proof from ${paneScope?.machineName ?? (scope.isRemote ? scope.machineName : "this computer")}.${cited}`;
     // The person's click wakes the chat's own machine; once it is online, read again.
     const action = reach === "asleep"
       ? { label: machine.mac ? "Start" : "Wake", run: () => void machine.wakeThen(retry, { pressed: true }) }
@@ -464,15 +487,17 @@ function ProofActionThumbnailMedia({ artifact, height }: { artifact: ComputerUse
         </button>
       ) : null}
       {lightboxOpen && preview ? (
-        <ArtifactLightbox
-          artifact={artifact}
-          preview={fullPreview ?? preview}
-          placeholder={preview}
-          failed={failed}
-          failureText={externalArtifactUrl(artifact.uri) ? "This proof lives at its source." : explanation}
-          onMediaError={onMediaError}
-          onClose={() => setLightboxOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <ArtifactLightbox
+            artifact={artifact}
+            preview={fullPreview ?? preview}
+            placeholder={preview}
+            failed={failed}
+            failureText={externalArtifactUrl(artifact.uri) ? "This proof lives at its source." : explanation}
+            onMediaError={onMediaError}
+            onClose={() => setLightboxOpen(false)}
+          />
+        </React.Suspense>
       ) : null}
     </span>
   );

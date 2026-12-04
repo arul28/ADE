@@ -370,6 +370,8 @@ enum CtoPreviewData {
       envelope(30, .toolResult(tool: "mcp__ade__finishWork", resultText: #"{"success":true,"id":"ow-1","title":"Scout chat fixes","text":"After Friday's stable, fix desktop, web, and iOS scout chat polish.","outcome":"Moved into the scout chat fixes lane"}"#, itemId: "tc-3b", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.25),
       envelope(9, .toolCall(tool: "mcp__ade__scheduleWork", argsText: #"{"reason":"Recheck PR #482","delaySeconds":1500}"#, itemId: "tc-4", parentItemId: nil, turnId: "t1"), minutesAgo: 29.2),
       envelope(10, .toolResult(tool: "mcp__ade__scheduleWork", resultText: #"{"success":true,"item":{"title":"Recheck PR #482"}}"#, itemId: "tc-4", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.2),
+      // The schedule that call made: its own row would say it twice.
+      envelope(38, .scheduledWorkUpdate(id: "wake-1", kind: "wakeup", status: "scheduled", origin: nil, title: "Recheck PR #482", summary: nil, prompt: nil, reason: nil, cron: nil, nextRunAt: nil, lastRunAt: nil, firedAt: nil, late: nil, recurring: nil, durable: nil, sourceToolUseId: nil, sourceTaskId: nil, turnId: "t1", error: nil), minutesAgo: 29.6),
       envelope(21, .userMessageReaction(targetKey: "turn:t1", emoji: "👀", turnId: "t1"), minutesAgo: 29.9),
       envelope(22, .assistantMessageReaction(targetKey: "item:m-1", emoji: "🎉"), minutesAgo: 28),
       envelope(31, .assistantMessageReaction(targetKey: "item:m-1", emoji: "👍", part: part), minutesAgo: 27.5),
@@ -590,11 +592,7 @@ private struct CtoThreadFixture: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .topBarLeading) {
-            // The phone's real header: back to the Hub, then the CTO's pill.
-            HStack(spacing: 0) {
-              DuoHubBackInCapsule()
-              CtoHeaderPillLabel(model: live)
-            }
+            CtoHeaderPillLabel(model: live)
             .fixedSize()
             .glassEffect(.regular, in: Capsule())
           }

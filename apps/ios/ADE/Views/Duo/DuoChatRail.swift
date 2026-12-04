@@ -34,9 +34,6 @@ struct DuoChatRailActions {
   var onCopySessionDeepLink: () -> Void
   var onTogglePinned: () -> Void
   var onDelete: () -> Void
-  /// The CTO thread: its settings page, beside the thread. Set, the rail is
-  /// the CTO's (Chat Info, CTO Settings) rather than a Work chat's.
-  var onOpenCtoSettings: (() -> Void)? = nil
 }
 
 /// The wide chat's toolbar: the chat's three buckets as buttons, and nothing
@@ -68,8 +65,6 @@ struct DuoChatRail: ViewModifier {
   @Environment(\.duoLayout) private var duo
   @Environment(\.duoWorkFamily) private var family
   @Environment(\.duoRailRetired) private var retired
-  /// The CTO thread's live state (nil on every other chat).
-  @Environment(\.ctoLiveModel) private var ctoLive
   /// The column's frame (global), so the title capsule can span the chat's
   /// own top and the pane's header can start at the hinge.
   /// Horizontal extent only, in whole points: a value that moved with the
@@ -85,10 +80,6 @@ struct DuoChatRail: ViewModifier {
 
   /// A pane (tool, Chat Info, PR) is open on the chat's right.
   private var paneBesideChat: Bool { pane.isOpen && family != .tall }
-
-  /// The CTO thread: no list to go back to, so the header leads with the way
-  /// back to the Hub, and the rail carries the CTO's buttons.
-  private var isCto: Bool { actions.onOpenCtoSettings != nil }
 
   /// Held landscape with the chat alone on the right: the title capsule spans
   /// the chat's top, and the chat's PR capsule sits at its trailing end.
@@ -106,9 +97,8 @@ struct DuoChatRail: ViewModifier {
       // and ⋯ into its own "More". An iPad has no status column beside the
       // bar, so its title keeps more of the width (it cut to "Bump mob…"
       // with 150pt free beside it).
-      // A phone (the CTO thread, compact): the closed display's rail takes
-      // the chat's buttons, so the title has the row; a plain phone's bar
-      // keeps Chat Info and Settings beside it.
+      // A phone: the closed display's rail takes the chat's buttons, so the
+      // title has the row; a plain phone's bar keeps them beside it.
       if !duo.isWide {
         return max(150, columnWidth - (compactEdgeRail ? 24 : 136))
       }
@@ -204,7 +194,7 @@ struct DuoChatRail: ViewModifier {
   @ToolbarContentBuilder
   private func rail27(paneActions: DuoPaneHeaderActions?) -> some ToolbarContent {
     // First, so without the edge bar (iPad, held upright) the tabs menu is the
-    // screen's top-left item on Work and CTO as on every other tab, ahead of
+    // screen's top-left item on Work as on every other tab, ahead of
     // the chat's title. On the edge bar it is the rail's bottom group.
     DuoAppTabsToolbar(includesUtilities: !duo.hasEdgeBar)
     ToolbarItem(placement: .topBarLeading) { header(pane: paneHeader(paneActions)) }
@@ -241,48 +231,6 @@ struct DuoChatRail: ViewModifier {
   /// beside Chat Info; Chat Info · Tools beside a tool or the PR.
   @ViewBuilder
   private var chatButtons: some View {
-    if isCto {
-      ctoButtons
-    } else {
-      workChatButtons
-    }
-  }
-
-  /// The CTO's: Chat Info and CTO Settings (each away while it is the pane),
-  /// and on the edge bar a ⋯ with Activity and Settings, which the rail's
-  /// bottom never carries.
-  @ViewBuilder
-  private var ctoButtons: some View {
-    if !(paneBesideChat && pane.tab == .chatInfo) {
-      chatInfoButton
-        .disabled(!model.isChat)
-    }
-    if !(paneBesideChat && pane.tab == .ctoSettings) {
-      Button {
-        ADEHaptics.light()
-        // A phone has no room beside the thread: settings is a sheet.
-        if !duo.isWide, let openSheet = ctoLive?.onOpenSettings {
-          openSheet()
-        } else {
-          actions.onOpenCtoSettings?()
-        }
-      } label: {
-        Label("CTO Settings", systemImage: DuoToolTab.ctoSettings.symbolName)
-      }
-      .accessibilityIdentifier("Duo.Cto.Settings")
-    }
-    if !paneBesideChat && duo.hasEdgeBar {
-      ADEMenu {
-        DuoAppUtilityMenuItems()
-      } label: {
-        Label("More", systemImage: "ellipsis")
-      }
-      .accessibilityIdentifier("Duo.Cto.More")
-    }
-  }
-
-  @ViewBuilder
-  private var workChatButtons: some View {
     // The lane is shared: who has access, filled while a guest is here now.
     if !paneBesideChat, let laneShare = model.laneShare {
       LaneShareHeaderButton(state: laneShare, inToolbar: true)
@@ -324,7 +272,6 @@ struct DuoChatRail: ViewModifier {
       fills: fills,
       pane: paneHeader,
       showsSidebarButton: showsSidebarButton,
-      showsHubBack: isCto,
       showsPrBadge: fills,
       onToggleSidebar: {
         ADEHaptics.light()
@@ -423,14 +370,9 @@ struct DuoChatHeaderCapsules: View {
   let fills: Bool
   var pane: PaneHeader?
   let showsSidebarButton: Bool
-  /// The ‹ project logo at the capsule's leading end: the way back to the
-  /// Hub for a screen with no list column (the CTO).
-  var showsHubBack = false
   let showsPrBadge: Bool
   let onToggleSidebar: () -> Void
   let onOpenPr: () -> Void
-  /// The CTO thread: its live pill takes the title's place.
-  @Environment(\.ctoLiveModel) private var ctoLive
 
   /// Where the bar puts a leading item, from the column's leading edge
   /// (measured on the inner display). Fixed rather than read back from the
@@ -502,54 +444,12 @@ struct DuoChatHeaderCapsules: View {
         .accessibilityLabel("Show chats")
         .accessibilityIdentifier("Duo.Work.SidebarToggle")
       }
-      if showsHubBack {
-        DuoHubBackInCapsule()
-      }
-      if showsHubBack, let ctoLive {
-        CtoHeaderPillLabel(model: ctoLive)
-      } else {
-        DuoChatTitleBlock(model: model)
-          .padding(.leading, showsSidebarButton || showsHubBack ? 0 : 12)
-          .padding(.trailing, 14)
-      }
+      DuoChatTitleBlock(model: model)
+        .padding(.leading, showsSidebarButton ? 0 : 12)
+        .padding(.trailing, 14)
     }
     .frame(height: Self.height)
     .glassEffect(.regular, in: Capsule())
-  }
-}
-
-/// ‹ and the project's logo inside a header capsule's leading end: back to
-/// the Hub.
-struct DuoHubBackInCapsule: View {
-  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
-  private var syncService: SyncService { syncPublishes.service }
-
-  var body: some View {
-    Button {
-      ADEHaptics.light()
-      syncService.showProjectHub()
-    } label: {
-      HStack(spacing: 4) {
-        Image(systemName: "chevron.left")
-          .font(.system(size: 14, weight: .bold))
-          .foregroundStyle(ADEColor.textSecondary)
-        if let icon = projectIconImage(from: syncService.activeProject?.iconDataUrl) {
-          Image(uiImage: icon).projectIconStyle(size: 22, cornerRadius: 6)
-        } else {
-          Image(systemName: "folder")
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(ADEColor.textSecondary)
-            .frame(width: 22, height: 22)
-        }
-      }
-      .padding(.leading, 12)
-      .padding(.trailing, 10)
-      .frame(height: DuoChatHeaderCapsules.height)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel("Back to all projects")
-    .accessibilityIdentifier("Duo.Cto.HubBack")
   }
 }
 

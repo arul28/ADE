@@ -40,6 +40,7 @@ type StoredLease = {
   holder: MacDesktopLeaseHolderKind;
   holderId: string;
   holderLabel: string | null;
+  ownPointer?: boolean;
   grantedAtMs: number;
   expiresAtMs: number;
   ttlMs: number;
@@ -52,6 +53,7 @@ const toState = (lease: StoredLease): MacDesktopLeaseState => ({
   holder: lease.holder,
   holderId: lease.holderId,
   holderLabel: lease.holderLabel,
+  ...(lease.ownPointer ? { ownPointer: true } : {}),
   grantedAt: iso(lease.grantedAtMs),
   expiresAt: iso(lease.expiresAtMs),
 });
@@ -171,6 +173,7 @@ export function createMacDesktopLeaseRegistry(options: { now?: () => number } = 
       laneId: string;
       controllerId: string;
       controllerLabel?: string | null;
+      ownPointer?: boolean;
       ttlMs?: number | null;
     }): MacDesktopLeaseDecision {
       const atMs = now();
@@ -189,6 +192,7 @@ export function createMacDesktopLeaseRegistry(options: { now?: () => number } = 
         holder: "user",
         holderId: args.controllerId,
         holderLabel: args.controllerLabel?.trim() || "You",
+        ownPointer: args.ownPointer === true,
         grantedAtMs: current?.holder === "user" ? current.grantedAtMs : atMs,
         expiresAtMs: atMs + ttlMs,
         ttlMs,

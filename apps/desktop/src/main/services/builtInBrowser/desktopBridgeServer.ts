@@ -45,6 +45,8 @@ import {
   SCENE_PREVIEW_BRIDGE_PREFIX,
   isScenePreviewBridgeMethod,
 } from "../../../../../ade-cli/src/services/builtInBrowser/scenePreviewBridgeClient";
+import { DESKTOP_SETTINGS_BRIDGE_PREFIX } from "../../../../../ade-cli/src/services/builtInBrowser/desktopSettingsBridgeClient";
+import { isDesktopAppSetting, type DesktopAppSettingsPort, type DesktopAppSettingValue } from "../../../shared/desktopAppSettings";
 import { CLOUD_BRIDGE_PREFIX, isCloudBridgeMethod } from "../../../../../ade-cli/src/services/builtInBrowser/cloudDesktopBridgeClient";
 import { cloudDesktopActions } from "../adeCloud/cloudDesktopActions";
 import {
@@ -196,6 +198,8 @@ export function startBuiltInBrowserDesktopBridgeServer(args: {
    * runtime daemon as `scene_preview.render`. Absent: not found.
    */
   scenePreview?: ((request: ScenePreviewRequest) => Promise<ScenePreviewResult>) | null;
+  /** Settings only this app holds, for `daex settings`. Absent: not found. */
+  desktopSettings?: DesktopAppSettingsPort | null;
   /**
    * Windows: this desktop is running elevated, so the background service
    * cannot open its bridge pipe. The caller tells the user.
@@ -414,6 +418,7 @@ export function startBuiltInBrowserDesktopBridgeServer(args: {
     { prefix: DEMO_ENGINE_BRIDGE_PREFIX, handle: (name, params, connection) => handleDemoEngine(name, params, connection) },
     { prefix: SCENE_PREVIEW_BRIDGE_PREFIX, handle: (name, params) => handleScenePreview(name, params) },
     { prefix: CLOUD_BRIDGE_PREFIX, handle: (name, params) => handleCloud(name, params) },
+    { prefix: DESKTOP_SETTINGS_BRIDGE_PREFIX, handle: (name, params) => handleDesktopSettings(name, params) },
   ];
 
   async function handleRequest(request: JsonRpcRequest, connection: BridgeConnectionState): Promise<unknown> {
@@ -634,6 +639,22 @@ export function startBuiltInBrowserDesktopBridgeServer(args: {
         case "move":
           return await actions.move(input as Parameters<typeof actions.move>[0]);
       }
+    } catch (error) {
+      throw new JsonRpcError(JsonRpcErrorCode.internalError, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function handleDesktopSettings(name: string, params: Record<string, unknown>): Promise<unknown> {
+    const settings = args.desktopSettings ?? null;
+    const { setting, value } = params;
+    if (!settings || !isDesktopAppSetting(setting) || (name !== "get" && name !== "set")) {
+      throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, "This version of the app can't change that setting.");
+    }
+    try {
+      // Wrapped: a bare null would not survive the bridge.
+      if (name === "get") return { value: await settings.get(setting) };
+      await settings.set(setting, value as DesktopAppSettingValue | undefined);
+      return {};
     } catch (error) {
       throw new JsonRpcError(JsonRpcErrorCode.internalError, error instanceof Error ? error.message : String(error));
     }

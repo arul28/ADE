@@ -30,6 +30,8 @@ export type CtoOpenWorkListProps = {
   onChange: (args: CtoUpdateOpenWorkArgs) => Promise<void>;
   /** The side panel's denser rows; finished items are today's only, folded. */
   compact?: boolean;
+  /** Who keeps the list: a scout's name. The project's CTO by default. */
+  ownerName?: string;
 };
 
 function ownerOf(item: CtoOpenWorkItem): CtoOpenWorkOwner {
@@ -49,7 +51,7 @@ function linkLabel(item: CtoOpenWorkItem): { icon: React.ReactNode; text: string
   return { icon: <ChatCircle size={11} aria-hidden />, text: link.machineId ? "Chat on another machine" : "Chat" };
 }
 
-export function CtoOpenWorkList({ items, onChange, compact = false }: CtoOpenWorkListProps) {
+export function CtoOpenWorkList({ items, onChange, compact = false, ownerName = "the CTO" }: CtoOpenWorkListProps) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [draftOwner, setDraftOwner] = useState<CtoOpenWorkOwner>("cto");
@@ -196,7 +198,7 @@ export function CtoOpenWorkList({ items, onChange, compact = false }: CtoOpenWor
             className="kit-input min-w-0 flex-1"
             data-size="sm"
             value={draft}
-            placeholder={draftOwner === "user" ? "What do you need to do?" : "What should the CTO track?"}
+            placeholder={draftOwner === "user" ? "What do you need to do?" : `What should ${ownerName} track?`}
             aria-label="New open work item"
             disabled={busyId === "__add__"}
             onChange={(event) => setDraft(event.target.value)}
@@ -225,7 +227,7 @@ export function CtoOpenWorkList({ items, onChange, compact = false }: CtoOpenWor
               inputRef.current?.focus();
             }}
           >
-            {draftOwner === "user" ? "For you" : "For the CTO"}
+            {draftOwner === "user" ? "For you" : `For ${ownerName}`}
           </button>
         </div>
       ) : (

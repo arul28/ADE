@@ -34,7 +34,7 @@ const REASON_LABEL: Record<string, string> = {
   cold: "Moved out when notes filled up",
   replaced: "Replaced",
   forgotten: "Forgotten",
-  drained: "Read by the CTO",
+  drained: "Read",
   evicted: "Older than the queue keeps",
   imported: "From the queue",
 };

@@ -40,6 +40,7 @@ import { statusProbeFailed } from "./types";
 import { providerSignedIn, providerStatusConnected } from "./providerConnected";
 import { SIGNED_IN_LABEL, signInStatusView } from "./providerSignInView";
 import { BRAND } from "../../../../shared/brand";
+import { THIS_MACHINE_NAME } from "../../../../shared/machineIdentity";
 
 // The words a tile is allowed to say — sentence case. The sign-in ones come
 // from `signInStatusView`; the rest are "Checking…", "Needs attention", "Not
@@ -432,7 +433,7 @@ export function providerStatusFor(
     return {
       state: "disabled",
       label: "Disabled",
-      message: `${descriptor.label} is switched off. Its models do not appear in any picker on this machine.`,
+      message: `${descriptor.label} is switched off on ${ctx.machineName === THIS_MACHINE_NAME ? "this computer" : ctx.machineName}. Its models don't show in any model list there.`,
     };
   }
   return descriptor.status(ctx);

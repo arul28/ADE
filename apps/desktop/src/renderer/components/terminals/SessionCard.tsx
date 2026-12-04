@@ -3,6 +3,9 @@ import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
 import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
 import { sessionToolUseOf } from "../../../shared/chatRemoteWork";
+import { BRAND } from "../../../shared/brand";
+import { useBot } from "../../state/botsStore";
+import { scoutRoute } from "../bots/useMainScout";
 import { memoWithLatestHandlers } from "../../lib/stableIdentity";
 import {
   Alarm,
@@ -857,9 +860,16 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   const ctoTaskExcerpt = isCtoChild
     ? sanitizeTerminalInlineText(session.goal ?? session.summary, 160)
     : "";
+  // A scout's child names the scout and opens it; a project CTO's child opens the CTO.
+  const parentBotId = isCtoChild ? session.parentBotId ?? null : null;
+  const parentBot = useBot(parentBotId);
+  const ctoChipName = parentBotId ? parentBot?.name ?? BRAND.BOT_NOUN : "CTO";
+  const ctoName = parentBotId ? parentBot?.name ?? `the ${BRAND.BOT_NOUN}` : "the CTO";
+  const openCtoLabel = `Open ${ctoName}`;
+  const openCto = () => navigate(parentBotId ? scoutRoute(parentBotId) : "/cto");
   const ctoChipTitle = ctoTaskExcerpt
-    ? `Spawned by the CTO — "${ctoTaskExcerpt}". Click to open the CTO.`
-    : "Spawned by the CTO — click to open the CTO.";
+    ? `Started by ${ctoName}: "${ctoTaskExcerpt}". Click to open ${ctoName}.`
+    : `Started by ${ctoName}. Click to open ${ctoName}.`;
 
   /* ── The adaptive "where" slot (line 1, left) ──────────────────────────
      Identity, never status. Filled in this priority order and joined by `·`;
@@ -1020,7 +1030,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         key="lineage"
         data-testid="session-cto-lineage"
         data-session-parent-identity="cto"
-        aria-label="Open the CTO"
+        aria-label={openCtoLabel}
         title={ctoChipTitle}
         // Same neutral pill as the Subagent chip below — lineage is
         // identity, and identity never spends a status hue.
@@ -1028,11 +1038,11 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          navigate("/cto");
+          openCto();
         }}
       >
         <Brain size={10} weight="duotone" aria-hidden />
-        <span className="truncate">CTO</span>
+        <span className="truncate">{ctoChipName}</span>
       </button>,
     );
   } else if (session.orchestrationParentSessionId && session.spawnKind === "subagent") {
@@ -1215,12 +1225,12 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
       icon: <Brain size={13} weight="duotone" className="text-muted-fg/60" />,
       value: (
         <span>
-          Spawned by the <span className="text-fg/90">CTO</span>
+          <span className="text-muted-fg/60">Started by </span><span className="text-fg/90">{ctoName}</span>
           {ctoTaskExcerpt ? <span className="text-muted-fg/50">{` — “${ctoTaskExcerpt}”`}</span> : null}
         </span>
       ),
-      onActivate: () => navigate("/cto"),
-      activateLabel: "Open the CTO",
+      onActivate: openCto,
+      activateLabel: openCtoLabel,
       testId: "session-hover-cto",
     });
   } else if (session.orchestrationParentSessionId) {
@@ -1533,11 +1543,11 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         data-session-parent-identity="cto"
         className="inline-flex shrink-0 cursor-pointer items-center text-muted-fg/70 transition-colors hover:text-fg"
         title={ctoChipTitle}
-        aria-label="Open the CTO"
+        aria-label={openCtoLabel}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          navigate("/cto");
+          openCto();
         }}
       >
         <Brain size={11} weight="duotone" />

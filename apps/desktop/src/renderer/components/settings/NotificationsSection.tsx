@@ -67,23 +67,21 @@ const POLICY_OPTIONS: { value: AttentionDeliveryPolicy; label: string; hint: str
   { value: "notify", label: "Notify", hint: "Listed, and interrupts you" },
 ];
 
-type EventTone = "ok" | "warn" | "crit" | undefined;
-
-/** The catalog names an icon per event; this is the glyph, and a status hue where the event is a status. */
-const EVENT_ICON: Record<ActivityIconKey, { Icon: React.ElementType; tone: EventTone }> = {
-  working: { Icon: CircleDashed, tone: undefined },
-  "needs-you": { Icon: ChatCircleDots, tone: "warn" },
-  failed: { Icon: WarningCircle, tone: "crit" },
-  done: { Icon: CheckCircle, tone: "ok" },
-  checks: { Icon: ShieldWarning, tone: "crit" },
-  review: { Icon: Eye, tone: undefined },
-  changes: { Icon: PencilSimpleLine, tone: "warn" },
-  "merge-ready": { Icon: GitMerge, tone: "ok" },
-  "pull-request": { Icon: GitPullRequest, tone: undefined },
-  closed: { Icon: Prohibit, tone: undefined },
-  message: { Icon: Bell, tone: undefined },
-  goal: { Icon: Target, tone: "ok" },
-  service: { Icon: Wrench, tone: "warn" },
+/** The catalog names an icon per event; this is the glyph. */
+const EVENT_ICON: Record<ActivityIconKey, React.ElementType> = {
+  working: CircleDashed,
+  "needs-you": ChatCircleDots,
+  failed: WarningCircle,
+  done: CheckCircle,
+  checks: ShieldWarning,
+  review: Eye,
+  changes: PencilSimpleLine,
+  "merge-ready": GitMerge,
+  "pull-request": GitPullRequest,
+  closed: Prohibit,
+  message: Bell,
+  goal: Target,
+  service: Wrench,
 };
 
 /** Which settings the Events matrix shows: the account's, or one scope's overrides. */
@@ -253,13 +251,13 @@ export function NotificationsSection() {
           ))}
         </div>
         {rows.map((event) => {
-          const { Icon, tone } = EVENT_ICON[event.iconKey];
+          const Icon = EVENT_ICON[event.iconKey];
           const { value, inherited } = eventValue(event.kind);
           return (
             <div key={event.kind} className="ade-nt-mrow">
               <div className="ade-nt-event">
-                <span className="ade-nt-event-icon" data-tone={tone} aria-hidden>
-                  <Icon size={15} weight="duotone" />
+                <span className="ade-nt-event-icon" aria-hidden>
+                  <Icon size={16} />
                 </span>
                 <div className="ade-nt-event-copy">
                   <div className="ade-nt-event-title">{event.label}</div>

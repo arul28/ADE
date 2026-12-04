@@ -248,6 +248,8 @@ export function createMacDesktopRecording(deps: MacDesktopRecordingDeps) {
   const capTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** laneId → the stop in flight. Serialises a stop against the cap firing. */
   const stopping = new Map<string, Promise<MacDesktopRecordingStatus>>();
+  /** Told once the helper has closed a lane's recording file (`saveBeforeClose`). */
+  const fileClosed = new Map<string, () => void>();
   /** laneId → where the running recording's raw file goes and what it becomes. */
   const raws = new Map<string, RawRecording>();
   /**
@@ -387,6 +389,7 @@ export function createMacDesktopRecording(deps: MacDesktopRecordingDeps) {
     // length before the stop. The track is measured from that frame.
     demoTrackRegistry.markFirstFrame(demoKey, stoppedAtMs - rawLengths.wallDurationMs);
     const track = demoTrackRegistry.end(demoKey, { durationSeconds: rawLengths.wallDurationMs / 1000, atMs: stoppedAtMs });
+    fileClosed.get(laneId)?.();
     const making: MacDesktopRecordingStatus = { ...existing, running: false, makingDemo: true, stopReason: reason };
     recordings.set(laneId, making);
     deps.emit({ type: "recording-changed", status: making });
@@ -622,6 +625,31 @@ export function createMacDesktopRecording(deps: MacDesktopRecordingDeps) {
 
     async stopRecording(args: { laneId: string; chatSessionId?: string | null; proof?: boolean | null }): Promise<MacDesktopRecordingStatus> {
       return await stopUserRecording(args.laneId.trim(), args.chatSessionId?.trim() || null, "requested", args.proof !== false);
+    },
+
+    /**
+     * The lane's screen is about to close: ends a running recording first, so
+     * its video is kept and filed. Resolves once the file is whole (the demo
+     * is made after the screen is gone), or after `timeoutMs`.
+     */
+    async saveBeforeClose(laneId: string, timeoutMs = 10_000): Promise<void> {
+      if (!recordings.get(laneId)?.running) return;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          // A late end of this save must not take a newer save's place.
+          if (fileClosed.get(laneId) === done) fileClosed.delete(laneId);
+          resolve();
+        };
+        const timer = setTimeout(done, timeoutMs);
+        fileClosed.set(laneId, done);
+        void stopUserRecording(laneId, null, "requested").catch((error: unknown) => {
+          deps.logger.warn("mac_desktop.recording_save_before_close_failed", {
+            laneId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }).finally(done);
+      });
     },
 
     forgetLane(laneId: string): void {

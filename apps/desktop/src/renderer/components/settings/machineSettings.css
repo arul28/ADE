@@ -115,6 +115,7 @@
 .ade-nl-start { display: grid; grid-template-columns: 240px 150px; gap: 8px; align-items: center; }
 
 /* Branch names: the same field as Start from, as wide as that row's two controls. */
+/* A row's name, where its value applies, and the + or × that adds or ends a difference. */
 .ade-nl-pattern { width: calc(240px + 8px + 150px); max-width: 100%; }
 /* A branch or pattern inside the field and its menu, in the face branch names read in. */
 .ade-nl-mono { font-family: var(--font-mono); font-size: 11px; }

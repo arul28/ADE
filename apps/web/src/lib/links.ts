@@ -10,7 +10,7 @@ export const LINKS = {
   releasesLatest: `https://github.com/${repo}/releases/latest`,
   testflight: "https://testflight.apple.com/join/ZSdJGKPy",
   webClient: "https://app.ade-app.dev",
-  docs: "https://ade-app.dev/docs",
+  docs: "https://daex.dev/docs",
 
   // Same-origin endpoints backed by apps/web/api/download.ts. Desktop
   // installers carry the version in their filename, so the function resolves

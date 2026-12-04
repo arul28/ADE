@@ -7,12 +7,12 @@ import { AccountSignedOutBanner } from "../account/AccountSignedOutBanner";
 import { IssueSheetHost } from "../issues/IssueSheetHost";
 import { IssueCreateHost } from "../issues/IssueCreateHost";
 import { IssueLaunchHost } from "./IssueLaunchHost";
-import { CommandPalette, type CommandPaletteIntent } from "./CommandPalette";
+import type { CommandPaletteIntent } from "./CommandPalette";
 import { QuickSlotsHost } from "../../quickSlots/QuickSlotsHost";
 import { machineIdForBinding } from "../../../shared/machineIdentity";
 import { setBounded } from "../../../shared/boundedMap";
 import { IntegrationBanners } from "./IntegrationBanners";
-import { isCssZoomedBrowserSurface } from "../../lib/webClientMode";
+import { isCssZoomedBrowserSurface, isWebClientMode } from "../../lib/webClientMode";
 import { TopBar } from "./TopBar";
 import { memoWithLatestHandlers } from "../../lib/stableIdentity";
 import { useProjectSidebarShortcuts } from "./projectSidebar/useProjectSidebarShortcuts";
@@ -26,8 +26,6 @@ import { accountScopedKey, onAccountScopeChange, useAccountScope } from "../../s
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
 import { useRemoteOpenFailureBanner } from "./useRemoteOpenFailureBanner";
 import { APP_BANNER_PRIORITY, AppBannerHost, useAppBanner } from "../ui/notice";
-import { ProjectMoveHost } from "../projectMove/ProjectMoveHost";
-import { ProjectNameDialogHost } from "../projects/ProjectNameDialog";
 import type {
   AiSettingsStatus,
   GitHubStatus,
@@ -66,15 +64,11 @@ import { readLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { cn } from "../ui/cn";
 import { disposeTerminalRuntimesForProjectChange } from "../terminals/terminalRuntimeLifecycle";
 import { ToastViewport } from "./toast/ToastViewport";
-import { ChatLaunchesSlideOut, useChatLaunchSlideOutVisible } from "./ChatLaunchesSlideOut";
-import { CloudLaneJobsSlideOut, useCloudLaneJobsSlideOutVisible } from "../cloudLane/CloudLaneJobsSlideOut";
+import { useChatLaunchSlideOutVisible } from "./chatLaunchSlideOutVisibility";
+import { useCloudLaneJobsSlideOutVisible } from "../cloudLane/cloudLaneJobsSlideOutState";
 import { useChatLaunchSync } from "../../state/useChatLaunchSync";
-import { AutoUpdateBanner } from "./AutoUpdateBanner";
 import { PrivacyPolicyUpdateNotice } from "./PrivacyPolicyUpdateNotice";
-import { AppBundleOwnershipBanner } from "./AppBundleOwnershipBanner";
 import { CloudSignInEndNotice } from "../settings/providers/cloud/CloudSignInEndNotice";
-import { BrainRecoveryNotice } from "./BrainRecoveryNotice";
-import { BrainRestartNotice } from "./BrainRestartNotice";
 import { AppFallbackBanner } from "./AppFallbackBanner";
 import { FolderSimpleDashed, ShieldWarning } from "@phosphor-icons/react";
 import { ELEVATED_DESKTOP_MESSAGE, ELEVATED_DESKTOP_TITLE } from "../../../shared/types/builtInBrowser";
@@ -83,8 +77,6 @@ import { useStaleCliToast } from "./toast/useStaleCliToast";
 import { ARCHIVE_SETTINGS_ROUTE, useArchiveReminderBanner } from "./useArchiveReminderBanner";
 import { useDeletedChatsReminderBanner } from "./useDeletedChatsReminderBanner";
 import { useLaneDependencyBanners } from "./useLaneDependencyBanners";
-import { SituationalSuggestions } from "./suggestions/SituationalSuggestions";
-import { SurveyHost } from "./surveys/SurveyHost";
 import { useOnboardingChatImport } from "../onboarding/useOnboardingChatImport";
 import { useLaneEventToasts } from "./toast/useLaneEventToasts";
 import { useLaneWorkSavedToast } from "./toast/useLaneWorkSavedToast";
@@ -94,14 +86,28 @@ import { useAppWideSessionAttention } from "../../hooks/useAppWideSessionAttenti
 import { useCtoAttention } from "../../hooks/useCtoAttention";
 import { useBotAttention } from "../../hooks/useBotAttention";
 import { isBotsTabRoute } from "../../lib/botsRoute";
-import { ActivityPane } from "../activity/ActivityPane";
-import { GlobalCaptureGestureHost } from "../capture/GlobalCaptureGestureHost";
-import { QuickPromptOpenListener } from "../quickPrompt/QuickPromptOpenListener";
-import { QuickPromptKeyBanner } from "../quickPrompt/QuickPromptKeyBanner";
 import { useActivitySync } from "../activity/useActivitySync";
 import { useAgentMessageToasts } from "../activity/useAgentMessageToasts";
 import { isActivityRoute } from "../../lib/legacyRoutes";
 import { CloudPlanMomentWatcher } from "../settings/cloudDashboard/CloudPlanMomentNotice";
+
+// Modals, slide-outs, and desktop-only hosts load on demand so the workspace
+// shell stays small on initial mount.
+const CommandPalette = React.lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const ActivityPane = React.lazy(() => import("../activity/ActivityPane").then((m) => ({ default: m.ActivityPane })));
+const ChatLaunchesSlideOut = React.lazy(() => import("./ChatLaunchesSlideOut").then((m) => ({ default: m.ChatLaunchesSlideOut })));
+const CloudLaneJobsSlideOut = React.lazy(() => import("../cloudLane/CloudLaneJobsSlideOut").then((m) => ({ default: m.CloudLaneJobsSlideOut })));
+const ProjectMoveHost = React.lazy(() => import("../projectMove/ProjectMoveHost").then((m) => ({ default: m.ProjectMoveHost })));
+const ProjectNameDialogHost = React.lazy(() => import("../projects/ProjectNameDialog").then((m) => ({ default: m.ProjectNameDialogHost })));
+const SituationalSuggestions = React.lazy(() => import("./suggestions/SituationalSuggestions").then((m) => ({ default: m.SituationalSuggestions })));
+const SurveyHost = React.lazy(() => import("./surveys/SurveyHost").then((m) => ({ default: m.SurveyHost })));
+const AutoUpdateBanner = React.lazy(() => import("./AutoUpdateBanner").then((m) => ({ default: m.AutoUpdateBanner })));
+const AppBundleOwnershipBanner = React.lazy(() => import("./AppBundleOwnershipBanner").then((m) => ({ default: m.AppBundleOwnershipBanner })));
+const BrainRecoveryNotice = React.lazy(() => import("./BrainRecoveryNotice").then((m) => ({ default: m.BrainRecoveryNotice })));
+const BrainRestartNotice = React.lazy(() => import("./BrainRestartNotice").then((m) => ({ default: m.BrainRestartNotice })));
+const GlobalCaptureGestureHost = React.lazy(() => import("../capture/GlobalCaptureGestureHost").then((m) => ({ default: m.GlobalCaptureGestureHost })));
+const QuickPromptOpenListener = React.lazy(() => import("../quickPrompt/QuickPromptOpenListener").then((m) => ({ default: m.QuickPromptOpenListener })));
+const QuickPromptKeyBanner = React.lazy(() => import("../quickPrompt/QuickPromptKeyBanner").then((m) => ({ default: m.QuickPromptKeyBanner })));
 import {
   BROWSER_TAB_KEYBINDING,
   BROWSER_TAB_ROUTE,
@@ -1389,16 +1395,22 @@ ${githubReaderPin.key}`;
         content column instead, to the right of the project sidebar.
       */}
       <AppBannerHost />
-      <ProjectMoveHost />
-      <ProjectNameDialogHost />
+      <React.Suspense fallback={null}>
+        {!isWebClientMode() ? <ProjectMoveHost /> : null}
+        <ProjectNameDialogHost />
+      </React.Suspense>
       <ProjectTransitionErrorAlert />
       <AccountSignedOutBanner navigate={navigate} />
-      <AutoUpdateBanner />
       <PrivacyPolicyUpdateNotice />
-      <AppBundleOwnershipBanner />
       <CloudSignInEndNotice navigate={navigate} />
-      <BrainRecoveryNotice />
-      <BrainRestartNotice />
+      {!isWebClientMode() ? (
+        <React.Suspense fallback={null}>
+          <AutoUpdateBanner />
+          <AppBundleOwnershipBanner />
+          <BrainRecoveryNotice />
+          <BrainRestartNotice />
+        </React.Suspense>
+      ) : null}
       <AppFallbackBanner />
       {/* Not keyed by the tab: it keys its own App reads by folder and reader
           copy, so a tab switch re-registers nothing that did not change. */}
@@ -1415,16 +1427,24 @@ ${githubReaderPin.key}`;
           navigate={navigate}
         />
       ) : null}
-      <SituationalSuggestions
-        enabled={!showWelcome && Boolean(project?.rootPath)}
-        projectRoot={project?.rootPath ?? null}
-        projectBinding={projectBinding}
-        lanes={lanes}
-        githubStatus={shownGithubStatus}
-        navigate={navigate}
-      />
-      {/* One ask a minute after the window opens; the card loads only when a survey is due. */}
-      <SurveyHost />
+      {!showWelcome && project?.rootPath ? (
+        <React.Suspense fallback={null}>
+          <SituationalSuggestions
+            enabled
+            projectRoot={project.rootPath}
+            projectBinding={projectBinding}
+            lanes={lanes}
+            githubStatus={shownGithubStatus}
+            navigate={navigate}
+          />
+        </React.Suspense>
+      ) : null}
+      {/* One ask after ten minutes of use; desktop-only (web has no surveys bridge). */}
+      {!isWebClientMode() ? (
+        <React.Suspense fallback={null}>
+          <SurveyHost />
+        </React.Suspense>
+      ) : null}
       {/* "You're on Plus": once, when an ADE Cloud plan is bought or moved up. Renders nothing. */}
       <CloudPlanMomentWatcher />
 
@@ -1439,36 +1459,62 @@ ${githubReaderPin.key}`;
           </div>
           <ToastViewport
             slots={[
-              { key: "cloud-lane-jobs", node: cloudLaneJobsVisible ? <CloudLaneJobsSlideOut /> : null },
-              { key: "chat-launches", node: chatLaunchesVisible ? <ChatLaunchesSlideOut /> : null },
+              {
+                key: "cloud-lane-jobs",
+                node: cloudLaneJobsVisible ? (
+                  <React.Suspense fallback={null}>
+                    <CloudLaneJobsSlideOut />
+                  </React.Suspense>
+                ) : null,
+              },
+              {
+                key: "chat-launches",
+                node: chatLaunchesVisible ? (
+                  <React.Suspense fallback={null}>
+                    <ChatLaunchesSlideOut />
+                  </React.Suspense>
+                ) : null,
+              },
             ]}
           />
         </main>
       </div>
 
-      <ActivityPane open={activityPaneOpen} onClose={() => setActivityPaneOpen(false)} />
+      {activityPaneOpen ? (
+        <React.Suspense fallback={null}>
+          <ActivityPane open={activityPaneOpen} onClose={() => setActivityPaneOpen(false)} />
+        </React.Suspense>
+      ) : null}
 
       <QuickSlotsHost />
-      <CommandPalette
-        open={commandOpen}
-        intent={commandIntent}
-        onOpenChange={(open) => {
-          setCommandOpen(open);
-          if (!open) setCommandIntent("default");
-        }}
-      />
+      {commandOpen ? (
+        <React.Suspense fallback={null}>
+          <CommandPalette
+            open={commandOpen}
+            intent={commandIntent}
+            onOpenChange={(open) => {
+              setCommandOpen(open);
+              if (!open) setCommandIntent("default");
+            }}
+          />
+        </React.Suspense>
+      ) : null}
       <IssueSheetHost />
       <IssueCreateHost />
       <IssueLaunchHost />
-      {/* Shell level: the capture arrives from the main process while ADE is
-          in the BACKGROUND, so nothing mounted by a tab could be listening
-          when it lands. */}
-      <GlobalCaptureGestureHost />
-      {/* What the quick prompt pop-up hands this window (the chat it
-          started, a Settings page); it comes from outside DAEX, so this
-          listens at shell level too. */}
-      <QuickPromptOpenListener />
-      <QuickPromptKeyBanner />
+      {!isWebClientMode() ? (
+        <React.Suspense fallback={null}>
+          {/* Shell level: the capture arrives from the main process while ADE is
+              in the BACKGROUND, so nothing mounted by a tab could be listening
+              when it lands. */}
+          <GlobalCaptureGestureHost />
+          {/* What the quick prompt pop-up hands this window (the chat it
+              started, a Settings page); it comes from outside DAEX, so this
+              listens at shell level too. */}
+          <QuickPromptOpenListener />
+          <QuickPromptKeyBanner />
+        </React.Suspense>
+      ) : null}
       <WorktreeOpenDialogHost />
     </div>
   );

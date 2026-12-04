@@ -9,6 +9,7 @@ import { playableMediaDataUrl } from "../../lib/playableMedia";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { chatMachineMediaSentence, chatMachineReach, useChatMachineWake, type ChatMachineReach } from "./useChatMachineWake";
+import { useChatPaneScope } from "./agentChatApi";
 import { withChatPin } from "./chatMachinePin";
 import { useSlowLinkActive } from "../../state/projectMachines";
 import { BRAND } from "../../../shared/brand";
@@ -194,6 +195,13 @@ export function useArtifactPreview<E extends HTMLElement = HTMLDivElement>(
   showHeld: () => void;
 } {
   const scope = useChatRuntimeScope();
+  const paneScope = useChatPaneScope();
+  // A scout's chat: the file comes from its home, never the tab's machine.
+  const ownProof = paneScope?.kind === "bot" ? paneScope.proof ?? null : undefined;
+  const blobUrl = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+  }, []);
   const containerRef = useRef<E>(null);
   const [visible, setVisible] = useState(false);
   const [state, setState] = useState<PreviewState>(EMPTY_PREVIEW);
@@ -294,6 +302,12 @@ export function useArtifactPreview<E extends HTMLElement = HTMLDivElement>(
     if (!remoteOffline && failure === "offline") setState(EMPTY_PREVIEW);
   }, [failure, remoteOffline]);
 
+  // A scout's home woke: load again what could not come while it rested.
+  const scoutHomeAnswers = Boolean(ownProof);
+  useEffect(() => {
+    if (scoutHomeAnswers) setState((s) => (s.failure === "unsent" ? EMPTY_PREVIEW : s));
+  }, [scoutHomeAnswers]);
+
   useEffect(() => {
     if (
       !visible
@@ -305,6 +319,23 @@ export function useArtifactPreview<E extends HTMLElement = HTMLDivElement>(
       || isBrokenArtifact(artifact)
       || (!isImageArtifact(artifact) && !isVideoArtifact(artifact))
     ) return;
+    if (ownProof !== undefined) {
+      let stopped = false;
+      setState((s) => ({ ...s, loading: true }));
+      void (ownProof?.read(artifact, () => stopped) ?? Promise.resolve(null))
+        .then((blob) => {
+          if (stopped) return;
+          if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+          blobUrl.current = blob ? URL.createObjectURL(blob) : null;
+          setState((s) => ({ ...s, preview: blobUrl.current, source: "data-url", failure: blob ? null : "unsent", loading: false, loaded: true }));
+        })
+        .catch(() => {
+          if (!stopped) setState((s) => ({ ...s, preview: null, source: null, failure: "unsent", loading: false, loaded: true, readThrew: true }));
+        });
+      return () => {
+        stopped = true;
+      };
+    }
     const video = isVideoArtifact(artifact);
     // Images only: `protocol.handle` cannot serve the tail read a long video needs.
     const localStream = allowLocalArtifactProtocol && !video && !streamRefused
@@ -401,6 +432,7 @@ export function useArtifactPreview<E extends HTMLElement = HTMLDivElement>(
     artifact,
     holding,
     loaded,
+    ownProof,
     projectId,
     remoteOffline,
     remoteRoot,
@@ -439,10 +471,10 @@ export function useArtifactPreview<E extends HTMLElement = HTMLDivElement>(
   const offlineReason = !offlineFailure ? null : chatMachineReach(machine) ?? "offline";
   const explanation = useMemo(() => artifactPreviewExplanation(artifact, {
     reason: offlineReason ?? failure,
-    machineName: scope.machineName,
+    machineName: paneScope?.machineName ?? scope.machineName,
     wakeError: machine.error,
     mac: machine.mac,
-  }), [artifact, failure, machine.error, machine.mac, offlineReason, scope.machineName]);
+  }), [artifact, failure, machine.error, machine.mac, offlineReason, paneScope?.machineName, scope.machineName]);
   const { wakeThen } = machine;
   // The person's click on Wake wakes the computer (a press: it counts as use); once it is connected, load again.
   const wakeThenRetry = useCallback(() => void wakeThen(retry, { pressed: true }), [retry, wakeThen]);

@@ -352,18 +352,15 @@ struct CloudComputerWakeFailedBanner: View {
   }
 }
 
-/// The top line of the Work list, which belongs to no single machine:
-/// "Waking <name>…" while an open waits, else the last failed wake with a
-/// Close button.
+/// The top line of the Work list, which belongs to no single machine: the
+/// last failed wake with a Close button. A wake in progress is not listed
+/// here; the chat it opens says so.
 struct CloudComputerWakeStatusLine: View {
-  let wakingName: String?
   let failure: (fleetKey: String, message: String)?
   let onDismissFailure: (String) -> Void
 
   var body: some View {
-    if let wakingName {
-      CloudComputerWakeBanner(machineName: wakingName)
-    } else if let failure {
+    if let failure {
       CloudComputerWakeFailedBanner(message: failure.message, action: .dismiss { onDismissFailure(failure.fleetKey) })
     }
   }
@@ -955,6 +952,11 @@ struct WorkChatSessionView: View {
   @State var olderHistoryAutomaticContinuationPending = false
   @State var olderHistoryLoadTask: Task<Void, Never>?
   let isLive: Bool
+  /// The chat's ADE Cloud computer sleeps with its card kept: an answer goes
+  /// through and wakes it, so cards stay answerable with no live link.
+  var answersWakeCloudComputer = false
+  /// A waiting card (question, approval, permission) can take an answer now.
+  var pendingInputAnswerable: Bool { isLive || answersWakeCloudComputer }
   let hostUnreachable: Bool
   /// `SyncService.shouldSuppressDomainHydrationNotices`, read by the caller.
   var suppressDomainHydrationNotices = false
@@ -1740,13 +1742,8 @@ struct WorkChatSessionView: View {
     guard ctoLive != nil else { return entries }
     // The CTO thread shows its replies, not its work: drop the rows here, not
     // in the row view, so they leave no empty row (and its spacing) behind.
-    let activity = turnToolActivity
-    let suppressed = ctoTurnTrackedSpawns.suppressedSessionIdsByTurn
     return ctoVisibleEntriesCache.entries(key: frame.map { "\(session.id)#\($0.revision)" }) {
-      entries.filter { entry in
-        guard case .entry(let timelineEntry) = entry.payload else { return true }
-        return !ctoThreadHidesEntry(timelineEntry, activity: activity, suppressedTrackedSessionIdsByTurn: suppressed)
-      }
+      ctoThreadEntries(entries, activity: turnToolActivity, spawns: ctoTurnTrackedSpawns)
     }
   }
 
@@ -2153,7 +2150,8 @@ struct WorkChatSessionView: View {
           hasher.combine("reply-highlight")
           revision = hasher.finalize()
         }
-        if entry.id == sponsoredInlineHost?.rowId {
+        let carriesInlineAd = entry.id == sponsoredInlineHost?.rowId
+        if carriesInlineAd {
           // The reply that ends the finished turn carries the inline sponsored line's place.
           var hasher = Hasher()
           hasher.combine(revision)
@@ -2166,7 +2164,9 @@ struct WorkChatSessionView: View {
           WorkChatTranscriptRow(
             id: entry.id,
             kind: .entry(index: index),
-            revision: revision
+            revision: revision,
+            // Its inline sponsored line draws and goes with the card's place.
+            measuresLive: carriesInlineAd && sponsoredPlacedKey != nil
           )
         )
       }
@@ -2188,7 +2188,8 @@ struct WorkChatSessionView: View {
       hasher.combine(sponsoredInlineHost?.rowId)
       hasher.combine(sponsoredShownKey)
       rows.append(
-        WorkChatTranscriptRow(id: "chat-sponsored", kind: .sponsored, revision: hasher.finalize())
+        // Its card draws and goes with the app's one card place, ahead of this revision.
+        WorkChatTranscriptRow(id: "chat-sponsored", kind: .sponsored, revision: hasher.finalize(), measuresLive: true)
       )
     }
     if showsStreamingStatus {
@@ -2418,10 +2419,18 @@ struct WorkChatSessionView: View {
 
   /// The finished turn the sponsored slot goes under, scanned only between
   /// turns and only in a chat that can show one: nil while a turn streams,
-  /// while ADE Cloud holds a message, or after a failed or stopped turn.
+  /// while ADE Cloud holds a message, after a failed or stopped turn, and
+  /// while the chat waits on the person (a question, approval or permission
+  /// is open). A turn can end with its prompt still open: a Claude
+  /// background turn (`claude-idle-…`) ended by a sleep and a wake keeps the
+  /// card, and the composer says "Answer the prompt above".
   var sponsoredSlotTurn: CloudSponsoredTurn? {
-    guard sponsoredChatShowsCards, !showsStreamingStatus, cloudHeld?.messages.isEmpty ?? true,
-          let turn = cloudSponsoredLastFinishedTurn(transcript, pausedRecovery: sponsoredFreeModels != nil), turn.isFresh() else { return nil }
+    guard sponsoredChatShowsCards, !showsStreamingStatus, cloudHeld?.messages.isEmpty ?? true, pendingInputs.isEmpty,
+          let turn = cloudSponsoredLastFinishedTurn(
+            transcript,
+            pausedRecovery: sponsoredFreeModels != nil,
+            historyBefore: frame?.hasOlderHistory == true
+          ), turn.isFresh() else { return nil }
     return turn
   }
 
@@ -2941,6 +2950,7 @@ struct WorkChatSessionView: View {
             instanceId: sponsoredChatFreeModels == nil ? sponsoredChatInstanceId : nil,
             sessionId: session.id,
             turnActive: showsStreamingStatus,
+            waitingOnPerson: !pendingInputs.isEmpty,
             turn: sponsoredSlotTurn,
             slot: sponsoredSlot,
             freeModels: sponsoredChatFreeModels
@@ -3535,7 +3545,10 @@ struct WorkChatSessionView: View {
     // The tail row and the list's own row spacing already put ~17pt under the
     // last row; letting that band tuck under the chips keeps the working row
     // (or the last message) a small, even gap above them instead of a hole.
-    return max(9, (transcriptSafeInsets.bottom + chromeHeight).rounded() - workChatTranscriptTailTuck)
+    // With no chips the prompt box is next: the band stays, so the last line
+    // keeps its distance from the box and clear of the fade above it.
+    let tuck = showsComposerBadgeChips ? workChatTranscriptTailTuck : 0
+    return max(9, (transcriptSafeInsets.bottom + chromeHeight).rounded() - tuck)
   }
 
   /// The part of the transcript viewport that is not under chrome.

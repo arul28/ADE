@@ -13,7 +13,7 @@
  * once. `settingsManifest.test.ts` asserts the anchors and aliases stay live.
  */
 
-import { MCP_CATALOGUE } from "./mcpCatalogue";
+import { MCP_CATALOGUE_SETTINGS_INDEX } from "./mcpCatalogueIndex";
 import { PROVIDER_DISPLAY_NAME } from "./providers";
 
 /**
@@ -21,7 +21,7 @@ import { PROVIDER_DISPLAY_NAME } from "./providers";
  * `shared/accountSettingsScope.ts` decides which key a setting files under in
  * the account store and needs `SettingScope` to do it.
  */
-import { SCOPE_COPY, type SettingScope, type SettingWebScope } from "./types/settingsScope";
+import { type SettingScope, type SettingWebScope } from "./types/settingsScope";
 import { BRAND } from "./brand";
 import { brandSearchQueries } from "./brandSearch";
 export type { SettingScope, SettingWebScope } from "./types/settingsScope";
@@ -49,7 +49,8 @@ export const SETTINGS_TAB_IDS = [
   "ade-mcp",
   "notifications",
   "appearance",
-  "behaviour",
+  // What opens links, and how agents may use the built-in browser.
+  "browser",
   "apple",
   // The Android SDK belongs to one machine, so the page follows `?machine=`.
   "android",
@@ -60,7 +61,6 @@ export const SETTINGS_TAB_IDS = [
   // Project → Lanes keeps the id `lanes-git` so every link ever shipped to it
   // still lands.
   "lanes-git",
-  "project-agents",
   // Project → Deleted & Archived: what you deleted or archived, from every
   // computer at once (no copy picker), to bring back.
   "deleted",
@@ -77,21 +77,17 @@ export const SETTINGS_TAB_IDS = [
 export type SettingsTabId = (typeof SETTINGS_TAB_IDS)[number];
 
 /**
- * The sidebar, top to bottom:
+ * The sidebar, top to bottom. Pages are grouped by what they are about, never
+ * by where a value is stored: one page can hold settings that apply everywhere,
+ * on one computer or in one project, and each setting says so itself.
  *
- *  - **General** on its own: Settings opens here.
- *  - **You**: the account and its usage.
- *  - **App**: how ADE behaves for you — chat, providers, MCP, notifications,
- *    and this computer's appearance and habits.
- *  - **Project**: the open project. Its pages always act on the machine that
- *    owns the project (the tab's binding), and are not shown with no project.
- *  - **System**: every machine on one page, and the advanced pages.
- *
- * Another machine is reached from Machines or the Providers picker, never by
- * a copy of every page per machine. The ids `overview` and `machines` predate
- * these labels and stay as they are.
+ *  - **General**, DAEX Cloud and DAEX MCP on their own: Settings opens here.
+ *  - **You**: the account, and how DAEX looks and reaches you.
+ *  - **Agents**: what agents run on and what they may use.
+ *  - **Projects**: your projects and their lanes.
+ *  - **Computers**: your computers and what is on them.
  */
-export type SettingsGroupId = "overview" | "account" | "app" | "project" | "machines";
+export type SettingsGroupId = "overview" | "you" | "agents" | "projects" | "computers";
 
 export type SettingsTab = {
   id: SettingsTabId;
@@ -102,38 +98,27 @@ export type SettingsTab = {
    * title is scaffolding, not information.
    */
   description?: string;
-  /**
-   * Which sidebar group this page sits in, and therefore where it saves.
-   *
-   * A page's group must agree with its entries' scopes. `settingsManifest.test`
-   * asserts that, because a page filed under "This computer" whose settings
-   * actually sync to the account is precisely the lie this overhaul exists to
-   * remove.
-   */
   group: SettingsGroupId;
+  /**
+   * Pages that share one sidebar row, under this name. The page's title line
+   * switches between them. Each stays a real tab, so its links never change.
+   */
+  family?: string;
 };
 
 export type SettingsGroup = {
   id: SettingsGroupId;
-  /** Null means "use the repository's own name", resolved by the renderer. */
+  /** Null draws the rows with no heading. */
   label: string | null;
-  /**
-   * The scope this group's pages save at. No longer drawn as a badge — it
-   * feeds `groupScopeHint`, the sidebar heading's hover line.
-   */
-  scope: SettingScope;
 };
 
-/**
- * Render order: broadest reach to narrowest.
- */
+/** Render order. */
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  // General is one row above the groups, with no heading of its own.
-  { id: "overview", label: "General", scope: "machine" },
-  { id: "account", label: "You", scope: "account" },
-  { id: "app", label: "App", scope: "account" },
-  { id: "project", label: "Project", scope: "account-repo" },
-  { id: "machines", label: "System", scope: "machine" },
+  { id: "overview", label: null },
+  { id: "you", label: "You" },
+  { id: "agents", label: "Agents" },
+  { id: "projects", label: "Projects" },
+  { id: "computers", label: "Computers" },
 ] as const;
 
 /**
@@ -153,7 +138,7 @@ export function isMachineSettingsTab(tab: SettingsTabId): boolean {
  * page (the tab's copy by default), and names the computer it is on. They
  * never follow the Settings machine picker.
  */
-export const PROJECT_SETTINGS_TAB_IDS: readonly SettingsTabId[] = ["lanes-git", "project-agents", "deleted", "storage", "location"];
+export const PROJECT_SETTINGS_TAB_IDS: readonly SettingsTabId[] = ["lanes-git", "deleted", "storage", "location"];
 
 export function isProjectSettingsTab(tab: SettingsTabId): boolean {
   return PROJECT_SETTINGS_TAB_IDS.includes(tab);
@@ -170,11 +155,10 @@ export function isEveryCopySettingsTab(tab: SettingsTabId): boolean {
 }
 
 /**
- * Pages about This computer and only it: its screen (Appearance), its habits
- * (Behaviour), its simulators (Apple devices), its service (Advanced) and its
- * overview (General). Another machine's own settings are on its Machines page.
+ * Pages about This computer and only it: its screen (Appearance), its browser,
+ * its keys, its service (Advanced) and its overview (General). Another machine's own settings are on its Machines page.
  */
-export const THIS_COMPUTER_ONLY_TAB_IDS: readonly SettingsTabId[] = ["general", "appearance", "behaviour", "keyboard", "passwords", "advanced"];
+export const THIS_COMPUTER_ONLY_TAB_IDS: readonly SettingsTabId[] = ["general", "appearance", "browser", "keyboard", "passwords", "advanced"];
 
 export function isThisComputerOnlyTab(tab: SettingsTabId): boolean {
   return THIS_COMPUTER_ONLY_TAB_IDS.includes(tab);
@@ -212,79 +196,45 @@ export function isMachineSelectableSettingsTab(tab: SettingsTabId): boolean {
 }
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
-  // ── General: where Settings opens ──────────────────────────────────────
-  // No description: the page is you, this machine and ADE, at a glance.
+  // No description on General, Account, Providers and Computers: the page's own
+  // contents say what it is.
   { id: "general", label: "General", group: "overview" },
-
-  // ── You ─────────────────────────────────────────────────────────────────
-  // No description: the page opens on your name and email.
-  { id: "account", label: "Account", group: "account" },
-  { id: "stats", label: "Usage", description: "Spend and pacing across your providers and machines.", group: "account" },
-  { id: "sharing", label: "Sharing", description: "Lanes you share with other people, and lanes they share with you.", group: "account" },
-  { id: "projects", label: "Projects", description: "Every project on your account, and its copy on each computer.", group: "account" },
-
-  // ── App ─────────────────────────────────────────────────────────────────
-  { id: "chat", label: "Chat", description: "How the chat transcript reads, and what the composer does.", group: "app" },
-  // No description. The page is a list of named providers with their status,
-  // under one picker for the machine they run on.
-  { id: "agents", label: "Providers", group: "app" },
-  // GitHub, Linear, Jira, connected apps (Composio), This Mac apps, and custom
-  // connectors on one unified page.
-  { id: "integrations", label: "Integrations", description: `Connect apps and services your ${BRAND.NAME} chats, bots, and devices use.`, group: "app" },
-  // Shown only to an account ADE Cloud lets in: every entry on it is an ADE
+  // Shown only to an account DAEX Cloud lets in: every entry on it is a DAEX
   // Cloud entry, and those exist only with access (`isSettingAvailable`).
-  { id: "ade-cloud", label: `${BRAND.CLOUD_NAME}`, description: "Your plan and what it has left, cloud computers and lanes, the sizes, and the sign-ins your cloud computers use.", group: "app" },
+  { id: "ade-cloud", label: `${BRAND.CLOUD_NAME}`, description: "Your plan, cloud computers and lanes, and the sign-ins they use.", group: "overview" },
   // One MCP server for the account: one URL reaches every computer you
-  // include. The id stays `ade-mcp`, so links from when it was a Computer page
-  // still land here.
-  { id: "ade-mcp", label: `${BRAND.NAME} MCP`, description: `Let AI apps like claude.ai, ChatGPT and Cursor use ${BRAND.NAME} on your computers.`, group: "app" },
-  { id: "notifications", label: "Notifications", description: `What ${BRAND.NAME} tells you about running work, and where.`, group: "app" },
-  // Appearance is per computer: each screen has its own theme, fonts and
-  // terminal, and none of it follows the account.
-  { id: "appearance", label: "Appearance", description: `How ${BRAND.NAME} looks on this computer: theme, fonts and terminal.`, group: "app" },
-  { id: "behaviour", label: "Behaviour", description: `Sleep, screen capture, links, and the ${BRAND.NAME} browser on this computer.`, group: "app" },
-  // Apple devices is per computer: each Mac has its own simulators and its own
-  // network. Values are filed under this device's account scope so the brain
-  // on this computer can read the remote streaming cap (see accountSettingsSync).
-  { id: "apple", label: "Apple devices", description: "Xcode, simulators, runtimes and their disk space on each Mac, plus simulator display and recordings.", group: "app" },
-  // Android devices follows the picked machine: each machine has its own SDK.
-  { id: "android", label: "Android devices", description: "The Android SDK, emulator display, recording overlays, and remote streaming, on each machine.", group: "app" },
-  // Keys are read by the window you type into, and each computer has its own
-  // keyboard and OS shortcuts, so the page is per computer.
-  { id: "keyboard", label: "Keyboard", description: "Shortcuts and Quick slots on this computer.", group: "app" },
+  // include. The id stays `ade-mcp`, so old links still land here.
+  { id: "ade-mcp", label: `${BRAND.NAME} MCP`, description: `Let AI apps like claude.ai, ChatGPT and Cursor use ${BRAND.NAME} on your computers.`, group: "overview" },
+
+  { id: "account", label: "Account", group: "you" },
+  { id: "stats", label: "Usage", description: "What you use and spend, and the most agents may spend.", group: "you" },
+  { id: "notifications", label: "Notifications", description: `What ${BRAND.NAME} tells you about running work, and where.`, group: "you" },
+  { id: "appearance", label: "Appearance", description: `How ${BRAND.NAME} looks.`, group: "you" },
+  { id: "keyboard", label: "Keyboard", description: "Shortcuts, Quick slots and screen capture.", group: "you" },
+
+  { id: "chat", label: "Chat", description: "How chats read, and what the composer does.", group: "agents" },
+  { id: "agents", label: "Providers", group: "agents" },
+  { id: "integrations", label: "Integrations", description: `Connect apps and services your ${BRAND.NAME} chats, bots, and devices use.`, group: "agents" },
   // The account's vault, synced to every computer, read on this one (where
   // "this computer only" secrets also show).
-  { id: "passwords", label: "Passwords & Secrets", description: "Logins, codes, passkeys and API keys, on every computer you sign in to. Agents use them but never see them.", group: "app" },
+  { id: "passwords", label: "Passwords & Secrets", description: "Agents use these but never see them.", group: "agents" },
+  { id: "browser", label: "Browser", description: `Where links open, and how agents use the ${BRAND.NAME} browser.`, group: "agents" },
 
-  // ── Project: the open project, on the machine that owns it ──────────────
-  { id: "lanes-git", label: "Lanes", description: "How new lanes start, and every lane in this project.", group: "project" },
-  { id: "project-agents", label: "Agents", description: "What agents keep about this project and what they may spend: PR chat transcripts and the spend cap.", group: "project" },
-  { id: "deleted", label: "Deleted & Archived", description: "Lanes and chats you deleted or archived, on every computer.", group: "project" },
-  { id: "storage", label: "Disk space", description: `The space this project takes, and what ${BRAND.NAME} cleans up on its own.`, group: "project" },
-  { id: "location", label: "Location", description: "Where this project lives, and anything that needs fixing there.", group: "project" },
+  { id: "projects", label: "Projects", description: "Every project on your account, and its copy on each computer.", group: "projects", family: "Your projects" },
+  { id: "location", label: "Location", description: "Where this project lives, and anything that needs fixing there.", group: "projects", family: "Your projects" },
+  { id: "lanes-git", label: "Lanes", description: "How new lanes start, and every lane in this project.", group: "projects" },
+  { id: "sharing", label: "Sharing", description: "Lanes you share with other people, and lanes they share with you.", group: "projects" },
+  { id: "deleted", label: "Deleted & Archived", description: "Lanes and chats you deleted or archived, on every computer.", group: "projects" },
 
-  // ── System ──────────────────────────────────────────────────────────────
-  // No description: the page is the machines themselves.
-  { id: "machines", label: "Machines", group: "machines" },
-  { id: "advanced", label: "Advanced", description: `The background service, the ${BRAND.CLI} command, reports and reset.`, group: "machines" },
+  { id: "machines", label: "Your computers", group: "computers" },
+  { id: "storage", label: "Disk space", description: `The space this project takes, and what ${BRAND.NAME} cleans up on its own.`, group: "computers" },
+  // Each Mac has its own simulators. Values are filed under this device's
+  // account scope so its brain can read them (see accountSettingsSync).
+  { id: "apple", label: "Apple devices", description: "Xcode, simulators and their disk space on each Mac.", group: "computers", family: "Simulators" },
+  // The Android SDK belongs to one machine, so the page follows the picked one.
+  { id: "android", label: "Android devices", description: "The Android SDK and emulators on each computer.", group: "computers", family: "Simulators" },
+  { id: "advanced", label: "Advanced", description: `Sleep, terminal, the background service, the ${BRAND.CLI} command, reports and reset.`, group: "computers" },
 ] as const;
-
-/**
- * One sentence saying what a group's placement means, shown on hover.
- *
- * The group name alone says where a setting lives but not what that costs or
- * buys, and "This computer" is exactly the label a user reads as a warning when
- * it is meant as a fact.
- *
- * The wording is not written here. It is `SCOPE_COPY`, looked up through the
- * group's own scope — three hand-written copies of this sentence had already
- * drifted into disagreeing about what "repo" means.
- */
-export function groupScopeHint(group: SettingsGroupId): string {
-  const scope = SETTINGS_GROUPS.find((entry) => entry.id === group)?.scope ?? "account";
-  const copy = SCOPE_COPY[scope];
-  return `Stored in: ${copy.storedIn}. Affects: ${copy.affects}`;
-}
 
 /**
  * Where Settings opens, and where an unrecognised `?tab=` lands.
@@ -322,6 +272,8 @@ export type SettingEntry = {
    * its nav, search and palette must not offer an anchor it never draws.
    */
   webOnly?: true;
+  /** Read and saved through an open project, so it has no card in Settings with none open. */
+  needsProject?: true;
   /** Only macOS has this capability; elsewhere nav, search and the palette never offer it. */
   macOnly?: true;
 };
@@ -473,12 +425,12 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   // (or its row, once added). GitHub, Linear and Jira are their own entries.
   // Named only by brand: "mcp server" in 70 labels would bury MCP servers
   // itself in `ade settings find`.
-  ...MCP_CATALOGUE.filter((entry) => !entry.native).map((entry): SettingEntry => ({
-    id: mcpCatalogueSettingsEntryId(entry.id),
-    label: entry.name,
-    keywords: [entry.publisher],
+  ...MCP_CATALOGUE_SETTINGS_INDEX.map(([id, name, publisher]): SettingEntry => ({
+    id: mcpCatalogueSettingsEntryId(id),
+    label: name,
+    keywords: [publisher],
     tab: "integrations",
-    anchor: mcpCatalogueAnchor(entry.id),
+    anchor: mcpCatalogueAnchor(id),
     scope: "account",
     web: "hidden",
     group: "MCP servers",
@@ -643,12 +595,12 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Machines",
   },
 
-  // ── App → Behaviour ──────────────────────────────────────────────────────
+  // ── Browser, Advanced, Keyboard ──────────────────────────────────────────────────────
   {
     id: "general.keep-awake",
     label: "Keep this computer awake",
     keywords: ["sleep", "awake", "lid", "idle", "power", "battery", "caffeinate", "pmset"],
-    tab: "behaviour",
+    tab: "advanced",
     anchor: "keep-awake",
     scope: "machine",
     // A browser holds no power lock and cannot read the machine's sleep
@@ -660,7 +612,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "behaviour.terminal-shell",
     label: "Default terminal shell",
     keywords: ["shell", "terminal", "zsh", "bash", "fish", "powershell", "pwsh", "cmd", "git bash", "default shell"],
-    tab: "behaviour",
+    tab: "advanced",
     anchor: "terminal-shell",
     scope: "machine",
     // Read and saved through the machine's runtime, which a hosted tab drives too.
@@ -671,7 +623,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "general.capture-gesture",
     label: "Capture with a key gesture",
     keywords: ["screenshot", "capture", "screen", "gesture", "command", "ctrl", "window", "cto", "shortcut"],
-    tab: "behaviour",
+    tab: "keyboard",
     anchor: "capture-gesture",
     scope: "machine",
     // A browser tab cannot watch the keyboard outside itself or read another
@@ -684,7 +636,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "general.link-open-mode",
     label: "Open links",
     keywords: ["browser", "external", "system browser", "in-app", "click", "url", "hyperlink"],
-    tab: "behaviour",
+    tab: "browser",
     anchor: "link-open-mode",
     scope: "machine-repo",
     // The built-in browser is an Electron surface with a machine-local profile;
@@ -696,7 +648,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "general.browser-agent-access",
     label: `Agents can use the ${BRAND.NAME} browser`,
     keywords: ["browser", "agent", "approve", "approval", "allow", "block", "lane", "chat", "permission", "consent", "signed in"],
-    tab: "behaviour",
+    tab: "browser",
     anchor: "browser-agent-access",
     scope: "machine",
     // The ADE browser and its signed-in profile live in the desktop main
@@ -714,7 +666,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
       "search engine", "address bar", "google", "duckduckgo", "bing", "kagi",
       "certificate", "https", "self-signed", "trusted",
     ],
-    tab: "behaviour",
+    tab: "browser",
     anchor: "browser-settings",
     scope: "machine",
     web: "hidden",
@@ -724,7 +676,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "general.browser-auto-grant",
     label: "Agents and site permissions",
     keywords: ["camera", "microphone", "location", "geolocation", "permission", "auto", "approve"],
-    tab: "behaviour",
+    tab: "browser",
     anchor: "browser-auto-grant",
     scope: "machine",
     web: "hidden",
@@ -732,6 +684,16 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   },
 
   // ── Project → Location ───────────────────────────────────────────────────
+  {
+    id: "location.project-name",
+    label: "Project name",
+    keywords: ["rename", "display name", "title"],
+    tab: "location",
+    anchor: "project-name",
+    scope: "account-repo",
+    web: "hidden",
+    group: "Project",
+  },
   {
     id: "general.project-location",
     label: "Project location",
@@ -883,13 +845,25 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Speed & spend",
   },
   {
+    id: "chat.send-with-enter",
+    label: "Send with Enter",
+    keywords: ["enter", "return", "send", "new line", "composer", "shift enter"],
+    tab: "chat",
+    anchor: "send-with-enter",
+    scope: "account",
+    needsProject: true,
+    web: "hidden",
+    group: "Composer",
+  },
+  {
     id: "chat.prompt-suggestions",
     label: "Next prompt suggestions",
     keywords: ["suggest", "suggestion", "next prompt", "autocomplete", "tab", "follow up", "placeholder", "composer", "codex"],
     tab: "chat",
     anchor: "prompt-suggestions-codex",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     // The setting is the host's project configuration, which the hosted client cannot write.
     web: "hidden",
     group: "Composer",
@@ -944,8 +918,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "opencode", "turn end", "question", "classifier", "bonus"],
     tab: "chat",
     anchor: "smart-decisions",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -955,8 +930,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "needs you", "question", "waiting", "cli", "status line", "turn end"],
     tab: "chat",
     anchor: "smart-chat-status",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -966,8 +942,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "terminal", "shell", "waiting", "prompt", "privacy"],
     tab: "chat",
     anchor: "smart-plain-terminals",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -977,8 +954,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "settle", "done", "finished", "idle"],
     tab: "chat",
     anchor: "smart-settle-nudge",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -988,8 +966,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "model hint", "effort", "suggest", "model", "opencode", "composer"],
     tab: "chat",
     anchor: "model-hint",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -999,8 +978,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "command palette", "cmd k", "suggested", "commands"],
     tab: "chat",
     anchor: "smart-palette",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -1010,8 +990,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["jev", "emoji", "lane", "icon"],
     tab: "chat",
     anchor: "smart-lane-emoji",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Agent behavior",
   },
@@ -1027,13 +1008,36 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Agent behavior",
   },
   {
+    id: "chat.agent-questions",
+    label: "Let agents ask you questions",
+    keywords: ["ask", "question", "approval", "permission", "claude", "codex"],
+    tab: "chat",
+    anchor: "agent-questions",
+    // Follows the account per repository (an `ai.chat.*` row).
+    scope: "account-repo",
+    web: "hidden",
+    group: "Agent behavior",
+  },
+  {
+    id: "chat.pi-extensions",
+    label: "Use your Pi extensions",
+    keywords: ["pi", "extensions", "tools"],
+    tab: "chat",
+    anchor: "pi-extensions",
+    // Follows the account per repository (an `ai.chat.*` row).
+    scope: "account-repo",
+    web: "hidden",
+    group: "Agent behavior",
+  },
+  {
     id: "chat.claude-mods",
     label: "Show what Claude mods draw",
     keywords: ["mods", "plugins", "claude code", "band", "status line", "pane", "toast"],
     tab: "chat",
     anchor: "claude-mods",
-    // Follows the account per repository (an `ai.chat.*` row).
-    scope: "account-repo",
+    // The same in every project on every computer (an `ai.chat.*` row).
+    scope: "account",
+    needsProject: true,
     // The setting is the host's project configuration, which the hosted client cannot write.
     web: "hidden",
     group: "Agent behavior",
@@ -1064,6 +1068,16 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["font", "monospace", "mono", "code", "jetbrains", "geist mono"],
     tab: "appearance",
     anchor: "code-font",
+    scope: "machine",
+    web: "browser",
+    group: "Interface",
+  },
+  {
+    id: "appearance.zoom",
+    label: "Zoom",
+    keywords: ["bigger", "smaller", "scale", "size", "text size", "ui size"],
+    tab: "appearance",
+    anchor: "zoom",
     scope: "machine",
     web: "browser",
     group: "Interface",
@@ -1501,8 +1515,9 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     keywords: ["background work", "jobs", "cron", "wakeup", "loop", "schedule", "pause"],
     tab: "notifications",
     anchor: "scheduled-work",
-    // `.ade/local.yaml` of the project on the machine that runs its chats.
-    scope: "machine-repo",
+    // Pauses every project on every computer.
+    scope: "account",
+    needsProject: true,
     web: "hidden",
     group: "Scheduled work",
   },
@@ -1510,7 +1525,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "agents.budget",
     label: "Spend cap",
     keywords: ["budget", "cost", "limit", "dollars", "spend", "cap", "block", "warn"],
-    tab: "project-agents",
+    tab: "stats",
     anchor: "budget-cap",
     // The account's, per repository (`shared/spendCap.ts`); a folder with no
     // GitHub repository keeps this computer's cap.
@@ -1745,8 +1760,19 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "lanes-git.pr-chat-transcripts",
     label: "PR chat transcripts",
     keywords: ["pull request", "transcript", "attach", "review"],
-    tab: "project-agents",
+    tab: "lanes-git",
     anchor: "pr-chat-transcripts",
+    // Follows the account per repository (`projectConfigAccountLayer.ts`).
+    scope: "account-repo",
+    web: "machine",
+    group: "Pull requests",
+  },
+  {
+    id: "lanes-git.pr-check-interval",
+    label: "Check pull requests every",
+    keywords: ["pull request", "poll", "refresh", "interval", "github", "minutes"],
+    tab: "lanes-git",
+    anchor: "pr-check-interval",
     // Follows the account per repository (`projectConfigAccountLayer.ts`).
     scope: "account-repo",
     web: "machine",
@@ -2200,8 +2226,13 @@ export const LEGACY_TAB_ALIASES: Readonly<Record<string, SettingsTabId>> = {
   github: "integrations",
   linear: "integrations",
   jira: "integrations",
-  "computer-use": "behaviour",
-  behavior: "behaviour",
+  "computer-use": "browser",
+  // Behaviour was split up: links and the browser to Browser, sleep and the
+  // terminal shell to Advanced, screen capture to Keyboard.
+  behavior: "browser",
+  behaviour: "browser",
+  // Project → Agents: the spend cap is on Usage, PR chat transcripts on Lanes.
+  "project-agents": "stats",
   onboarding: "general",
   help: "general",
   tours: "general",
@@ -2241,6 +2272,7 @@ export const LEGACY_TAB_ANCHORS: Readonly<Record<string, string>> = {
   diagnostics: "diagnostics",
   "session-lifecycle": "session-lifecycle",
   "project-location": "project-location",
+  "project-agents": "budget-cap",
 };
 
 export function legacyTabAnchor(value: string | null | undefined): string | null {
@@ -2340,7 +2372,7 @@ export function settingsTabForRoute(route: string): SettingsTabId {
 /**
  * Whether a route is a machine-scoped settings page: Providers or Machines
  * (a picked machine), or one of This computer's own pages (Advanced,
- * Appearance, Behaviour, Apple devices). Those describe one computer, so a
+ * Appearance, Browser). Those describe one computer, so a
  * project must never remember one as its place to return to. General is
  * where Settings opens, as Overview was, so it is remembered like Overview.
  */
@@ -2419,33 +2451,22 @@ function scoreSettingsEntryFor(entry: SettingEntry, q: string): number | null {
 }
 
 
-/** The group heading a path starts with. Project pages say "Project", not the repo name. */
-function groupLabel(group: SettingsGroupId): string {
-  return SETTINGS_GROUPS.find((candidate) => candidate.id === group)?.label ?? group;
-}
-
-function tabGroup(tab: SettingsTabId): SettingsGroupId {
-  return SETTINGS_TABS.find((candidate) => candidate.id === tab)?.group ?? "account";
-}
-
 /**
- * Where a setting sits, as the sidebar names it: `Computer › Studio › Providers ›
- * AI connections`, `You › Notifications › Quiet hours`. A card titled like its
- * page (`MCP servers` on MCP servers) is named once. `machineName` goes after
- * "Computer" and only on a Computer page; the other groups have no machine.
+ * Where a setting sits, as the sidebar names it: `Providers › Studio › AI
+ * connections`, `Notifications › Quiet hours`. A card titled like its page is
+ * named once. `machineName` shows only on a page that follows a machine.
  *
  * This is what a settings chip shows. It is read from the manifest, never from
  * an agent's text, so a chip cannot claim to be somewhere it is not.
  */
 export function settingsEntryLabelPath(entry: SettingEntry, machineName?: string | null): string[] {
-  const group = tabGroup(entry.tab);
-  const parts = [groupLabel(group)];
-  const machine = machineName?.trim();
-  if (isMachineSelectableSettingsTab(entry.tab) && machine) parts.push(machine);
   const tabLabel = settingsTabLabel(entry.tab);
-  if (group !== "overview" || tabLabel !== parts[0]) parts.push(tabLabel);
-  if (entry.label.trim().toLowerCase() !== tabLabel.toLowerCase()) parts.push(entry.label);
-  return parts;
+  const machine = machineName?.trim();
+  return [
+    tabLabel,
+    ...(isMachineSelectableSettingsTab(entry.tab) && machine ? [machine] : []),
+    ...(entry.label.trim().toLowerCase() !== tabLabel.toLowerCase() ? [entry.label] : []),
+  ];
 }
 
 /** `settingsEntryLabelPath` as one line, the way chips, cards and `ade settings find` print it. */
@@ -2479,9 +2500,6 @@ const FIND_SYNONYMS: Record<string, string> = {
   key: "api key",
   keys: "api key",
   sleep: "awake",
-  publish: "transcript",
-  share: "transcript",
-  sharing: "transcript",
   // "DAEX Cloud" (or the old "ADE Cloud") is a product, not the stop word
   // "ade" plus "cloud": alone, "cloud" is a fragment of Cloudflare and
   // Cloudinary and finds them first.

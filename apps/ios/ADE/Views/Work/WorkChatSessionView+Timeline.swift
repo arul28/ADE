@@ -500,7 +500,7 @@ extension WorkChatSessionView {
     case .toolGroup(let group) where ctoLive != nil:
       // The CTO thread draws its state changes as chips; every other tool
       // call stays behind the working line and the activity sheet. A group
-      // with no chip is not a row at all (`ctoThreadHidesEntry`).
+      // with no chip is not a row at all (`ctoThreadEntries`).
       let suppressed = group.turnId.flatMap { ctoTurnTrackedSpawns.suppressedSessionIdsByTurn[$0] }
       let tracked = group.turnId.flatMap { ctoTurnTrackedSpawns.trackedByTurnAndSession[$0] } ?? [:]
       let chips = ctoChips(for: group.members, suppressedTrackedSessionIds: suppressed)
@@ -550,6 +550,8 @@ extension WorkChatSessionView {
       )
     case .scheduledWork(let snapshot):
       WorkScheduledWorkLineView(snapshot: snapshot)
+    case .ctoNotes(let notes):
+      CtoNotesLine(model: notes, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, live: ctoLive)
     case .pendingQuestion(let question):
       // When offline, still render the card in a disabled (busy) state so the
       // transcript keeps its full context; the top-right gear icon already
@@ -557,7 +559,7 @@ extension WorkChatSessionView {
       // respond" banner here would be redundant noise.
       WorkStructuredQuestionCard(
         question: question,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onSelectOption: { option, freeform in
           await runSessionAction { () async -> Bool in
             await onRespondToQuestion(
@@ -604,7 +606,7 @@ extension WorkChatSessionView {
     case .pendingPermission(let permission):
       WorkPermissionCard(
         permission: permission,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onDecision: { decision in
           await runSessionAction {
             await onRespondToPermission(permission.id, decision)
@@ -616,7 +618,7 @@ extension WorkChatSessionView {
     case .pendingModelSelection(let request):
       WorkModelSelectionPendingCard(
         request: request,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onConfirm: { selectionJSON in
           await runSessionAction {
             await onSubmitQuestionAnswers(
@@ -718,7 +720,7 @@ extension WorkChatSessionView {
     } else if card.kind == "autoApproval", let review = card.autoReview {
       WorkAutoReviewRow(
         review: review,
-        approveEnabled: isLive,
+        approveEnabled: pendingInputAnswerable,
         onApproveAnyway: { itemId in
           await runSessionAction {
             await onApproveRequest(itemId, .accept, nil)
@@ -742,7 +744,7 @@ extension WorkChatSessionView {
     } else if card.kind == "ctoFresh" {
       CtoFreshContextDivider()
     } else if card.kind == "ctoLearned", let learned = card.ctoLearned {
-      CtoLearnedCard(model: learned, accent: ctoLive?.look.ctoAccent ?? ADEColor.accent, live: ctoLive)
+      CtoNotesLine(model: CtoNotesModel(learned: [learned]), accent: ctoLive?.look.ctoAccent ?? ADEColor.accent, live: ctoLive)
     } else if card.kind == "resetCredit" {
       WorkResetCreditNoticeView(card: card)
     } else if card.kind == "rootFullAccess" {
@@ -1108,7 +1110,7 @@ extension WorkChatSessionView {
             .foregroundStyle(ADEColor.accent)
         }
         .buttonStyle(.plain)
-        .disabled(actionInFlight || !isLive)
+        .disabled(actionInFlight || !pendingInputAnswerable)
         .accessibilityLabel("Accept all \(acceptAllSweepableInputs.count) pending approvals")
       }
       Button {
@@ -1254,7 +1256,7 @@ extension WorkChatSessionView {
     case .planApproval(let model):
       WorkPlanComposerStrip(
         plan: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         fallbackProvider: chatSummaryContext.provider,
         onDecision: { decision, feedback in
           await dispatchPendingInputAnswer(itemId: model.id) {
@@ -1268,7 +1270,7 @@ extension WorkChatSessionView {
     case .approval(let model):
       WorkApprovalComposerStrip(
         approval: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         fallbackProvider: chatSummaryContext.provider,
         onDecision: { decision in
           await dispatchPendingInputAnswer(itemId: model.id) {
@@ -1279,7 +1281,7 @@ extension WorkChatSessionView {
     case .permission(let model):
       WorkPermissionCard(
         permission: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onDecision: { decision in
           await dispatchPendingInputAnswer(itemId: model.id) {
             await onRespondToPermission(model.id, decision)
@@ -1289,7 +1291,7 @@ extension WorkChatSessionView {
     case .question(let model):
       WorkStructuredQuestionCard(
         question: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onSelectOption: { option, freeform in
           await dispatchPendingInputAnswer(itemId: model.id) {
             await onRespondToQuestion(
@@ -1317,7 +1319,7 @@ extension WorkChatSessionView {
     case .modelSelection(let model):
       WorkModelSelectionPendingCard(
         request: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onConfirm: { selectionJSON in
           await dispatchPendingInputAnswer(itemId: model.id) {
             await onSubmitQuestionAnswers(

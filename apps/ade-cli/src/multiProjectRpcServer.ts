@@ -6069,7 +6069,7 @@ export function createMultiProjectRpcRequestHandler(
 }
 
 export function createPersonalChatScope(
-  options?: { runtimeProfile?: "chat" | "embedded" },
+  options?: ConstructorParameters<typeof PersonalChatScope>[0],
 ): PersonalChatScope {
   const scope = new PersonalChatScope(options ?? {});
   void scope.warmExisting().catch(() => {

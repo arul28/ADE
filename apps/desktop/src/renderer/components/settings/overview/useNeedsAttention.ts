@@ -707,8 +707,9 @@ export function useNeedsAttention({ hasProject }: { hasProject: boolean }) {
         return snapshot;
       } : null, failed, "sync"),
       githubPin ? quiet(ade.github?.getStatus ? () => ade.github.getStatus({}, githubPin) : null, failed, "GitHub") : Promise.resolve(null),
-      // Only for the providers you switched off; without it they show, and the list says it couldn't check.
-      reportPin ? quiet(ade.projectConfig?.get ? () => ade.projectConfig.get(reportPin) : null, failed, "provider settings") : Promise.resolve(null),
+      // Only for the providers you switched off on the computer `ai.getStatus`
+      // reads; without it they show, and the list says it couldn't check.
+      aiPin ? quiet(ade.projectConfig?.get ? () => ade.projectConfig.get(aiPin) : null, failed, "provider settings") : Promise.resolve(null),
       // Same machine as `ai.getStatus`, so the two describe one provider set.
       // With a project open but no copy on this computer, a call with no pin
       // would go to the tab's computer, so the accounts are not read.

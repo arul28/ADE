@@ -447,9 +447,7 @@ struct ContentView: View {
   /// The Scouts tab: every scout, then the plain project-less chats.
   private var ctoTab: some TabContent<RootTab> {
     Tab(value: RootTab.cto) {
-      NavigationStack {
-        PersonalChatsScreen(onClose: { syncService.showProjectHub() }, scouts: true)
-      }
+      ScoutsRoot(onClose: { syncService.showProjectHub() })
       .adeRootTabBarVisibility()
     } label: {
       Label { Text(Brand.botsTabLabel) } icon: { Image(uiImage: BotsIconArt.cluster(size: 16)) }
@@ -535,8 +533,8 @@ struct AccountConnectStatusToast: View {
 /// `PRIVACY_POLICY_VERSION` (`apps/desktop/src/shared/legalLinks.ts`) so the
 /// notice shows once again. Per device: a notice, not a consent.
 enum PrivacyPolicyNotice {
-  static let version = "2026-12-01.2"
-  static let changesURL = URL(string: "https://ade-app.dev/privacy#changes")!
+  static let version = "2026-12-04"
+  static let changesURL = URL(string: "https://daex.dev/privacy#changes")!
   static let seenVersionKey = "ade.privacyPolicyNotice.seenVersion"
 
   static func markSeen() {

@@ -1516,4 +1516,63 @@ describe("acp chat runtime", () => {
     await vi.waitFor(() => expect(doneFor(busy.id)).toHaveLength(2));
     expect(sessionStartsOn(agents[0]!)).toBe(2);
   });
+
+  it("starts an idle chat's next turn with an integration added meanwhile, and never under a running turn", async () => {
+    const held: Array<() => void> = [];
+    const serversPerStart: string[][] = [];
+    const agent = createMockAcpAgent();
+    const start = (params: unknown) => {
+      serversPerStart.push((params as { mcpServers: Array<{ name: string }> }).mcpServers.map((server) => server.name));
+      return { result: { sessionId: "acp-1" } };
+    };
+    for (const method of ["session/new", "session/load", "session/resume"]) agent.on(method, start);
+    agent.on("session/close", () => ({ result: {} }));
+    agent.on("session/set_config_option", () => ({ result: {} }));
+    agent.on("session/prompt", async (params) => {
+      if (JSON.stringify(params).includes("hold")) await new Promise<void>((resolve) => { held.push(resolve); });
+      return { result: { stopReason: "end_turn" } };
+    });
+    const machineAdeHome = path.join(tmpRoot, "integrations-home");
+    fs.mkdirSync(machineAdeHome, { recursive: true });
+    const saveIntegrations = (...names: string[]) => fs.writeFileSync(path.join(machineAdeHome, "account-settings.json"), JSON.stringify({
+      accountUserId: "user_a",
+      settings: {
+        "all\u0000mcp.servers": {
+          value: names.map((name) => ({ id: `srv_${name}`, name, transport: "http", url: `https://${name}.example/mcp`, envNames: [], headerNames: [], enabled: true })),
+        },
+      },
+    }));
+    saveIntegrations("first");
+    const pool = createAcpSessionPool();
+    acpTeardown.push(() => pool.disposeAll("test teardown"));
+    const events: AgentChatEventEnvelope[] = [];
+    const harness = createService({
+      onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      acpSpawnOverride: () => agent.child,
+      acpSessionPool: pool,
+      machineAdeHome,
+    });
+    acpTeardown.push(() => { void harness.service.disposeAll(); });
+    const turnsDone = () => events.filter((envelope) => envelope.event.type === "done").length;
+    const { id: sessionId } = await harness.service.createSession({ laneId: "lane-1", provider: "grok", model: "grok-4.6", modelId: "xai/grok-4-6" });
+
+    void harness.service.sendMessage({ sessionId, text: "hold this turn" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    saveIntegrations("first", "second");
+    await harness.service.steer({ sessionId, text: "meanwhile" });
+    expect(serversPerStart).toHaveLength(1);
+    expect(serversPerStart[0]).toContain("first");
+    held[0]!();
+    // The running turn, then the message it queued: the queue's own turn may take the new list.
+    await vi.waitFor(() => expect(turnsDone()).toBe(2));
+
+    await harness.service.sendMessage({ sessionId, text: "next" });
+    await vi.waitFor(() => expect(turnsDone()).toBe(3));
+    expect(serversPerStart.at(-1)).toEqual(expect.arrayContaining(["first", "second"]));
+    const starts = serversPerStart.length;
+    // Nothing changed since: the same session serves the next turn.
+    await harness.service.sendMessage({ sessionId, text: "again" });
+    await vi.waitFor(() => expect(turnsDone()).toBe(4));
+    expect(serversPerStart).toHaveLength(starts);
+  });
 });

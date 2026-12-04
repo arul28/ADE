@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ChatTeardropText, Check, Code, Copy, MapTrifold, Palette, Rows, Square, TextAa } from "@phosphor-icons/react";
+import { Check, Copy } from "@phosphor-icons/react";
 import {
   CHAT_FONT_SIZE_MAX_PX,
   CHAT_FONT_SIZE_MIN_PX,
@@ -32,6 +32,7 @@ import { DictationSection } from "./DictationSection";
 import { VoiceConversationSection } from "./VoiceConversationSection";
 import { LaunchPromptSection } from "./LaunchPromptSection";
 import { FastModeSection } from "./FastModeSection";
+import { ChatAgentsSection } from "./ChatAgentsSection";
 import { ClaudeModsSection } from "./ClaudeModsSection";
 import { PromptSuggestionsSection } from "./PromptSuggestionsSection";
 import { SmartDecisionsSection } from "./SmartDecisionsSection";
@@ -102,14 +103,10 @@ export function ChatSection() {
               anchor="chat-transcript"
               title="Transcript"
               hint="How the conversation reads, from text size to the small helpers around it."
-              icon={<TextAa size={16} weight="bold" />}
-              tone="violet"
             >
               <ModernRows>
                 <ModernRow
                   anchor="chat-font-size"
-                  icon={<TextAa size={15} weight="bold" />}
-                  tone="violet"
                   title="Text size"
                   hint={`The transcript and the composer. The rest of ${BRAND.NAME} keeps its size.`}
                 >
@@ -117,8 +114,6 @@ export function ChatSection() {
                 </ModernRow>
                 <ModernRow
                   anchor="transcript-density"
-                  icon={<Rows size={15} weight="bold" />}
-                  tone="violet"
                   title="Density"
                   hint="Space between messages."
                 >
@@ -133,8 +128,6 @@ export function ChatSection() {
                 </ModernRow>
                 <ModernRow
                   anchor="chat-corners"
-                  icon={<Square size={15} weight="bold" />}
-                  tone="violet"
                   title="Corners"
                   hint="How round the chat window is."
                 >
@@ -149,8 +142,6 @@ export function ChatSection() {
                 </ModernRow>
                 <ModernRow
                   anchor="chat-tint"
-                  icon={<Palette size={15} weight="bold" />}
-                  tone="violet"
                   title="Runtime color"
                   hint="Give each runtime its own hue in the chat chrome."
                 >
@@ -166,8 +157,6 @@ export function ChatSection() {
                 </ModernRow>
                 <ModernRow
                   anchor="chat-bubble-fill"
-                  icon={<ChatTeardropText size={15} weight="bold" />}
-                  tone="violet"
                   title="Message bubble"
                   hint="Solid removes the gradient from your messages and from the prompt box in light mode."
                 >
@@ -183,8 +172,6 @@ export function ChatSection() {
                 </ModernRow>
                 <ModernRow
                   anchor="code-block-copy-position"
-                  icon={<Code size={15} weight="bold" />}
-                  tone="violet"
                   title="Code block copy button"
                   hint={COPY_POSITION_META[codeBlockCopyButtonPosition].hint}
                 >
@@ -199,8 +186,6 @@ export function ChatSection() {
                 </ModernRow>
                 <ModernRow
                   anchor="user-message-minimap"
-                  icon={<MapTrifold size={15} weight="bold" />}
-                  tone="violet"
                   title="Message minimap"
                   hint="A tick per message you sent in the left gutter. Hover to preview, click to jump."
                   control={(
@@ -219,11 +204,11 @@ export function ChatSection() {
             {noProject ? (
               <ProjectSettingsNotice
                 group="Agent behavior"
-                title="Project chat settings"
-                detail="Next prompt suggestions, Smart decisions and Claude mods are saved in each project."
+                title="More chat settings"
+                detail="Send with Enter, next prompt suggestions, Smart decisions, agents and Claude mods show here once a project is open."
               />
             ) : (
-              // Saved in each copy of the project: the block reads the picked copy.
+              // Read and saved through a copy of the open project.
               <ProjectCopyBlock page="chat">
                 {/* The project's AI preferences follow the account; a
                     different value the copy's computer had when they moved shows here. */}
@@ -237,6 +222,8 @@ export function ChatSection() {
 
                   {/* Jev's calls about chats, and its model hint in the composer. */}
                   <SmartDecisionsSection />
+
+                  <ChatAgentsSection />
 
                   <ClaudeModsSection />
                 </React.Fragment>

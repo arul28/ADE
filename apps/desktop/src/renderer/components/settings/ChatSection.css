@@ -259,3 +259,10 @@
   border-radius: 10px;
   background: var(--kit-hover);
 }
+
+/* Nothing to say when the project has one copy: no extra gap above the next section. */
+.ade-cs-main > .ade-copy-scope-block:empty { display: none; }
+
+/* A row's segmented control is as tall as the menus beside it. */
+.ade-cs .ade-ap-rowcontrol > .kit-seg { height: 30px; box-sizing: border-box; align-items: stretch; }
+.ade-cs .ade-ap-rowcontrol > .kit-seg > button { height: auto; }

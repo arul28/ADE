@@ -337,7 +337,7 @@ struct AppleDeviceViewer: View {
     .accessibilityHint(controlling ? "" : "Double-tap for the menu.")
     .accessibilityAddTraits(controlling ? .allowsDirectInteraction : .isButton)
     .accessibilityAction { if !controlling { menuOpen = true } }
-    .accessibilityAction(named: "Take control") { stageTouch.takeControl() }
+    .accessibilityAction(named: "Take over") { stageTouch.takeControl() }
   }
 
   /// The layer, laid out at the picture's own (unturned) size and turned
@@ -465,7 +465,7 @@ struct AppleDeviceViewer: View {
       )
 
       if controlling {
-        LiveStageMenuRow(title: "Stop controlling", systemImage: "eye") {
+        LiveStageMenuRow(title: "Return to agent", systemImage: "arrow.uturn.backward") {
           model.endControl()
           menuOpen = false
         }
@@ -487,7 +487,7 @@ struct AppleDeviceViewer: View {
         .padding(.vertical, 2)
       } else {
         LiveStageMenuRow(
-          title: "Take control",
+          title: "Take over",
           systemImage: "hand.point.up.left",
           tint: ADEColor.warning,
           disabled: model.controlBlocker != nil
@@ -536,7 +536,7 @@ struct AppleDeviceViewer: View {
       Divider()
         .overlay(Color.white.opacity(0.1))
         .padding(.vertical, 2)
-      LiveStageMenuRow(title: "Close", systemImage: "xmark", tint: ADEColor.danger) {
+      LiveStageMenuRow(title: "Close", systemImage: "xmark") {
         close()
       }
       .accessibilityIdentifier("AppleViewer.Close")

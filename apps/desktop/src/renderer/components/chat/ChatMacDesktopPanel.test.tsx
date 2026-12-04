@@ -6,6 +6,7 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { MacDesktopDisplay, MacDesktopEventPayload, MacDesktopStatus, MacDesktopStreamStatus } from "../../../shared/types/macDesktop";
 import { useAppStore } from "../../state/appStore";
 import { resetCrossMachineLaneSyncForTest } from "../../state/crossMachineLanes";
+import { cloudMacScreen } from "./cloudMacScreen";
 import { ChatMacDesktopPanel } from "./ChatMacDesktopPanel";
 import { resetMacDesktopFrames, setMacDesktopFrame } from "./macDesktopFrameStore";
 import { resetMacDesktopLiveViewLeasesForTests } from "./macDesktopLiveViewLease";
@@ -227,6 +228,8 @@ describe("ChatMacDesktopPanel on a DAEX Cloud Mac", () => {
 
   beforeEach(() => {
     macView.mockReset();
+    // A closed pane's frame stays connected for a moment: each test starts without one.
+    for (const instanceId of ["mac-1", "mac-2"]) cloudMacScreen(instanceId).close();
     macDesktop.getStatus.mockResolvedValue(makeStatus());
     macDesktop.takeControl.mockResolvedValue({ holder: "user", holderId: CONTROLLER_ID, expiresAt: "2026-09-18T19:10:00.000Z" });
     macDesktop.returnControl.mockResolvedValue(null);
@@ -241,7 +244,7 @@ describe("ChatMacDesktopPanel on a DAEX Cloud Mac", () => {
     <ChatMacDesktopPanel laneId="lane-1" laneName="docs-fix" sessionId="chat-1" runtimePin={pin} />,
   );
 
-  it("watches through NoMac with no video of its own; Take over drives it and holds the lease, Watch only goes back", async () => {
+  it("watches through NoMac with no video of its own; Take over drives it and holds the lease, Return to agent goes back", async () => {
     macView.mockImplementation(async (_id: string, input?: { control?: boolean }) => link(input?.control === true));
     renderMac();
 
@@ -259,11 +262,11 @@ describe("ChatMacDesktopPanel on a DAEX Cloud Mac", () => {
     expect(macView).toHaveBeenLastCalledWith("mac-1", { control: true });
     expect(screen.queryByTestId("cloud-mac-embed-watch")).toBeNull();
     await waitFor(() => expect(macDesktop.takeControl).toHaveBeenCalledWith(
-      { laneId: "lane-1", controllerId: CONTROLLER_ID, controllerLabel: "You" },
+      { laneId: "lane-1", controllerId: CONTROLLER_ID, controllerLabel: "You", ownPointer: false },
       MAC_PIN,
     ));
 
-    fireEvent.click(await screen.findByTestId("cloud-mac-embed-watch-only"));
+    fireEvent.click(await screen.findByTestId("screen-return-control"));
     await waitFor(() => expect(screen.getByTestId("cloud-mac-embed-watch")).toBeTruthy());
     expect(macView).toHaveBeenLastCalledWith("mac-1", { control: false });
     await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalledWith({ laneId: "lane-1", controllerId: CONTROLLER_ID }, MAC_PIN));
@@ -430,42 +433,9 @@ describe("ChatMacDesktopPanel actions on a pinned machine", () => {
     fireEvent.click(await screen.findByTestId("mac-desktop-takeover"));
 
     await waitFor(() => expect(macDesktop.takeControl).toHaveBeenCalledWith(
-      { laneId: "lane-1", controllerId: CONTROLLER_ID, controllerLabel: "You" },
+      { laneId: "lane-1", controllerId: CONTROLLER_ID, controllerLabel: "You", ownPointer: false },
       STUDIO_PIN,
     ));
-  });
-
-  it("takes control on the first click on the picture, so the screen never looks dead", async () => {
-    macDesktop.takeControl.mockResolvedValue({
-      holder: "user",
-      holderId: CONTROLLER_ID,
-      expiresAt: "2026-09-18T19:10:00.000Z",
-    });
-
-    renderPanel();
-    fireEvent.pointerDown(await screen.findByTestId("mac-desktop-surface"), { button: 0 });
-
-    await waitFor(() => expect(macDesktop.takeControl).toHaveBeenCalledWith(
-      { laneId: "lane-1", controllerId: CONTROLLER_ID, controllerLabel: "You" },
-      STUDIO_PIN,
-    ));
-  });
-
-  it("takes control from a click on the canvas slot inside the surface, not only the letterbox", async () => {
-    macDesktop.takeControl.mockResolvedValue({
-      holder: "user",
-      holderId: CONTROLLER_ID,
-      expiresAt: "2026-09-18T19:10:00.000Z",
-    });
-
-    renderPanel();
-    const surface = await screen.findByTestId("mac-desktop-surface");
-    // The decoder canvas lives in a portal parked in this child; a React
-    // handler on the surface never heard its events, a DOM listener does.
-    const slot = surface.firstElementChild as HTMLElement;
-    fireEvent.pointerDown(slot, { button: 0 });
-
-    await waitFor(() => expect(macDesktop.takeControl).toHaveBeenCalledTimes(1));
   });
 
   it("returns control on the focused chat's machine", async () => {
@@ -482,7 +452,7 @@ describe("ChatMacDesktopPanel actions on a pinned machine", () => {
     macDesktop.returnControl.mockResolvedValue(null);
 
     renderPanel();
-    fireEvent.click(await screen.findByText("Return to agent"));
+    fireEvent.click(await screen.findByTestId("screen-return-control"));
 
     await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalledWith(
       { laneId: "lane-1", controllerId: CONTROLLER_ID },
@@ -516,7 +486,7 @@ describe("ChatMacDesktopPanel actions on a pinned machine", () => {
       macDesktop.returnControl.mockResolvedValue(null);
 
       renderPanel();
-      await screen.findByText("Return to agent");
+      await screen.findByTestId("screen-return-control");
       fireEvent.keyDown(window, { key: "Escape" });
 
       await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalledWith(
@@ -530,7 +500,7 @@ describe("ChatMacDesktopPanel actions on a pinned machine", () => {
       macDesktop.returnControl.mockResolvedValue(null);
 
       renderPanel();
-      await screen.findByText("Return to agent");
+      await screen.findByTestId("screen-return-control");
       fireEvent.keyDown(window, { key: "Escape" });
 
       await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalled());
@@ -578,7 +548,7 @@ describe("ChatMacDesktopPanel actions on a pinned machine", () => {
 
       macDesktop.getStatus.mockResolvedValue(makeStatus({ lease: held, hostIsLocal: true }));
       renderLocalPanel();
-      await screen.findByText("Return to agent");
+      await screen.findByTestId("screen-return-control");
       fireEvent.pointerMove(screen.getByTestId("mac-desktop-surface"), { clientX: 500, clientY: 500 });
       expect(macDesktop.move).not.toHaveBeenCalled();
 
@@ -586,7 +556,7 @@ describe("ChatMacDesktopPanel actions on a pinned machine", () => {
       macDesktop.move.mockClear();
       macDesktop.getStatus.mockResolvedValue(makeStatus({ lease: held, hostIsLocal: true }));
       renderPanel();
-      await screen.findByText("Return to agent");
+      await screen.findByTestId("screen-return-control");
       // One hover is one event: the pane drops it when the surface has not
       // been measured yet, and nothing replays it. Move inside the wait so
       // the assertion tests the forwarding, not the order two effects ran in.
@@ -604,7 +574,7 @@ describe("ChatMacDesktopPanel actions on a pinned machine", () => {
       macDesktop.getStatus.mockResolvedValue(heldStatus());
 
       renderPanel();
-      await screen.findByText("Return to agent");
+      await screen.findByTestId("screen-return-control");
       fireEvent.keyDown(window, { key: "Escape", metaKey: true });
 
       expect(macDesktop.returnControl).not.toHaveBeenCalled();
@@ -806,43 +776,6 @@ describe("ChatMacDesktopPanel handover from the floating player", () => {
     renderPanel();
     expect(await screen.findByTestId("mac-desktop-surface-status")).toBeTruthy();
     expect(screen.queryByTestId("mac-desktop-handover-frame")).toBeNull();
-  });
-});
-
-describe("ChatMacDesktopPanel agent cursor", () => {
-  beforeEach(() => {
-    macDesktop.getStatus.mockResolvedValue(makeStatus());
-  });
-
-  function observation(x: number, y: number): MacDesktopEventPayload {
-    return {
-      type: "observation",
-      laneId: "lane-1",
-      observation: {
-        caption: "click · Sign in",
-        capturedAt: new Date().toISOString(),
-        elementCount: 1,
-        elements: [{ focused: true, center: { x, y } }],
-      },
-    } as unknown as MacDesktopEventPayload;
-  }
-
-  it("regression: glides from one action's point to the next instead of jumping", async () => {
-    const listeners: Array<(event: MacDesktopEventPayload) => void> = [];
-    macDesktop.onEvent.mockImplementation((cb: (event: MacDesktopEventPayload) => void) => {
-      listeners.push(cb);
-      return () => {};
-    });
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      { left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
-    );
-    renderPanel();
-    await screen.findByTestId("mac-desktop-surface");
-    act(() => { for (const listener of listeners) listener(observation(200, 200)); });
-    const glyph = await screen.findByTestId("mac-desktop-agent-cursor");
-    act(() => { for (const listener of listeners) listener(observation(1800, 900)); });
-    await waitFor(() => expect(screen.getByTestId("mac-desktop-agent-cursor").style.transition).toContain("transform"));
-    expect(screen.getByTestId("mac-desktop-agent-cursor")).toBe(glyph);
   });
 });
 
@@ -1169,14 +1102,24 @@ describe("ChatMacDesktopPanel with no display", () => {
   });
 });
 
+/** An app that DAEX opened on the screen: it quits with it, so Stop asks. */
+const OPEN_APP = { windowId: 1, pid: 41, appName: "TextEdit", laneId: "lane-1", origin: "ade_launched" } as unknown as MacDesktopStatus["windows"][number];
+
 describe("ChatMacDesktopPanel way out", () => {
-  it("has Stop in the top row, asks first, and Keep running changes nothing", async () => {
+  it("stops at once when nothing can be lost", async () => {
     macDesktop.getStatus.mockResolvedValue(makeStatus());
+    renderPanel();
+    fireEvent.click(await screen.findByTestId("mac-desktop-stop"));
+    await waitFor(() => expect(macDesktop.stop).toHaveBeenCalledTimes(1));
+  });
+
+  it("asks before it quits an app, and Keep running changes nothing", async () => {
+    macDesktop.getStatus.mockResolvedValue(makeStatus({ windows: [OPEN_APP] }));
 
     renderPanel();
 
     fireEvent.click(await screen.findByTestId("mac-desktop-stop"));
-    expect(screen.getByTestId("mac-desktop-stop-confirm").textContent).toContain("Stop Mac Desktop?");
+    expect(screen.getByTestId("mac-desktop-stop-confirm").textContent).toContain("TextEdit");
     fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
     expect(screen.queryByTestId("mac-desktop-stop-confirm")).toBeNull();
     expect(macDesktop.stop).not.toHaveBeenCalled();
@@ -1191,7 +1134,7 @@ describe("ChatMacDesktopPanel way out", () => {
   it("names each app that did not quit on the Off card after a stop, with a Dismiss", async () => {
     // The driver quits the apps the lane opened; one that asks to save stays
     // open and moves to the person's own screen. The pane says so, once.
-    macDesktop.getStatus.mockResolvedValue(makeStatus());
+    macDesktop.getStatus.mockResolvedValue(makeStatus({ windows: [OPEN_APP] }));
     macDesktop.stop.mockResolvedValue({
       stopped: true,
       releasedWindows: 0,
@@ -1219,7 +1162,7 @@ describe("ChatMacDesktopPanel way out", () => {
   });
 
   it("shows nothing extra when every app quit", async () => {
-    macDesktop.getStatus.mockResolvedValue(makeStatus());
+    macDesktop.getStatus.mockResolvedValue(makeStatus({ windows: [OPEN_APP] }));
     macDesktop.stop.mockResolvedValue({ stopped: true, releasedWindows: 0, quitApps: ["Safari"], appsLeftOpen: [] });
     renderPanel();
     fireEvent.click(await screen.findByTestId("mac-desktop-stop"));

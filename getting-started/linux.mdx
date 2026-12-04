@@ -37,7 +37,7 @@ DAEX runs on Linux as the same app, brain and CLI as on macOS and Windows: lanes
 
 <Tabs>
   <Tab title="AppImage">
-    Download for [x64](https://ade-app.dev/download/linux-x64-appimage) or [arm64](https://ade-app.dev/download/linux-arm64-appimage), then:
+    Download for [x64](https://daex.dev/download/linux-x64-appimage) or [arm64](https://daex.dev/download/linux-arm64-appimage), then:
 
     ```bash
     chmod +x DAEX-*.AppImage
@@ -47,7 +47,7 @@ DAEX runs on Linux as the same app, brain and CLI as on macOS and Windows: lanes
     The first launch adds DAEX to your applications menu, makes `daex://` links open it, and sets up DAEX's background brain, so the brain keeps running after you close the app and comes back when you log in. If you move the file, open it once from its new place to update the menu entry.
   </Tab>
   <Tab title=".deb">
-    Download for [x64](https://ade-app.dev/download/linux-x64-deb) or [arm64](https://ade-app.dev/download/linux-arm64-deb), then:
+    Download for [x64](https://daex.dev/download/linux-x64-deb) or [arm64](https://daex.dev/download/linux-arm64-deb), then:
 
     ```bash
     sudo apt install ./DAEX-*.deb
@@ -63,7 +63,7 @@ Already running the brain on this machine? The desktop app connects to it and le
 
 **"DAEX can't start from this AppImage."** DAEX's built-in browser opens web pages inside a security sandbox. Ubuntu 24.04 and newer block what an AppImage needs for it, so DAEX stops rather than running without one. The `.deb` works there:
 
-1. Download the `.deb` for [x64](https://ade-app.dev/download/linux-x64-deb) or [arm64](https://ade-app.dev/download/linux-arm64-deb). Run `uname -m` if you're not sure: `x86_64` means x64 and `aarch64` means arm64.
+1. Download the `.deb` for [x64](https://daex.dev/download/linux-x64-deb) or [arm64](https://daex.dev/download/linux-arm64-deb). Run `uname -m` if you're not sure: `x86_64` means x64 and `aarch64` means arm64.
 2. Run `sudo apt install ./DAEX-*.deb` in the folder you downloaded it to.
 3. Open DAEX from your applications menu.
 

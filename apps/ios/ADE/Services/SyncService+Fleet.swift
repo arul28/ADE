@@ -36,6 +36,8 @@ enum SyncFleetTaskRoute {
   /// The project of a chat on the focused machine that is not its active
   /// project, so its artifact reads name that project.
   @TaskLocal static var project: String?
+  /// The scout's chat whose proof is read: its files come from the scout's home.
+  @TaskLocal static var botChat: String?
 }
 
 struct SyncFleetCommandRoute {

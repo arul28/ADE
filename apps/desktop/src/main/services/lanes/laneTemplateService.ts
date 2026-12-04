@@ -5,6 +5,7 @@ import type {
 
 import type { Logger } from "../logging/logger";
 import type { createProjectConfigService } from "../config/projectConfigService";
+import { restoreHiddenLaneTemplateSecrets } from "./laneTemplateSecrets";
 import type { NewLaneSettingsStore } from "./newLaneSettingsStore";
 
 /**
@@ -71,7 +72,7 @@ export function createLaneTemplateService({
 
   function saveTemplate(template: LaneTemplate): void {
     const own = newLaneSettings.getTemplates().filter((entry) => entry.id !== template.id);
-    newLaneSettings.setTemplates([...own, template]);
+    newLaneSettings.setTemplates([...own, restoreHiddenLaneTemplateSecrets(template, getTemplate(template.id))]);
     logger.info("lane_template.saved", { templateId: template.id });
   }
 

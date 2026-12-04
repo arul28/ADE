@@ -290,7 +290,7 @@ import { AnsweredQuestionReceipt, OpenQuestionReceipt } from "./QuestionReceipts
 import { ProjectSecretRequestReceipt } from "./ProjectSecretCard";
 import { IntegrationConnectReceipt } from "./IntegrationConnectCard";
 import { ComposioConnectReceipt, ConnectionApprovalReceipt } from "./ConnectionApprovalCard";
-import { McpServerRequestReceipt } from "./McpServerCard";
+import { McpServerRequestReceipt } from "./LazyMcpServerCard";
 import { MachineRemovalReceipt } from "./MachineRemovalCard";
 import { readNativeInputCard } from "../../../shared/nativeInputCards";
 import { PasswordLoginRequestReceipt } from "./PasswordLoginCard";
@@ -10403,10 +10403,13 @@ function AgentChatMessageListMain({
     const interimText = interimTextRowKeys.has(envelope.key);
     const turnEndText = turnEndTextRowKeys.has(envelope.key);
     const showForkHistoryDivider = envelope.key === forkHistoryDividerRowKey;
-    // Only a thought row draws the assistant's name. Handing it to every row
+    // Only a thought row, and a message the assistant reacted to, draw its name. Handing it to every row
     // re-rendered the whole transcript when it changed, and a switch to a chat
     // on another model changes it one render after the rows mount.
-    const rowAssistantLabel = envelope.event.type === "reasoning" ? assistantLabel : undefined;
+    const rowAssistantLabel = envelope.event.type === "reasoning"
+      || (envelope.event.type === "user_message" && envelope.event.metadata?.ctoReaction)
+      ? assistantLabel
+      : undefined;
     const showReplyTo = replyToShownRowKeys.has(envelope.key);
     const replyToLoading = Boolean(showReplyTo && replyToJumpPending?.sourceRowKey === envelope.key);
     const replyToUnavailable = Boolean(showReplyTo && replyToUnavailableRowKey === envelope.key);

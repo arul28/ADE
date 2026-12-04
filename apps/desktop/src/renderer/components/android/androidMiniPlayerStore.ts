@@ -75,7 +75,7 @@ const dismissed = new Set<string>();
  * the mark, whenever React gets to it; the pane's next mount clears a mark
  * that no unmount took (a closed tab that was not on screen).
  */
-const closingForReal = new Set<string>();
+const tabClosing = new Set<string>();
 const laneDevices = new Map<string, AndroidMiniPlayerLaneDevice>();
 
 function emit(): void {
@@ -132,15 +132,15 @@ export function retakeAndroidMiniPlayer(where?: AndroidMiniPlayerLaneRef): void 
 }
 
 /**
- * A tab close stops the tool: the handoff of the unmount it causes floats
+ * The tool's tab closes: the handoff of the unmount it causes floats
  * nothing. Keyed by the lane on its machine and taken by that unmount, so it
- * holds however late the unmount comes (the close runs after a dialog, and
- * the commit that unmounts the pane can come after other work). It never
+ * holds however late the unmount comes (the
+ * commit that unmounts the pane can come after other work). It never
  * reaches another lane's pane.
  */
 export function suppressAndroidMiniPlayerHandoff(where: AndroidMiniPlayerLaneRef): void {
   const key = laneDeviceKey(where);
-  if (key) closingForReal.add(key);
+  if (key) tabClosing.add(key);
 }
 
 /**
@@ -149,7 +149,7 @@ export function suppressAndroidMiniPlayerHandoff(where: AndroidMiniPlayerLaneRef
  */
 export function clearAndroidMiniPlayerHandoffSuppression(where: AndroidMiniPlayerLaneRef): void {
   const key = laneDeviceKey(where);
-  if (key) closingForReal.delete(key);
+  if (key) tabClosing.delete(key);
 }
 
 /** The pane's cache write, one per status read. A null device forgets the lane. */
@@ -196,7 +196,7 @@ export function handoffAndroidMiniPlayer(args: {
   runtimePin: OpenProjectBinding | null;
 }): boolean {
   const closingKey = laneDeviceKey(args);
-  if (closingKey && closingForReal.delete(closingKey)) return false;
+  if (closingKey && tabClosing.delete(closingKey)) return false;
   const { laneId } = args;
   if (!laneId || current) return false;
   const key = androidStreamLeaseKey({ pin: args.runtimePin, bound: boundBinding(), laneId });

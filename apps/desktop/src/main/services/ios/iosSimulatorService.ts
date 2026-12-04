@@ -6237,9 +6237,13 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     // renderer's own, the relay's, and the internal one that swaps devices —
     // so the flag cannot outlive the capture it described.
     if (runtime.laneId) localViewerLanes.delete(runtime.laneId);
-    await stopCapture(runtime);
+    // Marked stopped as the stop goes out, not when it is answered: a start in
+    // between joined the capture that was ending and got its dead address. The
+    // helper takes commands in order, so that start opens a new capture.
+    const stopping = stopCapture(runtime);
     const next = setStreamStopped(runtime, null);
     emit({ type: "stream-stopped", status: next });
+    await stopping;
     return next;
   };
 

@@ -81,6 +81,7 @@ import {
 } from "../../shared/theme";
 import { applyAdeTheme } from "../theme/applyTheme";
 import {
+  asScheduledLook,
   dueSlot,
   lookFromState,
   markSlotApplied,
@@ -353,6 +354,11 @@ export type WorkProjectViewState = {
    * `[workSidebarTool]`, so the one tool that build had open becomes its one tab.
    */
   workSidebarOpenTools: WorkSidebarTab[];
+  /**
+   * Tools whose tab the person closed (×) while they keep running. They do not
+   * float on their own until the tab is opened again or the tool ends.
+   */
+  workSidebarClosedTools?: WorkSidebarTab[];
   workSidebarWidthPct: number;
   /**
    * Where the Work tab's floating live-preview card sits, as fractions of the
@@ -679,6 +685,7 @@ function normalizeWorkProjectViewState(value: unknown): WorkProjectViewState {
       candidate.workSidebarOpenTools,
       activeWorkSidebarTool,
     ),
+    workSidebarClosedTools: normalizeWorkSidebarOpenTools(candidate.workSidebarClosedTools, null),
     workSidebarWidthPct: normalizeWorkSidebarWidthPct(candidate.workSidebarWidthPct),
     workLiveCardPosition: normalizeWorkLiveCardPosition(candidate.workLiveCardPosition),
     workLiveCardWidth: normalizeWorkLiveCardWidth(candidate.workLiveCardWidth),
@@ -4797,7 +4804,7 @@ registerRootAppearanceStore(rootAppStore);
  * for a slot another window already applied and saved.
  */
 export function applyScheduledLook(look: ScheduledLook, options: { persist?: boolean } = {}): void {
-  rootAppStore.setState((prev) => {
+  asScheduledLook(() => rootAppStore.setState((prev) => {
     const next = withScheduledLook(prev, look, prev.systemColorScheme);
     if (options.persist !== false && !patchStoredLook(next)) persistUserPreferencesFrom(next);
     return {
@@ -4806,7 +4813,7 @@ export function applyScheduledLook(look: ScheduledLook, options: { persist?: boo
       themeFollowsSystem: next.themeFollowsSystem,
       interfacePreferences: next.interfacePreferences,
     };
-  });
+  }));
 }
 
 /** Put the slot in charge on screen and record it, so a change by hand afterwards holds until the next slot. */

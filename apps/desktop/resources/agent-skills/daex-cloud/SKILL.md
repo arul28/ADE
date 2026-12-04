@@ -10,6 +10,11 @@ DAEX was called ADE: the CLI is `daex`, and `ade …` still works the same (olde
 DAEX Cloud gives a lane its own Linux computer on the person's DAEX account. The
 computer sleeps when idle. The person manages lanes, not computers.
 
+It also has systems the person may lack. Ask first, with the cost in credits:
+- **Windows** (free 90-day trial, nothing to buy): `references/windows-vm.md`.
+- **Android:** a full computer (end of this file).
+- **Mac**, **iPhone:** only when `mac` or `iphone` is in the status (sections 2 and 6).
+
 On a DAEX Cloud Mac the shell is zsh: quote globs and URLs (`'*.swift'`,
 `'https://…?a=1'`), or zsh stops with "no matches found". `timeout` and
 `gtimeout` are on the PATH, `daex apple` uses this Mac's own iOS Simulator,
@@ -256,8 +261,9 @@ the new chat.
 
 A Windows VM can test a Windows build when the person has no Windows machine
 online. It also needs a full computer (KVM and Docker are there). Offer it when
-it would help; start one only after the person says yes, because it takes
-about 25 minutes, up to 21 GB of disk and credits while awake, and Windows
-needs the person's own licence. Follow `references/windows-vm.md` (`daex skill
+it would help, with nothing to buy: it runs Microsoft's free 90-day trial of
+Windows (its terms are the person's responsibility). Start one only after the
+person says yes, because it takes about 25 minutes, up to 21 GB of disk and
+credits while awake. Follow `references/windows-vm.md` (`daex skill
 show daex-cloud references/windows-vm.md`): it covers the ask, the disk,
 memory, sleep, backups, the screen and cleanup.
