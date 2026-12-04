@@ -194,6 +194,8 @@ public enum NotchEvent: Equatable {
     case screen(notch: NotchMetrics?)
     /// The person clicked a row: open this chat in DAEX.
     case open(id: String)
+    /// The text of these peeks is on screen.
+    case shown(ids: [String])
     /// A peek went away unopened: `timeout`, `swipe`, `dismiss` or `compose`.
     case dismissed(ids: [String], reason: String)
     /// A peek that could not be shown (`no-notch`, or `quiet`: a Focus is on or
@@ -205,6 +207,7 @@ public enum NotchEvent: Equatable {
         case .ready(let notch): return ["type": "ready", "notch": notch?.payload ?? NSNull()]
         case .screen(let notch): return ["type": "screen", "notch": notch?.payload ?? NSNull()]
         case .open(let id): return ["type": "open", "id": id]
+        case .shown(let ids): return ["type": "shown", "ids": ids]
         case .dismissed(let ids, let reason): return ["type": "dismissed", "ids": ids, "reason": reason]
         case .dropped(let id, let reason): return ["type": "dropped", "id": id, "reason": reason]
         }

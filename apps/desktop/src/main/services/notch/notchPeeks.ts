@@ -31,7 +31,7 @@ type Drawn = {
   summary: string | null;
   mayFallBack: () => boolean;
   account: string | null;
-  /** The person had it on screen. */
+  /** Its text was on screen. */
   seen: boolean;
 };
 
@@ -93,6 +93,8 @@ export function createNotchPeeks(deps: {
     const peek = drawn.get(id);
     if (!peek) return;
     drawn.delete(id);
+    // The lid closed, or the helper stopped, after the person had it on screen.
+    if (peek.seen) return;
     if (peek.summary) {
       if (!deps.daexInFront()) deps.summaryBanner(peek.summary, () => openPeek(peek));
       return;
@@ -192,7 +194,7 @@ export function createNotchPeeks(deps: {
         dropped(event.id);
         return;
       }
-      if (event.type === "dismissed") {
+      if (event.type === "shown") {
         for (const id of event.ids) {
           const peek = drawn.get(id);
           if (peek) peek.seen = true;
@@ -205,7 +207,7 @@ export function createNotchPeeks(deps: {
     },
     /** The notch went away with peeks on it, or waiting behind the quick prompt. */
     lost(): void {
-      for (const [id, peek] of [...drawn]) if (!peek.seen) dropped(id);
+      for (const id of [...drawn.keys()]) dropped(id);
     },
     /**
      * A macOS banner about to show. It waits for the windows' own report of the

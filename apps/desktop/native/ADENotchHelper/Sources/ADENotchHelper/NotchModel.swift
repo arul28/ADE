@@ -116,6 +116,8 @@ final class NotchModel {
                 items.removeAll { $0.id == item.id }
                 items.insert(item, at: 0)
             }
+            // Still growing: `reveal` reports it with the rest.
+            if contentVisible { emit(.shown(ids: [item.id])) }
             restartClock()
         default:
             // From nothing, or over a peek on its way out (whose rows were
@@ -213,7 +215,7 @@ final class NotchModel {
                 MainActor.assumeIsolated {
                     guard let self, self.generation == g else { return }
                     withAnimation(Self.grow) { self.open = true }
-                    self.after(0.12, g) { withAnimation(Self.fadeIn) { self.contentVisible = true } }
+                    self.after(0.12, g) { self.reveal() }
                     self.after(0.5, g) { self.settleCanvas() }
                 }
             }
@@ -223,10 +225,15 @@ final class NotchModel {
             after(0.08, g) {
                 self.fitCanvas(self.size(for: next))
                 withAnimation(Self.morph) { self.phase = next }
-                self.after(0.14, g) { withAnimation(Self.fadeIn) { self.contentVisible = true } }
+                self.after(0.14, g) { self.reveal() }
                 self.after(0.45, g) { self.settleCanvas() }
             }
         }
+    }
+
+    private func reveal() {
+        withAnimation(Self.fadeIn) { contentVisible = true }
+        if phase == .peek { emit(.shown(ids: items.map(\.id))) }
     }
 
     private func collapse() {

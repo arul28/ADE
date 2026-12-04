@@ -244,7 +244,7 @@ swift build
 - Commands: `peek` (with `avatar`, `laneColor`, `insertions`, `deletions`,
   `machine`), `dismiss`, `compose-open`, `compose-resize`, `compose-close`,
   `settings`, `quit`. Events: `ready` and `screen` (the notch, or null),
-  `open`, `dismissed` (`timeout`, `swipe`, `open`, `dismiss`, `compose`),
+  `shown` (the text is on screen), `open`, `dismissed` (`timeout`, `swipe`, `open`, `dismiss`, `compose`),
   `dropped` (`no-notch`, `quiet`). The helper exits when stdin closes.
 - A peek is one button to VoiceOver.
 
