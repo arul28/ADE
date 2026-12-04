@@ -54,6 +54,8 @@ const goneMachineKeys = new Set<string>();
 
 const REFRESH_DEBOUNCE_MS = 500;
 const MIN_REFRESH_INTERVAL_MS = 30_000;
+/** `POST /cloud/chats/:m/settle` takes at most 200 ids; a group of rows can be larger. */
+const SAVED_CHATS_SETTLE_BATCH = 200;
 
 export type SavedChatsContext = {
   connections: readonly RemoteRuntimeConnectionStatus[];
@@ -995,6 +997,7 @@ export async function settleSavedCloudChats(
   machineKey: string,
   chatIds: readonly string[],
   settled: boolean,
+  pin?: OpenProjectBinding | null,
 ): Promise<string[]> {
   const api = window.ade?.cloud?.savedChats?.settle;
   if (!api) {
@@ -1002,8 +1005,33 @@ export async function settleSavedCloudChats(
   }
   const ids = [...new Set(chatIds.filter(Boolean))];
   if (ids.length === 0) return [];
-  const result = await api({ machineKey, chatIds: ids, settled });
-  const changed = new Set(result.chatIds);
+  // A chat whose lane moved to a new computer is listed under that computer
+  // but read from the old one's copy until the new one saves its own: settle
+  // the copy that exists, grouping the ids by its machine key.
+  const groups = new Map<string, { machineKey: string; ids: string[] }>();
+  for (const id of ids) {
+    const readKey = (pin ? savedChatLocation(pin, id, machineOnline)?.readMachineKey : null)?.trim() || machineKey;
+    const groupKey = readKey.toLowerCase();
+    const group = groups.get(groupKey) ?? { machineKey: readKey, ids: [] };
+    group.ids.push(id);
+    groups.set(groupKey, group);
+  }
+  // The server takes at most 200 ids a call; a whole computer's group can be
+  // larger (a read keeps up to 5,000 saved rows), so send it in batches.
+  const changedIds: string[] = [];
+  let settledAt: string | null = null;
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.ids.length; start += SAVED_CHATS_SETTLE_BATCH) {
+      const result = await api({
+        machineKey: group.machineKey,
+        chatIds: group.ids.slice(start, start + SAVED_CHATS_SETTLE_BATCH),
+        settled,
+      });
+      changedIds.push(...result.chatIds);
+      settledAt = result.settledAt;
+    }
+  }
+  const changed = new Set(changedIds);
   if (changed.size > 0) {
     const store = rootAppStoreApi.getState();
     const targetMachineKey = machineKey.toLowerCase();
@@ -1016,7 +1044,7 @@ export async function settleSavedCloudChats(
         touched = true;
         return {
           ...session,
-          settledAt: result.settledAt,
+          settledAt,
           ...(settled ? {} : { settleOverride: session.settleOverride === "settled" ? null : session.settleOverride }),
         };
       });
@@ -1025,7 +1053,7 @@ export async function settleSavedCloudChats(
       }
     }
   }
-  return result.chatIds;
+  return [...changed];
 }
 
 /**

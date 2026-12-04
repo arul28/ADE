@@ -144,4 +144,78 @@ describe("the saved copy of a cloud chat", () => {
     expect(sent).toHaveLength(before);
     uploader.dispose();
   });
+
+  it("takes a settle or unsettle a client made while it rested into its chat, and sends its own settle instead of clearing the account's", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-uploader-"));
+    dirs.push(root);
+    const transcripts = path.join(root, "transcripts");
+    fs.mkdirSync(transcripts);
+    const sessionId = "chat-1";
+    fs.writeFileSync(
+      path.join(transcripts, `${sessionId}.jsonl`),
+      `${JSON.stringify({ sessionId, timestamp: "2026-12-03T09:00:00.000Z", event: { type: "user_message", text: "hi" } })}\n`,
+    );
+
+    // The account copy's settle, and this computer's local session (which never saw it).
+    let accountSettle: string | null = null;
+    let localSettle: string | null = null;
+    const applied: Array<{ sessionId: string; settledAt: string | null }> = [];
+    const puts: Array<{ text: string; settledAt: string | null | undefined }> = [];
+    const listUrls: string[] = [];
+    const uploader = createCloudChatUploader({
+      env: { ADE_CLOUD_INSTANCE_ID: "inst1" },
+      adeDir: path.join(root, ".ade"),
+      chatTranscriptsDir: transcripts,
+      directoryBaseUrl: () => "https://account.test",
+      getAccessToken: async () => "token",
+      getMachineKey: () => "machine1",
+      readChatRow: async () => ({
+        title: "t", laneId: "lane1", laneName: "lane", status: "idle", settledAt: localSettle,
+      } as CloudSavedChatRowInput),
+      applySavedSettle: async (chatId, settledAt) => {
+        applied.push({ sessionId: chatId, settledAt });
+        if (settledAt === localSettle) return false;
+        localSettle = settledAt;
+        return true;
+      },
+      flushTranscript: async () => {},
+      redactSecrets: (text) => text,
+      fetch: (async (url: string, init?: RequestInit) => {
+        if (new URL(String(url)).pathname === "/cloud/chats") {
+          listUrls.push(String(url));
+          return new Response(JSON.stringify({
+            chats: [{ chatId: sessionId, settledAt: accountSettle }],
+            nextCursor: null,
+          }), { status: 200 });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as { text: string; row: { settledAt?: string | null } };
+        puts.push({ text: body.text, settledAt: body.row.settledAt });
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+
+    // The copy exists from before the rest, with no settle on this computer.
+    uploader.noteTurnEnded(sessionId, "completed");
+    await uploader.uploadPending(5_000);
+    expect(puts).toHaveLength(1);
+    expect(puts[0]?.settledAt).toBeNull();
+
+    // While it rested, a client settled the chat on the account.
+    accountSettle = "2026-12-03T10:00:00.000Z";
+    expect(await uploader.applySavedSettles()).toBe(1);
+    expect(listUrls[0]).toContain("machine=machine1");
+    expect(applied).toEqual([{ sessionId, settledAt: "2026-12-03T10:00:00.000Z" }]);
+
+    // The next save sends the settle with the row; it must not clear what the client chose.
+    await uploader.uploadPending(5_000);
+    expect(puts).toHaveLength(2);
+    expect(puts[1]?.settledAt).toBe("2026-12-03T10:00:00.000Z");
+
+    // An unsettle made while it rested comes back the same way.
+    accountSettle = null;
+    expect(await uploader.applySavedSettles()).toBe(1);
+    await uploader.uploadPending(5_000);
+    expect(puts.at(-1)?.settledAt).toBeNull();
+    uploader.dispose();
+  });
 });

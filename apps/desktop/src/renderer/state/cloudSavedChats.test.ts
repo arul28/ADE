@@ -469,6 +469,6 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
       lastSeq: 1,
       updatedAt: 1,
     }, true);
-    expect(unsettled.settledAt).toBeUndefined();
+    expect(Boolean(unsettled.settledAt), "an unsettled row does not read as settled").toBe(false);
   });
 });

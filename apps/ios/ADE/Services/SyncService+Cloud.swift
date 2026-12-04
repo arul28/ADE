@@ -1105,8 +1105,13 @@ extension SyncService {
     let row = cloudSavedChats[index]
     let machineKey = row.machineKey
     // If a live connected machine owns this chat right now, let the live RPC path handle it.
+    // `focusedMachineKey` is a fleet key (`machine:<device>`); the row carries the
+    // account machine key, so compare through the account key.
     let computerDeleted = row.computer?.isDeleted == true
-    let hasLiveHost = !computerDeleted && focusedMachineKey?.lowercased() == machineKey.lowercased() && connectionState == .connected
+    let focusedAccountKey = focusedMachineKey.flatMap { cloudAccountMachineKey(fleetKey: $0) }
+    let hasLiveHost = !computerDeleted
+      && focusedAccountKey?.lowercased() == machineKey.lowercased()
+      && connectionState == .connected
     if hasLiveHost { return false }
     guard let client = await cloudServerClient() else { return false }
     let result = try await client.settleSavedChats(machineKey: machineKey, chatIds: [sessionId], settled: settled)
@@ -1116,8 +1121,12 @@ extension SyncService {
       }
       objectWillChange.send()
       resolveCloudMachineKeys()
+      return true
     }
-    return true
+    // The account named no change: already in the asked-for state, or the row
+    // moved. Only an already-asked-for row is handled here; otherwise the live
+    // command gets its chance rather than reporting a settle that never landed.
+    return settled ? row.settledAt != nil : row.settledAt == nil
   }
 
   /// The `cloudDeletedLaneTicks` key of one deleted saved chat; lane keys are plain lane ids.

@@ -79,8 +79,9 @@ const settleWrite = (
   lifecycleWrite("settle", sessionId, settleLifecyclePatch(options ?? {}), pin, async (target) => {
     const savedMachineKey = savedChatsSettleMachineKey(target);
     if (savedMachineKey) {
-      await settleSavedCloudChats(savedMachineKey, [sessionId], true);
-      return;
+      // `false` puts the row back: the server named no change, so it is not settled.
+      const changed = await settleSavedCloudChats(savedMachineKey, [sessionId], true, target);
+      return changed.includes(sessionId) ? undefined : false;
     }
     await window.ade.sessions.settle(sessionId, options, target);
   });
@@ -100,8 +101,8 @@ const unsettleWrite = (
   lifecycleWrite("unsettle", session.id, unsettleLifecyclePatch(session.settleOverride), pin, async (target) => {
     const savedMachineKey = savedChatsSettleMachineKey(target);
     if (savedMachineKey) {
-      await settleSavedCloudChats(savedMachineKey, [session.id], false);
-      return;
+      const changed = await settleSavedCloudChats(savedMachineKey, [session.id], false, target);
+      return changed.includes(session.id) ? undefined : false;
     }
     await window.ade.sessions.unsettle(session.id, target);
   });

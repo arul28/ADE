@@ -602,6 +602,10 @@ Authors cite proof as in chat: `![caption](ade-proof://<id>)` and the
 `proof-compare` fence. `daex prs create`, `daex prs body` and
 `daex proof publish --pr <n> --in-body` upload the caller's own cited files with
 `gh pr edit --attach` and rewrite the citations (`shared/prBodyProof.ts`).
+GitHub's upload endpoint refuses the App token, so it uses a `gh` login or
+saved PAT; on a DAEX Cloud computer with only the App token, the file goes to
+DAEX's hosted proof store (`POST /cloud/pr-proof`) and the citation carries its
+unguessable HTTPS URL instead, with no `--attach`.
 `PrMarkdown` reads them back: this machine's copy when it has one, else
 GitHub's. Video loads only from GitHub's attachment hosts
 (`GITHUB_ATTACHMENT_MEDIA_SOURCES`). Parsers accept only https URLs and

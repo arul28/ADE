@@ -3596,6 +3596,19 @@ export async function createAdeRuntime(args: {
               settledAt: row.settledAt ?? null,
             };
           },
+          // A settle a client made while this computer rested (ADE-325): the
+          // account copy is the only record, so apply it before the next
+          // upload could send this session's older state over it.
+          applySavedSettle: async (sessionId, settledAt) => {
+            const row = sessionService.get(sessionId);
+            if (!row) return false;
+            if (settledAt) {
+              if (row.settledAt) return false;
+              return await sessionService.settleSession(sessionId, { settledAt, source: "user" });
+            }
+            if (!row.settledAt && !row.settleOverride) return false;
+            return sessionService.unsettleSession(sessionId);
+          },
           flushTranscript: () => flushAllQueuedTranscriptWrites(),
           redactSecrets,
           logger,
@@ -3603,6 +3616,13 @@ export async function createAdeRuntime(args: {
       : null;
     cloudChatUploaderRef.current = cloudChatUploader;
     teardown.push(() => cloudChatUploader?.dispose());
+    // After a wake: settle or unsettle the chats a client changed on the account
+    // while this computer rested, before its own rows could overwrite that.
+    void cloudChatUploader?.applySavedSettles().then((applied) => {
+      if (applied > 0) logger.info("cloud.chat_settles_applied", { applied });
+    }).catch((error: unknown) => {
+      logger.warn("cloud.chat_settles_apply_failed", { error: error instanceof Error ? error.name : "unknown" });
+    });
     if (isAdeCloudComputer() && process.env.ADE_CLOUD_INSTANCE_ID?.trim()) {
       const laneNameBaseUrl = () => getSharedAccountDirectoryBaseUrl({ projectRoots: () => [projectRoot] }) || null;
       const laneNameClient = createCloudServerProvider({

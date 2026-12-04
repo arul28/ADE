@@ -1924,7 +1924,7 @@ export const SessionListPane = React.memo(function SessionListPane({
       settleLifecyclePatch(),
       () => {
         const savedMachineKey = savedChatsSettleMachineKey(group.pin);
-        if (savedMachineKey) return settleSavedCloudChats(savedMachineKey, group.ids, true);
+        if (savedMachineKey) return settleSavedCloudChats(savedMachineKey, group.ids, true, group.pin);
         return window.ade.sessions.settleMany(group.ids, group.pin);
       },
       { action: "settle", applied: (changed) => changed },
@@ -1950,7 +1950,7 @@ export const SessionListPane = React.memo(function SessionListPane({
       async () => {
         const savedMachineKey = savedChatsSettleMachineKey(group.pin);
         if (savedMachineKey) {
-          await settleSavedCloudChats(savedMachineKey, group.ids, false);
+          await settleSavedCloudChats(savedMachineKey, group.ids, false, group.pin);
           return;
         }
         await window.ade.sessions.unsettleMany(group.ids, group.pin);

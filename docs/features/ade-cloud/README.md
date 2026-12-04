@@ -381,6 +381,13 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
   chat. A picture quoted from another chat is read from that chat's copy
   (same account and project). Clients show it instead of "asleep" without waking; a video offers
   **Wake to play**.
+- **Settle with no computer** (`POST /cloud/chats/:machine/settle`): a resting
+  or deleted computer's saved chats settle or unsettle on the server
+  (`cloud_chat_copies.settled_at`, migration `0104`), so desktop, web and the
+  phone file them under Settled without dialing or waking anything. The server
+  answers the ids it changed; a client files only those. When the computer
+  wakes, it applies those settles to its own sessions at boot and sends a local
+  settle with its next saved row, so the choice is not lost or overwritten.
 
 ### Send to an asleep or deleted computer (the message queue)
 

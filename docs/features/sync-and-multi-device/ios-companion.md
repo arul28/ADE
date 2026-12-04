@@ -622,6 +622,11 @@ drift).
   `PendingSessionSettleStates` (local, 20 s backstop) and
   `PendingAttentionClearStates` (8 s, inert after any host change). Both apply in
   `localSessions()`.
+- A saved DAEX Cloud chat whose computer is deleted or not connected settles
+  on the account server instead (`CloudServerClient.settleSavedChats`,
+  `POST /cloud/chats/:m/settle`), which writes `cloud_chat_copies.settled_at`
+  and never wakes a computer. The phone's Work row files from that row, so
+  settling and unsettling reach the same shelves as on desktop and web.
 - Snooze is a synced overlay the phone may write
   (`Database.updateSessionSnoozeOverlay`), never a phase.
 - **Add each new `terminal_sessions` column to both** `DatabaseBootstrap.sql`

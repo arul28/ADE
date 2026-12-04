@@ -5,7 +5,8 @@ import type { OpenProjectBinding, TerminalSessionSummary } from "../../shared/ty
 import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../shared/wokenMachine";
 import { useAppStore } from "./appStore";
 import { SAVED_CHATS_MACHINE_PREFIX } from "../../shared/cloudSavedChats";
-import { markCloudWakeForSend, noteCloudSavedChatsDeleted, refreshCloudSavedChats, sendWithCloudWakeMark } from "./cloudSavedChatsSync";
+import { markCloudWakeForSend, noteCloudSavedChatsDeleted, refreshCloudSavedChats, savedChatsSettleMachineKey, sendWithCloudWakeMark, settleSavedCloudChats } from "./cloudSavedChatsSync";
+import { replaceSavedChatLocations } from "./cloudSavedChats";
 import { noteCloudLaneMachines } from "./adeCloudLaneIndex";
 import { act, renderHook } from "@testing-library/react";
 import { useCloudMachines, watchedCloudMachines } from "../components/remoteTargets/useCloudMachines";
@@ -357,5 +358,80 @@ describe("a lane deleted while a saved chats read is out", () => {
     await refreshCloudSavedChats({ projectKey: "repo-key", isActive: () => true, connections: [] as never });
 
     expect(useAppStore.getState().crossMachineLanesByMachineId[orphanMachineId]).toBeUndefined();
+  });
+});
+
+describe("settling a saved cloud chat with no live computer", () => {
+  const sessionOf = (id: string) =>
+    Object.values(useAppStore.getState().crossMachineLanesByMachineId)
+      .flatMap((slice) => slice.sessions)
+      .find((session) => session.id === id);
+
+  it("settles on the account for a resting or deleted computer, keeps a live one on its runtime, and patches only the rows the server changed", async () => {
+    const deletedPin = useAppStore.getState().crossMachineLanesByMachineId[DELETED_MACHINE_ID]?.binding;
+    const asleepSlice = Object.values(useAppStore.getState().crossMachineLanesByMachineId)
+      .find((slice) => slice.sessions.some((session) => session.id === "chat-asleep"));
+    expect(asleepSlice, "the resting computer's saved chat is in the store").toBeTruthy();
+    expect(deletedPin, "the deleted computer has a saved-chats pin").toBeTruthy();
+
+    // A connected computer settles through its own runtime; a resting or
+    // deleted one has none to dial, so its machine key goes to the account.
+    expect(savedChatsSettleMachineKey(CONNECTED)).toBeNull();
+    expect(savedChatsSettleMachineKey(ASLEEP)).toBe("key-asleep");
+    expect(savedChatsSettleMachineKey(deletedPin)).toBe("key-deleted");
+
+    // A second chat on the resting computer: a server answer that leaves it
+    // out must not mark it settled locally.
+    useAppStore.getState().mergeCrossMachineLanes({
+      ...asleepSlice!,
+      sessions: [...asleepSlice!.sessions, { ...asleepSlice!.sessions[0]!, id: "chat-kept", title: "Kept" }],
+    });
+    const settle = vi.fn(async (
+      { chatIds, settled }: { chatIds: string[]; settled: boolean },
+    ): Promise<{ ok: true; chatIds: string[]; settledAt: string | null }> => ({
+      ok: true,
+      chatIds: chatIds.filter((id) => id === "chat-asleep"),
+      settledAt: settled ? "2026-12-04T08:00:00.000Z" : null,
+    }));
+    window.ade = { cloud: { savedChats: { settle } } } as unknown as typeof window.ade;
+
+    const changed = await settleSavedCloudChats("key-asleep", ["chat-asleep", "chat-kept"], true);
+
+    expect(settle).toHaveBeenCalledWith({ machineKey: "key-asleep", chatIds: ["chat-asleep", "chat-kept"], settled: true });
+    expect(changed).toEqual(["chat-asleep"]);
+    expect(sessionOf("chat-asleep")?.settledAt).toBe("2026-12-04T08:00:00.000Z");
+    expect(sessionOf("chat-kept")?.settledAt).toBeUndefined();
+
+    // Unsettle is the way out: the timestamp goes and an optimistic settled
+    // override on the row goes with it, so it leaves the Settled shelf now.
+    const settledSlice = Object.values(useAppStore.getState().crossMachineLanesByMachineId)
+      .find((slice) => slice.sessions.some((session) => session.id === "chat-asleep"))!;
+    useAppStore.getState().mergeCrossMachineLanes({
+      ...settledSlice,
+      sessions: settledSlice.sessions.map((session) => (
+        session.id === "chat-asleep" ? { ...session, settleOverride: "settled" as const } : session
+      )),
+    });
+    settle.mockImplementationOnce(async ({ chatIds }) => ({ ok: true as const, chatIds, settledAt: null }));
+    await settleSavedCloudChats("key-asleep", ["chat-asleep"], false);
+    expect(sessionOf("chat-asleep")?.settledAt).toBeNull();
+    expect(sessionOf("chat-asleep")?.settleOverride ?? null).toBeNull();
+
+    // A chat whose lane moved is listed under the new computer but its copy
+    // stays at the old key until the move saves: the settle must name that copy.
+    replaceSavedChatLocations([{
+      pinKey: ASLEEP.key,
+      location: {
+        machineKey: "key-asleep",
+        readMachineKey: "key-old",
+        chatId: "chat-moved",
+        machineId: "target-asleep",
+        computerGone: false,
+        row: {} as never,
+      },
+    }]);
+    settle.mockClear();
+    await settleSavedCloudChats("key-asleep", ["chat-moved"], true, ASLEEP);
+    expect(settle).toHaveBeenCalledWith({ machineKey: "key-old", chatIds: ["chat-moved"], settled: true });
   });
 });

@@ -10990,7 +10990,10 @@ async function createHostedPrProofUploader(): Promise<HostedPrProofUploader | nu
       baseUrl,
       getAccessToken: () => getSignedInAccountAccessToken(auth),
     });
-  } catch {
+  } catch (error) {
+    // The upload still falls back to the usual "needs a gh login" refusal;
+    // report the cause so a broken account sign-in doesn't look like one.
+    captureError(error, { fingerprint: ["proof-publish-hosted-uploader", error instanceof Error ? error.name : "unknown"] });
     return null;
   }
 }

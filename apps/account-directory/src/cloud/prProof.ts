@@ -94,34 +94,37 @@ export async function handleUploadPrProof(
   const r2Key = `pr-proof/${id}.${ext}`;
   const since = now - DAY_MS;
 
-  await bucket.put(r2Key, bytes, {
-    httpMetadata: {
-      contentType,
-      cacheControl: "public, max-age=31536000, immutable",
-    },
-  });
-
+  // The row comes first, so every stored object has an owner that account
+  // deletion can find. A row whose put failed (removed below) or never ran
+  // reads as a 404, never as a file outside the table.
   // Single-statement atomic daily bound check + insert (count and total bytes in last 24h).
-  let inserted: D1Result;
-  try {
-    inserted = await env.DB.prepare(`
-      insert into cloud_pr_proof (id, user_id, r2_key, content_type, bytes, created_at)
-      select ?, ?, ?, ?, ?, ?
-      where (select count(*) from cloud_pr_proof where user_id = ? and created_at >= ?) < ?
-        and (select coalesce(sum(bytes), 0) from cloud_pr_proof where user_id = ? and created_at >= ?) + ? <= ?
-    `).bind(
-      id, userId, r2Key, contentType, bytes.byteLength, now,
-      userId, since, PR_PROOF_DAILY_MAX_FILES,
-      userId, since, bytes.byteLength, PR_PROOF_DAILY_MAX_BYTES,
-    ).run();
-  } catch (error) {
-    await bucket.delete(r2Key).catch(() => {});
-    throw error;
-  }
+  const inserted = await env.DB.prepare(`
+    insert into cloud_pr_proof (id, user_id, r2_key, content_type, bytes, created_at)
+    select ?, ?, ?, ?, ?, ?
+    where (select count(*) from cloud_pr_proof where user_id = ? and created_at >= ?) < ?
+      and (select coalesce(sum(bytes), 0) from cloud_pr_proof where user_id = ? and created_at >= ?) + ? <= ?
+  `).bind(
+    id, userId, r2Key, contentType, bytes.byteLength, now,
+    userId, since, PR_PROOF_DAILY_MAX_FILES,
+    userId, since, bytes.byteLength, PR_PROOF_DAILY_MAX_BYTES,
+  ).run();
 
   if ((inserted.meta?.changes ?? 0) !== 1) {
-    await bucket.delete(r2Key).catch(() => {});
     return fail("daily_limit", "You reached the daily proof upload limit for this account. Try again later.", 429);
+  }
+
+  try {
+    await bucket.put(r2Key, bytes, {
+      httpMetadata: {
+        contentType,
+        cacheControl: "public, max-age=31536000, immutable",
+      },
+    });
+  } catch (error) {
+    // Take the claim back where it can be taken; a claim left behind is a
+    // row with no object, which reads as 404 and goes with account deletion.
+    await env.DB.prepare("delete from cloud_pr_proof where id = ?").bind(id).run().catch(() => {});
+    throw error;
   }
 
   logCloud("cloud.pr_proof_uploaded", { userId, id, contentType, bytes: bytes.byteLength });

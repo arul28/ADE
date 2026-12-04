@@ -1129,8 +1129,8 @@ async function handleSettleChats(
       env.DB.prepare(`
         update cloud_chat_copies
         set settled_at = ?, updated_at = max(updated_at, ?)
-        where user_id = ? and (machine_key = ? or (forked_from_machine_key = ? and forked_from_chat_id = ?)) and chat_id = ?
-      `).bind(nextSettledAt, now, userId, machineKey, machineKey, chatId, chatId)),
+        where user_id = ? and machine_key = ? and chat_id = ?
+      `).bind(nextSettledAt, now, userId, machineKey, chatId)),
   );
   const changed = chatIds.filter((_, index) => (results[index]?.meta?.changes ?? 0) > 0);
   logCloud("cloud.chats_settled", { userId, machineKey, settled, requested: chatIds.length, changed: changed.length });

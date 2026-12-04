@@ -36,6 +36,7 @@ import {
 } from "../../desktop/src/main/services/github/githubSessionEnv";
 import { GH_TOKEN_ENDPOINT_ENV, GH_TOKEN_USE_UPLOAD } from "../../desktop/src/main/services/github/githubShellShim";
 import { BRAND } from "../../desktop/src/shared/brand";
+import { rewritePrBodyProofForGithub, type PrBodyProofFile } from "../../desktop/src/shared/prBodyProof";
 import { CLOUD_PATHS, type CloudPrProofUploadResponse } from "../../account-directory/src/cloud/contract";
 
 export type ProofPublishResult = {
@@ -148,6 +149,9 @@ export type ProofUploadPlan =
   | { mode: "gh-attach"; env: NodeJS.ProcessEnv }
   | { mode: "hosted"; env: NodeJS.ProcessEnv; uploadHostedFile: HostedPrProofUploader };
 
+/** The hosted proof store's per-file limit; GitHub's own video limit is larger. */
+export const HOSTED_PR_PROOF_MAX_BYTES = 10 * 1024 * 1024;
+
 const EXT_TO_HOSTED_MIME: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -239,7 +243,10 @@ export async function uploadArtifactsForHostedPrProof(args: {
       const ext = path.extname(staged.file).toLowerCase();
       const mime = EXT_TO_HOSTED_MIME[ext];
       if (!mime) continue;
-      const hostedUrl = await args.uploadHostedFile(path.join(staging, staged.file), mime);
+      const filePath = path.join(staging, staged.file);
+      // A skipped size is one file left as its citation, not a failed batch.
+      if (fs.statSync(filePath).size > HOSTED_PR_PROOF_MAX_BYTES) continue;
+      const hostedUrl = await args.uploadHostedFile(filePath, mime);
       urls.set(artifact.id, hostedUrl);
     }
     return urls;
@@ -300,7 +307,7 @@ export function publishProofToPullRequest(args: {
       }
       const hostedUrl = useHosted ? args.hostedUrls?.get(artifact.id) ?? null : null;
       if (useHosted && !hostedUrl) {
-        skipped.push({ id: artifact.id, reason: "unsupported file type for hosted upload" });
+        skipped.push({ id: artifact.id, reason: `it could not be uploaded to ${BRAND.CLOUD_NAME}'s proof store` });
         continue;
       }
       if (staged.warning) warnings.push(staged.warning);
@@ -421,15 +428,28 @@ export function publishProofIntoPullRequestBody(args: {
     let finalBody = rewritten;
     let finalPosted = posted;
     if (useHosted) {
-      finalPosted = [];
+      // Rewrite the person's own text again, to the hosted URLs, rather than
+      // swapping files in the `./` staging text: a citation the hosted store
+      // did not take then stays as the `ade-proof://` they wrote instead of
+      // becoming a broken relative link, and a comparison stays whole.
+      const hostedFiles = new Map<string, PrBodyProofFile>();
       for (const entry of posted) {
         const hostedUrl = args.hostedUrls?.get(entry.id) ?? null;
         if (!hostedUrl) {
-          skipped.push({ id: entry.id, reason: "unsupported file type for hosted upload" });
+          skipped.push({ id: entry.id, reason: `it could not be uploaded to ${BRAND.CLOUD_NAME}'s proof store` });
           continue;
         }
-        finalBody = finalBody.split(`./${entry.file}`).join(hostedUrl);
-        finalPosted.push(entry);
+        hostedFiles.set(entry.id, { file: hostedUrl, video: /\.(mp4|m4v|webm|mov)$/i.test(entry.file) });
+      }
+      finalPosted = posted.filter((entry) => hostedFiles.has(entry.id));
+      if (finalPosted.length) {
+        finalBody = rewritePrBodyProofForGithub(body, (id) => hostedFiles.get(id) ?? null);
+        for (const entry of [...finalPosted]) {
+          if (finalBody.includes(`](${hostedFiles.get(entry.id)!.file})`)) continue;
+          finalPosted.splice(finalPosted.indexOf(entry), 1);
+          skipped.push({ id: entry.id, reason: "the other side of its comparison could not be uploaded" });
+        }
+        if (!finalPosted.length) finalBody = body;
       }
     }
     if (!finalPosted.length) {

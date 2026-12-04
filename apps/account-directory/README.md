@@ -965,6 +965,7 @@ under the prefixes `chats/`, `sessions/`, `capsules/` and `backups/`.
 | --- | --- | --- |
 | `GET/PUT/DELETE /cloud/chats[/:m/:c]` (`chats.ts`) | Saved chats, one R2 object per part. Parts append by sequence and every upload can be replayed: the same part answers 200, the newest part may be resent with more text, anything else is `409 sequence_conflict` and the computer starts that chat over. Each part carries the chat's row; its `settings` (model, preset, thinking level, Fast, access modes; `cloudChatRowSettingsOf` keeps only known fields) are sealed in the summary and come back on the row, so a client shows them while the computer rests. | 8 MiB a part; 2 GiB an account (`cloud.chat_account_full`) |
 | `POST /cloud/chats/:m/:c/move` (`chats.ts`) | From the new computer after a continue: the D1 row takes the new machine key and keeps its R2 key, so old parts stay readable. It records `forked_from_*`, deletes the old capsule, and moves the queued messages. A GET of the old key finds the moved row; a PUT to it answers 409. The same move again answers `moved: false`. | |
+| `POST /cloud/chats/:m/settle` (`chats.ts`) | Settles or unsettles saved chats with `{ chatIds, settled }` (at most 200 ids) without dialing or waking a computer. Sets `settled_at` on the rows under `:m` only, so a chat a move re-keyed to another computer is never changed through its old address, and answers the ids it changed so a client files only what the server took. | |
 | `GET/PUT/DELETE /cloud/sessions[/:m/:s]` (`sessionCopies.ts`) | CLI and shell copies, one sealed object each. A shell keeps its last 5,000 lines. | 2 MiB a copy; 512 MiB an account; 50 copies a computer |
 | `GET/PUT /cloud/git/:m/:lane` (`gitSummaries.ts`) | One sealed Git summary per lane. A PUT with an older `checkedAt` answers `kept: false`. | |
 | `GET/PUT /cloud/mentions/:m` (`mentionSnapshots.ts`) | The `@` menu a computer saves when it rests, one per computer and project (`?project=`): its rows but machines, and each lane's file and folder names. Gzipped, then sealed. Only the computer whose machine key is `:m` writes (a browser `Origin` is refused), filed under its own key; `:m` matches in any case. A PUT whose `savedAt` is not newer, or a `partial: true` one (a roster the computer failed to read) where a copy exists, answers `kept: true` and changes nothing; one more than 10 minutes past the server's clock is refused (400). A computer keeps its newest 8 projects. A GET with `since` equal to the saved time answers `{ unchanged: true }`; `lane` keeps one lane's files. A deleted saved chat leaves the copies that list it (their saved time moves on 1 ms); deleted with the lane's saved chats, with a computer deleted without `keepLane`, and with the account. A blocked account still reads it. | 900 KB a copy (413 `snapshot_too_large`) |
@@ -996,6 +997,22 @@ ends on its own after 10 minutes.
 
 Migrations `0039_cloud_no_computer.sql` and `0044_cloud_lane_backups.sql`. The bucket and
 `CLOUD_CHAT_MASTER_KEY` are in [Cloudflare deployment](#cloudflare-deployment).
+
+### Hosted PR proof media
+
+GitHub's attachment upload endpoint (`gh pr comment/edit --attach`) refuses
+GitHub App tokens. A DAEX Cloud computer with only the App token (no `gh`
+login or saved PAT) uploads its PR proof here instead (`src/cloud/prProof.ts`,
+migration `0103`), and the PR text carries the returned HTTPS URL.
+
+| Route | What it does | Caps |
+| --- | --- | --- |
+| `POST /cloud/pr-proof` (account bearer, raw bytes) | Stores one proof file in `CLOUD_CHATS` under `pr-proof/<32-hex>.<ext>` and answers `{ id, url, bytes, contentType }`. The content type must be PNG, JPEG, WebP, GIF, MP4, WebM or MOV. The daily bound is one conditional insert, so an upload past it stores nothing. | 10 MB a file; 50 files and 200 MB an account a day (`daily_limit`, 429) |
+| `GET/HEAD /pr-proof/<32-hex>.<ext>` (public, no auth) | The file, for GitHub's camo proxy and browsers. The 128-bit random id makes the URL unguessable; `nosniff` and a sandbox CSP ride along. | |
+
+Unlike the saved copies, a proof file is not sealed: a public read could not
+open it, so its unguessable id is the secret. Deleting the account deletes
+its hosted proof objects with the rest of its saved data.
 
 ## The message queue of an existing chat or CLI
 

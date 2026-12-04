@@ -188,6 +188,24 @@ describe("saved chats settle/unsettle (ADE-325)", () => {
     expect(settleBody.chatIds).toEqual(["chat-1"]);
     expect(settleBody.settledAt).toBe(new Date(now + 5000).toISOString());
 
+    // Another computer's key names no row here: a lane that moved away is never
+    // changed through its old address.
+    const foreignUrl = new URL("https://dir.test/cloud/chats/mk-other/settle");
+    const foreignRes = await routeSavedChats(
+      new Request(foreignUrl.toString(), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatIds: ["chat-1"], settled: false }),
+      }),
+      foreignUrl,
+      foreignUrl.pathname,
+      env,
+      "user-1",
+      now + 5500,
+    );
+    expect(foreignRes.status).toBe(200);
+    expect((await foreignRes.json() as { chatIds: string[] }).chatIds).toEqual([]);
+
     // List saved chats -> settledAt is present
     const listUrl = new URL("https://dir.test/cloud/chats");
     const listRes = await routeSavedChats(new Request(listUrl.toString(), { method: "GET" }), listUrl, listUrl.pathname, env, "user-1", now + 6000);

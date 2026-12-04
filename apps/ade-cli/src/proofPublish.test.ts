@@ -381,6 +381,8 @@ describe("ghUploadEnv", () => {
     const proofDir = path.join(root, ".ade", "artifacts", "computer-use");
     fs.mkdirSync(proofDir, { recursive: true });
     fs.writeFileSync(path.join(proofDir, "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    // A picture the hosted store does not take (no MIME for it): its citation must stay as written.
+    fs.writeFileSync(path.join(proofDir, "shot.bmp"), Buffer.from("BM"));
 
     let commentArgs: string[] = [];
     let commentBody = "";
@@ -397,23 +399,35 @@ describe("ghUploadEnv", () => {
     }) as unknown as Run;
 
     const hostedUrl = "https://directory.example/pr-proof/0123456789abcdef0123456789abcdef.png";
+    const artifacts = [
+      artifact({ id: "pic-1", title: "After", uri: ".ade/artifacts/computer-use/shot.png" }),
+      artifact({ id: "pic-2", title: "Other", uri: ".ade/artifacts/computer-use/shot.bmp" }),
+    ];
     const commentResult = publishProofToPullRequest({
       pr: "9",
       projectRoot: root,
       env: {},
       run: commentRun,
       hostedUrls: new Map([["pic-1", hostedUrl]]),
-      artifacts: [artifact({ id: "pic-1", title: "After", uri: ".ade/artifacts/computer-use/shot.png" })],
+      artifacts,
     });
     expect(commentResult.posted.map((p) => p.id)).toEqual(["pic-1"]);
+    expect(commentResult.skipped.map((p) => p.id)).toEqual(["pic-2"]);
     expect(commentArgs).not.toContain("--attach");
     expect(commentBody).toContain(`![After](${hostedUrl})`);
+    expect(commentBody).not.toContain("./proof-");
 
     let editArgs: string[] = [];
     let editBody = "";
     const editRun = ((_cmd: string, args: readonly string[], opts?: { cwd?: string }) => {
       if (args[0] === "pr" && args[1] === "view") {
-        return { status: 0, stdout: JSON.stringify({ url: "https://github.com/acme/repo/pull/9", body: "Look:\n![After](ade-proof://pic-1)\n" }) };
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            url: "https://github.com/acme/repo/pull/9",
+            body: "Look:\n![After](ade-proof://pic-1)\n![Other](ade-proof://pic-2)\n",
+          }),
+        };
       }
       if (args[0] === "pr" && args[1] === "edit") {
         editArgs = [...args];
@@ -429,11 +443,15 @@ describe("ghUploadEnv", () => {
       env: {},
       run: editRun,
       hostedUrls: new Map([["pic-1", hostedUrl]]),
-      artifacts: [artifact({ id: "pic-1", title: "After", uri: ".ade/artifacts/computer-use/shot.png" })],
+      artifacts,
     });
     expect(bodyResult.posted.map((p) => p.id)).toEqual(["pic-1"]);
+    expect(bodyResult.skipped.map((p) => p.id)).toEqual(["pic-2"]);
     expect(editArgs).not.toContain("--attach");
     expect(editBody).toContain(`![After](${hostedUrl})<!-- ade-proof:pic-1 -->`);
+    // A file the hosted store did not take keeps the citation the person wrote, never a broken relative link.
+    expect(editBody).toContain("![Other](ade-proof://pic-2)");
+    expect(editBody).not.toContain("./proof-");
     fs.rmSync(root, { recursive: true, force: true });
   });
 });
