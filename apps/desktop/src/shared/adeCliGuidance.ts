@@ -4,6 +4,7 @@ import {
   adeWithheldAgentSkills,
   formatAdeAgentSkillRootsForPrompt,
   getAdeAgentSkillRootsForPrompt,
+  isAgentSkillNamed,
   LEGACY_BUNDLED_AGENT_SKILL_NAMES,
   withLegacyAgentSkillNames,
   type BundledAgentSkillName,
@@ -239,8 +240,6 @@ export function buildAdeCliAgentGuidance(
   return buildAdeBootstrapGuidance(skillRoots, options);
 }
 
-export const ADE_CLI_AGENT_GUIDANCE = buildAdeCliAgentGuidance();
-
 /**
  * The screen rules a tracked CLI session needs in its own prompt.
  *
@@ -320,8 +319,6 @@ export function buildAdeCliInlineGuidance(skillRoots: readonly string[] = getAde
   return buildAdeCliAgentGuidance(skillRoots);
 }
 
-export const ADE_CLI_INLINE_GUIDANCE = buildAdeCliInlineGuidance();
-
 /**
  * Minimal always-on bootstrap that replaces the heavier {@link buildAdeCliAgentGuidance}
  * blob. It teaches the habit (reach for the matching `ade-*` skill on demand) and the
@@ -345,6 +342,21 @@ export type AdeBootstrapGuidanceOptions = {
    */
   computerUseDirectiveIncluded?: boolean;
 };
+
+/**
+ * What to do when the work needs a system or hardware this machine lacks.
+ * In the prompt, not only in the skills: an agent that hits a wrong-OS wall
+ * does not open a machines skill unless something tells it machines exist, and
+ * a scout told the person to buy a Windows computer because nothing here named
+ * DAEX Cloud. An account with no DAEX Cloud is not sent there ("may": a Mac or
+ * an iPhone there depends on the account; the skill says how to check).
+ */
+export function adeOtherSystemGuidance(): string {
+  const cloud = isAgentSkillNamed("daex-cloud", adeWithheldAgentSkills())
+    ? ""
+    : " None fits: DAEX Cloud may run it (Windows, Mac, Linux, Android, iPhone). Read `daex-cloud`, then ask before you start one.";
+  return `Wrong OS or hardware here (a Windows installer on a Mac)? Before you call it unverifiable, run \`daex machines list --projects --text\` and \`daex devices --text\`. One fits: ask the person once, naming it and why; after a yes, run the check there with \`--machine "<name>"\`.${cloud}`;
+}
 
 export function buildAdeBootstrapGuidance(
   skillRoots: readonly string[] = getAdeAgentSkillRootsForPrompt(),
@@ -383,9 +395,7 @@ export function buildAdeBootstrapGuidance(
     // chat, where it stays in the transcript. Each command shows a card only
     // the user can answer, and the value never reaches the agent.
     "Credentials: never ask in chat. `daex secrets request` (a key), `daex integrations connect` (GitHub/Linear/Jira) and `daex mcp servers add` (MCP) show the user a card. Read only requested `daex secrets`; never print them or `.env` files.",
-    // Here, not only in the skills: an agent that hits a wrong-OS wall does
-    // not open a machines skill unless something tells it machines exist.
-    "Wrong OS or hardware here (a Mac window from Windows, a Windows installer from a Mac, an iPhone build with no Mac)? Before you call it unverifiable, run `daex machines list --projects --text` and `daex devices --text`; if one fits, ask once with `daex chat ask` naming the machine and why, wait for their yes, then run the check there with `--machine \"<name>\"`.",
+    adeOtherSystemGuidance(),
     // One default per scenario: same chat and lane, subagents for other
     // models, and one wake per thing waited on, so an agent never polls.
     // `ade drafts` and `ade settings find` stay named here: without them the
@@ -394,5 +404,3 @@ export function buildAdeBootstrapGuidance(
     ADE_SESSION_STATUS_PROTOCOL_GUIDANCE,
   ].join("\n");
 }
-
-export const ADE_BOOTSTRAP_GUIDANCE = buildAdeBootstrapGuidance();

@@ -5,6 +5,11 @@ script) when the person has no Windows machine online. It is a recipe, not a
 DAEX feature: the open-source `dockurr/windows` image runs Windows in QEMU/KVM
 inside Docker on the lane's cloud computer. DAEX does not include Windows.
 
+**The person buys no Windows.** The recipe installs Microsoft's evaluation
+version (`VERSION=11e`, Windows 11 Enterprise): free for 90 days, with no
+product key. It is for testing, and the person is responsible for Microsoft's
+terms. The only cost is the credits the computer uses while it is awake.
+
 ## Offer it, then ask first
 
 Offer a Windows VM when Windows testing would help and no Windows machine of the
@@ -16,11 +21,11 @@ three, and start only after the person says yes:
   while it is awake. Read the rate (`sizes[].hoursRate`) and the credits left
   from `daex cloud status --json`, and say them as time ("your 30 credits are
   about 12 hours on a Large").
-- **Licence.** The image downloads Windows from Microsoft. Neither DAEX nor the
-  image includes a licence. `VERSION=11e` installs Windows 11 Enterprise
-  evaluation, which expires (Microsoft's evaluation period is 90 days); other
-  versions run unactivated. The licence is the person's responsibility. Never
-  enter, look for or ask for a product key.
+- **Licence.** Say "Microsoft's free 90-day trial, nothing to buy", and that
+  its terms are the person's responsibility. The image downloads Windows from
+  Microsoft; neither DAEX nor the image includes a licence. The trial expires
+  after 90 days; other versions run unactivated and need the person's own
+  licence. Never enter, look for or ask for a product key.
 - **Time and disk.** The first install takes about 25 minutes and up to 21 GB
   of disk (13 GB once it is done). Later starts boot in about two minutes.
 
