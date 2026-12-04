@@ -26,6 +26,7 @@ import {
 } from "../prToastPresentation";
 import { dismissToast, READABLE_TOAST_DURATION_MS, showToast, updateToast, type ToastCardAction, type ToastChip, type ToastInput } from "./toastStore";
 import { BRAND } from "../../../../shared/brand";
+import { laneDisplayName } from "../../../../shared/laneDisplayName";
 
 type PrNotificationEvent = Extract<PrEventPayload, { type: "pr-notification" }>;
 type PrAutoLinkedEvent = Extract<PrEventPayload, { type: "pr-auto-linked" }>;
@@ -61,7 +62,7 @@ export function buildPrNotificationToast(
   pin?: OpenProjectBinding | null,
 ): ToastInput & { id: string } {
   const id = prNotificationToastId(event);
-  const laneName = lane?.name ?? event.laneId;
+  const laneName = lane ? laneDisplayName(lane) : null;
   const repoLabel = [event.repoOwner, event.repoName].filter(Boolean).join("/");
   const chips: ToastChip[] = getPrToastMeta(event, laneName).map((item) => {
     if (laneName && item === laneName) return laneChip(item, lane?.color);
@@ -179,7 +180,7 @@ export function buildAutoLinkedPrToast(
   pin?: OpenProjectBinding | null,
 ): ToastInput & { id: string } {
   const id = autoLinkedPrToastId(event);
-  const laneName = lane?.name ?? event.laneName;
+  const laneName = lane ? laneDisplayName(lane) : event.laneName;
   return {
     id,
     tone: "accent",

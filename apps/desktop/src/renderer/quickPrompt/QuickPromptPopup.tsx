@@ -632,7 +632,7 @@ function QuickPromptPopup() {
           />
         </div>
       ) : null}
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-col items-center gap-2">
+      <div className="pointer-events-none absolute inset-x-0 bottom-3 top-3 flex flex-col items-center justify-end gap-2">
         <ToastStack />
       </div>
     </div>

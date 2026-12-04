@@ -4427,6 +4427,8 @@ export function createPrService({
       stopWhenUpdatedBeforeMs: sinceMs,
     });
     upsertGithubPrProjectionsFromRawPulls(repo, rawPulls);
+    invalidateGithubSnapshotCache();
+    scheduleCoalescedPrsUpdated();
   };
 
   const applyProjectionToLinkedPrRows = (projection: GitHubPrProjectionRow): string[] => {
@@ -11014,8 +11016,14 @@ export function createPrService({
           if (adoptedRow) linkedPrIds.push(adoptedRow.id);
         }
         linkedPrIds = [...new Set(linkedPrIds)];
-        invalidateGithubSnapshotCache();
-        scheduleCoalescedPrsUpdated();
+        const contradicted = newerState != null
+          && isActivePrState(newerState as PrState) !== isActivePrState(projection.state as PrState)
+          && !isPrNews(projection.updated_at);
+        // Such an event changed nothing here, unless its PR is in a stack.
+        if (!contradicted || stackNumber) {
+          invalidateGithubSnapshotCache();
+          scheduleCoalescedPrsUpdated();
+        }
         db.run(
           `
             update github_webhook_deliveries
@@ -11048,11 +11056,7 @@ export function createPrService({
           githubPrNumber: Number(projection.github_pr_number),
           linkedPrIds,
           reason: null,
-          ...(newerState
-            && isActivePrState(newerState as PrState) !== isActivePrState(projection.state as PrState)
-            && !isPrNews(projection.updated_at)
-            ? { contradicted: true }
-            : {}),
+          ...(contradicted ? { contradicted: true } : {}),
         };
       }
 

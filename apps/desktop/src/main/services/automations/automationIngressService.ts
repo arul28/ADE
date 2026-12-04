@@ -1449,6 +1449,8 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
       let lastSeenCursor = startCursor;
       let lastDeliveryAt: string | null = null;
       let readBeforeReplay = false;
+      let outdatedEvents = 0;
+      const outdatedPrIds = new Set<string>();
       while (true) {
         const pageIngestedPrIds = new Set<string>();
         const pageUrl = new URL(eventsUrl);
@@ -1506,20 +1508,26 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
             });
             return null;
           })));
+          // DAEX already knows newer state than this event. A rule must not start
+          // on it (a review of a PR that has merged since), and one refresh of
+          // the PR in this drain is enough.
+          if (ingested?.contradicted) {
+            outdatedEvents += 1;
+            for (const prId of ingested.linkedPrIds) {
+              if (outdatedPrIds.has(prId)) continue;
+              outdatedPrIds.add(prId);
+              pageIngestedPrIds.add(prId);
+            }
+            pageLastCursor = eventCursor ?? eventId;
+            await run.wait(yieldToEventLoop());
+            continue;
+          }
           // Same as the local-webhook path: a relay-delivered PR change should
           // refresh the poller immediately instead of waiting for its next tick.
           // Batch every delivery in this drain into one targeted reconciliation
           // so a burst of check-run webhooks cannot fan out into repeated REST reads.
           if (ingested?.processed && !ingested.duplicate && ingested.linkedPrIds.length > 0) {
             for (const prId of ingested.linkedPrIds) pageIngestedPrIds.add(prId);
-          }
-          // A rule must not start on a PR state that is hours out of date (a
-          // review of a PR that has merged since).
-          if (ingested?.contradicted) {
-            args.logger.info("automations.github_relay_outdated_event_skipped", { githubEvent, eventId });
-            pageLastCursor = eventCursor ?? eventId;
-            await run.wait(yieldToEventLoop());
-            continue;
           }
           const logDispatchFailure = (error: unknown, triggerType: string) => {
             args.logger.warn("automations.github_relay_dispatch_failed", {
@@ -1602,6 +1610,9 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
       }
       run.assertCurrent();
       flushCommittedPrReconciliation();
+      if (outdatedEvents > 0) {
+        args.logger.info("automations.github_relay_outdated_events_skipped", { count: outdatedEvents });
+      }
       if (lastDeliveryAt) noteRelayActivity();
       relayPollFailureCount = 0;
       relayPollUnauthorizedCount = 0;

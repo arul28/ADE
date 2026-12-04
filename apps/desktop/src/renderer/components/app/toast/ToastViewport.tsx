@@ -128,6 +128,7 @@ export function ToastViewport({
         bottom: TOAST_VIEWPORT_INSET_PX,
         zIndex: Z_LAYERS.toast,
         width: `min(${MAX_WIDTH_PX}px, calc(100% - ${TOAST_VIEWPORT_INSET_PX * 2}px))`,
+        maxHeight: `calc(100% - ${TOAST_VIEWPORT_INSET_PX * 2}px)`,
         // Held: kept mounted so every card keeps its state (an expanded row),
         // but out of layout and out of the occlusion pass. Nothing counts as
         // delivered, shown or expired while held (`cornerNoticeDock`).
@@ -136,11 +137,12 @@ export function ToastViewport({
         justifyContent: "flex-end",
         gap: TOAST_VIEWPORT_GAP_PX,
         pointerEvents: "none",
+        ["--toast-room-right" as string]: side === "right" ? `${TOAST_VIEWPORT_INSET_PX}px` : undefined,
       }}
     >
       <motion.div
         animate={slide}
-        style={{ display: "flex", flexDirection: "column", justifyContent: "flex-end", gap: TOAST_VIEWPORT_GAP_PX }}
+        style={{ display: "flex", flexDirection: "column", justifyContent: "flex-end", minHeight: 0, gap: TOAST_VIEWPORT_GAP_PX }}
       >
         <ToastStack />
         <AnimatePresence initial={false}>
