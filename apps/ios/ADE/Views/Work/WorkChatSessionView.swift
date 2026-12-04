@@ -2955,6 +2955,7 @@ struct WorkChatSessionView: View {
             instanceId: sponsoredChatFreeModels == nil ? sponsoredChatInstanceId : nil,
             sessionId: session.id,
             turnActive: showsStreamingStatus,
+            waitingOnPerson: !pendingInputs.isEmpty,
             turn: sponsoredSlotTurn,
             slot: sponsoredSlot,
             freeModels: sponsoredChatFreeModels
