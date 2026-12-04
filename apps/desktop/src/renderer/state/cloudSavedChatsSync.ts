@@ -989,6 +989,24 @@ export function savedChatsSettleMachineKey(pin: OpenProjectBinding | null | unde
 }
 
 /**
+ * Some of a bulk settle's batches reached the account and a later one failed.
+ * The changed ids stay settled (and keep their Undo); the caller reports the
+ * ids the server did not change.
+ */
+export class PartialSavedChatsSettleError extends Error {
+  readonly changed: readonly string[];
+  readonly failed: readonly string[];
+
+  constructor(changed: readonly string[], failed: readonly string[], cause?: unknown) {
+    super("Some saved chats couldn't be settled.");
+    this.name = "PartialSavedChatsSettleError";
+    this.changed = changed;
+    this.failed = failed;
+    if (cause !== undefined) (this as { cause?: unknown }).cause = cause;
+  }
+}
+
+/**
  * Settles or unsettles saved DAEX Cloud chats on the account server without
  * waking a computer (ADE-325), then patches the local saved slices immediately
  * so the row moves to/from the Settled shelf without waiting for the next poll.
@@ -1019,16 +1037,22 @@ export async function settleSavedCloudChats(
   // The server takes at most 200 ids a call; a whole computer's group can be
   // larger (a read keeps up to 5,000 saved rows), so send it in batches.
   const changedIds: string[] = [];
+  const failedIds: string[] = [];
+  let firstError: unknown = null;
   let settledAt: string | null = null;
   for (const group of groups.values()) {
     for (let start = 0; start < group.ids.length; start += SAVED_CHATS_SETTLE_BATCH) {
-      const result = await api({
-        machineKey: group.machineKey,
-        chatIds: group.ids.slice(start, start + SAVED_CHATS_SETTLE_BATCH),
-        settled,
-      });
-      changedIds.push(...result.chatIds);
-      settledAt = result.settledAt;
+      const batch = group.ids.slice(start, start + SAVED_CHATS_SETTLE_BATCH);
+      try {
+        const result = await api({ machineKey: group.machineKey, chatIds: batch, settled });
+        changedIds.push(...result.chatIds);
+        settledAt = result.settledAt;
+      } catch (error) {
+        // A later batch failing leaves the earlier ones changed on the
+        // server: keep those rows settled (and in Undo), and report the rest.
+        failedIds.push(...batch);
+        if (firstError === null) firstError = error;
+      }
     }
   }
   const changed = new Set(changedIds);
@@ -1052,6 +1076,9 @@ export async function settleSavedCloudChats(
         store.mergeCrossMachineLanes({ ...entry, sessions: nextSessions });
       }
     }
+  }
+  if (failedIds.length > 0) {
+    throw new PartialSavedChatsSettleError([...changed], failedIds, firstError);
   }
   return [...changed];
 }

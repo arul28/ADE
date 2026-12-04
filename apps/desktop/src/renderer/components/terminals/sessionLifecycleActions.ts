@@ -21,7 +21,12 @@ import {
 } from "../../lib/sessionSnooze";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { machineErrorText } from "../../lib/machineErrorText";
-import { savedChatsSettleMachineKey, sendWithCloudWakeMark, settleSavedCloudChats } from "../../state/cloudSavedChatsSync";
+import {
+  PartialSavedChatsSettleError,
+  savedChatsSettleMachineKey,
+  sendWithCloudWakeMark,
+  settleSavedCloudChats,
+} from "../../state/cloudSavedChatsSync";
 import { requireChatPin, withChatPin } from "../chat/chatMachinePin";
 import {
   SupersededLifecycleWriteError,
@@ -79,9 +84,16 @@ const settleWrite = (
   lifecycleWrite("settle", sessionId, settleLifecyclePatch(options ?? {}), pin, async (target) => {
     const savedMachineKey = savedChatsSettleMachineKey(target);
     if (savedMachineKey) {
-      // `false` puts the row back: the server named no change, so it is not settled.
-      const changed = await settleSavedCloudChats(savedMachineKey, [sessionId], true, target);
-      return changed.includes(sessionId) ? undefined : false;
+      try {
+        // `false` puts the row back: the server named no change, so it is not settled.
+        const changed = await settleSavedCloudChats(savedMachineKey, [sessionId], true, target);
+        return changed.includes(sessionId) ? undefined : false;
+      } catch (error) {
+        // A group's later batch can fail after this row reached the account:
+        // keep the row settled, and report the rows that did not.
+        if (error instanceof PartialSavedChatsSettleError && error.changed.includes(sessionId)) return undefined;
+        throw error;
+      }
     }
     await window.ade.sessions.settle(sessionId, options, target);
   });
@@ -101,8 +113,13 @@ const unsettleWrite = (
   lifecycleWrite("unsettle", session.id, unsettleLifecyclePatch(session.settleOverride), pin, async (target) => {
     const savedMachineKey = savedChatsSettleMachineKey(target);
     if (savedMachineKey) {
-      const changed = await settleSavedCloudChats(savedMachineKey, [session.id], false, target);
-      return changed.includes(session.id) ? undefined : false;
+      try {
+        const changed = await settleSavedCloudChats(savedMachineKey, [session.id], false, target);
+        return changed.includes(session.id) ? undefined : false;
+      } catch (error) {
+        if (error instanceof PartialSavedChatsSettleError && error.changed.includes(session.id)) return undefined;
+        throw error;
+      }
     }
     await window.ade.sessions.unsettle(session.id, target);
   });

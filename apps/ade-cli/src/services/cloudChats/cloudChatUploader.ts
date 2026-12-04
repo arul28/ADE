@@ -706,6 +706,7 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
     const headers = { authorization: `Bearer ${token}` };
     let cursor: string | null = null;
     let applied = 0;
+    let recordedUnknownSettle = false;
     // A read keeps up to 5,000 rows; 20 pages of 200 is past that bound.
     for (let page = 0; page < 20; page += 1) {
       const url = new URL(cloudSavedChatsUrl(base));
@@ -724,7 +725,24 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       }
       for (const row of body.chats ?? []) {
         if (typeof row.chatId !== "string") continue;
-        const changed = await apply(row.chatId, row.settledAt ?? null).catch((error: unknown) => {
+        const accountSettledAt = row.settledAt ?? null;
+        const entry = state.chats[row.chatId];
+        // A copy saved before rows carried a settle has no last uploaded value,
+        // so the account's null can be an untouched row rather than a client's
+        // unsettle (migration 0104 leaves them null). Never clear a local
+        // settle for such a copy; record that it carries none, so the next
+        // rest uploads the local choice and later changes compare correctly.
+        if ((!entry || entry.settledAt === undefined) && accountSettledAt === null) {
+          if (entry) {
+            entry.settledAt = null;
+            recordedUnknownSettle = true;
+          }
+          continue;
+        }
+        // The account still carries what this computer last uploaded: no
+        // client changed it while the computer rested.
+        if (entry?.settledAt === accountSettledAt) continue;
+        const changed = await apply(row.chatId, accountSettledAt).catch((error: unknown) => {
           log?.warn("cloud.chat_settle_apply_failed", { sessionId: row.chatId, error: error instanceof Error ? error.name : "unknown" });
           return false;
         });
@@ -733,6 +751,7 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       cursor = typeof body.nextCursor === "string" && body.nextCursor ? body.nextCursor : null;
       if (!cursor) break;
     }
+    if (recordedUnknownSettle) persist();
     return applied;
   }
 

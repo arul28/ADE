@@ -5,7 +5,7 @@ import type { OpenProjectBinding, TerminalSessionSummary } from "../../shared/ty
 import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../shared/wokenMachine";
 import { useAppStore } from "./appStore";
 import { SAVED_CHATS_MACHINE_PREFIX } from "../../shared/cloudSavedChats";
-import { markCloudWakeForSend, noteCloudSavedChatsDeleted, refreshCloudSavedChats, savedChatsSettleMachineKey, sendWithCloudWakeMark, settleSavedCloudChats } from "./cloudSavedChatsSync";
+import { markCloudWakeForSend, noteCloudSavedChatsDeleted, refreshCloudSavedChats, savedChatsSettleMachineKey, sendWithCloudWakeMark, settleSavedCloudChats, PartialSavedChatsSettleError } from "./cloudSavedChatsSync";
 import { replaceSavedChatLocations } from "./cloudSavedChats";
 import { noteCloudLaneMachines } from "./adeCloudLaneIndex";
 import { act, renderHook } from "@testing-library/react";
@@ -433,5 +433,26 @@ describe("settling a saved cloud chat with no live computer", () => {
     settle.mockClear();
     await settleSavedCloudChats("key-asleep", ["chat-moved"], true, ASLEEP);
     expect(settle).toHaveBeenCalledWith({ machineKey: "key-old", chatIds: ["chat-moved"], settled: true });
+  });
+
+  it("keeps the ids the account already changed when a later batch fails", async () => {
+    // One machine's group is bigger than the server's 200-id cap: the first
+    // batch lands, the second fails. The first batch stays settled so its
+    // rows keep their Undo; the rest is reported.
+    const ids = Array.from({ length: 250 }, (_, index) => `chat-batch-${index}`);
+    const settle = vi.fn(async (
+      { chatIds, settled }: { chatIds: string[]; settled: boolean },
+    ): Promise<{ ok: true; chatIds: string[]; settledAt: string | null }> => {
+      if (chatIds.includes("chat-batch-200")) throw new Error("network");
+      return { ok: true, chatIds, settledAt: settled ? "2026-12-04T09:00:00.000Z" : null };
+    });
+    window.ade = { cloud: { savedChats: { settle } } } as unknown as typeof window.ade;
+
+    const outcome = await settleSavedCloudChats("key-asleep", ids, true)
+      .then(() => null, (error: unknown) => error);
+    expect(outcome).toBeInstanceOf(PartialSavedChatsSettleError);
+    expect((outcome as PartialSavedChatsSettleError).changed).toEqual(ids.slice(0, 200));
+    expect((outcome as PartialSavedChatsSettleError).failed).toEqual(ids.slice(200));
+    expect(settle).toHaveBeenCalledTimes(2);
   });
 });

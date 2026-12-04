@@ -387,7 +387,9 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
   phone file them under Settled without dialing or waking anything. The server
   answers the ids it changed; a client files only those. When the computer
   wakes, it applies those settles to its own sessions at boot and sends a local
-  settle with its next saved row, so the choice is not lost or overwritten.
+  settle with its next saved row, so the choice is not lost or overwritten. A
+  saved copy older than the settle column is treated as untouched on that first
+  boot, so a local choice made before the update is never cleared.
 
 ### Send to an asleep or deleted computer (the message queue)
 
