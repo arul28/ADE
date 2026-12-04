@@ -17,6 +17,8 @@ import {
 } from "./marketingAnalytics";
 
 const PREFERENCE_STORAGE_KEY = "ade.analytics.enabled.v1";
+/** Set by `index.html` once ade-app.dev handed an opt-out to daex.dev; a new choice hands over again. */
+const OPT_OUT_CARRIED_STORAGE_KEY = "ade.analytics.opt-out-carried.v1";
 const PREFERENCE_EVENT = "ade:analytics-preference-changed";
 const LANDING_STORAGE_KEY = "ade.analytics.marketing.landing.v1";
 const HUMAN_STORAGE_KEY = "ade.analytics.marketing.human.v1";
@@ -373,6 +375,7 @@ export function setMarketingAnalyticsEnabled(enabled: boolean): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(PREFERENCE_STORAGE_KEY, enabled ? "true" : "false");
+    window.localStorage.removeItem(OPT_OUT_CARRIED_STORAGE_KEY);
     preferenceOverride = undefined;
   } catch {
     // Keep the in-page API stable when storage is unavailable.
@@ -403,6 +406,11 @@ export function installMarketingAnalyticsPreferenceApi(): void {
   });
   if (preferenceApiInstalled) return;
   preferenceApiInstalled = true;
+  // An opt-out handed over from ade-app.dev (`index.html`) also drops the id this domain already had.
+  if (!safePreferenceRead()) {
+    analytics?.reset();
+    arrivalUsed = true;
+  }
   window.addEventListener("storage", (event) => {
     if (event.key !== PREFERENCE_STORAGE_KEY) return;
     preferenceOverride = undefined;

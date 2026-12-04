@@ -367,7 +367,7 @@ function useWebSessionLimitReached(): number | null {
 
 /**
  * The landing site. `?home` asks for the website itself, should its "/" send a
- * signed-in visitor straight back here (as ade-app.dev does).
+ * signed-in visitor straight back here (see apps/web/index.html).
  */
 const ADE_WEBSITE_URL = "https://daex.dev/?home";
 
