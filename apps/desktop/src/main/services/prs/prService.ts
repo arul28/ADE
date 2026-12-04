@@ -148,6 +148,7 @@ import { isChatToolType } from "../../../shared/sessionSpawnNesting";
 import { resolvePrNextStepFromStatus } from "../../../shared/prNextStep";
 import type { ChecksRollup, ChecksRollupCheckRun, ChecksRollupCommitStatus } from "../../../shared/prChecksRollup";
 import { createRequiredChecksResolver } from "./requiredChecks";
+import { isPrNews } from "./prNews";
 import { spawn } from "node:child_process";
 import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
 import { terminateProcessTree } from "../shared/processExecution";
@@ -3488,6 +3489,8 @@ export function createPrService({
     githubUrl: string;
     createdAt: string | null;
     isOpen: boolean;
+    /** Linked because of something that just happened to the lane, however old the PR is. */
+    forLaneChange?: boolean;
   };
 
   const autoMapCandidateFromRawPull = (
@@ -3575,6 +3578,35 @@ export function createPrService({
   };
 
   /**
+   * The Undo-able "Auto-linked" toast. A PR and lane that are both old were
+   * linked while catching up after a gap: the link is kept, without a toast each.
+   */
+  const emitAutoLinked = (candidate: AutoMapPrCandidate, repo: GitHubRepoRef, lane: LaneSummary, prId: string): void => {
+    if (!candidate.forLaneChange && !isPrNews(candidate.createdAt) && !isPrNews(lane.createdAt)) return;
+    try {
+      emitPrEvent?.({
+        type: "pr-auto-linked",
+        timestamp: nowIso(),
+        prId,
+        laneId: lane.id,
+        laneName: lane.name,
+        prNumber: candidate.prNumber,
+        prTitle: candidate.title,
+        repoOwner: repo.owner,
+        repoName: repo.name,
+        headBranch: candidate.headBranch,
+        githubUrl: candidate.githubUrl,
+      });
+    } catch (error) {
+      logger.warn("prs.auto_map_event_emit_failed", {
+        prNumber: candidate.prNumber,
+        laneId: lane.id,
+        error: getErrorMessage(error),
+      });
+    }
+  };
+
+  /**
    * Link a PR whose head is a branch from a lane's branch history. Same
    * suppression and one-PR-per-branch guards as the strict match. `linkToLane`
    * leaves the PR body and Linear alone here, because the head is not the
@@ -3606,29 +3638,7 @@ export function createPrService({
 
     // A merged backfill is history being filled in, not news; only an open PR
     // gets the Undo-able toast.
-    if (candidate.isOpen) {
-      try {
-        emitPrEvent?.({
-          type: "pr-auto-linked",
-          timestamp: nowIso(),
-          prId: linked.id,
-          laneId: lane.id,
-          laneName: lane.name,
-          prNumber: candidate.prNumber,
-          prTitle: candidate.title,
-          repoOwner: repo.owner,
-          repoName: repo.name,
-          headBranch: candidate.headBranch,
-          githubUrl: candidate.githubUrl,
-        });
-      } catch (error) {
-        logger.warn("prs.auto_map_event_emit_failed", {
-          prNumber: candidate.prNumber,
-          laneId: lane.id,
-          error: getErrorMessage(error),
-        });
-      }
-    }
+    if (candidate.isOpen) emitAutoLinked(candidate, repo, lane, linked.id);
 
     logger.info("prs.auto_mapped_by_lane_branch_history", {
       prNumber: candidate.prNumber,
@@ -3698,27 +3708,7 @@ export function createPrService({
     const linked = await linkToLane({ laneId: lane.id, prUrlOrNumber: String(candidate.prNumber) });
     attributeLanePrToChats({ prId: linked.id, laneId: lane.id, createdAt: linked.createdAt || candidate.createdAt });
 
-    try {
-      emitPrEvent?.({
-        type: "pr-auto-linked",
-        timestamp: nowIso(),
-        prId: linked.id,
-        laneId: lane.id,
-        laneName: lane.name,
-        prNumber: candidate.prNumber,
-        prTitle: candidate.title,
-        repoOwner: repo.owner,
-        repoName: repo.name,
-        headBranch: candidate.headBranch,
-        githubUrl: candidate.githubUrl,
-      });
-    } catch (error) {
-      logger.warn("prs.auto_map_event_emit_failed", {
-        prNumber: candidate.prNumber,
-        laneId: lane.id,
-        error: getErrorMessage(error),
-      });
-    }
+    emitAutoLinked(candidate, repo, lane, linked.id);
 
     logger.info("prs.auto_mapped_by_branch", {
       prNumber: candidate.prNumber,
@@ -3739,6 +3729,7 @@ export function createPrService({
     rawPulls: any[],
     repo: GitHubRepoRef,
     lanes: LaneSummary[],
+    options: { forLaneChange?: boolean } = {},
   ): Promise<number> => {
     if (!autoMapByBranchEnabled()) return 0;
     let mapped = 0;
@@ -3748,7 +3739,7 @@ export function createPrService({
       if (!candidate) continue;
       try {
         history ??= loadLaneBranchHistoryIndex();
-        const lane = await autoMapPrToLane(candidate, repo, lanes, history);
+        const lane = await autoMapPrToLane({ ...candidate, ...options }, repo, lanes, history);
         if (lane) mapped += 1;
       } catch (error) {
         logger.warn("prs.auto_map_by_branch_failed", {
@@ -3786,7 +3777,7 @@ export function createPrService({
         },
         maxPages: 1,
       });
-      await autoMapRawPullsByBranch(rawPulls, repo, lanes);
+      await autoMapRawPullsByBranch(rawPulls, repo, lanes, { forLaneChange: true });
     } catch (error) {
       logger.warn("prs.auto_map_lane_created_failed", {
         laneId,
@@ -3868,7 +3859,7 @@ export function createPrService({
         );
         if (!best) continue;
         try {
-          if (await autoMapPrToHistoryLane(best, repo, lanes, history)) linked += 1;
+          if (await autoMapPrToHistoryLane({ ...best, forLaneChange: true }, repo, lanes, history)) linked += 1;
         } catch (error) {
           logger.warn("prs.lane_branch_history_link_failed", {
             laneId: lane.id,
@@ -4079,13 +4070,16 @@ export function createPrService({
     if (isRecord(payload.pull_request)) return payload.pull_request;
     if (eventName === "issue_comment" && isRecord(payload.issue) && isRecord(payload.issue.pull_request)) {
       const issue = payload.issue;
+      const issuePull = payload.issue.pull_request;
       const repo = githubWebhookRepoFromPayload(payload);
       return {
         number: issue.number,
-        html_url: isRecord(issue.pull_request) ? issue.pull_request.html_url : issue.html_url,
+        html_url: issuePull.html_url,
         title: issue.title,
         state: issue.state,
-        draft: false,
+        // An issue's state says "closed" for a merged PR too.
+        merged_at: issuePull.merged_at,
+        draft: issue.draft === true,
         repository: payload.repository,
         base: repo ? { repo: { owner: { login: repo.owner }, name: repo.name } } : undefined,
         user: issue.user,
@@ -4230,12 +4224,12 @@ export function createPrService({
           title = excluded.title,
           state = excluded.state,
           is_draft = excluded.is_draft,
-          base_branch = excluded.base_branch,
-          head_branch = excluded.head_branch,
-          head_repo_owner = excluded.head_repo_owner,
-          head_repo_name = excluded.head_repo_name,
-          head_sha = excluded.head_sha,
-          base_sha = excluded.base_sha,
+          base_branch = coalesce(excluded.base_branch, base_branch),
+          head_branch = coalesce(excluded.head_branch, head_branch),
+          head_repo_owner = coalesce(excluded.head_repo_owner, head_repo_owner),
+          head_repo_name = coalesce(excluded.head_repo_name, head_repo_name),
+          head_sha = coalesce(excluded.head_sha, head_sha),
+          base_sha = coalesce(excluded.base_sha, base_sha),
           author = excluded.author,
           labels_json = excluded.labels_json,
           is_bot = excluded.is_bot,
@@ -4391,6 +4385,69 @@ export function createPrService({
       wrote = true;
     }
     if (wrote) pruneGithubPrProjectionsForRepo(canonicalRepo);
+  };
+
+  /**
+   * The state DAEX already has for this PR, when it is newer than what this
+   * webhook event says; null when the event is the newest word. Events that
+   * piled up (this computer slept, the relay was down) arrive hours late and
+   * must not write a merged PR back to open.
+   */
+  const savedStateNewerThanEvent = (event: GitHubPrProjectionRow): { state: string; listRowIsNewer: boolean } | null => {
+    const filter = repoSqlFilterFor(repoVariantsFor({ owner: event.repo_owner, name: event.repo_name }));
+    const projected = db.get<{ state: string; updated_at: string | null }>(
+      `select state, updated_at from github_pr_projections
+        where project_id = ?${filter.clause} and github_pr_number = ?
+        order by updated_at desc limit 1`,
+      [projectId, ...filter.params, event.github_pr_number],
+    );
+    const linked = getRowForRepoPr(event.repo_owner, event.repo_name, Number(event.github_pr_number));
+    const eventAtMs = parseIsoMs(event.updated_at);
+    const listRowIsNewer = projected != null && parseIsoMs(projected.updated_at) > eventAtMs;
+    let newest: { state: string; atMs: number } | null = null;
+    for (const saved of [projected, linked]) {
+      if (!saved?.state) continue;
+      // GitHub never reopens a merged PR, so no event undoes a merge and no
+      // saved state outweighs one.
+      if (saved.state === "merged" && event.state !== "merged") return { state: "merged", listRowIsNewer };
+      if (event.state === "merged" && saved.state !== "merged") continue;
+      const atMs = parseIsoMs(saved.updated_at);
+      if (!newest || atMs > newest.atMs) newest = { state: saved.state, atMs };
+    }
+    return newest && newest.atMs > eventAtMs ? { state: newest.state, listRowIsNewer } : null;
+  };
+
+  /** A linked row that a read already moved on does not keep the list row from catching up. */
+  const listRowNeeds = (event: GitHubPrProjectionRow, newer: ReturnType<typeof savedStateNewerThanEvent>): boolean =>
+    !newer || (newer.state === event.state && !newer.listRowIsNewer);
+
+  /** An old event whose open, closed or merged is no longer true. Draft counts as open. */
+  const isContradicted = (event: GitHubPrProjectionRow, newerState: string | null): boolean =>
+    newerState != null
+    && newerState !== event.state
+    && !(isActivePrState(newerState) && isActivePrState(event.state))
+    && !isPrNews(event.updated_at);
+
+  /**
+   * Read what GitHub says now about every PR that changed since `sinceMs`,
+   * before events from that time are replayed, so each one is judged against
+   * the PR's real state. One request per 100 PRs.
+   */
+  const readPullsChangedSince = async (repo: GitHubRepoRef, sinceMs: number): Promise<void> => {
+    if ((await githubService.getBackgroundRequestPauseUntilMs?.() ?? 0) > Date.now()) return;
+    const rawPulls = await fetchAllPages<any>({
+      path: `/repos/${repo.owner}/${repo.name}/pulls`,
+      query: { state: "all", sort: "updated", direction: "desc" },
+      maxPages: 5,
+      stopWhenUpdatedBeforeMs: sinceMs,
+    });
+    // A refresh can save a newer state while the pages load.
+    upsertGithubPrProjectionsFromRawPulls(repo, rawPulls.filter((rawPull) => {
+      const projection = projectionFromRawPull(rawPull, "snapshot", null, repo);
+      return !projection || listRowNeeds(projection, savedStateNewerThanEvent(projection));
+    }));
+    invalidateGithubSnapshotCache();
+    scheduleCoalescedPrsUpdated();
   };
 
   const applyProjectionToLinkedPrRows = (projection: GitHubPrProjectionRow): string[] => {
@@ -10828,7 +10885,15 @@ export function createPrService({
         [projectId, deliveryId],
       ) ?? null;
       if (existingDelivery && existingDelivery.status !== "error") {
+        // A replay that stopped half-way sends its saved events again.
+        const rawPull = readWebhookPullPayload(eventName, payload);
+        const projection = rawPull
+          ? projectionFromRawPull(rawPull, eventName, deliveryId, githubWebhookRepoFromPayload(payload))
+          : null;
         return {
+          ...(projection && isContradicted(projection, savedStateNewerThanEvent(projection)?.state ?? null)
+            ? { contradicted: true }
+            : {}),
           processed: false,
           duplicate: true,
           repoOwner: null,
@@ -10900,14 +10965,27 @@ export function createPrService({
       let linkedPrIds: string[] = [];
 
       if (projection) {
-        upsertGithubPrProjection(projection);
-        pruneGithubPrProjectionsForRepo({ owner: projection.repo_owner, name: projection.repo_name });
-        linkedPrIds = applyProjectionToLinkedPrRows(projection);
+        const newer = savedStateNewerThanEvent(projection);
+        const newerState = newer?.state ?? null;
+        const contradicted = isContradicted(projection, newerState);
+        if (listRowNeeds(projection, newer)) {
+          upsertGithubPrProjection(projection);
+          pruneGithubPrProjectionsForRepo({ owner: projection.repo_owner, name: projection.repo_name });
+        }
+        if (newerState) {
+          // The linked row is still read from GitHub again (`linkedPrIds`).
+          const row = getRowForRepoPr(projection.repo_owner, projection.repo_name, Number(projection.github_pr_number));
+          if (row) linkedPrIds = [row.id];
+        } else {
+          linkedPrIds = applyProjectionToLinkedPrRows(projection);
+        }
         const repo = canonicalRepoFor({ owner: projection.repo_owner, name: projection.repo_name });
-        const webhookMembership = githubStackStore.parseMembership(
+        // A contradicted event says nothing about the PR's stack now; the event
+        // that made the newer state reads the stack from GitHub.
+        const webhookMembership = contradicted ? null : githubStackStore.parseMembership(
           isRecord(rawPull?.stack) ? rawPull.stack : payload.stack,
         );
-        const previousStackNumber = githubStackStore.knownStackNumberForPr(
+        const previousStackNumber = contradicted ? null : githubStackStore.knownStackNumberForPr(
           repo,
           Number(projection.github_pr_number),
         );
@@ -10950,7 +11028,8 @@ export function createPrService({
             });
           }
         }
-        if (linkedPrIds.length === 0) {
+        // An old "opened" event does not link a PR that has merged or closed since.
+        if (linkedPrIds.length === 0 && newerState !== "merged" && newerState !== "closed") {
           const lanes = await laneService.list({ includeArchived: true, includeStatus: false });
           await autoMapRawPullsByBranch([rawPull], repo, lanes)
             .catch((error) => {
@@ -10964,7 +11043,7 @@ export function createPrService({
               });
               return 0;
             });
-          if (autoMapByBranchEnabled()) {
+          if (!newerState && autoMapByBranchEnabled()) {
             backfillLanePrRowsFromGithubPulls([rawPull], repo, lanes);
           }
           const adoptedRow = getRowForRepoPr(
@@ -10975,8 +11054,10 @@ export function createPrService({
           if (adoptedRow) linkedPrIds.push(adoptedRow.id);
         }
         linkedPrIds = [...new Set(linkedPrIds)];
-        invalidateGithubSnapshotCache();
-        scheduleCoalescedPrsUpdated();
+        if (!contradicted) {
+          invalidateGithubSnapshotCache();
+          scheduleCoalescedPrsUpdated();
+        }
         db.run(
           `
             update github_webhook_deliveries
@@ -11009,6 +11090,7 @@ export function createPrService({
           githubPrNumber: Number(projection.github_pr_number),
           linkedPrIds,
           reason: null,
+          ...(contradicted ? { contradicted: true } : {}),
         };
       }
 
@@ -12093,6 +12175,8 @@ export function createPrService({
     async ingestGithubWebhook(args: GitHubWebhookIngestArgs): Promise<GitHubWebhookIngestResult> {
       return await ingestGithubWebhook(args);
     },
+
+    readPullsChangedSince,
 
     async discoverLanePullRequests(): Promise<PrSummary[]> {
       // Driven by prPollingService, not by a person — it keeps its own backoff

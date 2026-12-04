@@ -6234,7 +6234,7 @@ app.whenReady().then(async () => {
       prService,
       // Webhook-driven PR changes poke the poller so `prs-updated` reaches the
       // renderer now instead of on the next scheduled tick.
-      onPrStateIngested: (prIds) => prPollingServiceRef?.reconcilePrs(prIds),
+      onPrStateIngested: (prIds, options) => prPollingServiceRef?.reconcilePrs(prIds, options),
       secretService: automationSecretService,
       githubService,
       getAccountAccessToken,

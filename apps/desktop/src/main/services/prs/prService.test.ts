@@ -3087,6 +3087,44 @@ describe("prService.ingestGithubWebhook", () => {
     }));
   });
 
+  // After a relay outage, hours of old deliveries arrive at once.
+  it.each([
+    { name: "keeps a merge when an older open event arrives", saved: "merged", eventAt: "2026-05-01T08:00:00Z", expected: "merged", contradicted: true },
+    { name: "keeps a merge when an event with a later time says open", saved: "merged", eventAt: "2026-05-01T12:00:00Z", expected: "merged", contradicted: true },
+    { name: "keeps a close when an older open event arrives", saved: "closed", eventAt: "2026-05-01T08:00:00Z", expected: "closed", contradicted: true },
+    { name: "keeps a merge when an older close event arrives", saved: "merged", eventAt: "2026-05-01T08:00:00Z", eventState: "closed", expected: "merged", contradicted: true },
+    { name: "applies a real reopen", saved: "closed", eventAt: "2026-05-01T12:00:00Z", expected: "open", contradicted: undefined },
+  ])("$name", async ({ saved, eventAt, eventState = "open", expected, contradicted }) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-05-01T18:00:00Z") });
+    const db = makeMockDb();
+    const rows = installPullRequestRowStore(db, [
+      makePrRow({ github_pr_number: 90, state: saved, updated_at: "2026-05-01T10:00:00Z", head_branch: "my-feature" }),
+    ]);
+    const { service } = buildService({ db });
+
+    const delivery = {
+      eventName: "pull_request",
+      deliveryId: "delivery-replayed",
+      payload: {
+        action: "reopened",
+        repository: { full_name: `${REPO.owner}/${REPO.name}`, owner: { login: REPO.owner }, name: REPO.name },
+        pull_request: makeGitHubPull({ number: 90, updated_at: eventAt, state: eventState }),
+      },
+    };
+    const result = await service.ingestGithubWebhook(delivery);
+
+    expect(rows[0].state).toBe(expected);
+    expect(result.contradicted).toBe(contradicted);
+
+    // A brain that restarts half-way gets its saved deliveries again: still not news.
+    const readRows = db.get.getMockImplementation()!;
+    db.get.mockImplementation((sql: string, params?: unknown[]) =>
+      String(sql).includes("from github_webhook_deliveries") ? { id: "saved", status: "processed" } : readRows(sql, params));
+    const sentAgain = await service.ingestGithubWebhook(delivery);
+    expect(sentAgain.duplicate).toBe(true);
+    expect(sentAgain.contradicted).toBe(contradicted);
+  });
+
   /**
    * A CI run delivers dozens of `check_run` webhooks in a few seconds. One
    * full-list `prs-updated` for each put megabytes on the runtime event stream

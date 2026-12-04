@@ -240,7 +240,7 @@ same way; `showToast` already logs them to Sentry. Field-level validation
 under an input stays plain text.
 
 Toasts: `dismissible` defaults to true. `onClose` runs only when the user
-clicks ×. It does not run on auto-dismiss.
+clicks × or "Clear all". It does not run on auto-dismiss.
 
 ## Toast timing
 
@@ -256,6 +256,10 @@ place instead of stacking a new one, and use `updateToast(id, patch)` for
 progress. At most 5 toasts show at once. When a sixth arrives, the oldest
 timed toast is dropped. A sticky toast (`durationMs: 0`) is dropped only when
 every toast on screen is sticky.
+
+When two or more toasts can be closed, a "Clear all" pill sits above the stack
+(`ToastStack`). It closes each of them as × would, so `onClose` runs; a toast
+with `dismissible: false` stays. Toasts taller than the window scroll under it.
 
 ## Bottom-right notices and the browser
 

@@ -4628,12 +4628,12 @@ export async function createAdeRuntime(args: {
     // Automation rule dispatch stays gated on automationService being present.
     // The PR poller is constructed below; bind it before starting ingress so
     // webhook deliveries can schedule targeted PR reconciliation immediately.
-    let prPollingServiceForIngress: { reconcilePrs: (prIds: string[]) => void } | null = null;
+    let prPollingServiceForIngress: { reconcilePrs: (prIds: string[], options?: { late: true }) => void } | null = null;
     const automationIngressService = createAutomationIngressService({
       logger,
       automationService,
       prService: headlessLinearServices.prService,
-      onPrStateIngested: (prIds) => prPollingServiceForIngress?.reconcilePrs(prIds),
+      onPrStateIngested: (prIds, options) => prPollingServiceForIngress?.reconcilePrs(prIds, options),
       // The brain runs no GitHub poller, so the relay is what starts `github.*` rules.
       relayDispatchesTypedGithubEvents: true,
       secretService: automationSecretService,
