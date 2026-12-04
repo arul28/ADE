@@ -87765,10 +87765,13 @@ export function createAgentChatService(args: {
             descriptors = refreshed.descriptors;
             copilotLive = isCopilotModelCatalogCacheFresh(refreshed, MODEL_CATALOG_REFRESH_TTL_MS);
           } catch (error) {
-            // A failed read keeps this login's last list without marking Copilot fresh.
-            if (!saved) throw error;
+            // A failed read keeps the current login's last list without marking
+            // Copilot fresh. Re-read after the await so a login change that
+            // landed mid-flight never restores the previous account's models.
+            const currentSaved = await readCopilotModelCatalogCacheForLogin(baseEnv);
+            if (!currentSaved) throw error;
             logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
-            descriptors = saved.descriptors;
+            descriptors = currentSaved.descriptors;
           }
         }
       }

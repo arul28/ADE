@@ -1009,6 +1009,8 @@ const COPILOT_MODELS_FAILURE_BACKOFF_MS = 15 * 60_000;
 let copilotModelsLoginGeneration = 0;
 /** Copilot's own login at the last model read (`copilotLoginKey`); undefined before the first. */
 let copilotModelsLogin: string | null | undefined;
+/** Monotonic sequence for async `copilotLoginKey` reads so a stale read cannot overwrite a newer login. */
+let copilotLoginReadSeq = 0;
 
 type AiStatusPhaseTiming = {
   name: string;
@@ -1250,9 +1252,14 @@ export function createAiIntegrationService(args: {
     // first one): read the list again now, past any failure backoff. A
     // `copilot login` in a terminal moves no generation, so the login itself
     // is compared too.
-    const copilotLogin = await copilotLoginKey(process.env);
+    const loginReadSeq = ++copilotLoginReadSeq;
+    const observedCopilotLogin = await copilotLoginKey(process.env);
+    const isLatestLoginRead = loginReadSeq === copilotLoginReadSeq;
+    const copilotLogin = isLatestLoginRead
+      ? observedCopilotLogin
+      : (copilotModelsLogin !== undefined ? copilotModelsLogin : observedCopilotLogin);
     const loginGenChanged = copilotModelsLoginGeneration !== providerLoginGeneration("copilot");
-    const terminalLoginChanged = copilotModelsLogin !== undefined && copilotModelsLogin !== copilotLogin;
+    const terminalLoginChanged = isLatestLoginRead && copilotModelsLogin !== undefined && copilotModelsLogin !== observedCopilotLogin;
     if (loginGenChanged || terminalLoginChanged) {
       copilotModelsLoginGeneration = providerLoginGeneration("copilot");
       copilotModelsFailedAt = 0;
@@ -1265,7 +1272,7 @@ export function createAiIntegrationService(args: {
         invalidateCopilotModelCatalogCache();
       }
     }
-    copilotModelsLogin = copilotLogin;
+    if (isLatestLoginRead) copilotModelsLogin = observedCopilotLogin;
     // Pick up a fresher list that chat.modelCatalog discovered in the same process.
     const latestCopilotCache = readCopilotModelCatalogCache();
     if (
@@ -1302,6 +1309,7 @@ export function createAiIntegrationService(args: {
             if (
               copilotModelsLoginGeneration === genAtStart
               && copilotModelsLogin === loginAtStart
+              && refreshed.login === loginAtStart
               && isCopilotModelCatalogCacheFresh(refreshed, COPILOT_MODELS_TTL_MS)
             ) {
               copilotModelsCache = refreshed;
