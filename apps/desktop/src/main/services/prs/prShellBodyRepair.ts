@@ -156,11 +156,13 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
     const preferGhAttach = deps.hasUploadToken ? await deps.hasUploadToken() : true;
     const canUseGhAttach = artifacts.length > 0 && preferGhAttach ? await canAttach() : false;
     if (artifacts.length && preferGhAttach && !canUseGhAttach) logger.info("prs.shell_body_repair_no_gh_attach", { prNumber });
+    let skippedProofs: Array<{ id: string; reason: string }> = [];
 
     if (artifacts.length && (canUseGhAttach || deps.uploadHostedFile)) {
       const staging = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ade-pr-body-proof-"));
       try {
         const staged = stagePrBodyProof({ body, artifacts, projectRoot: deps.projectRoot, staging });
+        skippedProofs = [...staged.skipped];
         if (staged.posted.length) {
           const prUrl = asString(pull?.html_url) || `https://github.com/${repo.owner}/${repo.name}/pull/${prNumber}`;
           if (canUseGhAttach) {
@@ -244,6 +246,7 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
                 }
               }
             }
+            skippedProofs = hostedSkipped;
           }
         }
       } finally {
@@ -255,7 +258,11 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
 
     // No proof to upload, or the upload could not run: the footer still goes back.
     const next = deps.stampBody(body, lane, repo, prNumber);
-    if (next === body) return { status: "unchanged" };
+    if (next === body) {
+      return skippedProofs.length
+        ? { status: "repaired", footer: false, uploaded: [], skipped: skippedProofs }
+        : { status: "unchanged" };
+    }
     try {
       if (!(await stillReads(repo, prNumber, body))) return skip(args, "superseded");
       await deps.patchBody(repo, prNumber, next);
@@ -263,8 +270,8 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
       logger.warn("prs.shell_body_repair_patch_failed", { prNumber, error: getErrorMessage(error) });
       return skip(args, "patch_failed");
     }
-    logger.info("prs.shell_body_repaired", { sessionId, prNumber, footer: true, uploaded: [] });
-    return { status: "repaired", footer: true, uploaded: [], skipped: [] };
+    logger.info("prs.shell_body_repaired", { sessionId, prNumber, footer: true, uploaded: [], skipped: skippedProofs });
+    return { status: "repaired", footer: true, uploaded: [], skipped: skippedProofs };
   };
 
   return {

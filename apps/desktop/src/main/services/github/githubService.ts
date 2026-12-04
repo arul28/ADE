@@ -2545,7 +2545,7 @@ export function createGithubService({
     // The account's copy of a `gh` login, for an owner without the App.
     peekAccountGhToken: () => ghAccountSync.readAccountToken(),
     // Saved PAT fallback for PR proof uploads (`use=upload`).
-    peekAccountPatToken: () => readStoredPatToken(),
+    peekAccountPatToken: () => (cliOnly() ? null : readStoredPatToken()),
     readGrant: readAppIssueGrant,
     readRepoOwner: async () => (await detectRepo().catch(() => null))?.owner ?? null,
     peekRepoOwner: () => peekGithubRepoOwnerFromGitConfig(projectRoot),

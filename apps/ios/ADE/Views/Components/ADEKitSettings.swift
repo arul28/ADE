@@ -16,6 +16,7 @@ struct ADESettingsPage<Content: View>: View {
   var scrollToId: String? = nil
   var onScrolled: (() -> Void)? = nil
   @ViewBuilder var content: () -> Content
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -40,8 +41,12 @@ struct ADESettingsPage<Content: View>: View {
   private func scrollIfRequested(_ proxy: ScrollViewProxy) {
     guard let target = scrollToId, !target.isEmpty else { return }
     DispatchQueue.main.async {
-      withAnimation(.easeInOut(duration: 0.25)) {
+      if reduceMotion {
         proxy.scrollTo(target, anchor: .top)
+      } else {
+        withAnimation(.easeInOut(duration: 0.25)) {
+          proxy.scrollTo(target, anchor: .top)
+        }
       }
       onScrolled?()
     }

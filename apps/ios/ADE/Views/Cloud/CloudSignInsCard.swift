@@ -40,6 +40,9 @@ struct CloudGitHubSignInRow: View {
       if github.state == .unknown {
         return (false, .neutral, "Checking GitHub…")
       }
+      if case .unavailable = github.state {
+        return (false, .neutral, "Couldn't check GitHub right now. Open Settings › Integrations › GitHub.")
+      }
       if status == nil {
         return (false, .neutral, "GitHub App not connected. Connect in Settings › Integrations › GitHub.")
       }

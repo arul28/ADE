@@ -24,6 +24,7 @@ struct CloudDashboardScreen: View {
   /// Two columns once the page is this wide (points); one below it.
   private static let twoColumnWidth: CGFloat = 720
   @State private var wide = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// The credits, with what happens at zero, and the ads switch that changes every price.
   @ViewBuilder private var creditsRegion: some View {
@@ -153,10 +154,17 @@ struct CloudDashboardScreen: View {
 
   private func scrollIfRequested(_ proxy: ScrollViewProxy) {
     guard let target = store.syncService.settingsRequestedAnchor, target == "cloud-sign-ins" else { return }
+    // Keep the scroll request until the sign-ins card actually renders (not while
+    // loading empty or showing an error banner before a retry succeeds).
     if case .loading = store.phase, store.machines.isEmpty, store.account == nil { return }
+    if case .failed = store.phase { return }
     DispatchQueue.main.async {
-      withAnimation(.easeInOut(duration: 0.25)) {
+      if reduceMotion {
         proxy.scrollTo(target, anchor: .top)
+      } else {
+        withAnimation(.easeInOut(duration: 0.25)) {
+          proxy.scrollTo(target, anchor: .top)
+        }
       }
       if store.syncService.settingsRequestedAnchor == target {
         store.syncService.settingsRequestedAnchor = nil

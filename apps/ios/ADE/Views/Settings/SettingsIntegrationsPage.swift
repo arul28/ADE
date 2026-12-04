@@ -33,13 +33,18 @@ struct SettingsIntegrationsPage: View {
   private var machine: String { syncService.machineDisplayName }
   private var hasProject: Bool { syncService.activeProjectId != nil }
 
-  private static let supportedAnchors: Set<String> = ["github", "linear", "jira"]
+  private var availableAnchors: Set<String> {
+    connected ? ["github", "linear", "jira"] : ["github"]
+  }
 
   private var activeScrollAnchor: String? {
-    if let requested = syncService.settingsRequestedAnchor, Self.supportedAnchors.contains(requested) {
+    if let requested = syncService.settingsRequestedAnchor, availableAnchors.contains(requested) {
       return requested
     }
-    return localRequestedAnchor
+    if let local = localRequestedAnchor, availableAnchors.contains(local) {
+      return local
+    }
+    return nil
   }
 
   var body: some View {
@@ -47,10 +52,12 @@ struct SettingsIntegrationsPage: View {
       route: .integrations,
       scrollToId: activeScrollAnchor,
       onScrolled: {
-        if let requested = syncService.settingsRequestedAnchor, Self.supportedAnchors.contains(requested) {
+        if let requested = syncService.settingsRequestedAnchor, availableAnchors.contains(requested) {
           syncService.settingsRequestedAnchor = nil
         }
-        localRequestedAnchor = nil
+        if let local = localRequestedAnchor, availableAnchors.contains(local) {
+          localRequestedAnchor = nil
+        }
       }
     ) {
       composioAppsSection
@@ -208,7 +215,9 @@ struct SettingsIntegrationsPage: View {
     case .needsReauth:
       return IntegrationSummary(label: "Reconnect needed", tone: .warn)
     case .notConnected:
-      return .notConnected
+      return IntegrationSummary(label: "GitHub App not connected", tone: .neutral)
+    case .unavailable:
+      return IntegrationSummary(label: "Couldn't check GitHub", tone: .neutral)
     case .unknown:
       return .checking
     default:

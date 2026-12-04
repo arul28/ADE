@@ -456,15 +456,16 @@ describe("ghUploadEnv", () => {
   });
 
   it("fills ADE_GH_SHIM_OWNER from PR URL in hosted mode, supports App-only stripped shells (Pi), and falls back on older gh", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-gh-up-"));
-    const endpoint = path.join(dir, "gh.sock");
+    const dir = fs.mkdtempSync(path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "ade-gh-up-"));
+    const endpoint = githubShellTokenEndpointPath({ sockDir: dir, adeDir: dir, pid: process.pid });
     const server = createGithubShellTokenServer({
       endpoint,
       answer: () => async (_owner, options) => (options?.use === "upload" ? null : "ghu_app"),
     });
     const uploader = vi.fn(async () => "https://directory.example/pr-proof/0123456789abcdef0123456789abcdef.png");
     try {
-      await server.start();
+      expect(server.start()).toBe(endpoint);
+      await vi.waitFor(() => expect(server.isListening()).toBe(true));
       const ownerlessShell: NodeJS.ProcessEnv = {
         GH_CONFIG_DIR: path.join(dir, "empty-gh"),
         ADE_GH_TOKEN_ENDPOINT: endpoint,

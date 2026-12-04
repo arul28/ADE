@@ -886,25 +886,29 @@ export function WebClientRoot({
       } else {
         const restoredTarget = pendingTargetRef.current ?? readPendingTarget();
         // A lane shared with this account needs no machine of its own.
-        // So is Settings › ADE Cloud (a kept lane's page, reloaded).
-        const cloudSettingsVisit = !restoredTarget && path === "/settings"
-          && new URLSearchParams(window.location.search).get("tab") === "ade-cloud";
+        // So does Settings (a Settings deep link, a kept lane's DAEX Cloud page,
+        // or Integrations › GitHub from an error link).
+        const settingsVisit = !restoredTarget && path === "/settings";
         // So are Scouts: the list and a resting cloud scout read from the account.
         const scoutsVisit = !restoredTarget && (path === "/bots" || path.startsWith("/bots/"));
         const machineFreeTarget = restoredTarget?.kind === "lane-share" || restoredTarget?.kind === "bot"
-          || (!restoredTarget && path === "/shared") || cloudSettingsVisit || scoutsVisit;
+          || restoredTarget?.kind === "settings"
+          || (!restoredTarget && path === "/shared") || settingsVisit || scoutsVisit;
         initialPath = restored || machineFreeTarget
           ? restoredTarget
             ? targetToWebPath(restoredTarget)
             : isAppRoute(path)
-              ? `${path}${window.location.search}${cloudSettingsVisit ? window.location.hash : ""}`
+              ? `${path}${window.location.search}${settingsVisit ? window.location.hash : ""}`
               : WELCOME_PATH
           : WELCOME_PATH;
         if (restored || machineFreeTarget) clearPendingTarget();
       }
       window.history.replaceState(null, "", initialPath);
-      // Settings › ADE Cloud (a plan link, or a lane kept without a computer) shows on its own with no project.
-      const settingsLanding = cloudLink != null || initialPath.startsWith("/settings?tab=ade-cloud");
+      // Settings (a plan link, a Settings deep link, or a reloaded Settings tab) shows on its own with no project.
+      const settingsLanding = cloudLink != null
+        || initialPath === "/settings"
+        || initialPath.startsWith("/settings?")
+        || initialPath.startsWith("/settings#");
       const AppRoot = await loadAppRoot(accountClient, { standaloneSettings: settingsLanding && restored !== "project" });
       if (!disposed) setPhase({ kind: "ready", AppRoot });
       // The Sentry session starts with the workspace, not on the signed-out page.

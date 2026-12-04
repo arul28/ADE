@@ -2031,7 +2031,7 @@ export function createHeadlessGitHubService(
     // The account's copy of a `gh` login, for an owner without the App.
     peekAccountGhToken: () => ghAccountSync.readAccountToken(),
     // Saved PAT fallback for PR proof uploads (`use=upload`).
-    peekAccountPatToken: () => readCredentialWithState(credentialStore, tokenKey).value,
+    peekAccountPatToken: () => (cliOnly() ? null : readCredentialWithState(credentialStore, tokenKey).value),
     readGrant: readAppIssueGrant,
     readRepoOwner: async () => (await detectGitHubRepoAsync(projectRoot).catch(() => null))?.owner ?? null,
     // A chat's environment is built synchronously. Without this, the first

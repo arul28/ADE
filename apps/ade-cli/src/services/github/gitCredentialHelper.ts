@@ -176,7 +176,12 @@ export async function runGitCredentialHelper(
   try {
     token = await deps.readToken({ owner });
   } catch (error) {
-    const detail = await Promise.resolve(deps.describeFailure?.({ owner, error })).catch(() => null);
+    let detail: string | null = null;
+    try {
+      detail = (await deps.describeFailure?.({ owner, error })) ?? null;
+    } catch {
+      detail = null;
+    }
     // Nothing for git: it tries its next helper, or says it couldn't sign in, after this line.
     await writeAndFlush(stderr, failureLine(error, detail));
     return 0;

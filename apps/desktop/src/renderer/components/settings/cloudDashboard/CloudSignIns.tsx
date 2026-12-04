@@ -10,7 +10,7 @@ import { Banner } from "../../ui/notice";
 import { availableProviderDescriptors } from "../providers/descriptors";
 import type { ProviderDescriptor } from "../providers/types";
 import { providerListMark } from "../providers/ProviderTileView";
-import { accountPassUse, adeCloudTile, cloudSignInsOn } from "../providers/cloud/adeCloudSignInModel";
+import { accountPassUse, accountUnreadable, adeCloudTile, cloudSignInsOn } from "../providers/cloud/adeCloudSignInModel";
 import { useAdeCloudSignIns } from "../providers/cloud/useAdeCloudSignIns";
 import { SettingsToggle } from "../primitives/SettingsControls";
 import { adeCloudSettingsSearch } from "../SettingsMachineScope";
@@ -34,8 +34,10 @@ export function describeCloudGithubSignIn(args: {
   appConnected: boolean;
   appNeedsReauth: boolean;
   appLogin: string | null;
+  /** True when the account server could not be read for GitHub App status. */
+  appUnreadable?: boolean;
   vaultLoaded: boolean;
-  /** False on surfaces with no vault read (standalone web / direct phone): only the GitHub App state is known. */
+  /** False on surfaces with no vault read (standalone web / direct phone) or when the vault read failed. */
   vaultAvailable?: boolean;
   ghCli: boolean;
   pat: boolean;
@@ -79,6 +81,14 @@ export function describeCloudGithubSignIn(args: {
       tone: "neutral",
       detail: "Checking GitHub…",
       dotLabel: "Checking",
+    };
+  }
+  if (args.appUnreadable) {
+    return {
+      ready: false,
+      tone: "neutral",
+      detail: "Couldn't check GitHub right now. Open Settings › Integrations › GitHub.",
+      dotLabel: "Couldn't check GitHub",
     };
   }
   if (args.vaultAvailable === false) {
@@ -149,11 +159,13 @@ export function CloudSignIns() {
       appConnected: accountApp.connected,
       appNeedsReauth: accountApp.needsReauth,
       appLogin: accountApp.status?.githubLogin ?? null,
+      appUnreadable: accountApp.loaded && (accountApp.status === null || (!accountApp.status.available && accountApp.status.error === "unavailable")),
       vaultLoaded: account.state !== "loading",
+      vaultAvailable: !accountUnreadable(account),
       ghCli,
       pat,
     });
-  }, [account, accountApp.connected, accountApp.loaded, accountApp.needsReauth, accountApp.status?.githubLogin]);
+  }, [account, accountApp.connected, accountApp.loaded, accountApp.needsReauth, accountApp.status]);
   const [pending, setPending] = useState<boolean | null>(null);
   const pinRef = useRef(accountPin);
   pinRef.current = accountPin;
