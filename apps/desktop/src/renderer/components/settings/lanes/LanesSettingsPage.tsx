@@ -46,7 +46,7 @@ const LANES_VIEWS: readonly View[] = [
     id: "new-lanes",
     label: "New lanes",
     icon: <GitFork size={13} weight="duotone" />,
-    anchors: ["new-lane-start", "new-lane-branch-pattern", "lane-templates", "pr-chat-transcripts", "pr-check-interval"],
+    anchors: ["new-lane-start", "new-lane-branch-pattern", "lane-templates", "pr-deeplink-footer", "pr-chat-transcripts", "pr-check-interval"],
   },
   { id: "lanes", label: "Your lanes", icon: <GitBranch size={13} weight="duotone" />, anchors: ["lane-list"] },
 ];

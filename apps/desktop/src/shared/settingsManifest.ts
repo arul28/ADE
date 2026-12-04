@@ -1768,6 +1768,16 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Pull requests",
   },
   {
+    id: "lanes-git.pr-deeplink-footer",
+    label: `Open in ${BRAND.NAME} links on PRs`,
+    keywords: ["pull request", "pr", "open in daex", "open in ade", "footer", "deeplink", "link", "badge"],
+    tab: "lanes-git",
+    anchor: "pr-deeplink-footer",
+    scope: "account",
+    web: "machine",
+    group: "Pull requests",
+  },
+  {
     id: "lanes-git.pr-check-interval",
     label: "Check pull requests every",
     keywords: ["pull request", "poll", "refresh", "interval", "github", "minutes"],

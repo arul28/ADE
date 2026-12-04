@@ -18,6 +18,8 @@ import type { OpenProjectBinding, PrSummary } from "../../../shared/types";
 import { requireChatPin } from "./chatMachinePin";
 import { branchNameFromRef, resolveLaneBaseBranch } from "../prs/shared/laneBranchTargets";
 import { buildLinearPrReference } from "../../../shared/linearMagicWords";
+import { BRAND } from "../../../shared/brand";
+import { captureError } from "../../../shared/sentry/capture";
 import { extractError } from "../../lib/format";
 
 /**
@@ -159,6 +161,30 @@ export const ChatPrInlineCreator = React.memo(function ChatPrInlineCreator({
     setTitle(defaultTitle);
   }, [defaultTitle]);
 
+  const [includeAdeLink, setIncludeAdeLink] = useState(true);
+  const includeAdeLinkTouchedRef = useRef(false);
+  const pinKey = pin?.key ?? null;
+
+  useEffect(() => {
+    if (!pin || typeof window.ade?.projectConfig?.get !== "function") return;
+    let cancelled = false;
+    includeAdeLinkTouchedRef.current = false;
+    window.ade.projectConfig.get(pin)
+      .then((snapshot) => {
+        if (cancelled || includeAdeLinkTouchedRef.current) return;
+        setIncludeAdeLink(snapshot.effective.github?.prDeeplinkFooter !== false);
+      })
+      .catch((error: unknown) => {
+        captureError(error, {
+          tags: { feature: "chat_pr_create", action: "load_deeplink_footer_setting" },
+          fingerprint: ["chat_pr_create", "load_deeplink_footer_setting"],
+          handled: true,
+        });
+      });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinKey]);
+
   // Seed the body with the Linear reference line when linked (idempotent with
   // prService's server-side linkage, which owns the canonical trailers).
   useEffect(() => {
@@ -183,6 +209,10 @@ export const ChatPrInlineCreator = React.memo(function ChatPrInlineCreator({
         title: resolvedTitle,
         body,
         draft: false,
+        // Only state the choice when the person made one. An untouched form
+        // lets prService follow the saved github.prDeeplinkFooter, so a slow or
+        // failed settings read can never override a disabled footer.
+        ...(includeAdeLinkTouchedRef.current ? { includeAdeLink } : {}),
         ...(linearIssue ? { closeLinearIssueOnMerge: true } : {}),
         ...(resolvedBaseBranch ? { baseBranch: resolvedBaseBranch } : {}),
       }, requireChatPin(pin));
@@ -201,7 +231,7 @@ export const ChatPrInlineCreator = React.memo(function ChatPrInlineCreator({
       setError(cleanError(err));
       setBusy(false);
     }
-  }, [body, defaultTitle, laneId, linearIssue, onCreated, pin, resolvedBaseBranch, sessionId, title]);
+  }, [body, defaultTitle, includeAdeLink, laneId, linearIssue, onCreated, pin, resolvedBaseBranch, sessionId, title]);
 
   // The full composer lives in the PRs tab; this hands off with the lane
   // pre-selected.
@@ -296,6 +326,20 @@ export const ChatPrInlineCreator = React.memo(function ChatPrInlineCreator({
         placeholder="What does this change do?"
         className={`${inputBase} resize-none leading-[1.5]`}
       />
+
+      <label className="flex cursor-pointer items-center gap-2 px-0.5 text-[11px] text-fg/75 select-none">
+        <input
+          type="checkbox"
+          checked={includeAdeLink}
+          disabled={!interactive}
+          onChange={(e) => {
+            includeAdeLinkTouchedRef.current = true;
+            setIncludeAdeLink(e.target.checked);
+          }}
+          className="h-3.5 w-3.5 rounded accent-[color:var(--color-accent)]"
+        />
+        Include &ldquo;Open in {BRAND.NAME}&rdquo; link
+      </label>
 
       <AnimatePresence initial={false}>
         {error ? (

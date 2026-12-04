@@ -164,6 +164,7 @@ const LANES: SettingValueSpec[] = [
   spec("lanes-git.new-lane-start.on", "New lanes start on", choice("remote", "local"), { in: "service", service: "lanes", part: "start-on" }, { entryId: "lanes-git.new-lane-start" }),
   spec("lanes-git.lane-templates", "Template for new lanes", { type: "text", max: 200, none: "none" }, { in: "service", service: "lanes", part: "template" }),
   spec("lanes-git.pr-chat-transcripts", "PR chat transcripts", toggle, project("github", "prTranscriptGists", "enabled"), { ask: "publishing" }),
+  spec("lanes-git.pr-deeplink-footer", `Open in ${BRAND.NAME} links on PRs`, toggle, project("github", "prDeeplinkFooter")),
   spec("lanes-git.pr-check-interval", "Check pull requests every, seconds", number(30, 300), project("github", "prPollingIntervalSeconds")),
   spec("location.project-name", "Project name", { type: "text", max: 80, none: "default" }, { in: "service", service: "project-name", part: "name" }),
   spec("integrations.jira-projects", "Jira projects for this project", {

@@ -267,6 +267,8 @@ type PullRequestRow = {
   updated_at: string;
   merged_at: string | null;
   creation_strategy: string | null;
+  /** The per-PR footer choice: 1 opted out, 0 forced on, null follows the setting. */
+  deeplink_footer_opted_out?: number | null;
   /** Set when the lane was deleted or moved to another branch. See pullRequestRowCleanup. */
   detached_at?: string | null;
   detached_lane_name?: string | null;
@@ -1625,7 +1627,7 @@ export function createPrService({
     created_at, updated_at, merged_at, creation_strategy, merge_conflicts, behind_base_by, head_sha,
     detached_at, detached_lane_name, detached_lane_color, detached_provenance,
     merged_by_login, merged_by_avatar_url, merge_method, commit_count, changed_files,
-    checks_reason, checks_missing_required`;
+    checks_reason, checks_missing_required, deeplink_footer_opted_out`;
   /**
    * Lane-scoped "what is this lane working on" lookups must ignore detached rows.
    * A detached row is history: its lane was deleted, or the lane moved to another
@@ -1885,6 +1887,17 @@ export function createPrService({
     }
   };
 
+  const prDeeplinkFooterEnabled = (): boolean => {
+    try {
+      return projectConfigService.get().effective.github?.prDeeplinkFooter !== false;
+    } catch (error) {
+      logger.warn("prs.deeplink_footer_config_read_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return true;
+    }
+  };
+
   const createPrTranscriptGistLinks = async (args: {
     lane: LaneSummary;
     repo: GitHubRepoRef;
@@ -2042,6 +2055,16 @@ export function createPrService({
         limit 1`,
       [projectId, repoOwner, repoName, prNumber]
     );
+
+  /**
+   * Whether this PR's body should carry the "Open in DAEX" footer: a per-PR
+   * choice recorded at creation wins, otherwise the effective computer setting.
+   */
+  const prDeeplinkFooterEnabledFor = (repoOwner: string, repoName: string, prNumber: number): boolean => {
+    const row = getLiveRowForRepoPr(repoOwner, repoName, prNumber);
+    if (row?.deeplink_footer_opted_out != null) return row.deeplink_footer_opted_out === 0;
+    return prDeeplinkFooterEnabled();
+  };
 
   const getRowByNumber = (
     prNumber: number,
@@ -2282,12 +2305,16 @@ export function createPrService({
     pullMismatch: shellPullMismatch,
     lanePrNumber: (lane) => getRowForLaneBranch(lane.id, normalizeBranchName(branchNameFromRef(lane.branchRef)))?.github_pr_number ?? null,
     fetchPull: (repo, prNumber) => fetchPr(repo, prNumber, { fresh: true }),
-    stampBody: (text, lane, repo, prNumber) => ensureAdeDeeplinkFooter(applyIssuePrLinkage(text, lane, primaryLinearLinkClosesOnMerge(lane)), {
-      repoOwner: repo.owner,
-      repoName: repo.name,
-      branch: normalizeBranchName(branchNameFromRef(lane.branchRef)),
-      prNumber,
-    }),
+    stampBody: (text, lane, repo, prNumber) => {
+      const linked = applyIssuePrLinkage(text, lane, primaryLinearLinkClosesOnMerge(lane));
+      if (!prDeeplinkFooterEnabledFor(repo.owner, repo.name, prNumber)) return linked;
+      return ensureAdeDeeplinkFooter(linked, {
+        repoOwner: repo.owner,
+        repoName: repo.name,
+        branch: normalizeBranchName(branchNameFromRef(lane.branchRef)),
+        prNumber,
+      });
+    },
     patchBody: async (repo, prNumber, body) => {
       await githubService.apiRequest({ method: "PATCH", path: `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`, body: { body } });
     },
@@ -7993,14 +8020,17 @@ export function createPrService({
 
     const repo = await githubService.getRepoOrThrow();
     const closeLinearIssueOnMerge = args.closeLinearIssueOnMerge !== false;
+    const includeAdeLink = args.includeAdeLink ?? prDeeplinkFooterEnabled();
     const linearAdjustedBody = applyIssuePrLinkage(args.body ?? "", lane, closeLinearIssueOnMerge);
-    // Append the branded "Open in ADE" footer (branch link only at this point;
+    // Append the branded "Open in ADE" footer when enabled (branch link only at this point;
     // we'll PATCH the PR body with the PR-number-aware variant once we know it).
-    const prBody = ensureAdeDeeplinkFooter(linearAdjustedBody, {
-      repoOwner: repo.owner,
-      repoName: repo.name,
-      branch: headBranch,
-    });
+    const prBody = includeAdeLink
+      ? ensureAdeDeeplinkFooter(linearAdjustedBody, {
+          repoOwner: repo.owner,
+          repoName: repo.name,
+          branch: headBranch,
+        })
+      : linearAdjustedBody;
     const createdAt = nowIso();
     let created: { data: any; response: Response | null };
     try {
@@ -8041,12 +8071,20 @@ export function createPrService({
         if (Number.isFinite(existingPrNumber) && existingPrNumber > 0) {
           const existingBody = typeof existingPr?.body === "string" ? existingPr.body : "";
           let patchedBody = applyIssuePrLinkage(existingBody, lane, closeLinearIssueOnMerge);
-          patchedBody = ensureAdeDeeplinkFooter(patchedBody, {
-            repoOwner: repo.owner,
-            repoName: repo.name,
-            branch: headBranch,
-            prNumber: existingPrNumber,
-          });
+          // An adopted PR keeps a per-PR footer opt-out it already recorded.
+          const adoptedFooterRow = getLiveRowForRepoPr(repo.owner, repo.name, existingPrNumber);
+          const includeAdoptedLink = args.includeAdeLink
+            ?? (adoptedFooterRow?.deeplink_footer_opted_out != null
+              ? adoptedFooterRow.deeplink_footer_opted_out === 0
+              : includeAdeLink);
+          if (includeAdoptedLink) {
+            patchedBody = ensureAdeDeeplinkFooter(patchedBody, {
+              repoOwner: repo.owner,
+              repoName: repo.name,
+              branch: headBranch,
+              prNumber: existingPrNumber,
+            });
+          }
           if (patchedBody !== existingBody) {
             try {
               await githubService.apiRequest({
@@ -8081,12 +8119,19 @@ export function createPrService({
     // link is present. The footer is idempotent: if the rendered output is
     // unchanged (rare — happens when prBody was rebuilt elsewhere), we skip.
     const currentBody = typeof pr?.body === "string" ? pr.body : prBody;
-    const enrichedBody = ensureAdeDeeplinkFooter(applyIssuePrLinkage(currentBody, lane, closeLinearIssueOnMerge), {
-      repoOwner: repo.owner,
-      repoName: repo.name,
-      branch: headBranch,
-      prNumber,
-    });
+    const linkedBody = applyIssuePrLinkage(currentBody, lane, closeLinearIssueOnMerge);
+    // An explicit choice wins; otherwise an adopted row's per-PR choice, then
+    // the effective setting (a brand-new PR has no row yet).
+    const includeEnrichedLink = args.includeAdeLink
+      ?? prDeeplinkFooterEnabledFor(repo.owner, repo.name, prNumber);
+    const enrichedBody = includeEnrichedLink
+      ? ensureAdeDeeplinkFooter(linkedBody, {
+          repoOwner: repo.owner,
+          repoName: repo.name,
+          branch: headBranch,
+          prNumber,
+        })
+      : linkedBody;
     if (enrichedBody !== currentBody) {
       try {
         await githubService.apiRequest({
@@ -8156,6 +8201,16 @@ export function createPrService({
     // with an already-existing PR for this branch, we need to adopt the row
     // that represents that PR (regardless of prior lane attribution).
     const prId = upsertRow(summary);
+    // Remember a per-PR footer choice so a later chat `gh pr edit --body`
+    // (shell body repair) or link cannot quietly undo it. 1 = opted out,
+    // 0 = explicitly on; an untouched form sends no value and keeps the
+    // row's existing choice (or the effective setting, when there is none).
+    if (args.includeAdeLink !== undefined) {
+      db.run(
+        "update pull_requests set deeplink_footer_opted_out = ? where id = ? and project_id = ?",
+        [args.includeAdeLink ? 0 : 1, prId, projectId],
+      );
+    }
     clearAutoLinkIgnore({
       repoOwner: repo.owner,
       repoName: repo.name,
@@ -8269,12 +8324,15 @@ export function createPrService({
       normalizePrCreationStrategy(existingRow?.creation_strategy) ?? "pr_target";
 
     const currentBody = typeof pr?.body === "string" ? pr.body : "";
-    const patchedBody = ensureAdeDeeplinkFooter(applyIssuePrLinkage(currentBody, lane, primaryLinearLinkClosesOnMerge(lane)), {
-      repoOwner: repo.owner,
-      repoName: repo.name,
-      branch: headBranch,
-      prNumber: locator.number,
-    });
+    const linkedBody = applyIssuePrLinkage(currentBody, lane, primaryLinearLinkClosesOnMerge(lane));
+    const patchedBody = prDeeplinkFooterEnabledFor(repo.owner, repo.name, locator.number)
+      ? ensureAdeDeeplinkFooter(linkedBody, {
+          repoOwner: repo.owner,
+          repoName: repo.name,
+          branch: headBranch,
+          prNumber: locator.number,
+        })
+      : linkedBody;
     // Only stamp ADE/Linear linkage into a PR this lane actually produced.
     // Linking a PR whose head lives on another branch is now allowed, and
     // rewriting a colleague's description because you referenced it would be

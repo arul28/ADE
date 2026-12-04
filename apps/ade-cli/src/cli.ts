@@ -3037,6 +3037,7 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
                                                     block) is uploaded into the text. Prints what a reader will miss.
     $ daex prs body <pr> --body-file pr.md          Replace the PR text; same upload and same notes
     $ daex prs create --lane <lane> --close-linear-issue-on-merge
+    $ daex prs create --lane <lane> --no-daex-link  Omit the "Open in ${BRAND.NAME}" footer for this PR (--daex-link forces it on)
     $ daex prs create --lane <lane> --allow-dirty   Create it even with uncommitted or untracked files in the lane;
                                                     the PR holds the lane's commits only
     $ daex prs land <pr> --method squash            Merge; keeps the remote branch
@@ -11148,6 +11149,8 @@ function buildPrPlan(args: string[], explicitProjectRoot: string | null = null):
     // Uncommitted or untracked files in the lane do not go into the PR, which
     // is made from its commits; without this flag the CLI could only refuse.
     if (readFlag(args, ["--allow-dirty", "--allow-dirty-worktree", "--continue"])) input.allowDirtyWorktree = true;
+    if (readFlag(args, ["--no-daex-link", "--no-ade-link"])) input.includeAdeLink = false;
+    else if (readFlag(args, ["--daex-link", "--ade-link"])) input.includeAdeLink = true;
     const createArgs = collectGenericObjectArgs(args, input);
     const citedProof = prBodyProofIds(body);
     return {

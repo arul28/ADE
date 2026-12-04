@@ -3960,6 +3960,11 @@ function migrate(db: MigrationDb, rawDb: DatabaseSyncType) {
   safeAddColumn(db, "alter table pull_requests add column last_polled_at text");
   safeAddColumn(db, "alter table pull_requests add column head_sha text");
   safeAddColumn(db, "alter table pull_requests add column creation_strategy text");
+  // The per-PR "include Open in DAEX link" choice from the create form or
+  // `daex prs create --no-daex-link`/`--daex-link`. 1 = opted out, 0 = forced
+  // on, null = follow github.prDeeplinkFooter. Read by PR body repair and later
+  // linking so a chat's `gh pr edit --body` cannot undo a per-PR opt-out.
+  safeAddColumn(db, "alter table pull_requests add column deeplink_footer_opted_out integer");
   safeAddColumn(db, "alter table pull_requests add column merge_conflicts integer");
   safeAddColumn(db, "alter table pull_requests add column behind_base_by integer");
   safeAddColumn(db, "alter table pull_requests add column merged_at text");

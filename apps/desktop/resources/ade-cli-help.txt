@@ -496,6 +496,7 @@ Pull requests
                                                     block) is uploaded into the text. Prints what a reader will miss.
     $ daex prs body <pr> --body-file pr.md          Replace the PR text; same upload and same notes
     $ daex prs create --lane <lane> --close-linear-issue-on-merge
+    $ daex prs create --lane <lane> --no-daex-link  Omit the "Open in DAEX" footer for this PR (--daex-link forces it on)
     $ daex prs create --lane <lane> --allow-dirty   Create it even with uncommitted or untracked files in the lane;
                                                     the PR holds the lane's commits only
     $ daex prs land <pr> --method squash            Merge; keeps the remote branch
