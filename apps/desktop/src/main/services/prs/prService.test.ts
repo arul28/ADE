@@ -7886,6 +7886,62 @@ describe("prService.createFromLane", () => {
     );
   });
 
+  it("omits the Open in DAEX footer when github.prDeeplinkFooter is false and honors per-PR includeAdeLink overrides", async () => {
+    const ghService = makeGithubService({
+      apiRequest: vi.fn().mockRejectedValue(new Error("stop after payload capture")),
+    });
+    const laneService = makeLaneService([
+      {
+        id: LANE_ID,
+        name: "Feature",
+        laneType: "worktree",
+        worktreePath: "/tmp/lane-wt",
+        branchRef: "refs/heads/my-feature",
+        baseRef: "refs/heads/main",
+        linearIssue: {
+          id: "lin-1",
+          identifier: "ADE-123",
+          title: "Test",
+          url: "https://linear.app/test/issue/ADE-123",
+        },
+      },
+    ]);
+    const projectConfigService = {
+      get: vi.fn(() => ({ effective: { github: { prDeeplinkFooter: false } } })),
+    } as any;
+
+    const { service } = buildService({ githubService: ghService, laneService, projectConfigService });
+
+    await expect(
+      service.createFromLane({
+        laneId: LANE_ID,
+        title: "Work PR",
+        body: "description",
+        draft: false,
+        allowDirtyWorktree: true,
+      }),
+    ).rejects.toThrow("stop after payload capture");
+
+    const disabledCall = vi.mocked(ghService.apiRequest).mock.calls.at(-1)?.[0] as { body: { body: string } };
+    expect(disabledCall.body.body).toMatch(/^Fixes ADE-123\n\ndescription/);
+    expect(disabledCall.body.body).not.toContain("<!-- ade:link");
+
+    // Per-PR override can force it on even when the setting is off.
+    await expect(
+      service.createFromLane({
+        laneId: LANE_ID,
+        title: "Work PR with link",
+        body: "description",
+        draft: false,
+        allowDirtyWorktree: true,
+        includeAdeLink: true,
+      }),
+    ).rejects.toThrow("stop after payload capture");
+
+    const forcedOnCall = vi.mocked(ghService.apiRequest).mock.calls.at(-1)?.[0] as { body: { body: string } };
+    expect(forcedOnCall.body.body).toContain("<!-- ade:link v=1");
+  });
+
   it("blocks PR creation when the remote branch has newer commits", async () => {
     const ghService = makeGithubService({
       apiRequest: vi.fn().mockRejectedValue(new Error("should not create")),

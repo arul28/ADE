@@ -120,6 +120,7 @@ function setIn<T>(value: T, path: readonly string[], next: unknown): T {
 const PR_AND_TRACKER_KEYS: readonly MovedKeySpec[] = [
   { row: "prs.pollIntervalSeconds", label: `How often ${BRAND.NAME} checks pull requests`, path: ["github", "prPollingIntervalSeconds"], validate: true },
   { row: "prs.transcriptGists", label: "PR chat transcripts", path: ["github", "prTranscriptGists", "enabled"] },
+  { row: "prs.deeplinkFooter", label: `Open in ${BRAND.NAME} links on pull requests`, path: ["github", "prDeeplinkFooter"], home: "computer" },
   { row: "prs.autoMapByBranch", label: "Link pull requests to lanes by branch", path: ["github", "autoMapByBranch"] },
   { row: "jira.projectKeys", label: "Jira projects", path: ["issueTrackers", "jira", "projectKeys"], union: true },
   { row: "linear.batchLaunchPrompt", label: "Default prompt for Linear batch launches", path: ["ui", "linearBatchLaunchDefaultPrompt"] },

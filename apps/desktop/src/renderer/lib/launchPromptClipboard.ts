@@ -1,3 +1,5 @@
+import { suppressClipboardDeeplink } from "./clipboardDeeplinkSuppression";
+
 /**
  * Copies text as given, through the desktop bridge first and then the browser
  * clipboard. Returns false when neither path wrote it.
@@ -7,6 +9,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (typeof window !== "undefined" && window.ade?.app?.writeClipboardText) {
       await window.ade.app.writeClipboardText(text);
+      suppressClipboardDeeplink(text);
       return true;
     }
   } catch {
@@ -16,6 +19,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
+      suppressClipboardDeeplink(text);
       return true;
     }
   } catch {

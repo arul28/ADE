@@ -302,6 +302,8 @@ export function CreatePrModal({
   const [normalDraft, setNormalDraft] = React.useState(false);
   const [normalBaseBranch, setNormalBaseBranch] = React.useState("");
   const [normalCloseLinearIssueOnMerge, setNormalCloseLinearIssueOnMerge] = React.useState(true);
+  const [normalIncludeAdeLink, setNormalIncludeAdeLink] = React.useState(true);
+  const normalIncludeAdeLinkTouchedRef = React.useRef(false);
   const normalBaseBranchDefaultRef = React.useRef("");
   const normalTitleDefaultRef = React.useRef("");
   const normalLinearBodyDefaultRef = React.useRef("");
@@ -316,6 +318,21 @@ export function CreatePrModal({
   // Available branches for target-branch dropdowns
   const [availableBranches, setAvailableBranches] = React.useState<GitBranchSummary[]>([]);
   const [branchLoadError, setBranchLoadError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const configPin = pinRef.current;
+    if (!open || !configPin) return;
+    let cancelled = false;
+    normalIncludeAdeLinkTouchedRef.current = false;
+    window.ade.projectConfig.get(configPin)
+      .then((snapshot) => {
+        if (cancelled || normalIncludeAdeLinkTouchedRef.current) return;
+        setNormalIncludeAdeLink(snapshot.effective.github?.prDeeplinkFooter !== false);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, pin?.key]);
 
   React.useEffect(() => {
     const branchPin = pinRef.current;
@@ -562,6 +579,7 @@ export function CreatePrModal({
           title,
           body,
           draft: normalDraft,
+          includeAdeLink: normalIncludeAdeLink,
           ...(linearIssue ? { closeLinearIssueOnMerge: normalCloseLinearIssueOnMerge } : {}),
           ...(normalBaseBranch.trim() ? { baseBranch: normalBaseBranch.trim() } : {}),
           ...(allowDirtyWorktree ? { allowDirtyWorktree: true } : {})
@@ -1048,6 +1066,26 @@ export function CreatePrModal({
                         style={{ accentColor: C.accent }}
                       />
                       CREATE AS DRAFT
+                    </label>
+                    <label style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      fontFamily: "var(--font-sans)",
+                      fontSize: 12,
+                      color: C.textPrimary,
+                      cursor: "pointer",
+                    }}>
+                      <input
+                        type="checkbox"
+                        checked={normalIncludeAdeLink}
+                        onChange={(e) => {
+                          normalIncludeAdeLinkTouchedRef.current = true;
+                          setNormalIncludeAdeLink(e.target.checked);
+                        }}
+                        style={{ accentColor: C.accent }}
+                      />
+                      INCLUDE &ldquo;OPEN IN {BRAND.NAME.toUpperCase()}&rdquo; LINK
                     </label>
                     <LaneWarningPanel
                       items={selectedNormalWarnings}

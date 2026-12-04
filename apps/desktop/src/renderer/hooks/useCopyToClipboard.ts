@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { suppressClipboardDeeplink } from "../lib/clipboardDeeplinkSuppression";
 
 /**
  * Single owner of the "copy, then flash Copied for a moment" interaction.
@@ -169,6 +170,7 @@ export function useCopyToClipboard(
       }
     }
 
+    if (ok) suppressClipboardDeeplink(text);
     if (ok && mountedRef.current && id === runIdRef.current) onCopyRef.current?.(text);
     settle(id, ok, key);
     return ok;

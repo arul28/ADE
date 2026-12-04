@@ -3851,6 +3851,7 @@ function parseCreatePrArgs(value: Record<string, unknown>): CreatePrFromLaneArgs
     ...(asStringArray(value.reviewers).length ? { reviewers: asStringArray(value.reviewers) } : {}),
     ...(typeof value.allowDirtyWorktree === "boolean" ? { allowDirtyWorktree: value.allowDirtyWorktree } : {}),
     ...(typeof value.closeLinearIssueOnMerge === "boolean" ? { closeLinearIssueOnMerge: value.closeLinearIssueOnMerge } : {}),
+    ...(typeof value.includeAdeLink === "boolean" ? { includeAdeLink: value.includeAdeLink } : {}),
     ...(strategy ? { strategy } : {}),
     ...(value.source === "agent" || value.source === "human" ? { source: value.source } : {}),
   };

@@ -376,9 +376,10 @@ fork, with the lane's branch as head.
 
 **PR text repair.** When a chat writes PR text with `gh pr create` or
 `gh pr edit --body`, the watcher reads it back, restores the "Open in DAEX"
-footer and Linear reference, and uploads proof the text cites (owned by the chat
-or lane only). One repair per PR at a time; it skips if the text changed
-meanwhile. Without `gh` 2.99+ only the footer goes back.
+footer (when `github.prDeeplinkFooter` is enabled) and Linear reference, and
+uploads proof the text cites (owned by the chat or lane only). One repair per
+PR at a time; it skips if the text changed meanwhile. Without `gh` 2.99+ only
+the footer/Linear linkage goes back.
 
 ### Active-turn deferral
 

@@ -10172,6 +10172,7 @@ async function runTool(args: {
     if (body == null) body = "";
     const draft = asBoolean(toolArgs.draft, false);
     const allowDirtyWorktree = asBoolean(toolArgs.allowDirtyWorktree, false);
+    const includeAdeLink = typeof toolArgs.includeAdeLink === "boolean" ? toolArgs.includeAdeLink : undefined;
     // The authenticated chat identity is authoritative: an agent must not be
     // able to forge `sessionId` and link this PR to an unrelated chat. Only
     // fall back to the tool argument when the caller has no chat identity.
@@ -10187,6 +10188,7 @@ async function runTool(args: {
       ...(baseBranch ? { baseBranch } : {}),
       ...(closeLinearIssueOnMerge ? { closeLinearIssueOnMerge } : {}),
       ...(allowDirtyWorktree ? { allowDirtyWorktree } : {}),
+      ...(includeAdeLink !== undefined ? { includeAdeLink } : {}),
     }).catch((error: unknown) => {
       // The service's "explicitly continue anyway" is a button in the
       // desktop; an agent needs the flag that does it.

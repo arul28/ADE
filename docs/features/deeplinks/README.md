@@ -181,9 +181,17 @@ terminal byte-fraction scroll). Search emits chat anchors as the persisted
   `daex://` (the flag keeps its old name), `--web` for the web client form;
   `daex link <url>` re-emits a parsed URL.
 - `daex linear install` writes `~/.linear/coding-tools.json` (with a backup).
-- `prService.ts` calls `ensureAdeDeeplinkFooter` on PR create and update (branch
-  link first, PR link after the number is known). `daex prs create` returns
-  `githubUrl` and `adeUrl`; agents put both in their handoff.
+- `prService.ts` calls `ensureAdeDeeplinkFooter` on PR create, link, and shell
+  body repair (branch link first, PR link after the number is known) when
+  `github.prDeeplinkFooter` is enabled (default `true`, configurable across the
+  account or per computer in Settings › Lanes › Pull requests, and overridable
+  per PR via the PR create UI or `daex prs create --no-daex-link` / `--daex-link`).
+  `daex prs create` returns `githubUrl` and `adeUrl`; agents put both in their
+  handoff.
+- `ClipboardDeeplinkBanner.tsx` shows a compact floating pill (auto-dismissing
+  after 10 seconds) when a DAEX deeplink copied outside DAEX is on the
+  clipboard on window focus. Links copied inside DAEX are suppressed via
+  `clipboardDeeplinkSuppression.ts` plus `copy`/`blur` listeners.
 
 ## Device sign-in links
 

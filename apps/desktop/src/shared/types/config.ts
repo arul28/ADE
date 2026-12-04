@@ -2529,6 +2529,11 @@ export type ProjectConfigFile = {
      * linking.
      */
     autoMapByBranch?: boolean;
+    /**
+     * Append the "Open in DAEX" deeplink footer to pull requests created,
+     * linked, or repaired by DAEX (defaults to true).
+     */
+    prDeeplinkFooter?: boolean;
   };
   issueTrackers?: {
     jira?: {
@@ -2588,6 +2593,8 @@ export type EffectiveProjectConfig = {
     };
     /** Auto-map same-repo PRs to lanes by branch. Defaults to true. */
     autoMapByBranch?: boolean;
+    /** Append the "Open in DAEX" deeplink footer to PR bodies. Defaults to true. */
+    prDeeplinkFooter?: boolean;
   };
   issueTrackers?: {
     jira?: {
