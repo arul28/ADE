@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Pull requests read straight from GitHub with the ADE account's GitHub
 // sign-in, for a project with no computer online (spec 3.10). The machine
@@ -490,6 +491,7 @@ struct PrDirectDetailScreen: View {
   @State private var loading = false
   /// A checks, reviews, comments or files read failed: that section is empty, not current.
   @State private var partial = false
+  @State private var toast: ADEToastMessage?
 
   var body: some View {
     ScrollView {
@@ -532,11 +534,20 @@ struct PrDirectDetailScreen: View {
                   initialIndex: index,
                   canOpenFiles: false,
                   onOpenFile: { _ in },
-                  onCopyPath: { UIPasteboard.general.string = $0.filename }
+                  onCopyPath: {
+                    UIPasteboard.general.string = $0.filename
+                    ADEHaptics.success()
+                    toast = ADEToastMessage(text: "Path copied")
+                  }
                 )
               } label: {
-                PrFileRow(file: file)
-                  .contentShape(Rectangle())
+                HStack(spacing: 8) {
+                  PrFileRow(file: file)
+                  Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ADEColor.textMuted)
+                }
+                .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
             }
@@ -579,6 +590,7 @@ struct PrDirectDetailScreen: View {
     .background(ADEColor.pageBackground.ignoresSafeArea())
     .navigationTitle(Text(verbatim: "#\(pull.number)"))
     .navigationBarTitleDisplayMode(.inline)
+    .adeToast($toast)
     .refreshable { await load() }
     .task(id: pull.number) { await load() }
   }

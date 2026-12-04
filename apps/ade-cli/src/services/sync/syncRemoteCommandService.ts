@@ -8762,7 +8762,7 @@ export async function refreshPullRequestsForSync(
     && typeof args.prService.refreshSnapshots === "function"
   ) {
     const existing = candidates.find((snapshot) => snapshot.prId === prId);
-    if (!existing || existing.detail == null) {
+    if (!existing || existing.detail == null || existing.status == null) {
       try {
         await args.prService.refreshSnapshots({ prId });
         candidates = readCandidates();

@@ -14846,8 +14846,12 @@ final class SyncService: ObservableObject {
   }
 
   func savePullRequestSnapshotCache(prId: String, snapshot: PullRequestSnapshot) async {
-    try? await performDatabaseOffMain {
-      try $0.savePullRequestSnapshot(prId: prId, snapshot: snapshot)
+    do {
+      try await performDatabaseOffMain {
+        try $0.savePullRequestSnapshot(prId: prId, snapshot: snapshot)
+      }
+    } catch {
+      CrashReporting.capture(error, context: ["area": "prs.save_snapshot_cache"])
     }
   }
 
