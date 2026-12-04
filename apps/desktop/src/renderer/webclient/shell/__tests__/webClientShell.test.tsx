@@ -399,6 +399,90 @@ describe("WebClientRoot workspace bootstrap", () => {
     expect(forgetCatalog).toHaveBeenCalledWith("environment:alpha-env");
   });
 
+  it("forgets a cached environment when another client removes that computer, and preserves environments if storage fails", async () => {
+    const paired = environment({ envId: "beta-env", hostDeviceId: "dev-beta" });
+    let environments = [paired];
+    const snapshotWithRemoved = {
+      ...signedInAccount,
+      machines: [],
+      removed: [{ machineKey: "beta", deviceId: "dev-beta", revokedAt: Date.now() }],
+    };
+    federated.forgetEnvironment.mockImplementation(async (envId: string) => {
+      environments = environments.filter((entry) => entry.envId !== envId);
+    });
+
+    const forgetEnvironmentSpy = vi.spyOn(WebMachineSessionManager.prototype, "forgetEnvironment");
+    const first = render(
+      <WebClientRoot
+        client={syncClient({
+          pruneAccountOwnedEnvironments: vi.fn(async () => ({
+            removedIds: [],
+            environments,
+          })),
+        })}
+        accountClient={accountClient(snapshotWithRemoved, {
+          getSnapshot: () => snapshotWithRemoved,
+          loadMachines: vi.fn(async () => snapshotWithRemoved),
+        })}
+      />,
+    );
+
+    await screen.findByTestId("app-root");
+    await waitFor(() => expect(forgetEnvironmentSpy).toHaveBeenCalledWith("beta-env"));
+    expect(screen.getByTestId("workspace-environments").textContent).toBe("");
+    first.unmount();
+
+    // A transient storage error during a later dropped-machine sync must NOT wipe remembered environments.
+    const surviving = environment({ envId: "gamma-env", hostDeviceId: "dev-gamma" });
+    const gammaMachine = {
+      machineKey: "gamma",
+      deviceId: "dev-gamma",
+      name: "Gamma",
+      customName: null,
+      platform: "darwin",
+      deviceType: "desktop",
+      pubkey: null,
+      reachableEndpoints: [],
+      lastSeenAt: Date.now(),
+      online: true,
+    };
+    let currentGamma: BrowserAccountSnapshot = {
+      ...signedInAccount,
+      machines: [gammaMachine],
+    };
+    let failStorage = false;
+    let pruneCalls = 0;
+    render(
+      <WebClientRoot
+        client={syncClient({
+          pruneAccountOwnedEnvironments: vi.fn(async () => {
+            pruneCalls += 1;
+            if (failStorage) throw new Error("IndexedDB temporarily unavailable");
+            return { removedIds: [], environments: [surviving] };
+          }),
+        })}
+        accountClient={accountClient(currentGamma, {
+          getSnapshot: () => currentGamma,
+          loadMachines: vi.fn(async () => currentGamma),
+        })}
+      />,
+    );
+
+    await screen.findByTestId("app-root");
+    await waitFor(() => expect(screen.getByTestId("workspace-environments").textContent).toBe("gamma-env"));
+
+    // Now IndexedDB fails transiently when a removed machine arrives from another device.
+    const callsBefore = pruneCalls;
+    failStorage = true;
+    currentGamma = {
+      ...currentGamma,
+      removed: [{ machineKey: "delta", deviceId: "dev-delta", revokedAt: Date.now() }],
+    };
+    fireEvent.click(screen.getByRole("button", { name: "Test retry directory" }));
+    await waitFor(() => expect(pruneCalls).toBeGreaterThan(callsBefore));
+    expect(screen.getByTestId("workspace-environments").textContent).toBe("gamma-env");
+  });
+
   it("keeps browser storage failure non-fatal", async () => {
     const pruneAccountOwnedEnvironments = vi.fn(async () => {
       throw new Error("IndexedDB blocked");

@@ -2068,6 +2068,93 @@ final class SyncAccountConnectRecoveryTests: XCTestCase {
     XCTAssertEqual(first["secret"] as? String, Self.pairedSecret)
   }
 
+  /// When another client removes a computer from the account, iPhone drops its
+  /// saved pairing profile for that computer (matched by host device ID or relay
+  /// URL machine key) while leaving active or re-added computers untouched.
+  @MainActor
+  func testForgetRemovedAccountMachinePairingsDropsRemovedAndKeepsActive() throws {
+    let profileKey = "ade.sync.hostProfile"
+    let profilesKey = "ade.sync.hostProfiles"
+    let previousProfileData = UserDefaults.standard.data(forKey: profileKey)
+    let previousProfilesData = UserDefaults.standard.data(forKey: profilesKey)
+    UserDefaults.standard.removeObject(forKey: profileKey)
+    let (service, database, baseURL) = try makeService()
+    defer {
+      service.disconnect(clearCredentials: false, suspendAutoReconnect: false)
+      database.close()
+      try? FileManager.default.removeItem(at: baseURL)
+      if let previousProfileData {
+        UserDefaults.standard.set(previousProfileData, forKey: profileKey)
+      } else {
+        UserDefaults.standard.removeObject(forKey: profileKey)
+      }
+      if let previousProfilesData {
+        UserDefaults.standard.set(previousProfilesData, forKey: profilesKey)
+      } else {
+        UserDefaults.standard.removeObject(forKey: profilesKey)
+      }
+    }
+
+    let removedProfile = HostConnectionProfile(
+      hostIdentity: "dev-removed-pc",
+      hostName: "Removed PC",
+      port: 8787,
+      authKind: "paired",
+      pairedDeviceId: "phone-under-test",
+      lastRemoteDbVersion: 0,
+      lastHostDeviceId: "dev-removed-pc",
+      lastSuccessfulAddress: "wss://relay.example/connect/mk-removed-pc",
+      savedAddressCandidates: ["wss://relay.example/connect/mk-removed-pc"],
+      discoveredLanAddresses: [],
+      tailscaleAddress: nil
+    )
+    let activeProfile = HostConnectionProfile(
+      hostIdentity: "dev-readded-pc",
+      hostName: "Re-Added PC",
+      port: 8787,
+      authKind: "paired",
+      pairedDeviceId: "phone-under-test",
+      lastRemoteDbVersion: 0,
+      lastHostDeviceId: "dev-readded-pc",
+      lastSuccessfulAddress: "wss://relay.example/connect/mk-readded-pc",
+      savedAddressCandidates: ["wss://relay.example/connect/mk-readded-pc"],
+      discoveredLanAddresses: [],
+      tailscaleAddress: nil
+    )
+    let encodedProfiles = try JSONEncoder().encode([
+      "dev-removed-pc": removedProfile,
+      "dev-readded-pc": activeProfile,
+    ])
+    UserDefaults.standard.set(encodedProfiles, forKey: profilesKey)
+
+    let activeMachineJSON = """
+      {
+        "machineKey": "mk-readded-pc",
+        "deviceId": "dev-readded-pc",
+        "name": "Re-Added PC",
+        "platform": "macOS",
+        "deviceType": "desktop",
+        "online": true,
+        "lastSeenAt": 1700000000000,
+        "reachableEndpoints": []
+      }
+      """.data(using: .utf8)!
+    let activeMachine = try JSONDecoder().decode(AccountMachine.self, from: activeMachineJSON)
+
+    service.forgetRemovedAccountMachinePairings(
+      removed: [
+        AccountRemovedMachine(machineKey: "mk-removed-pc", deviceId: "dev-removed-pc", revokedAt: 1_700_000_000_000),
+        AccountRemovedMachine(machineKey: "mk-readded-pc", deviceId: "dev-readded-pc", revokedAt: 1_700_000_000_000),
+      ],
+      forgotten: [],
+      activeMachines: [activeMachine]
+    )
+
+    let remainingData = try XCTUnwrap(UserDefaults.standard.data(forKey: profilesKey))
+    let remaining = try JSONDecoder().decode([String: HostConnectionProfile].self, from: remainingData)
+    XCTAssertEqual(remaining.values.map(\.hostIdentity), ["dev-readded-pc"])
+  }
+
   // MARK: - Fixtures
 
   /// The wake card is the fourth sheet chained onto the root's single

@@ -621,7 +621,13 @@ export type RuntimeBridgeRegistration = {
    * account machine key, or by its hostname (a cloud computer's instance id).
    * Returns the removed target ids.
    */
-  removeTargetsForMachine(machine: { machineKey: string | null; hostname: string | null }): string[];
+  removeTargetsForMachine(machine: {
+    machineKey?: string | null;
+    deviceId?: string | null;
+    hostname?: string | null;
+    /** Default true (for moved cloud targets). False when a computer was removed or forgotten. */
+    rememberGone?: boolean;
+  }): string[];
   /** This app asked the account to wake the machine with this key: its connections redial as it comes up. */
   noteCloudWakeRequested(machineKey: string): void;
   /** One chunk of a proof file on a paired computer, for the media server. */
@@ -1015,19 +1021,41 @@ export function registerRuntimeBridge({
         if (sameMachineKey(target.pairedMachine?.machineKey, key)) remoteConnectionService.noteCloudWakeRequested(target.id);
       }
     },
-    removeTargetsForMachine: ({ machineKey, hostname }) => {
+    removeTargetsForMachine: ({ machineKey, deviceId, hostname, rememberGone = true }) => {
       const key = machineKey?.trim() || null;
+      const devId = deviceId?.trim() || null;
       const host = hostname?.trim().toLowerCase() || null;
-      const ids = remoteConnectionService.listTargets()
-        .filter((target) => (key && sameMachineKey(target.pairedMachine?.machineKey, key))
-          || (host && target.hostname?.trim().toLowerCase() === host))
-        .map((target) => target.id);
+      const matchesTarget = (target: RemoteRuntimeTarget): boolean =>
+        Boolean(
+          (key && sameMachineKey(target.pairedMachine?.machineKey, key))
+          || (devId && target.pairedMachine?.hostIdentity?.trim() === devId)
+          || (host && target.hostname?.trim().toLowerCase() === host),
+        );
+      const idSet = new Set<string>();
+      for (const target of remoteConnectionService.listTargets()) {
+        if (matchesTarget(target)) idSet.add(target.id);
+      }
+      for (const conn of remoteConnectionService.snapshot().connections) {
+        if (matchesTarget(conn.target)) idSet.add(conn.target.id);
+      }
+      const ids = [...idSet];
       for (const id of ids) {
         // A machine that moved or went away: pins to it still reach its
         // machine by key (machines/goneTargets.ts). A connection the person
-        // removes by hand is never remembered, so nothing pairs it again.
-        noteGoneTarget(id, remoteConnectionService.getTarget(id)?.pairedMachine?.machineKey);
+        // removes or forgets is never remembered, so nothing pairs it again.
+        if (rememberGone) {
+          noteGoneTarget(id, remoteConnectionService.getTarget(id)?.pairedMachine?.machineKey);
+        }
         remoteConnectionService.removeTarget(id);
+      }
+      // Also drop any orphan pairing credentials stored without a target row.
+      if (!rememberGone && (key || devId)) {
+        try {
+          if (key) pairedMachineStore.remove(key);
+          if (devId) pairedMachineStore.remove(devId);
+        } catch {
+          // Best-effort pairing cleanup.
+        }
       }
       return ids;
     },

@@ -766,4 +766,36 @@ describe("desktop account machine lifecycle", () => {
     expect(reconcileAccountOwnership).toHaveBeenCalledWith(null, undefined);
     expect(listMachines).toHaveBeenCalledOnce();
   });
+
+  it("notifies onMachinesDropped on deleteMachine and when listMachines reports removed or forgotten machines", async () => {
+    accountStatus.signedIn = true;
+    accountStatus.userId = "user_1";
+    const droppedCalls: Array<Array<{ machineKey?: string | null; deviceId?: string | null }>> = [];
+    deleteMachine.mockResolvedValue({ ok: true, machineKey: "mk-deleted" });
+    listMachines.mockResolvedValue({
+      state: "ok",
+      machines: [],
+      removed: [{ machineKey: "mk-removed", deviceId: "dev-removed", revokedAt: 100 }],
+      forgotten: [{ machineKey: "mk-forgotten", deviceId: "dev-forgotten", name: "Old PC", forgottenAt: 90 }],
+    });
+    const { createAccountBridge } = await import("./accountBridge");
+    const bridge = createAccountBridge({
+      getProjectRoot: () => null,
+      onMachinesDropped: (dropped) => {
+        droppedCalls.push([...dropped]);
+      },
+    });
+
+    await bridge.removeMachine("mk-deleted");
+    expect(droppedCalls).toEqual([[{ machineKey: "mk-deleted" }]]);
+
+    await bridge.listMachines();
+    expect(droppedCalls).toMatchObject([
+      [{ machineKey: "mk-deleted" }],
+      [
+        { machineKey: "mk-removed", deviceId: "dev-removed" },
+        { machineKey: "mk-forgotten", deviceId: "dev-forgotten" },
+      ],
+    ]);
+  });
 });

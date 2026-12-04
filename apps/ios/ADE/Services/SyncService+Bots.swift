@@ -1363,6 +1363,27 @@ final class BotsStore: ObservableObject {
     return registry.bots.first { $0.id == own }
   }
 
+  /// Short note when a person is about to remove a computer that hosts one or
+  /// more scouts. Matches desktop `scoutsLivingOnDeviceWarning`.
+  func scoutsLivingOnDeviceWarning(_ deviceId: String?) -> String? {
+    guard let id = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+      return nil
+    }
+    var count = 0
+    for bot in registry.bots {
+      if case let .machine(homeDeviceId, _, _, _) = bot.home,
+         homeDeviceId.trimmingCharacters(in: .whitespacesAndNewlines) == id {
+        count += 1
+      }
+    }
+    if count == 0 { return nil }
+    let singular = Brand.botNoun.lowercased()
+    let plural = Brand.botsNoun.lowercased()
+    return count == 1
+      ? "1 \(singular) lives on this computer and will pause until you move it."
+      : "\(count) \(plural) live on this computer and will pause until you move them."
+  }
+
   /// Scouts with a badge: what the tab counts.
   var attentionCount: Int { registry.bots.filter { $0.badges.needsYou || $0.badges.unread }.count }
   var needsYouCount: Int { registry.bots.filter { $0.badges.needsYou }.count }

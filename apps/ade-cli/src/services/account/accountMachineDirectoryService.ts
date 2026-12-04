@@ -128,6 +128,94 @@ export function reconcileAccountOwnedMachineTrust(
   };
 }
 
+/**
+ * Drop local saved targets and desktop pairings matching a set of removed or
+ * forgotten account machines. Never touches hand-added SSH/PIN targets whose
+ * machineKey and hostIdentity do not match any entry in `dropped`.
+ */
+export function pruneLocalTargetsForDroppedMachines(
+  dropped: ReadonlyArray<{ machineKey?: string | null; deviceId?: string | null }>,
+  options: {
+    pairedStore?: Pick<DesktopPairedMachineStore, "remove">;
+    targetRegistry?: Pick<RemoteTargetRegistry, "list" | "remove">;
+  } = {},
+): string[] {
+  if (dropped.length === 0) return [];
+  const lowerKeys = new Set<string>();
+  const rawKeys = new Set<string>();
+  const deviceIds = new Set<string>();
+  for (const entry of dropped) {
+    const rawKey = entry.machineKey?.trim();
+    if (rawKey) {
+      rawKeys.add(rawKey);
+      lowerKeys.add(rawKey.toLowerCase());
+    }
+    const deviceId = entry.deviceId?.trim();
+    if (deviceId) deviceIds.add(deviceId);
+  }
+  if (lowerKeys.size === 0 && deviceIds.size === 0) return [];
+  const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
+  const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
+  const removedTargetIds: string[] = [];
+  for (const target of targetRegistry.list()) {
+    const paired = target.pairedMachine;
+    if (!paired) continue;
+    const keyMatch = Boolean(paired.machineKey && lowerKeys.has(paired.machineKey.trim().toLowerCase()));
+    const deviceMatch = Boolean(paired.hostIdentity && deviceIds.has(paired.hostIdentity.trim()));
+    if (!keyMatch && !deviceMatch) continue;
+    if (targetRegistry.remove(target.id)) removedTargetIds.push(target.id);
+    if (paired.hostIdentity) pairedStore.remove(paired.hostIdentity);
+    if (paired.machineKey) pairedStore.remove(paired.machineKey);
+  }
+  for (const key of rawKeys) pairedStore.remove(key);
+  for (const deviceId of deviceIds) pairedStore.remove(deviceId);
+  return removedTargetIds;
+}
+
+/**
+ * Remove a hand-added local server (SSH or local PIN pairing with no account
+ * row) by target id, hostname, or display name. Returns the removed target id
+ * when matched, or null when no local-only target matched.
+ */
+export function findHandAddedLocalTargets(
+  selectorValue: string,
+  options: {
+    targetRegistry?: Pick<RemoteTargetRegistry, "list">;
+  } = {},
+): RemoteRuntimeTarget[] {
+  const selector = selectorValue.trim();
+  if (!selector) return [];
+  const lower = selector.toLowerCase();
+  const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
+  const localOnly = targetRegistry.list().filter(
+    (target) => !target.accountOwnerUserId && !target.pairedMachine?.machineKey?.trim(),
+  );
+  const byId = localOnly.find((target) => target.id === selector);
+  if (byId) return [byId];
+  return localOnly.filter((target) =>
+    target.hostname.trim().toLowerCase() === lower
+    || target.name.trim().toLowerCase() === lower
+    || target.pairedMachine?.hostIdentity?.trim() === selector);
+}
+
+export function removeHandAddedLocalTarget(
+  selectorValue: string,
+  options: {
+    pairedStore?: Pick<DesktopPairedMachineStore, "remove">;
+    targetRegistry?: Pick<RemoteTargetRegistry, "list" | "remove">;
+  } = {},
+): RemoteRuntimeTarget | null {
+  const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
+  const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
+  const matches = findHandAddedLocalTargets(selectorValue, { targetRegistry });
+  if (matches.length !== 1) return null;
+  const target = matches[0]!;
+  targetRegistry.remove(target.id);
+  if (target.pairedMachine?.hostIdentity) pairedStore.remove(target.pairedMachine.hostIdentity);
+  if (target.pairedMachine?.machineKey) pairedStore.remove(target.pairedMachine.machineKey);
+  return target;
+}
+
 export type AccountMachinePairOptions = Pick<
   PairWithAccountMachineOptions,
   "connectTimeoutMs" | "pairingTimeoutMs" | "signal" | "onStage" | "logger"
@@ -266,6 +354,18 @@ export class AccountMachineDirectoryService {
        * Defaults to the key in this computer's shared identity file.
        */
       localMachineKey?: () => string | null;
+      /**
+       * Skip direct on-disk target pruning inside list/delete/forget when the
+       * caller owns connection teardown + target removal (e.g. desktop
+       * `accountBridge.onMachinesDropped` → `runtimeBridge.removeTargetsForMachine`).
+       */
+      skipLocalTargetPrune?: boolean;
+      /**
+       * Called whenever `listMachines()` sees removed or forgotten machines
+       * that are no longer active, so connection pools (e.g. agent/CTO bridges)
+       * can immediately close live sockets for them.
+       */
+      onMachinesDropped?: (dropped: ReadonlyArray<{ machineKey: string; deviceId?: string | null }>) => void;
     } = {},
   ) {}
 
@@ -303,7 +403,7 @@ export class AccountMachineDirectoryService {
         ? { state: "auth_expired", machines: [], message: `Your ${BRAND.NAME} account session expired. Run \`daex login\` again.` }
         : { state: "unavailable", machines: [], message };
     }
-    return await fetchAccountMachines({
+    const listed = await fetchAccountMachines({
       baseUrl: resolveTrustedAccountDirectoryBaseUrl(
         packagedSafeAccountDirectoryOverride(
           this.options.directoryBaseUrl?.() ?? process.env.ADE_ACCOUNT_DIRECTORY_URL,
@@ -319,6 +419,54 @@ export class AccountMachineDirectoryService {
         reportMachineSignedOut({ revokedAt, source: "account_directory" });
       },
     });
+    if (listed.state === "ok") {
+      const activeKeys = new Set(listed.machines.map((machine) => machine.machineKey.trim().toLowerCase()));
+      const activeDeviceIds = new Set(listed.machines.flatMap((machine) => (machine.deviceId?.trim() ? [machine.deviceId.trim()] : [])));
+      const dropped = [...(listed.removed ?? []), ...(listed.forgotten ?? [])].filter((entry) => {
+        const key = entry.machineKey.trim().toLowerCase();
+        const deviceId = entry.deviceId?.trim() || null;
+        return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
+      });
+      if (!this.options.skipLocalTargetPrune && dropped.length > 0) {
+        try {
+          const pairedRemove = this.options.pairedStore?.remove
+            ? { remove: this.options.pairedStore.remove.bind(this.options.pairedStore) }
+            : undefined;
+          const registry = this.options.targetRegistry as Partial<Pick<RemoteTargetRegistry, "list" | "remove">> | undefined;
+          const hasFullRegistry = Boolean(
+            registry && typeof registry.list === "function" && typeof registry.remove === "function",
+          );
+          if (!this.options.pairedStore && !this.options.targetRegistry) {
+            // Default stores (e.g. CLI RPC directory): prune both default target registry and desktop paired store.
+            pruneLocalTargetsForDroppedMachines(dropped);
+          } else if (hasFullRegistry && registry) {
+            pruneLocalTargetsForDroppedMachines(dropped, {
+              ...(pairedRemove ? { pairedStore: pairedRemove } : {}),
+              targetRegistry: { list: registry.list!.bind(registry), remove: registry.remove!.bind(registry) },
+            });
+          } else if (pairedRemove) {
+            // Bridge directory instances (agent / CTO pools) supply a pairing
+            // store without a saved-target registry; prune their pairings directly.
+            for (const entry of dropped) {
+              const key = entry.machineKey.trim();
+              if (key) pairedRemove.remove(key);
+              const deviceId = entry.deviceId?.trim();
+              if (deviceId) pairedRemove.remove(deviceId);
+            }
+          }
+        } catch {
+          // Best-effort local cache cleanup; never fail a directory list.
+        }
+      }
+      if (dropped.length > 0 && this.options.onMachinesDropped) {
+        try {
+          this.options.onMachinesDropped(dropped);
+        } catch {
+          // Best-effort connection teardown; never fail a directory list.
+        }
+      }
+    }
+    return listed;
   }
 
   /**
@@ -510,6 +658,13 @@ export class AccountMachineDirectoryService {
       ? null
       : await readBoundedAccountDirectoryJson(response).catch(() => null);
     const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
+    if (!this.options.skipLocalTargetPrune) {
+      try {
+        pruneLocalTargetsForDroppedMachines([{ machineKey }]);
+      } catch {
+        // Best-effort local cleanup after authoritative server removal.
+      }
+    }
     return {
       ok: true,
       machineKey,
@@ -558,6 +713,13 @@ export class AccountMachineDirectoryService {
     const forgottenAt = typeof record.forgottenAt === "number" && Number.isFinite(record.forgottenAt)
       ? record.forgottenAt
       : Date.now();
+    if (!this.options.skipLocalTargetPrune) {
+      try {
+        pruneLocalTargetsForDroppedMachines([{ machineKey }]);
+      } catch {
+        // Best-effort local cleanup after authoritative server forget.
+      }
+    }
     return { ok: true, machineKey, forgottenAt };
   }
 

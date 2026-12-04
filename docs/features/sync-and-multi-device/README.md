@@ -595,18 +595,31 @@ Copy lives in `shared/accountDirectory.ts` (`ACCOUNT_MACHINE_MENU_LABELS` and
 the confirm and toast helpers); iOS mirrors it in `AccountMachineActionCopy`
 (`Services/AccountDirectory.swift`).
 
-- **Remove from account…** signs that computer out of DAEX.
-  `DELETE /account/machines/:key` records a revocation (`revoked_machines`,
-  `reason = 'removed'`, `sign_out = 1`) before deleting the row, drops its
-  project copies and lane index, clears any forget marker, purges its Activity
-  at the push relay (`?signOut=1`, which also blocks it there; a deleted
-  DAEX Cloud computer's key adds `&cloud=1`), and ends that
-  key's sign-in at Clerk: the server keeps what it needs to end a removed
-  computer's sign-in (`machine_grants`, sealed with `MACHINE_GRANT_SEAL_KEY`,
-  `src/machineGrants.ts`), and a Clerk call that fails is retried by the
-  minute cron. It answers `{ ok, machineKey, grantsRevoked, grantsUnknown }`.
+- **Remove from account…** signs that computer out of DAEX and clears its
+  cached account data when it reconnects. `DELETE /account/machines/:key`
+  records a revocation (`revoked_machines`, `reason = 'removed'`, `sign_out = 1`,
+  and the machine's Ed25519 `pubkey` from migration `0105_revoked_machines_pubkey.sql`)
+  before deleting the row, drops its project copies and lane index, clears any
+  forget marker, purges its Activity at the push relay (`?signOut=1`, which
+  also blocks it there; a deleted DAEX Cloud computer's key adds `&cloud=1`),
+  and ends that key's sign-in at Clerk: the server keeps what it needs to end a
+  removed computer's sign-in (`machine_grants`, sealed with
+  `MACHINE_GRANT_SEAL_KEY`, `src/machineGrants.ts`), and a Clerk call that fails
+  is retried by the minute cron. It answers
+  `{ ok, machineKey, grantsRevoked, grantsUnknown }`. Every client (desktop
+  Settings › Account, Settings › Machines, Connections › Machines, hosted web,
+  iOS, and `daex machines remove`) can remove any own computer or hand-added
+  server, including offline or gone ones, with a one-line confirmation.
   On the desktop, **Sign out and remove…** on this computer removes its own
   row the same way, then signs out locally.
+- **Cross-client propagation.** `GET /account/machines` includes `removed`
+  (`{ machineKey, deviceId, revokedAt }`, newest first, up to 100) alongside
+  `forgotten`, and `POST /account/machines/register` includes `removedDeviceIds`
+  alongside `wipedDeviceIds`. Desktop, hosted web, iOS, and peer brains drop
+  their saved targets, pairings, browser environments, catalogs, and remote
+  recents for removed and forgotten computers (excluding any machine that is
+  currently back on `machines` after a deliberate re-add), and peer brains close
+  live sockets and revoke DPoP pairings for `removedDeviceIds`.
 - **Forget…** only hides it. `POST /account/machines/:key/forget` writes a
   per-account marker (`forgotten_machines`), deletes the row (custom name
   too), drops project copies and the lane index, and purges Activity with
@@ -641,12 +654,27 @@ server and the push relay carries `X-ADE-Machine-Key`
 primary-key read, only when the header is present (directory
 `/account/machines*` except register, `/cloud/*`, account projects and lanes,
 GitHub App bearer routes, the model registry and model favorites; relay vault,
-settings and passwords). On either answer, or a definitive `invalid_grant`
-from Clerk, the computer signs itself out (`reason: "removed_from_account"`)
-and says why: "DAEX signed this computer out because it was removed from your
-account on {date}. Sign in to use it again." It never signs out on a
-`machine_revoked` without `signOut`, a 401, a 5xx or no reply. A new sign-in
-runs the repair register first, which clears the revocation.
+settings and passwords). If the computer was offline past its Clerk token's
+lifetime so its refresh returns `invalid_grant` (leaving its session
+`expired`), its publisher sends an Ed25519-signed
+`POST /account/machines/:key/removal-status` carrying `{ userId, timestamp,
+signature }`; the server verifies the signature against the `pubkey` captured on
+`revoked_machines` and answers `{ removed: true, signOut: true, revokedAt }`
+only for a verified removal (and `{ removed: false }` for every other case, so a
+plain expired token or network failure never triggers clearing). On any
+definitive removal answer, the computer signs itself out
+(`reason: "removed_from_account"`) and clears all account-owned data on disk
+(`removedAccountCleanup.ts`): copied provider sign-ins (`provider-logins/applied.json`),
+account-owned tokens (account API keys, Linear/Jira/GitHub PATs, DAEX GitHub App
+token), saved secrets (account vault and Passwords & Secrets cache), synced
+settings (`account-settings.json`, `account-settings-move.state.json`), and
+account caches (`account-projects.json`, `account-lanes.json`,
+`composio-active.json`, saved remote machines and pairings, migration receipts).
+Repositories, lanes, worktrees, unpushed work, `projects.json`, and sign-ins the
+person made on that computer itself (`~/.claude`, `~/.codex`, `gh`, local keys)
+are never deleted. It never signs out on a `machine_revoked` without `signOut`,
+a 401, a 5xx or no reply. A new sign-in runs the repair register first, which
+clears the revocation.
 
 A computer signed in before this shipped uploads its current grant once
 (`PUT /account/machines/:key/grant`); device-flow sign-ins need no upload (the

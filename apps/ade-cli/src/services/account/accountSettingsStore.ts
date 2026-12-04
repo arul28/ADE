@@ -449,6 +449,11 @@ export function createAccountSettingsStore(args: {
       cache.attachLogger(logger);
     },
 
+    /** Drop in-memory settings, bump epoch, and delete `account-settings.json` (used on account removal). */
+    purge(): void {
+      cache.resetAndDelete();
+    },
+
     /** Test seam; never used in production. */
     cachePathForTests(): string {
       return cache.cachePath;

@@ -13,6 +13,8 @@ struct SettingsMachinesPreviewHost: View {
   var showsPage = false
   var showsFailingPage = false
   var showsUpdates = false
+  @State private var confirmRemove = false
+  @State private var removed = false
 
   static let updateOrigin = "settings.machines.fixture"
 
@@ -147,13 +149,36 @@ struct SettingsMachinesPreviewHost: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
       } else if showsPage {
-        SettingsMachinePageContent(
-          machine: showsUpdates ? machines[0] : machines[1],
-          updateOrigin: showsUpdates ? Self.updateOrigin : nil,
-          actions: SettingsMachinePageActions(rename: {}, removeFromAccount: {}, forgetOnAccount: {})
-        )
-          .navigationTitle("")
-          .navigationBarTitleDisplayMode(.inline)
+        let machine = showsUpdates ? machines[0] : machines[1]
+        if removed {
+          ADEEmptyStateView(symbol: "desktopcomputer", title: "Machine gone", message: "This machine is no longer on your list.")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+        } else {
+          SettingsMachinePageContent(
+            machine: machine,
+            updateOrigin: showsUpdates ? Self.updateOrigin : nil,
+            actions: SettingsMachinePageActions(
+              rename: {},
+              removeFromAccount: { confirmRemove = true },
+              forgetOnAccount: {}
+            )
+          )
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog(
+              AccountMachineActionCopy.removeConfirmTitle(machine.name),
+              isPresented: $confirmRemove,
+              titleVisibility: .visible
+            ) {
+              Button(AccountMachineActionCopy.removeConfirmLabel, role: .destructive) {
+                removed = true
+              }
+              Button("Cancel", role: .cancel) {}
+            } message: {
+              Text(AccountMachineActionCopy.removeConfirmBody(machine.name, online: machine.online))
+            }
+        }
       } else {
         let sections = settingsMachineSections(machines)
         ADESettingsPage(title: "Settings") {

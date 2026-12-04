@@ -185,6 +185,12 @@ export type AdeAccountMachinesResult = {
    * caller that does not return them.
    */
   forgotten?: AdeAccountForgottenMachine[];
+  /**
+   * Machines removed from the account (`sign_out = 1`), newest first (up to
+   * 100). Clients use this to drop stale saved targets, pairings, and caches
+   * for machines removed on another device. Absent from older servers.
+   */
+  removed?: AdeAccountRemovedMachine[];
   /** Human-readable detail for non-success states that need explanation. */
   message: string | null;
   /**
@@ -225,6 +231,19 @@ export type AdeAccountForgottenMachine = {
   name: string | null;
   /** Epoch ms. */
   forgottenAt: number;
+};
+
+/**
+ * A machine removed from the account (`revoked_machines.sign_out = 1`).
+ * Returned on `GET /account/machines` so every client drops stale saved
+ * targets, pairings, and caches for machines removed on another device.
+ */
+export type AdeAccountRemovedMachine = {
+  machineKey: string;
+  /** The computer's device id, so a client can match a pairing saved by device. */
+  deviceId?: string | null;
+  /** Epoch ms. */
+  revokedAt: number;
 };
 
 /** Stable identities used to recognize this computer in the account directory. */

@@ -21,7 +21,7 @@ import {
   accountMachineDisplayName,
   accountMachineRowLabel,
 } from "../../../shared/accountDirectory";
-import type { AdeAccountForgottenMachine, AdeAccountMachine } from "../../../shared/types/account";
+import type { AdeAccountForgottenMachine, AdeAccountMachine, AdeAccountRemovedMachine } from "../../../shared/types/account";
 import { resolveMachinePresence } from "../../../shared/types/power";
 import type { RecentProjectSummary } from "../../../shared/types";
 import type { SyncMobileProjectSummary } from "../../../shared/types/sync";
@@ -260,6 +260,22 @@ function gitOriginUrl(project: SyncMobileProjectSummary): string | null {
     : null;
 }
 
+/** Extracts the relay machine key from a saved `machineKeyUrl` (`…/connect/<key>`), or null. */
+export function relayMachineKeyFromUrl(rawUrl: string | null | undefined): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return null;
+  try {
+    const parts = new URL(trimmed).pathname.split("/").filter(Boolean);
+    const connectIndex = parts.lastIndexOf("connect");
+    if (connectIndex >= 0 && parts[connectIndex + 1]) {
+      return decodeURIComponent(parts[connectIndex + 1]!).trim() || null;
+    }
+  } catch {
+    // Not a URL.
+  }
+  return null;
+}
+
 /**
  * One row per physical machine, with the live session (when this tab holds
  * one) and the newest project catalog we can show for it.
@@ -271,12 +287,23 @@ export function mergeWebMachines(args: {
   relayBaseUrls: readonly string[];
   /** Machines the account forgot: a pairing this browser saved for one is left out of the list. */
   forgottenMachines?: readonly AdeAccountForgottenMachine[];
+  /** Machines removed from the account: any pairing or catalog saved for one is left out of the list. */
+  removedMachines?: readonly AdeAccountRemovedMachine[];
 }): WebMachineEntry[] {
   const { accountMachines, snapshot, relayBaseUrls } = args;
-  const forgottenKeys = new Set((args.forgottenMachines ?? []).flatMap((machine) => [
-    `account:${machine.machineKey}`,
-    ...(machine.deviceId ? [machineCatalogKey({ hostDeviceId: machine.deviceId })] : []),
-  ]));
+  const hiddenMachineKeys = new Set<string>();
+  const hiddenCatalogKeys = new Set<string>();
+  for (const machine of [...(args.forgottenMachines ?? []), ...(args.removedMachines ?? [])]) {
+    const normalizedKey = machine.machineKey.trim().toLowerCase();
+    if (normalizedKey) {
+      hiddenMachineKeys.add(normalizedKey);
+      hiddenCatalogKeys.add(`account:${machine.machineKey}`);
+      hiddenCatalogKeys.add(`account:${normalizedKey}`);
+    }
+    if (machine.deviceId?.trim()) {
+      hiddenCatalogKeys.add(machineCatalogKey({ hostDeviceId: machine.deviceId.trim() }));
+    }
+  }
   const catalogsByKey = new Map(
     snapshot.catalogs.map((catalog) => [catalog.machineKey, catalog]),
   );
@@ -327,9 +354,16 @@ export function mergeWebMachines(args: {
   }
 
   return [...entries.entries()]
-    // Forget hides a machine on every device: a pairing only this browser kept
-    // for it stays out of the list (an account row means it was listed again).
-    .filter(([key, entry]) => entry.accountMachine != null || !forgottenKeys.has(key))
+    // Remove / Forget takes a machine off every device: a pairing only this
+    // browser kept for it stays out of the list (an account row means it was
+    // re-added or shown again).
+    .filter(([key, entry]) => {
+      if (entry.accountMachine != null) return true;
+      if (hiddenCatalogKeys.has(key) || hiddenCatalogKeys.has(key.toLowerCase())) return false;
+      const envRelayKey = relayMachineKeyFromUrl(entry.environment?.machineKeyUrl)?.toLowerCase() ?? null;
+      if (envRelayKey && hiddenMachineKeys.has(envRelayKey)) return false;
+      return true;
+    })
     .map(([key, entry]): WebMachineEntry => {
       const status = machineStatus(entry, relayBaseUrls);
       const liveProjects = status === "live" ? entry.session?.projects ?? [] : [];

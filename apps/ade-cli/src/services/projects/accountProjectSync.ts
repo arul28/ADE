@@ -178,6 +178,8 @@ export type AccountProjectSync = {
   runCount: () => number;
   /** The last copy upload failed and waits for its retry: the account does not have this machine's copies yet. */
   publishPending: () => boolean;
+  /** Clear the account project sync cache (`account-projects.json`). Never touches `projects.json` or repos. */
+  purge: () => void;
 };
 
 export type AccountProjectMainResult =
@@ -506,6 +508,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     /** When something falls due with no new input: a held GitHub answer, or a retry of a failed list read. */
     dueAt: number;
   } | null = null;
+  let purgeGeneration = 0;
   const gateKey = (args: {
     userId: string;
     machineKey: string;
@@ -700,6 +703,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
   };
 
   const runOnce = async (event: AccountProjectHeartbeat): Promise<void> => {
+    const gen = purgeGeneration;
     runs += 1;
     // Old directory: no project list there.
     if (event.accountProjectsCursor === null) return;
@@ -764,7 +768,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     if (needsPublish && !publishBlocked) {
       const body: AccountProjectCopiesRequest = { machineKey: event.machineKey, copies };
       const result = await request<AccountProjectCopiesResponse>(event, "PUT", ACCOUNT_PROJECT_PATHS.copies, body);
-      if (stopped || options.getAccountUserId() !== userId) return;
+      if (stopped || gen !== purgeGeneration || options.getAccountUserId() !== userId) return;
       if (result.ok && Array.isArray(result.value?.copies)) {
         const linked = new Map<string, string>();
         const statuses: Record<string, number> = {};
@@ -783,7 +787,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
         // have freed room, and nothing else here would resend it.
         const limited = statuses.limit ?? 0;
         if (typeof result.value.cursor === "number" && result.value.cursor !== state.cursor) await pull(event, state);
-        if (stopped || options.getAccountUserId() !== userId) return;
+        if (stopped || gen !== purgeGeneration || options.getAccountUserId() !== userId) return;
         // Stored from the list as it is after this publish, so the next
         // heartbeat finds nothing to send.
         state.published = {
@@ -800,6 +804,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       }
       dirty = true;
     } else if (!needsPublish && dirty) {
+      if (stopped || gen !== purgeGeneration) return;
       // A list change that does not touch this machine's copies can still
       // change a link (a project merged elsewhere): keep the registry right.
       const linked = new Map<string, string>();
@@ -812,7 +817,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       writeLinks(userId, copies, linked, state);
     }
 
-    if (stopped) return;
+    if (stopped || gen !== purgeGeneration) return;
     let persisted = true;
     if (dirty) {
       try {
@@ -896,6 +901,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
   };
 
   const setMainCheckout = (rawCheckoutId: string): Promise<AccountProjectMainResult> => exclusive(async () => {
+    const gen = purgeGeneration;
     const requested = rawCheckoutId.trim();
     const checkoutId = (requested && options.registry.resolveMovedProjectId(requested)) || requested;
     if (stopped) {
@@ -925,6 +931,9 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       resolveMoved: (id) => options.registry.resolveMovedProjectId(id),
     });
     const changed = JSON.stringify(next) !== JSON.stringify(state.mainCheckouts);
+    if (gen !== purgeGeneration) {
+      return { ok: false, code: "signed_out", message: `The ${BRAND.NAME} account on this computer changed. Try again.` };
+    }
     if (changed || state !== loaded) {
       state.mainCheckouts = next;
       try {
@@ -939,6 +948,21 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     logger.info?.("account_projects.main_set", { changed, folders: sameRepository.size });
     return { ok: true, checkoutId, changed };
   });
+
+  /**
+   * Clear the account project sync cache (`account-projects.json`). Never
+   * touches `projects.json` or any repository on disk.
+   */
+  const purge = (): void => {
+    purgeGeneration += 1;
+    queued = null;
+    lastGate = null;
+    try {
+      fs.rmSync(accountProjectStatePath(options.adeDir), { force: true, maxRetries: 3, retryDelay: 50 });
+    } catch (error) {
+      logger.warn?.("account_projects.purge_failed", { error: errorReason(error) });
+    }
+  };
 
   return {
     afterHeartbeat(event) {
@@ -966,5 +990,6 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       stopped = true;
       queued = null;
     },
+    purge,
   };
 }

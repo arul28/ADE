@@ -107,6 +107,14 @@ type AccountBridgeOptions = {
   /** Remove account-origin local credentials on sign-out or account switch. */
   purgeAccountCredentials?: () => void;
   /**
+   * Drop local saved targets, pairings, live connections, and remote recents
+   * for machines that left the account (removed, wiped, or forgotten — either
+   * here or on another device). Never throws out of account operations.
+   */
+  onMachinesDropped?: (
+    machines: ReadonlyArray<{ machineKey?: string | null; deviceId?: string | null }>,
+  ) => void;
+  /**
    * Calls an `account.call` action on THIS machine's ADE brain.
    *
    * Re-pairing cannot be done in Electron main: the push revocation's live
@@ -754,6 +762,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
   const directoryService = () => new AccountMachineDirectoryService(service(), {
     directoryBaseUrl: () => resolveDirectoryBaseUrl(options.getProjectRoot()),
     deviceName: () => `${BRAND.NAME} Desktop on ${os.hostname()}`,
+    skipLocalTargetPrune: Boolean(options.onMachinesDropped),
   });
   // Machine-scoped, deliberately not the project logger. Dropping a paired
   // secret is a machine-level credential mutation, and the project logger
@@ -773,6 +782,19 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       machineLogger = null;
     }
     return machineLogger;
+  };
+
+  const notifyMachinesDropped = (
+    machines: ReadonlyArray<{ machineKey?: string | null; deviceId?: string | null }>,
+  ): void => {
+    if (machines.length === 0) return;
+    try {
+      options.onMachinesDropped?.(machines);
+    } catch (error) {
+      options.logger?.warn("account.machines_dropped_prune_failed", {
+        error: error instanceof Error ? error.message : String(error ?? ""),
+      });
+    }
   };
 
   const reconcileLocalMachines = (
@@ -1029,10 +1051,14 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       const result = await directoryService().listMachines();
       if (result.state === "ok") {
         accountMachineNames.clear();
+        const activeKeys = new Set<string>();
+        const activeDeviceIds = new Set<string>();
         for (const machine of result.machines) {
+          activeKeys.add(machine.machineKey.trim().toLowerCase());
           const name = accountMachineDisplayName(machine) || machine.machineKey;
           accountMachineNames.set(machine.machineKey, name);
           if (machine.deviceId?.trim()) {
+            activeDeviceIds.add(machine.deviceId.trim());
             accountMachineNames.set(machine.deviceId.trim(), name);
           }
           if (machine.name?.trim()) {
@@ -1042,6 +1068,15 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
             accountMachineNames.set(machine.customName.trim().toLowerCase(), name);
           }
         }
+        const dropped = [
+          ...(result.removed ?? []),
+          ...(result.forgotten ?? []),
+        ].filter((entry) => {
+          const key = entry.machineKey.trim().toLowerCase();
+          const deviceId = entry.deviceId?.trim() || null;
+          return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
+        });
+        notifyMachinesDropped(dropped);
       }
       if (result.state === "auth_expired") {
         accountMachineNames.clear();
@@ -1184,6 +1219,9 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       try {
         result = await directoryService().deleteMachine(machineKey);
       } catch (error) {
+        if (error instanceof AccountMachineActivityPurgeError) {
+          notifyMachinesDropped([{ machineKey }]);
+        }
         try {
           options.recordMachineRemoved?.("failed");
         } catch {
@@ -1191,6 +1229,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
         }
         throw error;
       }
+      notifyMachinesDropped([{ machineKey }]);
       try {
         options.recordMachineRemoved?.("completed");
       } catch {
@@ -1231,7 +1270,16 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       if (localKey === machineKey.trim()) {
         throw new Error(`This is the computer you are using. Sign out of ${BRAND.NAME} here from the Account page instead.`);
       }
-      const result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
+      let result: AdeAccountMachineRemovalResult;
+      try {
+        result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
+      } catch (error) {
+        if (error instanceof AccountMachineActivityPurgeError) {
+          notifyMachinesDropped([{ machineKey }]);
+        }
+        throw error;
+      }
+      notifyMachinesDropped([{ machineKey }]);
       try {
         options.recordMachineRemoved?.("completed");
       } catch {
@@ -1264,6 +1312,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
         recordMachineAccountAction("machine_forgotten", "failed");
         throw error;
       }
+      notifyMachinesDropped([{ machineKey }]);
       recordMachineAccountAction("machine_forgotten", "completed");
       return result;
     },

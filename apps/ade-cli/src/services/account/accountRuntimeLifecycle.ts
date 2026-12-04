@@ -35,6 +35,7 @@ import type { AccountVaultItemKind } from "../push/accountRelayRows";
 import { createPushRegistrationStore } from "../push/pushRegistrationStore";
 import { createPushRelayClient } from "../push/pushRelayClient";
 import { purgeAccountApiKeys } from "../../../../desktop/src/main/services/ai/apiKeyStore";
+import { clearRemovedAccountData } from "./removedAccountCleanup";
 
 const HEADLESS_ACCOUNT_VAULT_UNAVAILABLE_MESSAGE =
   "The account vault is unavailable in this runtime.";
@@ -245,8 +246,23 @@ export function createAccountRuntimeLifecycle(options: AccountRuntimeLifecycleOp
 
   let migrationStarted = false;
   let lastAccountUserId = accountStoreUserId();
-  const unsubscribeAccountSignedOut = options.accountAuthService.onSignedOut?.(() => {
+  const unsubscribeAccountSignedOut = options.accountAuthService.onSignedOut?.((event) => {
     purgeAccountState();
+    const reason = event?.reason ?? options.accountAuthService.getStatus().signedOutNotice?.reason ?? null;
+    if (reason === "removed_from_account" || reason === "removed_here") {
+      void clearRemovedAccountData({
+        adeDir: options.accountStoreAdeDir,
+        receiptDir: options.receiptDir,
+        accountSettingsStore,
+        accountVaultStore,
+        passwordService,
+        logger: options.logger,
+      }).catch((error: unknown) => {
+        options.logger.warn("account.removed_cleanup_failed", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      });
+    }
     migrationStarted = false;
     lastAccountUserId = null;
   });

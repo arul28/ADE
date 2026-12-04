@@ -20,7 +20,8 @@ import {
 } from "../workspace/WebWorkspaceContext";
 import type { WebMachineEntry } from "../workspace/webWorkspaceModel";
 import { WebMachineSessionManager } from "../workspace/WebMachineSessionManager";
-import { mergeWebMachines, webMachineCatalogKeys } from "../workspace/webWorkspaceModel";
+import { mergeWebMachines, relayMachineKeyFromUrl, webMachineCatalogKeys } from "../workspace/webWorkspaceModel";
+import { machineCatalogKey } from "../workspace/machineIdentity";
 import { createAccountNamespace } from "../adapter/account";
 import type { ClerkSignInSetup } from "../account/useClerkSignIn";
 import { WEB_CLIENT_SIGN_IN_PATH, WEB_CLIENT_SIGN_IN_RETURN_PATH } from "../../../shared/webClientUrl";
@@ -318,6 +319,8 @@ export function WebClientRoot({
   // A directory read anywhere (a repository tab connecting its copies in the
   // background) can bring new machines; the copies lists join a live
   // connection to its account machine through this list, so keep it current.
+  // Pruning of removed/forgotten environments runs in the effect below after
+  // `applyAccountPrivacy` is declared.
   useEffect(() => accountClient.onMachinesChanged(() => setAccount(accountClient.getSnapshot())), [accountClient]);
   // Every surface's "Updating <machine>…" follows the directory's install
   // announcements from this list too (a machine updated from the phone).
@@ -355,7 +358,8 @@ export function WebClientRoot({
 
   const applyAccountPrivacy = useCallback(async (
     snapshot: BrowserAccountSnapshot,
-  ): Promise<WebClientEnvironmentRecord[]> => {
+    options?: { preserveOnError?: boolean },
+  ): Promise<WebClientEnvironmentRecord[] | null> => {
     const ownerUserId = accountEnvironmentOwner(snapshot);
     // Cached project names are account data too: drop another account's before
     // this one's recents are allowed to paint.
@@ -368,18 +372,57 @@ export function WebClientRoot({
     try {
       const result = await client.pruneAccountOwnedEnvironments(ownerUserId);
       setWorkspaceNotice(null);
+      // Prune environments and catalogs for computers removed or forgotten on
+      // another device so they never linger as "Remembered in this browser".
+      const activeKeys = new Set(snapshot.machines.map((machine) => machine.machineKey.trim().toLowerCase()));
+      const activeDeviceIds = new Set(snapshot.machines.flatMap((machine) => (machine.deviceId?.trim() ? [machine.deviceId.trim()] : [])));
+      const droppedEntries = [
+        ...(snapshot.removed ?? []),
+        ...(snapshot.forgotten ?? []),
+      ].filter((entry) => {
+        const key = entry.machineKey.trim().toLowerCase();
+        const deviceId = entry.deviceId?.trim() || null;
+        return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
+      });
+      let keptEnvironments = result.environments;
+      if (droppedEntries.length > 0 && snapshot.state === "signed_in") {
+        const droppedKeys = new Set(droppedEntries.map((entry) => entry.machineKey.trim().toLowerCase()));
+        const droppedDeviceIds = new Set(droppedEntries.flatMap((entry) => (entry.deviceId?.trim() ? [entry.deviceId.trim()] : [])));
+        const staleEnvs = keptEnvironments.filter((env) => {
+          const deviceMatch = Boolean(env.hostDeviceId?.trim() && droppedDeviceIds.has(env.hostDeviceId.trim()));
+          const relayKey = relayMachineKeyFromUrl(env.machineKeyUrl)?.toLowerCase() ?? null;
+          const keyMatch = Boolean(relayKey && droppedKeys.has(relayKey));
+          return deviceMatch || keyMatch;
+        });
+        for (const stale of staleEnvs) {
+          await sessionManager.forgetEnvironment(stale.envId).catch((error: unknown) => {
+            console.warn("[ade-web] couldn't forget removed machine environment", error);
+          });
+          sessionManager.forgetCatalog(machineCatalogKey(stale));
+        }
+        for (const entry of droppedEntries) {
+          sessionManager.forgetCatalog(`account:${entry.machineKey}`);
+          if (entry.deviceId?.trim()) {
+            sessionManager.forgetCatalog(machineCatalogKey({ hostDeviceId: entry.deviceId.trim() }));
+          }
+        }
+        if (staleEnvs.length > 0) {
+          const staleIds = new Set(staleEnvs.map((env) => env.envId));
+          keptEnvironments = keptEnvironments.filter((env) => !staleIds.has(env.envId));
+        }
+      }
       try {
         await client.adoptDirectoryTailnetRoutes(snapshot.machines, ownerUserId, snapshot.relayBaseUrls);
       } catch (error) {
         // The saved routes stay as they were; the next directory read tries again.
         console.warn("[ade-web] couldn't update saved Tailscale routes", error);
       }
-      return environmentsVisibleToOwner(result.environments, ownerUserId);
+      return environmentsVisibleToOwner(keptEnvironments, ownerUserId);
     } catch {
       setWorkspaceNotice(
         "Browser-saved machines are temporarily unavailable. Account machines can still connect.",
       );
-      return [];
+      return options?.preserveOnError ? null : [];
     }
   }, [catalogStore, client, sessionManager]);
 
@@ -392,6 +435,24 @@ export function WebClientRoot({
     sessionManager.replaceEnvironments(visible);
     return visible;
   }, [sessionManager]);
+
+  // Whenever the account directory reports newly removed or forgotten machines
+  // (e.g. removed from another client while this browser tab is open), prune
+  // any matching browser environments and catalogs immediately.
+  const droppedSignature = useMemo(() => [
+    ...(account.removed ?? []).map((entry) => `r:${entry.machineKey}:${entry.deviceId ?? ""}`),
+    ...(account.forgotten ?? []).map((entry) => `f:${entry.machineKey}:${entry.deviceId ?? ""}`),
+  ].join("|"), [account.forgotten, account.removed]);
+  useEffect(() => {
+    if (account.state !== "signed_in" || !droppedSignature) return;
+    let cancelled = false;
+    void applyAccountPrivacy(account, { preserveOnError: true }).then((visible) => {
+      if (!cancelled && visible !== null) sessionManager.replaceEnvironments(visible);
+    });
+    return () => { cancelled = true; };
+    // Keyed on droppedSignature + signed-in owner so unrelated state changes do not re-run privacy pruning.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account.state, account.userId, droppedSignature, applyAccountPrivacy, sessionManager]);
 
   useEffect(() => sessionManager.subscribe(setWorkspaceSnapshot), [sessionManager]);
 
@@ -420,6 +481,7 @@ export function WebClientRoot({
     snapshot: sessionManager.getSnapshot(),
     relayBaseUrls: accountClient.getRelayBaseUrls(),
     forgottenMachines: accountClient.getSnapshot().forgotten,
+    removedMachines: accountClient.getSnapshot().removed,
   }), [accountClient, sessionManager]);
 
   const clearPendingTarget = useCallback(() => {
@@ -552,6 +614,8 @@ export function WebClientRoot({
       accountMachines: accountRef.current.machines,
       snapshot: sessionManager.getSnapshot(),
       relayBaseUrls: accountClient.getRelayBaseUrls(),
+      forgottenMachines: accountRef.current.forgotten,
+      removedMachines: accountRef.current.removed,
     }).find((entry) => entry.key === machineKey);
     if (!machine || machine.session) return;
     try {
@@ -649,7 +713,7 @@ export function WebClientRoot({
           });
           if (result.state !== "revoked") continue;
           setAccount(result.snapshot);
-          const visible = await applyAccountPrivacy(result.snapshot);
+          const visible = (await applyAccountPrivacy(result.snapshot)) ?? [];
           sessionManager.replaceEnvironments(visible);
           await installFederatedAdapter(result.snapshot);
           break;
@@ -691,8 +755,8 @@ export function WebClientRoot({
     try {
       const snapshot = await accountClient.loadMachines();
       setAccount(snapshot);
-      const visible = await applyAccountPrivacy(snapshot);
-      sessionManager.replaceEnvironments(visible);
+      const visible = await applyAccountPrivacy(snapshot, { preserveOnError: true });
+      if (visible !== null) sessionManager.replaceEnvironments(visible);
       await installFederatedAdapter(snapshot);
     } finally {
       setDirectoryLoading(false);
@@ -804,7 +868,7 @@ export function WebClientRoot({
       }
       setPhase({ kind: "booting", message: "Opening your projects…" });
 
-      const environments = await applyAccountPrivacy(snapshot);
+      const environments = (await applyAccountPrivacy(snapshot)) ?? [];
       if (disposed) return;
       sessionManager.replaceEnvironments(environments);
       if (signedInUserId && snapshot.state === "signed_in" && snapshot.machines.length === 0 && environments.length === 0) {
@@ -1078,7 +1142,7 @@ export function WebClientRoot({
         for (const session of sessionManager.getSnapshot().sessions) {
           await sessionManager.park(session.targetId);
         }
-        const visible = await applyAccountPrivacy(snapshot);
+        const visible = (await applyAccountPrivacy(snapshot)) ?? [];
         sessionManager.replaceEnvironments(visible);
         await installFederatedAdapter(snapshot);
       },
@@ -1136,7 +1200,7 @@ export function WebClientRoot({
             sessionManager.forgetCatalog(catalogKey);
           }
         }
-        const visible = await applyAccountPrivacy(snapshot);
+        const visible = (await applyAccountPrivacy(snapshot)) ?? [];
         sessionManager.replaceEnvironments(visible);
         if (removalError) throw removalError;
       },
@@ -1160,7 +1224,7 @@ export function WebClientRoot({
             sessionManager.forgetCatalog(catalogKey);
           }
         }
-        const visible = await applyAccountPrivacy(snapshot);
+        const visible = (await applyAccountPrivacy(snapshot)) ?? [];
         sessionManager.replaceEnvironments(visible);
       },
       async showForgottenMachine(machineKey) {
