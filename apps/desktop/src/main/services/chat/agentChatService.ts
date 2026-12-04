@@ -57870,7 +57870,9 @@ export function createAgentChatService(args: {
 
   /** The scout a CTO thread is, loaded or saved. */
   const scoutIdOfThread = (sessionId: string): BotId | null => {
-    const session = managedSessions.get(sessionId)?.session ?? readPersistedState(sessionId) ?? null;
+    const trimmed = sessionId.trim();
+    if (!trimmed) return null;
+    const session = managedSessions.get(trimmed)?.session ?? readPersistedState(trimmed) ?? null;
     return session?.identityKey === "cto" ? scoutIdOfSession({ identityKey: "cto", botId: session.botId }) : null;
   };
 
@@ -98287,6 +98289,7 @@ ${schedule.prompt}`
     replaceCtoRoutines,
     sessionIdentityKeyNow,
     sessionScoutOwnerNow,
+    scoutIdOfThread,
     approveToolUse: async (approveArgs: Parameters<typeof approveToolUse>[0]) => {
       const cli = agentCliActions.target(approveArgs?.sessionId, "answer");
       if (cli && await cliCardInputs.respond(approveArgs, { unattributed: true })) return;

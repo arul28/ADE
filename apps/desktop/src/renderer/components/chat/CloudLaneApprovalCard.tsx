@@ -48,6 +48,8 @@ import { CtoAvatar } from "../cto/avatar/CtoAvatar";
 import { useCtoLook } from "../cto/ctoLook";
 import { useChatPaneScope } from "./agentChatApi";
 import { CardError, CardReceipt } from "./composerCardParts";
+import { AnchoredMenu } from "../ui/AnchoredMenu";
+import { Z_LAYERS } from "../ui/zLayers";
 import "./cloudLaneApprovalCard.css";
 
 function AlwaysOptionIcon({
@@ -107,17 +109,23 @@ export function CloudLaneApprovalComposer({
   const asker = scoutName || providerDisplayName(askerFamily);
   const [menuOpen, setMenuOpen] = useState(false);
   const splitRef = useRef<HTMLDivElement | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuItemsRef = useRef<HTMLDivElement | null>(null);
+  const hasAlwaysOptions = card.alwaysAllowOptions.length > 0;
+  const isMenuVisible = menuOpen && hasAlwaysOptions && !responding;
 
   useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (splitRef.current && !splitRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, [menuOpen]);
+    if (!isMenuVisible) return;
+    const firstItem = menuItemsRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    firstItem?.focus();
+  }, [isMenuVisible]);
+
+  const closeMenu = (restoreFocus: boolean) => {
+    setMenuOpen(false);
+    if (restoreFocus) {
+      moreTriggerRef.current?.focus();
+    }
+  };
 
   const choose = (value: CloudLaneApprovalOptionValue) => {
     if (responding) return;
@@ -130,31 +138,57 @@ export function CloudLaneApprovalComposer({
     navigateToAppTarget({ kind: "settings", entryId: "integrations.ade-cloud-agent-limits" });
   };
 
+  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposing(event)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+    const items = Array.from(
+      menuItemsRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
+    if (items.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Home") {
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      items[items.length - 1]?.focus();
+    } else if (event.key === "ArrowDown") {
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else {
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    }
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isImeComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      if (menuOpen) {
-        setMenuOpen(false);
+      if (isMenuVisible) {
+        event.stopPropagation();
+        closeMenu(true);
       } else if (!responding) {
         onDecline();
       }
       return;
     }
-    if (event.key === "ArrowDown" && !menuOpen && card.alwaysAllowOptions.length > 0 && !responding) {
+    if (event.key === "ArrowDown" && !isMenuVisible && hasAlwaysOptions && !responding) {
       event.preventDefault();
       setMenuOpen(true);
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !menuOpen && !responding) {
+    if (event.key === "Enter" && !event.shiftKey && !isMenuVisible && !responding) {
       const target = event.target as HTMLElement | null;
       if (target && target.closest("button")) return;
       event.preventDefault();
       choose("yes");
     }
   };
-
-  const hasAlwaysOptions = card.alwaysAllowOptions.length > 0;
 
   return (
     <div
@@ -220,7 +254,7 @@ export function CloudLaneApprovalComposer({
 
         <div className="ade-cla-actions">
           <div className="ade-cla-actions-left">
-            <div className="ade-cla-split" ref={splitRef} data-open={menuOpen ? "true" : "false"}>
+            <div className="ade-cla-split" ref={splitRef} data-open={isMenuVisible ? "true" : "false"}>
               <button
                 type="button"
                 className="ade-cla-btn-primary"
@@ -240,12 +274,13 @@ export function CloudLaneApprovalComposer({
 
               {hasAlwaysOptions ? (
                 <button
+                  ref={moreTriggerRef}
                   type="button"
                   className="ade-cla-btn-split-trigger"
                   data-os={card.os}
                   disabled={responding}
                   aria-haspopup="menu"
-                  aria-expanded={menuOpen}
+                  aria-expanded={isMenuVisible}
                   aria-label="Always allow options"
                   title="Always allow options"
                   data-testid="cloud-lane-approval-more"
@@ -255,50 +290,59 @@ export function CloudLaneApprovalComposer({
                 </button>
               ) : null}
 
-              {menuOpen && hasAlwaysOptions ? (
-                <div
-                  className="ade-cla-menu"
-                  role="menu"
-                  aria-label={menuHeadingFor(card.os)}
-                  data-testid="cloud-lane-approval-always-menu"
-                >
-                  <div className="ade-cla-menu-heading">{menuHeadingFor(card.os)}</div>
-                  <div className="ade-cla-menu-items">
-                    {card.alwaysAllowOptions.map((option) => (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="menuitem"
-                        className="ade-cla-menu-item"
-                        disabled={responding}
-                        data-testid={`cloud-lane-approval-${option.value}`}
-                        onClick={() => choose(option.value)}
-                      >
-                        <span className="ade-cla-menu-icon" aria-hidden>
-                          <AlwaysOptionIcon value={option.value} isScout={Boolean(scoutName)} />
-                        </span>
-                        <span className="ade-cla-menu-text">
-                          <span className="ade-cla-menu-label">{option.label}</span>
-                          {option.hint ? <span className="ade-cla-menu-hint">{option.hint}</span> : null}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="ade-cla-menu-foot">
-                    {card.alwaysAllowNote ? (
-                      <div className="ade-cla-menu-note">{card.alwaysAllowNote}</div>
-                    ) : null}
+              <AnchoredMenu
+                open={isMenuVisible}
+                anchorRef={splitRef}
+                onClose={() => closeMenu(Boolean(menuItemsRef.current?.closest('[role="menu"]')?.contains(document.activeElement)))}
+                placement="top-start"
+                offset={6}
+                zIndex={Z_LAYERS.composerMenu}
+                className="ade-cla-menu"
+                role="menu"
+                aria-label={menuHeadingFor(card.os)}
+                data-testid="cloud-lane-approval-always-menu"
+                remeasureKey={card.alwaysAllowOptions.length}
+                onKeyDown={handleMenuKeyDown}
+              >
+                <div className="ade-cla-menu-heading">{menuHeadingFor(card.os)}</div>
+                <div className="ade-cla-menu-items" ref={menuItemsRef}>
+                  {card.alwaysAllowOptions.map((option) => (
                     <button
+                      key={option.value}
                       type="button"
-                      className="ade-cla-settings-link"
-                      data-testid="cloud-lane-approval-menu-settings-link"
-                      onClick={openLimitsSettings}
+                      role="menuitem"
+                      className="ade-cla-menu-item"
+                      disabled={responding}
+                      data-testid={`cloud-lane-approval-${option.value}`}
+                      onClick={() => choose(option.value)}
                     >
-                      What agents may do
+                      <span className="ade-cla-menu-icon" aria-hidden>
+                        <AlwaysOptionIcon
+                          value={option.value}
+                          isScout={Boolean(scoutName) || option.hint === "On all machines"}
+                        />
+                      </span>
+                      <span className="ade-cla-menu-text">
+                        <span className="ade-cla-menu-label">{option.label}</span>
+                        {option.hint ? <span className="ade-cla-menu-hint">{option.hint}</span> : null}
+                      </span>
                     </button>
-                  </div>
+                  ))}
                 </div>
-              ) : null}
+                <div className="ade-cla-menu-foot">
+                  {card.alwaysAllowNote ? (
+                    <div className="ade-cla-menu-note">{card.alwaysAllowNote}</div>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ade-cla-settings-link"
+                    data-testid="cloud-lane-approval-menu-settings-link"
+                    onClick={openLimitsSettings}
+                  >
+                    What agents may do
+                  </button>
+                </div>
+              </AnchoredMenu>
             </div>
 
             <button
