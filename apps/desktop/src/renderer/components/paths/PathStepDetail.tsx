@@ -395,6 +395,12 @@ export function PathStepDetail({
                     </p>
                   ) : null}
 
+                  {check.status === "failed" && check.failureReason ? (
+                    <p className="ade-path-check-note" data-tone="crit">
+                      {check.failureReason}
+                    </p>
+                  ) : null}
+
                   {check.latest ? (
                     <p className="ade-path-check-note">
                       {outcomeLabel(check.latest.outcome)} at {formatClockTime(check.latest.at)} by{" "}
