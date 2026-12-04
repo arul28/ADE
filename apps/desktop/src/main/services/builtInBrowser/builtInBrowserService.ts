@@ -87,7 +87,6 @@ import type {
   BuiltInBrowserTypeTextArgs,
   BuiltInBrowserDevToolsMode,
   BuiltInBrowserDevToolsResult,
-  BuiltInBrowserClipboardImage,
   BuiltInBrowserClipboardReadArgs,
   BuiltInBrowserClipboardReadResult,
   BuiltInBrowserClipboardWriteArgs,
@@ -5972,6 +5971,8 @@ function createBuiltInBrowserWindowService(args: {
       frame,
       ...viewport,
       pendingHttpAuth: status.pendingHttpAuth ?? null,
+      // The reason only; the URL is already in the frame.
+      loadError: status.loadError ? { code: status.loadError.code, description: status.loadError.description } : null,
       // Tells a desktop or web viewer it may send `viewport.mobile: false`.
       supportsDesktopViewport: true,
     };
@@ -6657,7 +6658,18 @@ function createBuiltInBrowserWindowService(args: {
       && nextVisible === visible
       && !scaleChanged
     );
-    if (unchanged) return scopeStatusForInput(getStatus(), nextBounds);
+    if (unchanged) {
+      // The same placement again is how a pane says "the page should be on
+      // screen and is not". When the front tab's view has left the window
+      // (another surface's hide, a window rebind), attach it again rather
+      // than answer "nothing changed" over a blank pane.
+      const front = visible ? activeTab() : null;
+      if (front?.view && win && !win.isDestroyed() && !win.contentView.children.includes(front.view)) {
+        logger()?.info("built_in_browser.view_reattached", { tabId: front.id });
+        attachViewsToCurrentWindow();
+      }
+      return scopeStatusForInput(getStatus(), nextBounds);
+    }
     bounds = normalized;
     visible = nextVisible;
     emulationViewScale = nextScale;

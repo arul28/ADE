@@ -1635,6 +1635,8 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The same, opened with one tab's close waiting on Undo.
   case toolsClosePending = "tools-close-pending"
   case toolsLive = "tools-live"
+  /// The live card when the tab's page did not load (a stopped dev server).
+  case toolsLiveLoadError = "tools-live-load-error"
   /// The real chat with the lane tool chips (simulator, browser, App Control)
   /// in its floating badge row.
   case toolChips = "tool-chips"
@@ -2096,6 +2098,15 @@ struct ADEPreviewScreenHost: View {
         previewState: WorkProofPreviewData.toolsState,
         previewFrame: WorkProofPreviewData.toolsFrame,
         previewLiveBrowser: true
+      )
+    case .toolsLiveLoadError:
+      WorkToolsSheet(
+        laneId: WorkProofPreviewData.laneId,
+        tool: .browser,
+        previewState: WorkProofPreviewData.toolsState,
+        previewFrame: WorkProofPreviewData.toolsFrame,
+        previewLiveBrowser: true,
+        previewLiveLoadError: "ERR_CONNECTION_REFUSED"
       )
     case .chatLinks:
       NavigationStack {

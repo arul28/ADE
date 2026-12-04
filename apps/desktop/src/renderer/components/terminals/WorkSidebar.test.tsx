@@ -754,17 +754,34 @@ describe("WorkSidebar context targets", () => {
       displayName: "Repo Two",
     };
 
-    renderSidebar({
-      tab: "browser",
-      contextTarget: { kind: "chat", sessionId: "chat-1" },
-      runtimePin: pin,
-    });
+    const sidebar = (sidebarPin: typeof pin) => withFeeds(sidebarPin, (
+      <WorkSidebar
+        active
+        laneId="lane-1"
+        lanes={[lane]}
+        activeSession={activeSession}
+        tool="browser"
+        onToolChange={vi.fn()}
+        onClose={vi.fn()}
+        contextTarget={{ kind: "chat", sessionId: "chat-1" }}
+        contextDisabledReason={null}
+        runtimePin={sidebarPin}
+      />
+    ));
+    const { rerender } = render(sidebar({ ...pin, rootPath: "/repo-zero", key: "local:/repo-zero" }));
 
-    // Every browser read the pane makes follows the pin, so a pinned checkout
-    // never describes (or parks) the tab's own project's view.
+    // The pane's root changing while the browser stays open (a binding rebuilt
+    // on a reconnect) is not a leave: the pane must not hide the view itself.
+    // Only the panel moves its own placement, with its pin as the second
+    // argument; the pane's out-of-band hide is the one-argument call.
+    rerender(sidebar(pin));
+    const paneHides = () => vi.mocked(browser.setBounds).mock.calls.filter(
+      (call: unknown[]) => call.length === 1 && (call[0] as { visible?: boolean }).visible === false,
+    );
     await waitFor(() => {
       expect(browser.getStatus).toHaveBeenCalledWith({ projectRoot: "/repo-two" }, pin);
     });
+    expect(paneHides()).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "Back to tools" }));
 
