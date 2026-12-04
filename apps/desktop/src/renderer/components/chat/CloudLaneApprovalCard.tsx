@@ -1,23 +1,27 @@
 /**
- * DAEX Cloud lane-start approval card (`CLOUD_LANE_APPROVAL_METADATA_KEY`).
+ * Compact DAEX Cloud approval card (`CLOUD_LANE_APPROVAL_METADATA_KEY`) for
+ * Linux lanes, Mac lanes, and the DAEX Cloud iPhone.
  *
- * Calm two-tier hierarchy:
- * 1. Primary one-time action ("Start it" / "Start the Mac") + "Not now",
- *    front and center as the default choice.
- * 2. Secondary always-allow choices (this agent, any agent in this project on
- *    all machines, or all agents in DAEX) tucked cleanly beneath a divider,
- *    with a plain scope note and a direct link to Settings › DAEX Cloud.
+ * Minimal closed state:
+ * - One-line subject + concise specs/rate line.
+ * - Single action row: split primary button (`Start it | ▾`) + `Not now` +
+ *   quiet `What agents may do` link straight to Settings › DAEX Cloud ›
+ *   `#cloud-agent-limits`.
+ * - The three always-allow choices live inside the anchored popover menu on
+ *   the Start split button so the card stays short and calm.
  *
  * Always user-only (`ADE_CLOUD_APPROVAL_METADATA_KEY` in `isUserOnlyConsentCard`):
  * no agent or parent chat can answer it or save an always-allow rule.
  */
 
-import { type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
+  CaretDown,
   ChatCircle,
   Check,
   Cloud,
   Desktop,
+  DeviceMobile,
   GearSix,
   GitBranch,
   Globe,
@@ -62,6 +66,24 @@ function AlwaysOptionIcon({
   return <Globe size={13} weight="regular" />;
 }
 
+function OsIcon({ os, size = 15 }: { os: CloudLaneApprovalCardMetadata["os"]; size?: number }) {
+  if (os === "mac") return <Desktop size={size} weight="duotone" />;
+  if (os === "iphone") return <DeviceMobile size={size} weight="duotone" />;
+  return <Cloud size={size} weight="duotone" />;
+}
+
+function menuHeadingFor(os: CloudLaneApprovalCardMetadata["os"]): string {
+  if (os === "mac") return `Always allow ${BRAND.CLOUD_NAME} Macs`;
+  if (os === "iphone") return `Always allow ${BRAND.CLOUD_NAME} iPhone`;
+  return "Always allow Linux lanes";
+}
+
+function subjectFor(os: CloudLaneApprovalCardMetadata["os"]): string {
+  if (os === "mac") return `${BRAND.CLOUD_NAME} Mac lane`;
+  if (os === "iphone") return `${BRAND.CLOUD_NAME} iPhone`;
+  return `${BRAND.CLOUD_NAME} lane`;
+}
+
 export function CloudLaneApprovalComposer({
   request,
   card,
@@ -83,57 +105,83 @@ export function CloudLaneApprovalComposer({
   const scoutName = useChatPaneScope()?.scoutName;
   const askerFamily = cardAskerFamily(request.source, chatProvider);
   const asker = scoutName || providerDisplayName(askerFamily);
-  const isMac = card.os === "mac";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const splitRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (splitRef.current && !splitRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [menuOpen]);
 
   const choose = (value: CloudLaneApprovalOptionValue) => {
     if (responding) return;
+    setMenuOpen(false);
     onAnswer({ [CLOUD_LANE_APPROVAL_QUESTION_ID]: value });
   };
 
   const openLimitsSettings = () => {
+    setMenuOpen(false);
     navigateToAppTarget({ kind: "settings", entryId: "integrations.ade-cloud-agent-limits" });
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isImeComposing(event) || responding) return;
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      event.stopPropagation();
-      onDecline();
+      if (menuOpen) {
+        setMenuOpen(false);
+      } else if (!responding) {
+        onDecline();
+      }
+      return;
+    }
+    if (event.key === "ArrowDown" && !menuOpen && card.alwaysAllowOptions.length > 0 && !responding) {
+      event.preventDefault();
+      setMenuOpen(true);
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !menuOpen && !responding) {
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest("button")) return;
+      event.preventDefault();
+      choose("yes");
     }
   };
 
-  const alwaysHeading = isMac
-    ? `Or always allow starting ${BRAND.CLOUD_NAME} Macs`
-    : "Or always allow starting Linux lanes";
+  const hasAlwaysOptions = card.alwaysAllowOptions.length > 0;
 
   return (
     <div
-      role="group"
-      aria-label={`${asker} asks: ${card.question}`}
-      data-testid="cloud-lane-approval-composer"
+      className="ade-cla-card"
       data-os={card.os}
-      className="ade-cla"
-      onKeyDown={onKeyDown}
-      tabIndex={-1}
+      data-testid="cloud-lane-approval-card"
+      role="region"
+      aria-label={card.question}
+      onKeyDown={handleKeyDown}
     >
       <div className="ade-cla-head">
         <span className="ade-cla-asker">
-          <span className="ade-cla-asker-mark" aria-hidden>
-            {scoutName
-              ? <CtoAvatar look={scoutLook} state="idle" size={18} />
-              : <ProviderLogo family={askerFamily} size={11} />}
-          </span>
-          <span className="ade-cla-asker-label">{asker} asks</span>
+          {scoutName ? (
+            <CtoAvatar look={scoutLook} size={15} state="idle" />
+          ) : (
+            <ProviderLogo family={askerFamily} size={13} />
+          )}
+          <span className="ade-cla-asker-name">{asker} asks</span>
         </span>
-        <span className="ade-cla-head-tools">
+        <div className="ade-cla-head-actions">
           <button
             type="button"
             className="ade-cla-icon-btn"
-            title={`Open Settings › ${BRAND.CLOUD_NAME}`}
-            aria-label={`Open ${BRAND.CLOUD_NAME} limits in Settings`}
-            data-testid="cloud-lane-approval-settings-icon"
             onClick={openLimitsSettings}
+            title={`What agents may do in Settings › ${BRAND.CLOUD_NAME}`}
+            aria-label={`Open What agents may do in Settings › ${BRAND.CLOUD_NAME}`}
+            data-testid="cloud-lane-approval-settings-icon"
           >
             <GearSix size={13} weight="regular" />
           </button>
@@ -141,122 +189,138 @@ export function CloudLaneApprovalComposer({
             type="button"
             className="ade-cla-icon-btn"
             disabled={responding}
-            title="Not now (Esc)"
+            onClick={onDecline}
+            title="Not now"
             aria-label="Not now"
             data-testid="cloud-lane-approval-close"
-            onClick={onDecline}
           >
-            <X size={13} weight="bold" />
+            <X size={13} weight="regular" />
           </button>
-        </span>
+        </div>
       </div>
 
-      <div className="ade-cla-main">
+      <div className="ade-cla-body">
         <div className="ade-cla-title-row">
-          <span className="ade-cla-badge-icon" data-os={card.os} aria-hidden>
-            {isMac ? <Desktop size={15} weight="duotone" /> : <Cloud size={15} weight="duotone" />}
+          <span className="ade-cla-os-mark" data-os={card.os} aria-hidden>
+            <OsIcon os={card.os} size={15} />
           </span>
-          <div className="ade-cla-title-text">
-            <h3 className="ade-cla-question" data-testid="cloud-lane-approval-question">
-              {card.question}
-            </h3>
-            <p className="ade-cla-specs" data-testid="cloud-lane-approval-specs">
-              {card.specsLine}
-              {isMac ? (
-                <span className="ade-cla-mac-pill" data-testid="cloud-lane-approval-mac-pill">
-                  Uses more credits
-                </span>
-              ) : null}
-            </p>
-            {card.detailLine ? (
-              <p className="ade-cla-detail" data-testid="cloud-lane-approval-detail">
-                {card.detailLine}
-              </p>
-            ) : null}
+          <div className="ade-cla-title-copy">
+            <div className="ade-cla-question">{card.question}</div>
+            {card.specsLine ? <div className="ade-cla-specs">{card.specsLine}</div> : null}
           </div>
         </div>
 
         {card.limitNotice ? (
           <div className="ade-cla-limit-notice" role="status" data-testid="cloud-lane-approval-limit-notice">
-            <WarningCircle size={14} weight="fill" aria-hidden />
+            <WarningCircle size={13} weight="fill" aria-hidden />
             <span>{card.limitNotice}</span>
           </div>
         ) : null}
 
         <div className="ade-cla-actions">
-          <button
-            type="button"
-            className="ade-cla-primary"
-            data-os={card.os}
-            disabled={responding}
-            autoFocus
-            data-testid="cloud-lane-approval-confirm"
-            onClick={() => choose("yes")}
-          >
-            {responding
-              ? <SpinnerGap size={13} weight="bold" className="motion-safe:animate-spin" />
-              : <Check size={13} weight="bold" />}
-            {card.confirmLabel}
-          </button>
-          <button
-            type="button"
-            className="ade-cla-ghost"
-            disabled={responding}
-            data-testid="cloud-lane-approval-decline"
-            onClick={onDecline}
-          >
-            Not now
-          </button>
-        </div>
-      </div>
-
-      {card.alwaysAllowOptions.length > 0 ? (
-        <div className="ade-cla-always" data-testid="cloud-lane-approval-always-section">
-          <div className="ade-cla-always-label">{alwaysHeading}</div>
-          <div className="ade-cla-always-list" role="group" aria-label={alwaysHeading}>
-            {card.alwaysAllowOptions.map((option) => (
+          <div className="ade-cla-actions-left">
+            <div className="ade-cla-split" ref={splitRef} data-open={menuOpen ? "true" : "false"}>
               <button
-                key={option.value}
                 type="button"
-                className="ade-cla-always-row"
+                className="ade-cla-btn-primary"
+                data-os={card.os}
+                data-split={hasAlwaysOptions ? "true" : "false"}
                 disabled={responding}
-                data-testid={`cloud-lane-approval-${option.value}`}
-                onClick={() => choose(option.value)}
+                onClick={() => choose("yes")}
+                data-testid="cloud-lane-approval-confirm"
               >
-                <span className="ade-cla-always-row-icon" aria-hidden>
-                  <AlwaysOptionIcon value={option.value} isScout={Boolean(scoutName)} />
-                </span>
-                <span className="ade-cla-always-row-label">{option.label}</span>
-                {option.hint ? (
-                  <span className="ade-cla-always-row-hint">{option.hint}</span>
-                ) : null}
+                {responding ? (
+                  <SpinnerGap size={13} className="ade-cla-spin" />
+                ) : (
+                  <Check size={13} weight="bold" />
+                )}
+                <span>{card.confirmLabel}</span>
               </button>
-            ))}
-          </div>
-          <p className="ade-cla-foot" data-testid="cloud-lane-approval-note">
-            <span>{card.alwaysAllowNote} </span>
+
+              {hasAlwaysOptions ? (
+                <button
+                  type="button"
+                  className="ade-cla-btn-split-trigger"
+                  data-os={card.os}
+                  disabled={responding}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  aria-label="Always allow options"
+                  title="Always allow options"
+                  data-testid="cloud-lane-approval-more"
+                  onClick={() => setMenuOpen((prev) => !prev)}
+                >
+                  <CaretDown size={11} weight="bold" className="ade-cla-caret" />
+                </button>
+              ) : null}
+
+              {menuOpen && hasAlwaysOptions ? (
+                <div
+                  className="ade-cla-menu"
+                  role="menu"
+                  aria-label={menuHeadingFor(card.os)}
+                  data-testid="cloud-lane-approval-always-menu"
+                >
+                  <div className="ade-cla-menu-heading">{menuHeadingFor(card.os)}</div>
+                  <div className="ade-cla-menu-items">
+                    {card.alwaysAllowOptions.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="menuitem"
+                        className="ade-cla-menu-item"
+                        disabled={responding}
+                        data-testid={`cloud-lane-approval-${option.value}`}
+                        onClick={() => choose(option.value)}
+                      >
+                        <span className="ade-cla-menu-icon" aria-hidden>
+                          <AlwaysOptionIcon value={option.value} isScout={Boolean(scoutName)} />
+                        </span>
+                        <span className="ade-cla-menu-text">
+                          <span className="ade-cla-menu-label">{option.label}</span>
+                          {option.hint ? <span className="ade-cla-menu-hint">{option.hint}</span> : null}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="ade-cla-menu-foot">
+                    {card.alwaysAllowNote ? (
+                      <div className="ade-cla-menu-note">{card.alwaysAllowNote}</div>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="ade-cla-settings-link"
+                      data-testid="cloud-lane-approval-menu-settings-link"
+                      onClick={openLimitsSettings}
+                    >
+                      What agents may do
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
             <button
               type="button"
-              className="ade-cla-settings-link"
-              data-testid="cloud-lane-approval-settings-link"
-              onClick={openLimitsSettings}
+              className="ade-cla-btn-secondary"
+              disabled={responding}
+              onClick={onDecline}
+              data-testid="cloud-lane-approval-decline"
             >
-              Change anytime in Settings › {BRAND.CLOUD_NAME}
+              Not now
             </button>
-          </p>
-        </div>
-      ) : (
-        <div className="ade-cla-foot-only">
+          </div>
+
           <button
             type="button"
             className="ade-cla-settings-link"
             data-testid="cloud-lane-approval-settings-link"
             onClick={openLimitsSettings}
           >
-            Manage limits in Settings › {BRAND.CLOUD_NAME}
+            What agents may do
           </button>
         </div>
-      )}
+      </div>
 
       {error ? (
         <div className="ade-cla-error">
@@ -276,13 +340,12 @@ export function CloudLaneApprovalReceipt({
   resolution: "accepted" | "declined" | "cancelled" | null;
   answers?: Record<string, string | string[]> | undefined;
 }) {
-  const isMac = card.os === "mac";
   const logo = (
     <span className="ade-cla-receipt-icon" data-os={card.os} aria-hidden>
-      {isMac ? <Desktop size={13} weight="duotone" /> : <Cloud size={13} weight="duotone" />}
+      <OsIcon os={card.os} size={13} />
     </span>
   );
-  const subject = isMac ? `${BRAND.CLOUD_NAME} Mac lane` : `${BRAND.CLOUD_NAME} lane`;
+  const subject = subjectFor(card.os);
 
   if (resolution === null) {
     return (

@@ -132,7 +132,7 @@ export function extraDiskCentsOf(raw: unknown): number | null {
 }
 
 const ALWAYS_ALLOW_SCOPES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowScope>(["chat", "scout", "project", "all"]);
-const ALWAYS_ALLOW_OSES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowOs>(["linux", "mac"]);
+const ALWAYS_ALLOW_OSES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowOs>(["linux", "mac", "iphone"]);
 const ALWAYS_ALLOW_TARGET_MAX = 200;
 const ALWAYS_ALLOW_LABEL_MAX = 120;
 

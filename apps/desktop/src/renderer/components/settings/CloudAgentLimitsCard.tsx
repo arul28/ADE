@@ -228,7 +228,7 @@ export function CloudAgentLimitsCard() {
               {/* Off by default (every preset): a Mac start shows the person its card. Within the day's count above. */}
               {unattended ? (
                 <div className="adecd-limit-row">
-                  <div><b>May unattended agents start a Mac?</b><small>Cloud Macs use more credits than other computers</small></div>
+                  <div><b>May unattended agents start a Mac?</b><small>Cloud Macs use 5 credits a minute (4 with ads)</small></div>
                   <IntegrationChoice
                     label="When nobody is watching, may agents start a Mac?"
                     value={limits ? (limits.allowMacStart === true ? "yes" : "no") : null}
@@ -248,8 +248,8 @@ export function CloudAgentLimitsCard() {
         <div className="adecd-always-block" data-testid="cloud-always-allow-section">
           <div className="adecd-always-head">
             <div>
-              <b>Always allowed to start lanes</b>
-              <small>Saved from approval cards across your account. Daily limit, largest size and credits still apply.</small>
+              <b>Always allowed to start</b>
+              <small>Saved from approval cards across your account (Linux lanes, Mac lanes, and Cloud iPhone). Daily limit, largest size and credits still apply.</small>
             </div>
             {alwaysAllow.length > 1 ? (
               <button
@@ -297,7 +297,7 @@ export function CloudAgentLimitsCard() {
             </div>
           ) : (
             <p className="adecd-always-empty" data-testid="cloud-always-allow-empty">
-              None saved yet. Choose an always-allow option on a cloud lane approval card to stop being asked for that agent, project, or all of {BRAND.NAME}.
+              None saved yet. Choose an always-allow option on a cloud approval card to stop being asked for that agent, project, or all of {BRAND.NAME}.
             </p>
           )}
         </div>

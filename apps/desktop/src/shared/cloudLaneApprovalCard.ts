@@ -59,7 +59,7 @@ export function readCloudLaneApprovalCard(
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const entry = raw as Record<string, unknown>;
   if (entry.v !== 1) return null;
-  const os = entry.os === "mac" ? "mac" : entry.os === "linux" ? "linux" : null;
+  const os = entry.os === "mac" ? "mac" : entry.os === "linux" ? "linux" : entry.os === "iphone" ? "iphone" : null;
   const question = typeof entry.question === "string" ? entry.question.trim() : "";
   const specsLine = typeof entry.specsLine === "string" ? entry.specsLine.trim() : "";
   const confirmLabel = typeof entry.confirmLabel === "string" ? entry.confirmLabel.trim() : "";

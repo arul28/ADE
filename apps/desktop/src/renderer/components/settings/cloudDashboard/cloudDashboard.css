@@ -821,6 +821,10 @@ html[data-motion="reduced"] .adecd-hero-plan[data-celebrate] { animation: none !
   background: color-mix(in srgb, #d97706 16%, transparent);
   color: #fbbf24;
 }
+.adecd-always-os[data-os="iphone"] {
+  background: color-mix(in srgb, #6366f1 18%, transparent);
+  color: #a5b4fc;
+}
 :root[data-theme="light"] .adecd-always-os[data-os="linux"],
 .light .adecd-always-os[data-os="linux"] {
   color: #1d4ed8;
@@ -828,6 +832,10 @@ html[data-motion="reduced"] .adecd-hero-plan[data-celebrate] { animation: none !
 :root[data-theme="light"] .adecd-always-os[data-os="mac"],
 .light .adecd-always-os[data-os="mac"] {
   color: #92400e;
+}
+:root[data-theme="light"] .adecd-always-os[data-os="iphone"],
+.light .adecd-always-os[data-os="iphone"] {
+  color: #4338ca;
 }
 .adecd-always-remove { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 4px 8px; flex: none; }
 .adecd-always-empty { margin: 0; font-size: 12px; line-height: 1.5; color: var(--kit-text-3); padding: 10px 12px; border: 1px dashed var(--kit-rule); border-radius: 9px; }

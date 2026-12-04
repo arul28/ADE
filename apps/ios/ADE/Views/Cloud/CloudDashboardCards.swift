@@ -1292,7 +1292,7 @@ struct CloudAgentsCard: View {
   @ObservedObject var store: CloudPaneStore
 
   var body: some View {
-    ADEKitCard(title: "What agents may do alone", symbol: "shield.lefthalf.filled", flush: true) {
+    ADEKitCard(title: "What agents may do", symbol: "shield.lefthalf.filled", flush: true) {
       NavigationLink {
         CloudLimitsScreen(store: store)
       } label: {

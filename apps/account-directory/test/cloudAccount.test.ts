@@ -5096,12 +5096,14 @@ describe("ADE Cloud account data and event wakes", () => {
     const rules = [
       { id: "ignored", scope: "project", os: "linux", target: "GitHub.com/Acme/Widgets", label: "Acme/Widgets", createdAt: 1000 },
       { id: "ignored-2", scope: "all", os: "mac", target: null, label: null, createdAt: 2000 },
+      { id: "ignored-3", scope: "chat", os: "iphone", target: "chat_9", label: "Checkout test", createdAt: 3000 },
     ];
     expect((await save({ alwaysAllow: rules })).status).toBe(200);
     expect(await limits()).toMatchObject({
       alwaysAllow: [
         { id: "project:linux:github.com/acme/widgets", scope: "project", os: "linux", target: "github.com/acme/widgets", label: "Acme/Widgets", createdAt: 1000 },
         { id: "all:mac", scope: "all", os: "mac", target: null, label: null, createdAt: 2000 },
+        { id: "chat:iphone:chat_9", scope: "chat", os: "iphone", target: "chat_9", label: "Checkout test", createdAt: 3000 },
       ],
     });
     // Saving another field preserves alwaysAllow untouched.
@@ -5111,6 +5113,7 @@ describe("ADE Cloud account data and event wakes", () => {
       alwaysAllow: [
         { id: "project:linux:github.com/acme/widgets", scope: "project", os: "linux" },
         { id: "all:mac", scope: "all", os: "mac" },
+        { id: "chat:iphone:chat_9", scope: "chat", os: "iphone" },
       ],
     });
     // Malformed rules are refused with 400.

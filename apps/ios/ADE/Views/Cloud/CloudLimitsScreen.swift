@@ -79,7 +79,7 @@ struct CloudLimitsScreen: View {
             )) {
               VStack(alignment: .leading, spacing: 2) {
                 Text("May unattended agents start a Mac?")
-                Text("Cloud Macs use more credits than other computers").font(.caption).foregroundStyle(ADEColor.textSecondary)
+                Text("Cloud Macs use 5 credits a minute (4 with ads)").font(.caption).foregroundStyle(ADEColor.textSecondary)
               }
             }
             .disabled(!store.canWriteLimits)
@@ -88,11 +88,12 @@ struct CloudLimitsScreen: View {
 
         Section {
           if alwaysAllow.isEmpty {
-            Text("None saved yet. Choose an always-allow option on a cloud lane approval card to stop being asked for that agent, project, or all of \(Brand.name).")
+            Text("None saved yet. Choose an always-allow option on a cloud approval card to stop being asked for that agent, project, or all of \(Brand.name).")
               .font(.caption)
               .foregroundStyle(ADEColor.textSecondary)
           } else {
             ForEach(alwaysAllow) { rule in
+              let badgeColor: Color = rule.isMac ? ADEColor.warning : (rule.isIphone ? Color.indigo : ADEColor.accent)
               HStack(spacing: 10) {
                 Image(systemName: rule.symbolName)
                   .font(.subheadline)
@@ -102,7 +103,8 @@ struct CloudLimitsScreen: View {
                   Text(rule.displayTitle)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(ADEColor.textPrimary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                   HStack(spacing: 6) {
                     Text(rule.displaySubtitle)
                       .font(.caption)
@@ -112,9 +114,9 @@ struct CloudLimitsScreen: View {
                       .padding(.horizontal, 6)
                       .padding(.vertical, 2)
                       .background(
-                        Capsule().fill((rule.isMac ? ADEColor.warning : ADEColor.accent).opacity(0.16))
+                        Capsule().fill(badgeColor.opacity(0.16))
                       )
-                      .foregroundStyle(rule.isMac ? ADEColor.warning : ADEColor.accent)
+                      .foregroundStyle(badgeColor)
                   }
                 }
                 Spacer(minLength: 4)
@@ -148,9 +150,9 @@ struct CloudLimitsScreen: View {
             }
           }
         } header: {
-          CloudSectionLabel("Always allowed to start lanes")
+          CloudSectionLabel("Always allowed to start")
         } footer: {
-          Text("Saved from approval cards across your account. Daily limit, largest size and credits still apply.")
+          Text("Saved from approval cards across your account (Linux lanes, Mac lanes, and Cloud iPhone). Daily limit, largest size and credits still apply.")
         }
       } else {
         Section { ProgressView().frame(maxWidth: .infinity) }

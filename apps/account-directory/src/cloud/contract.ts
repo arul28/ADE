@@ -4318,10 +4318,10 @@ export const cloudInstanceEventWakesPath = (instanceId: string): string =>
 export const cloudInstancePrWakesPath = (instanceId: string): string =>
   `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/pr-wakes`;
 
-/** Who an always-allow rule covers for starting DAEX Cloud lane computers. */
+/** Who an always-allow rule covers for starting DAEX Cloud lane computers or the DAEX Cloud iPhone. */
 export type CloudAgentAlwaysAllowScope = "chat" | "scout" | "project" | "all";
-/** Which cloud computer OS an always-allow rule covers: Linux lanes or Mac lanes. */
-export type CloudAgentAlwaysAllowOs = "linux" | "mac";
+/** Which DAEX Cloud kind an always-allow rule covers: Linux lanes, Mac lanes, or the DAEX Cloud iPhone. */
+export type CloudAgentAlwaysAllowOs = "linux" | "mac" | "iphone";
 /** Maximum saved always-allow rules per account. */
 export const CLOUD_ALWAYS_ALLOW_MAX_RULES = 100;
 

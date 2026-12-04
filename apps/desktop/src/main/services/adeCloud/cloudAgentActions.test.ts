@@ -4,7 +4,7 @@ import { CLOUD_LANE_APPROVAL_METADATA_KEY, type CloudLaneApprovalCardMetadata } 
 import { cloudCatalog } from "../../../../../account-directory/src/cloud/plans";
 import type { PermissionLevel } from "../../../shared/permissionLadder";
 import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
-import { buildCloudAgentActions, type CloudAgentActionDeps, type CloudApproval, type CloudCallerIdentity } from "./cloudAgentActions";
+import { buildCloudAgentActionsBundle, type CloudAgentActionDeps, type CloudApproval, type CloudCallerIdentity } from "./cloudAgentActions";
 
 /**
  * Who may let an agent spend the account's hours or delete a machine. The person
@@ -168,7 +168,8 @@ describe("ADE Cloud agent actions: approvals", () => {
         },
       },
     } as unknown as CloudAgentActionDeps;
-    return { actions: buildCloudAgentActions(deps), ran, cards, cardBodies, cardRequests, notices, starts, checks, getLimits: () => limits };
+    const bundle = buildCloudAgentActionsBundle(deps);
+    return { actions: bundle.actions, approvePhoneStart: bundle.approvePhoneStart, ran, cards, cardBodies, cardRequests, notices, starts, checks, getLimits: () => limits };
   }
 
   const person: CloudApproval = { by: "person" };
@@ -578,6 +579,66 @@ describe("ADE Cloud agent actions: approvals", () => {
       // Tightening (removing an existing rule) is allowed, and person callers can save.
       const tighten = setup({ level: "full-auto", alwaysAllow: [rule] });
       await expect(tighten.actions.set_limits!({ alwaysAllow: [], approval: agent } as never)).resolves.toMatchObject({ alwaysAllow: [] });
+    });
+
+    it("DAEX Cloud iPhone asks in a normal chat with its own iphone kind (separate from Linux and Mac), and respects daily limits", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-02T12:00:00Z"));
+      try {
+        // Having both Linux and Mac always-allow rules does NOT bypass the Cloud iPhone card.
+        const { approvePhoneStart, cards, cardRequests, getLimits } = setup({
+          level: "ask",
+          answer: "always_project",
+          alwaysAllow: [
+            { id: "all:linux", scope: "all", os: "linux", target: null, label: null, createdAt: 1 },
+            { id: "all:mac", scope: "all", os: "mac", target: null, label: null, createdAt: 2 },
+          ],
+        });
+
+        const first = await approvePhoneStart({
+          approval: agent,
+          device: "iphone",
+          projectOrigin: "https://github.com/acme/widgets.git",
+        });
+        first.counted();
+        first.release();
+
+        expect(cards).toEqual(["Start the DAEX Cloud iPhone"]);
+        const meta = cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+        expect(meta.os).toBe("iphone");
+        expect(meta.confirmLabel).toBe("Start the iPhone");
+        expect(meta.specsLine).toContain("5 credits a minute");
+        expect(meta.alwaysAllowNote).toContain("5 credits/min");
+        expect(getLimits().alwaysAllow).toContainEqual(
+          expect.objectContaining({ id: "project:iphone:github.com/acme/widgets", scope: "project", os: "iphone" }),
+        );
+
+        // Second start in the same repo goes through with NO card.
+        const second = await approvePhoneStart({
+          approval: { by: "agent", chatSessionId: "chat_2" },
+          device: "iphone",
+          projectOrigin: "git@github.com:acme/widgets.git",
+        });
+        second.counted();
+        second.release();
+        expect(cards).toHaveLength(1);
+
+        // Daily limit blocks the next auto-allowed iPhone start and falls back to a card with limitNotice.
+        const limited = setup({
+          level: "ask",
+          answer: "yes",
+          machinesPerDay: 1,
+          madeToday: 1,
+          alwaysAllow: [{ id: "all:iphone", scope: "all", os: "iphone", target: null, label: null, createdAt: 1 }],
+        });
+        await limited.approvePhoneStart({ approval: agent, device: "iphone" });
+        expect(limited.cards).toHaveLength(1);
+        const limitedMeta = limited.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+        expect(limitedMeta.limitNotice).toContain("today's limit of 1");
+        expect(limitedMeta.alwaysAllowOptions).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

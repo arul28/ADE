@@ -29,7 +29,7 @@ enum CloudPreviews {
     "duo-cloud-sponsored-ad-question", "duo-cloud-sponsored-ad-midturn",
     "duo-cloud-sponsored-asleep-question", "duo-cloud-sponsored-asleep-approval",
     "duo-cloud-mac", "duo-cloud-mac-machine", "duo-cloud-mac-plans",
-    "duo-cloud-lane-approval", "duo-cloud-lane-approval-mac",
+    "duo-cloud-lane-approval", "duo-cloud-lane-approval-mac", "duo-cloud-lane-approval-iphone",
   ]
 
   /// The three sponsored formats, each in the real chat screen (transcript,
@@ -66,10 +66,6 @@ enum CloudPreviews {
       return AnyView(ProviderSignInSheet(fixture: controller, machineName: "Mac Studio", expected: "arul@example.com"))
     case "duo-cloud-tier-request":
       return AnyView(CloudTierRequestChatFixture())
-    case "duo-cloud-lane-approval":
-      return AnyView(CloudLaneApprovalChatFixture(isMac: false))
-    case "duo-cloud-lane-approval-mac":
-      return AnyView(CloudLaneApprovalChatFixture(isMac: true))
     default:
       break
     }
@@ -102,6 +98,14 @@ enum CloudPreviews {
           label: "Ops Scout",
           createdAt: 1_790_812_900_000
         ),
+        CloudAgentAlwaysAllowRule(
+          id: "chat:iphone:chat_ios_sim",
+          scope: "chat",
+          os: "iphone",
+          target: "chat_ios_sim",
+          label: "Verify iOS checkout flow",
+          createdAt: 1_790_813_000_000
+        ),
       ]
     )
     // `duo-cloud-upgraded`: this phone last saw the account on Free, a period ago, with 79.1 hours left.
@@ -112,6 +116,9 @@ enum CloudPreviews {
       UserDefaults.standard.set(all, forKey: CloudPlanSeenStore.defaultsKey)
     }
     let store = CloudPaneStore(syncService: sync, fixtureList: list, limits: limits, signIns: signInsFixture(), now: fixtureNow)
+    if name == "duo-cloud-lane-approval" { return AnyView(CloudLaneApprovalChatFixture(os: "linux", store: store)) }
+    if name == "duo-cloud-lane-approval-mac" { return AnyView(CloudLaneApprovalChatFixture(os: "mac", store: store)) }
+    if name == "duo-cloud-lane-approval-iphone" { return AnyView(CloudLaneApprovalChatFixture(os: "iphone", store: store)) }
     if name.hasPrefix("duo-cloud-sponsored-") {
       // A Free account the switch reaches: the question unanswered, or answered yes.
       // `duo-cloud-sponsored-small`: unanswered while the server's `smallNeedsCards` rule is on.
@@ -329,6 +336,14 @@ enum CloudPreviews {
           label: "Ops Scout",
           createdAt: 1_790_812_900_000
         ),
+        CloudAgentAlwaysAllowRule(
+          id: "chat:iphone:chat_ios_sim",
+          scope: "chat",
+          os: "iphone",
+          target: "chat_ios_sim",
+          label: "Verify iOS checkout flow",
+          createdAt: 1_790_813_000_000
+        ),
       ]
     )
     let store = CloudPaneStore(syncService: sync, fixtureList: list, limits: limits, signIns: signInsFixture(), now: fixtureNow)
@@ -453,6 +468,14 @@ enum CloudPreviews {
           target: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa",
           label: "Ops Scout",
           createdAt: 1_790_812_900_000
+        ),
+        CloudAgentAlwaysAllowRule(
+          id: "chat:iphone:chat_ios_sim",
+          scope: "chat",
+          os: "iphone",
+          target: "chat_ios_sim",
+          label: "Verify iOS checkout flow",
+          createdAt: 1_790_813_000_000
         ),
       ]
     )
@@ -1074,18 +1097,20 @@ private struct CloudTierRequestChatFixture: View {
   }
 }
 
-/// Interactive preview fixture for the DAEX Cloud lane-start approval card (Linux and Mac).
+/// Interactive preview fixture for the DAEX Cloud approval card (Linux, Mac, and Cloud iPhone).
 private struct CloudLaneApprovalChatFixture: View {
-  let isMac: Bool
+  let os: String
+  let store: CloudPaneStore
   @State private var picked: String? = nil
+  @State private var showingLimits = false
 
   private var cardModel: WorkCloudLaneApprovalCardModel {
-    if isMac {
+    if os == "mac" {
       return WorkCloudLaneApprovalCardModel(
         os: "mac",
         question: "Start a lane on a \(Brand.cloudName) Mac?",
-        specsLine: "6 CPU, 8 GB, 20 GB drive. Uses 0.5 credits a minute while it runs.",
-        detailLine: "Only its drive is kept between runs.",
+        specsLine: "6 CPU, 8 GB, 20 GB drive · 5 credits a minute (4 with ads)",
+        detailLine: nil,
         confirmLabel: "Start the Mac",
         limitNotice: nil,
         alwaysAllowOptions: [
@@ -1093,13 +1118,29 @@ private struct CloudLaneApprovalChatFixture: View {
           WorkCloudLaneApprovalOption(value: "always_project", label: "Always allow any agent in acme/widgets", hint: "On all machines"),
           WorkCloudLaneApprovalOption(value: "always_all", label: "Always allow all agents in \(Brand.name)", hint: nil),
         ],
-        alwaysAllowNote: "Covers \(Brand.cloudName) Macs only (Macs use more credits). Your daily limit still applies."
+        alwaysAllowNote: "Covers \(Brand.cloudName) Macs only (5 credits/min, 4 with ads). Daily limit still applies."
+      )
+    }
+    if os == "iphone" {
+      return WorkCloudLaneApprovalCardModel(
+        os: "iphone",
+        question: "Start the \(Brand.cloudName) iPhone?",
+        specsLine: "iPhone 17 Pro · 5 credits a minute (4 with ads)",
+        detailLine: nil,
+        confirmLabel: "Start the iPhone",
+        limitNotice: nil,
+        alwaysAllowOptions: [
+          WorkCloudLaneApprovalOption(value: "always_agent", label: "Always allow this chat", hint: nil),
+          WorkCloudLaneApprovalOption(value: "always_project", label: "Always allow any agent in acme/widgets", hint: "On all machines"),
+          WorkCloudLaneApprovalOption(value: "always_all", label: "Always allow all agents in \(Brand.name)", hint: nil),
+        ],
+        alwaysAllowNote: "Covers the \(Brand.cloudName) iPhone only (5 credits/min, 4 with ads). Daily limit still applies."
       )
     }
     return WorkCloudLaneApprovalCardModel(
       os: "linux",
       question: "Start a lane on \(Brand.cloudName)?",
-      specsLine: "Small computer (2 CPU, 4 GB). Uses no credits.",
+      specsLine: "Medium (4 CPU, 8 GB) · 10 credits an hour (8 with ads)",
       detailLine: nil,
       confirmLabel: "Start it",
       limitNotice: nil,
@@ -1108,13 +1149,13 @@ private struct CloudLaneApprovalChatFixture: View {
         WorkCloudLaneApprovalOption(value: "always_project", label: "Always allow any agent in acme/widgets", hint: "On all machines"),
         WorkCloudLaneApprovalOption(value: "always_all", label: "Always allow all agents in \(Brand.name)", hint: nil),
       ],
-      alwaysAllowNote: "Covers Linux lanes only (Macs still ask). Your daily limit and largest size still apply."
+      alwaysAllowNote: "Covers Linux lanes only (Macs and iPhone still ask). Limits still apply."
     )
   }
 
   private var pendingQuestion: WorkPendingQuestionModel {
     WorkPendingQuestionModel(
-      id: isMac ? "preview-cloud-mac-approval" : "preview-cloud-linux-approval",
+      id: "preview-cloud-\(os)-approval",
       questions: [
         WorkPendingQuestion(
           questionId: "decision",
@@ -1128,11 +1169,22 @@ private struct CloudLaneApprovalChatFixture: View {
           header: Brand.cloudName
         )
       ],
-      title: isMac ? "Start a lane on a \(Brand.cloudName) Mac" : "Start a lane on \(Brand.cloudName)",
+      title: cardModel.question,
       body: cardModel.specsLine,
       source: "claude",
+      isCloudApproval: true,
       cloudLaneApproval: cardModel
     )
+  }
+
+  private var leadMessage: String {
+    if os == "mac" {
+      return "I'll run the Xcode build and simulator tests on a fresh \(Brand.cloudName) Mac lane."
+    }
+    if os == "iphone" {
+      return "I'll boot the \(Brand.cloudName) iPhone to verify the checkout screen and capture screenshots."
+    }
+    return "I'll spin up a fresh \(Brand.cloudName) lane for the login redirect fix and run the full suite there."
   }
 
   var body: some View {
@@ -1140,9 +1192,7 @@ private struct CloudLaneApprovalChatFixture: View {
       VStack(spacing: 0) {
         ScrollView {
           VStack(alignment: .leading, spacing: 14) {
-            Text(isMac
-              ? "I'll run the iOS simulator tests on a fresh \(Brand.cloudName) Mac lane so we don't touch your local build."
-              : "I'll spin up a fresh \(Brand.cloudName) lane for the login redirect fix and run the full suite there.")
+            Text(leadMessage)
               .font(.system(size: 15))
               .foregroundStyle(ADEColor.textPrimary)
               .frame(maxWidth: .infinity, alignment: .leading)
@@ -1168,7 +1218,8 @@ private struct CloudLaneApprovalChatFixture: View {
             return true
           },
           fallbackProvider: "claude",
-          maxCardHeight: 540
+          maxCardHeight: 540,
+          onOpenCloudLimits: { showingLimits = true }
         )
         .padding(.horizontal, 14)
         .padding(.bottom, 16)
@@ -1176,6 +1227,9 @@ private struct CloudLaneApprovalChatFixture: View {
       .background(ADEColor.pageBackground.ignoresSafeArea())
       .navigationTitle("fix-login-redirect")
       .navigationBarTitleDisplayMode(.inline)
+      .sheet(isPresented: $showingLimits) {
+        CloudLimitsSheet(store: store)
+      }
     }
   }
 }

@@ -466,7 +466,12 @@ struct CloudAgentAlwaysAllowRule: Codable, Equatable, Identifiable {
   }
 
   var isMac: Bool { os == "mac" }
-  var osLabel: String { isMac ? "Mac lanes" : "Linux lanes" }
+  var isIphone: Bool { os == "iphone" }
+  var osLabel: String {
+    if isMac { return "Mac lanes" }
+    if isIphone { return "Cloud iPhone" }
+    return "Linux lanes"
+  }
 
   var displayTitle: String {
     switch scope {

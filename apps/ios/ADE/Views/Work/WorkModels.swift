@@ -311,6 +311,7 @@ struct WorkCloudLaneApprovalCardModel: Hashable {
   let alwaysAllowNote: String
 
   var isMac: Bool { os == "mac" }
+  var isIphone: Bool { os == "iphone" }
 }
 
 struct WorkPendingQuestionModel: Identifiable, Hashable {
@@ -331,7 +332,9 @@ struct WorkPendingQuestionModel: Identifiable, Hashable {
   /// and still holds an open app-server request, so dismissing it locally would
   /// strand the turn. Only the host's explicit flag earns the Dismiss button.
   var dismissible: Bool = false
-  /// Native DAEX Cloud lane-start approval card metadata, when present.
+  /// True for any DAEX Cloud approval card (`providerMetadata.adeCloudApproval == true`).
+  var isCloudApproval: Bool = false
+  /// Native DAEX Cloud approval card metadata, when present.
   var cloudLaneApproval: WorkCloudLaneApprovalCardModel? = nil
 
   var primary: WorkPendingQuestion { questions.first ?? WorkPendingQuestion(questionId: "response", question: "", options: [], allowsFreeform: true) }

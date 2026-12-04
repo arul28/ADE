@@ -832,7 +832,7 @@ export type CloudAgentLimits = {
 export type { CloudAgentAlwaysAllowOs, CloudAgentAlwaysAllowRule, CloudAgentAlwaysAllowScope };
 
 const CLOUD_ALWAYS_ALLOW_SCOPES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowScope>(["chat", "scout", "project", "all"]);
-const CLOUD_ALWAYS_ALLOW_OSES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowOs>(["linux", "mac"]);
+const CLOUD_ALWAYS_ALLOW_OSES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowOs>(["linux", "mac", "iphone"]);
 const CLOUD_ALWAYS_ALLOW_TARGET_MAX = 200;
 const CLOUD_ALWAYS_ALLOW_LABEL_MAX = 120;
 
@@ -986,7 +986,7 @@ export function describeCloudAlwaysAllowRule(rule: CloudAgentAlwaysAllowRule): {
   subtitle: string;
   osLabel: string;
 } {
-  const osLabel = rule.os === "mac" ? "Mac lanes" : "Linux lanes";
+  const osLabel = rule.os === "mac" ? "Mac lanes" : rule.os === "iphone" ? "Cloud iPhone" : "Linux lanes";
   switch (rule.scope) {
     case "all":
       return {

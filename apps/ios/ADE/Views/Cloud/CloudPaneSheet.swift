@@ -149,6 +149,37 @@ struct CloudSettingsPage: View {
   }
 }
 
+/// Direct sheet for "What agents may do" (`CloudLimitsScreen`), opened from
+/// any DAEX Cloud approval card on the phone so the person lands straight on
+/// the exact limits & saved always-allow rules rather than the top of DAEX Cloud.
+struct CloudLimitsSheet: View {
+  @StateObject private var store: CloudPaneStore
+  @Environment(\.dismiss) private var dismiss
+
+  init(syncService: SyncService) {
+    _store = StateObject(wrappedValue: CloudPaneStore(syncService: syncService))
+  }
+
+  #if DEBUG
+  init(store: CloudPaneStore) {
+    _store = StateObject(wrappedValue: store)
+  }
+  #endif
+
+  var body: some View {
+    NavigationStack {
+      CloudLimitsScreen(store: store)
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button(role: .close) { dismiss() }
+              .accessibilityLabel("Close What agents may do")
+          }
+        }
+    }
+    .task { await store.load() }
+  }
+}
+
 /// A cloud lane's "Manage computer": the same `CloudMachineScreen` as ADE
 /// Cloud's dashboard, for one computer. It shows the computer's state, size,
 /// disk and last run; opens the lane's work (at rest when the computer is

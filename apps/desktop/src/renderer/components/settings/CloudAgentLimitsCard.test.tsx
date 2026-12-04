@@ -38,6 +38,7 @@ describe("CloudAgentLimitsCard", () => {
     const rules = [
       { id: "project:linux:github.com/acme/widgets", scope: "project" as const, os: "linux" as const, target: "github.com/acme/widgets", label: "acme/widgets", createdAt: 10 },
       { id: "all:mac", scope: "all" as const, os: "mac" as const, target: null, label: null, createdAt: 20 },
+      { id: "chat:iphone:chat-1", scope: "chat" as const, os: "iphone" as const, target: "chat-1", label: "iOS checkout", createdAt: 30 },
     ];
     getAgentLimits.mockResolvedValue({ ...BALANCED, unattendedSpend: false, alwaysAllow: rules });
     setAgentLimits.mockImplementation(async (limits) => ({ ...BALANCED, unattendedSpend: false, alwaysAllow: rules, ...limits }));
@@ -45,15 +46,16 @@ describe("CloudAgentLimitsCard", () => {
     render(<CloudAgentLimitsCard />);
     expect(await screen.findByText("Any agent in acme/widgets")).toBeTruthy();
     expect(screen.getByText("All agents in DAEX")).toBeTruthy();
+    expect(screen.getByText("iOS checkout")).toBeTruthy();
+    expect(screen.getByText("Cloud iPhone")).toBeTruthy();
     // Daily limit and largest size remain visible when always-allow rules exist even with unattendedSpend off.
     expect(screen.getByText("New computers a day")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("cloud-always-allow-remove-project:linux:github.com/acme/widgets"));
-    await waitFor(() => expect(setAgentLimits).toHaveBeenCalledWith(expect.objectContaining({ alwaysAllow: [rules[1]] })));
+    await waitFor(() => expect(setAgentLimits).toHaveBeenCalledWith(expect.objectContaining({ alwaysAllow: [rules[1], rules[2]] })));
     await waitFor(() => expect(screen.queryByText("Any agent in acme/widgets")).toBeNull());
-    expect(screen.getByText("All agents in DAEX")).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId("cloud-always-allow-remove-all:mac"));
+    fireEvent.click(screen.getByTestId("cloud-always-allow-clear"));
     await waitFor(() => expect(setAgentLimits).toHaveBeenCalledWith(expect.objectContaining({ alwaysAllow: [] })));
     await waitFor(() => expect(screen.getByTestId("cloud-always-allow-empty")).toBeTruthy());
   });

@@ -115,6 +115,7 @@ import type { CloudLaneLaunchBrainHost } from "./cloudLaneLaunchBrainHost";
 import type { CloudDiskGrowAnswer, CloudDiskGrowHost } from "./cloudDiskGrowHost";
 import { CLOUD_TIER_IDS, cloudTier, cloudTierOfMachine, cloudTierOfShape, cloudTierRateLabel, cloudTiers, isCloudTierId, type CloudTierId } from "../../../shared/cloudTiers";
 import { cloudCreditScaleOf, cloudUnitWords } from "../../../shared/cloudUnitWords";
+import { cloudAdsViewOf, cloudPriceNowText, cloudPricingOf } from "../../../shared/cloudAdPriceWords";
 import { CLOUD_MAC_NAME, cloudMacOfferOf, cloudMacProviderRefusal, cloudMacRateText } from "../../../shared/cloudMac";
 import { cloudLaneLaunchStartRefusal, cloudLaneStartBlock, type CloudLaneLaunchStatus } from "../../../shared/cloudLaneLaunch";
 import type { ChatLaunchArgs, ChatLaunchChatArgs } from "../../../shared/types";
@@ -125,7 +126,7 @@ import { buildSponsoredPickCard } from "../../../shared/sponsoredPick";
 import { buildCloudAccountStatus, CLOUD_DAILY_LIMIT_SETTING, type CloudAccountStatus } from "./cloudAccountStatus";
 import { captureCloudLaneAnalytics, type CloudLaneAnalyticsCapture } from "./cloudLaneAnalytics";
 import { countAgentMadeToday, type createCloudMachines } from "./cloudMachines";
-import { isCloudPhoneProviderChoice, type CloudPhoneProviderChoiceAnswer } from "../../../shared/cloudPhone";
+import { CLOUD_PHONE_MODELS, cloudPhoneDeviceOf, isCloudPhoneProviderChoice, type CloudPhoneDevice, type CloudPhoneProviderChoiceAnswer } from "../../../shared/cloudPhone";
 import { cloudAgentLimitsChanges, type CloudAgentLimitsStore } from "./cloudSleep";
 import { BRAND } from "../../../shared/brand";
 
@@ -330,7 +331,7 @@ function withCallerAccess(
   return { ...create, permissionMode: callerLevel, ...permissionFieldsForLevel(create.provider, callerLevel) };
 }
 
-export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
+export function buildCloudAgentActionsBundle(deps: CloudAgentActionDeps) {
   const logger = deps.logger ?? {};
 
   const readMachines = async (): Promise<CloudMachinesResult> => {
@@ -760,11 +761,18 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       : [];
     const alwaysAllowNote = laneStart
       ? laneStart.os === "mac"
-        ? `Covers ${CLOUD_MAC_NAME}s only (Macs use more credits). Your daily limit still applies.`
-        : laneStart.macOffered
-          ? "Covers Linux lanes only (Macs still ask). Your daily limit and largest size still apply."
-          : "Covers starting lanes only. Your daily limit and largest size still apply."
+        ? `Covers ${CLOUD_MAC_NAME}s only (5 credits/min, 4 with ads). Daily limit still applies.`
+        : laneStart.os === "iphone"
+          ? `Covers the ${BRAND.CLOUD_NAME} iPhone only (5 credits/min, 4 with ads). Daily limit still applies.`
+          : laneStart.macOffered
+            ? "Covers Linux lanes only (Macs and iPhone still ask). Limits still apply."
+            : "Covers Linux lanes only. Daily limit and largest size still apply."
       : "";
+    const alwaysAllowOsDesc = laneStart?.os === "mac"
+      ? "Mac lanes"
+      : laneStart?.os === "iphone"
+        ? "Cloud iPhone"
+        : "Linux lanes";
     const laneCardMetadata: CloudLaneApprovalCardMetadata | null = laneStart
       ? {
           v: 1,
@@ -812,7 +820,7 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
             ...alwaysAllowOptions.map((option) => ({
               label: option.label,
               value: option.value,
-              description: [option.hint, laneStart?.os === "mac" ? "Mac lanes" : "Linux lanes"].filter(Boolean).join(" · "),
+              description: [option.hint, alwaysAllowOsDesc].filter(Boolean).join(" · "),
             })),
           ],
         }],
@@ -1258,11 +1266,12 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
         const macProvider = startsLaneOnly ? null : launch.chat?.create?.provider ?? null;
         const providerRefusal = cloudMacProviderRefusal(offer, macProvider, "chat");
         if (providerRefusal) throw new AdeExpectedError(providerRefusal, "user");
-        const macSpecsLine = `${offer.cpu} CPU, ${offer.memoryGb} GB, ${offer.driveGb} GB drive. Uses ${cloudMacRateText(offer, cloudUnitWords(account))} while it runs.`;
+        const macRate = cloudMacRateText(offer, cloudUnitWords(account), cloudAdsViewOf(account));
+        const macSpecsLine = `${offer.cpu} CPU, ${offer.memoryGb} GB, ${offer.driveGb} GB drive · ${macRate}`;
         const yes = await approve(approval, {
           action: "spend",
           title: `Start a lane on a ${CLOUD_MAC_NAME}`,
-          body: `${BRAND.NAME} starts a ${CLOUD_MAC_NAME} (${offer.cpu} CPU, ${offer.memoryGb} GB, ${offer.driveGb} GB drive) for this lane alone, gets the repository there and ${startsLaneOnly ? "sets up the lane" : "starts the chat on it"}. It uses ${cloudMacRateText(offer, cloudUnitWords(account))} while it runs.${offer.keeps ? ` ${offer.keeps}` : ""}`,
+          body: `${BRAND.NAME} starts a ${CLOUD_MAC_NAME} (${offer.cpu} CPU, ${offer.memoryGb} GB, ${offer.driveGb} GB drive) for this lane alone, gets the repository there and ${startsLaneOnly ? "sets up the lane" : "starts the chat on it"}. It uses ${macRate} while it runs.${offer.keeps ? ` ${offer.keeps}` : ""}`,
           confirm: "Start the Mac",
           newMachine: true,
           macStart: true,
@@ -1688,5 +1697,42 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       return (await deps.limits.save?.(cloudAgentLimitsChanges(current, next))) ?? await deps.limits.write(next);
     },
   };
-  return actions;
+  const approvePhoneStart = async (args: {
+    approval: CloudApproval;
+    device?: CloudPhoneDevice | null;
+    projectOrigin?: string | null;
+  }): Promise<{ counted: () => void; release: () => void }> => {
+    const account = await readAccount();
+    await outsideAgentCheck(args.approval, account);
+    const device = cloudPhoneDeviceOf(args.device);
+    const model = CLOUD_PHONE_MODELS[device];
+    const pricing = cloudPricingOf(account);
+    const rateText = pricing?.phone
+      ? cloudPriceNowText(pricing.phone, cloudAdsViewOf(account), cloudUnitWords(account), "minute")
+      : "5 credits a minute · 4 with ads";
+    const specsLine = `${model.label} · ${rateText}`;
+    const projectOrigin = args.projectOrigin ?? deps.projectOriginUrl?.() ?? null;
+    const yes = await approve(args.approval, {
+      action: "spend",
+      title: `Start the ${BRAND.CLOUD_NAME} iPhone`,
+      body: `${BRAND.NAME} starts a ${BRAND.CLOUD_NAME} iPhone (${model.label}). It uses ${rateText}, billed by the second, and stops after 5 minutes idle.`,
+      confirm: "Start the iPhone",
+      newMachine: true,
+      personPlace: `Run it from a ${BRAND.NAME} chat, or start it from the Apple panel in ${BRAND.NAME}.`,
+      laneStart: {
+        os: "iphone",
+        projectOrigin,
+        specsLine,
+        detailLine: null,
+        macOffered: false,
+      },
+    });
+    return { counted: yes.counted, release: yes.release };
+  };
+
+  return { actions, approvePhoneStart };
+}
+
+export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
+  return buildCloudAgentActionsBundle(deps).actions;
 }

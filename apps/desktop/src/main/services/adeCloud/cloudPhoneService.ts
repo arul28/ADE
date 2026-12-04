@@ -156,7 +156,7 @@ const LAST_BUILDS_LIMIT = 50;
 const CHAT_PHONES_LIMIT = 200;
 
 /** Said for a build-only check where this account's builds run on the phone itself. */
-const BUILD_NEEDS_PHONE = `This account's cloud iPhone builds on the phone itself, so a build-only check would start the phone (one credit a minute). Run ${BRAND.CLI} apple launch to build and run it there, or build on a Mac.`;
+const BUILD_NEEDS_PHONE = `This account's cloud iPhone builds on the phone itself, so a build-only check would start the phone (5 credits a minute, 4 with ads). Run ${BRAND.CLI} apple launch to build and run it there, or build on a Mac.`;
 
 /** One line for a failed build that cost no phone. */
 const NO_PHONE_SPENT = "No cloud iPhone was started for this build, so it used no phone minutes.";
@@ -1242,6 +1242,35 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         if (error instanceof CloudProviderError && error.code === "phone_not_running") held = null;
         throw error;
       }
+    },
+
+    /**
+     * Whether a matching cloud iPhone session is already live (or starting) for
+     * the signed-in account. Used so approval cards ask once per session start
+     * and never per tap, screenshot, or follow-up action.
+     */
+    async isSessionActive(device?: CloudPhoneDevice | null): Promise<boolean> {
+      const account = await currentAccount();
+      if (!account) return false;
+      if (held && held.account === account && held.renewBy - Date.now() > TOKEN_REFRESH_MARGIN_MS && (!device || held.device === device)) {
+        if (Date.now() - held.checkedAt < READY_TRUST_MS) return true;
+        const phone = held;
+        const read = await readPhone(phone).catch(() => null);
+        if (read?.state === "ready" && held === phone && phone.account === (await currentAccount())) {
+          phone.checkedAt = Date.now();
+          return true;
+        }
+        if (held === phone) held = null;
+        if (read?.state === "ended" && liveRun?.phoneId === phone.phoneId) announceEnd(liveRun, read.end);
+      }
+      if (starting && starting.account === account) return true;
+      const client = await deps.provider().catch(() => null);
+      if (!client || accountOf(client) !== account || !client.phoneState) return false;
+      const state = await client.phoneState().catch(() => null);
+      const running = state?.phone;
+      if (!running || (running.state !== "ready" && running.state !== "starting")) return false;
+      if (device && running.device !== device) return false;
+      return true;
     },
 
     dispose(): void {

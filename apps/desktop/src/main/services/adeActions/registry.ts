@@ -384,7 +384,8 @@ import { buildCloudSignInActions } from "../adeCloud/cloudSignInActions";
 import { claudePassVaultFromStore } from "../adeCloud/claudePassStore";
 import { MCP_SERVERS_SETTING_KEY } from "../../../shared/mcpRegistry";
 import { desktopMachineVaultService } from "../adeCloud/cloudVaultItems";
-import { buildCloudAgentActions } from "../adeCloud/cloudAgentActions";
+import { buildCloudAgentActionsBundle, CloudDeclined, type CloudApproval } from "../adeCloud/cloudAgentActions";
+import { isCloudPhoneDevice, type CloudPhoneDevice } from "../../../shared/cloudPhone";
 import { createCloudLaneAccount } from "../adeCloud/cloudLaneAccount";
 import { cloudDiskGrowHost } from "../adeCloud/cloudDiskGrowHost";
 import type { KeptLaneRestoreProject } from "../../../../../ade-cli/src/services/cloudChats/keptLaneRestore";
@@ -5121,8 +5122,14 @@ function reportCloudPhoneFailure(action: string, error: unknown): void {
  * with captures filed to THIS project's proof drawer. Every call's failure is
  * reported (`reportCloudPhoneFailure`) and then thrown on unchanged.
  */
-function cloudPhoneDomainFor(runtime: AdeRuntime): CloudPhoneService {
-  const domain = cloudPhoneCallsFor(runtime);
+type CloudPhoneStartApprover = (args: {
+  approval: CloudApproval;
+  device?: CloudPhoneDevice | null;
+  projectOrigin?: string | null;
+}) => Promise<{ counted: () => void; release: () => void }>;
+
+function cloudPhoneDomainFor(runtime: AdeRuntime, approvePhoneStart: CloudPhoneStartApprover): CloudPhoneService {
+  const domain = cloudPhoneCallsFor(runtime, approvePhoneStart);
   const reported = { ...domain } as Record<string, unknown>;
   for (const [action, value] of Object.entries(domain)) {
     if (typeof value !== "function" || action === "dispose") continue;
@@ -5139,16 +5146,22 @@ function cloudPhoneDomainFor(runtime: AdeRuntime): CloudPhoneService {
   return reported as CloudPhoneService;
 }
 
-function cloudPhoneCallsFor(runtime: AdeRuntime): CloudPhoneService {
+function cloudPhoneCallsFor(runtime: AdeRuntime, approvePhoneStart: CloudPhoneStartApprover): CloudPhoneService {
   const service = cloudPhoneServiceFor(runtime);
   const broker = runtime.computerUseArtifactBrokerService;
   const proof = broker ? { ingest: (request: Parameters<typeof broker.ingest>[0]) => broker.ingest(request), projectRoot: runtime.projectRoot ?? null } : null;
-  const guard = cloudPhoneAgentGuard(runtime);
+  const guard = cloudPhoneAgentGuard(runtime, service, approvePhoneStart);
   const planGuard = cloudPhonePlanGuard(runtime);
   const guarded = <A, R>(run: (args: A) => Promise<R>) => async (args: A): Promise<R> => {
-    await guard(args);
+    const slot = await guard(args);
     rememberCloudPhoneChat(args, runtime);
-    return await run(args);
+    try {
+      const result = await run(args);
+      slot?.counted();
+      return result;
+    } finally {
+      slot?.release();
+    }
   };
   return {
     ...service,
@@ -5189,44 +5202,61 @@ function cloudPhonePlanGuard(runtime: AccountDomainRuntime): (args: unknown) => 
 }
 
 /**
- * The phone spends the account's credits (and extra credits, which cost
- * money), so an agent nobody watches (a full-auto chat, an automation run, an
- * app on ADE MCP) uses it only when the person lets such agents spend
- * (`unattendedSpend`, the same switch as hours); a chat in plan mode never.
- * A person, and an attended chat, go ahead: the phone stops when the credits
- * run out unless the person turned extra credits on. Who is asking is the
- * `approval` the RPC server stamped (`adeRpcServer.ts`), never the caller's word.
+ * The DAEX Cloud iPhone uses the same approval rules as cloud computers:
+ * - Plan mode is always refused, even if a phone is already running.
+ * - A person (`approval.by === "person"`) goes ahead with no card.
+ * - Once a matching phone session is running (`isSessionActive`), taps,
+ *   screenshots and follow-up calls never ask again.
+ * - Starting a new session asks once in a normal chat (with the same three
+ *   always-allow choices saved under kind `"iphone"`, separate from Linux and
+ *   Mac), and enforces `unattendedSpend`, `machinesPerDay` and credits for
+ *   full-auto chats, automations and DAEX MCP apps.
  */
-function cloudPhoneAgentGuard(runtime: AccountDomainRuntime): (args: unknown) => Promise<void> {
-  const limits = createCloudAgentLimitsStore({
-    vault: () => (runtime.accountAuthService?.getStatus().signedIn === true && runtime.accountVaultStore
-      ? cloudVaultFromStore(runtime.accountVaultStore, CLOUD_AGENT_LIMITS_VAULT_KEY)
-      : null),
-    machineStore: () => cloudMachineStore(),
-    logger: runtime.logger,
-  });
+function cloudPhoneAgentGuard(
+  runtime: AccountDomainRuntime,
+  service: CloudPhoneService,
+  approvePhoneStart: CloudPhoneStartApprover,
+): (args: unknown) => Promise<{ counted: () => void; release: () => void } | null> {
   const chats = runtime.agentChatService ?? null;
+  const inFlight = new Map<string, Promise<void>>();
   return async (args) => {
-    const approval = args && typeof args === "object" && !Array.isArray(args) ? (args as { approval?: unknown }).approval : null;
-    const stamp = approval && typeof approval === "object" ? approval as { by?: unknown; chatSessionId?: unknown; viaAdeMcp?: unknown; automation?: unknown } : null;
-    if (!stamp || stamp.by === "person") return;
+    const obj = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
+    const rawApproval = obj?.approval;
+    const stamp = rawApproval && typeof rawApproval === "object"
+      ? rawApproval as { by?: unknown; chatSessionId?: unknown; viaAdeMcp?: unknown; automation?: unknown }
+      : null;
+    if (!stamp || stamp.by === "person") return null;
     const chatSessionId = typeof stamp.chatSessionId === "string" && stamp.chatSessionId.trim() ? stamp.chatSessionId.trim() : null;
     const level = chatSessionId ? chats?.getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null : null;
     if (level === "plan") throw planModeRefusal();
-    const automation = stamp.automation === true
-      || (chatSessionId && chats ? Boolean((await chats.getSessionSummary(chatSessionId).catch(() => null))?.automationRunId) : false);
-    // A chat watched by a person goes ahead. An agent with no chat (a script, a
-    // terminal agent) has nobody to ask, so it is held to the limits too.
-    if (chatSessionId && stamp.viaAdeMcp !== true && !automation && level !== "full-auto") return;
-    const allowed = await limits.read().then((read) => read.unattendedSpend, (error: unknown) => {
-      runtime.logger.warn("cloud_phone.agent_limits_read_failed", { error: error instanceof Error ? error.message : String(error) });
-      return false;
-    });
-    if (!allowed) {
-      throw new CloudPhoneError(
-        `Agents nobody watches (full-auto chats, automations, ${BRAND.NAME} MCP apps) may not use the ${BRAND.CLOUD_NAME} iPhone: your settings say they ask before anything that uses credits. The person can change it in Settings › Integrations › ${BRAND.CLOUD_NAME} › What agents may do.`,
-        "declined",
-      );
+    const device = isCloudPhoneDevice(obj?.device) ? obj.device : null;
+    // Already running: never ask on taps, screenshots, launches, or follow-up calls.
+    if (await service.isSessionActive(device)) return null;
+    const approval: CloudApproval = {
+      by: "agent",
+      chatSessionId,
+      ...(stamp.viaAdeMcp === true ? { viaAdeMcp: true } : {}),
+      ...(stamp.automation === true ? { automation: true } : {}),
+    };
+    const lockKey = `${chatSessionId ?? "unbound"}:${device ?? "any"}`;
+    // Serialize concurrent calls before the phone boots so two parallel calls
+    // from the same chat never pop duplicate approval cards.
+    while (inFlight.has(lockKey)) {
+      await inFlight.get(lockKey)!.catch(() => undefined);
+      if (await service.isSessionActive(device)) return null;
+    }
+    let releaseLock!: () => void;
+    const lockPromise = new Promise<void>((resolve) => { releaseLock = resolve; });
+    inFlight.set(lockKey, lockPromise);
+    try {
+      if (await service.isSessionActive(device)) return null;
+      return await approvePhoneStart({ approval, device });
+    } catch (error) {
+      if (error instanceof CloudDeclined) throw new CloudPhoneError(error.message, "declined");
+      throw error;
+    } finally {
+      if (inFlight.get(lockKey) === lockPromise) inFlight.delete(lockKey);
+      releaseLock();
     }
   };
 }
@@ -5323,7 +5353,7 @@ async function chatHolding(chatSessionId: string, here: CloudCardChatService): P
   return (await cloudCardChatLocator?.(chatSessionId).catch(() => null)) ?? here;
 }
 
-function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
+function buildCloudDomainBundle(runtime: AccountDomainRuntime): { service: OpaqueService; approvePhoneStart: CloudPhoneStartApprover } {
   const signedIn = () => runtime.accountAuthService?.getStatus().signedIn === true;
   const credentials = cloudAccessDeps(runtime);
   // ADE's account server for this account, or null when signed out.
@@ -5377,7 +5407,7 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
     changed: () => undefined,
     logger: runtime.logger,
   });
-  const verbs = buildCloudAgentActions({
+  const { actions: verbs, approvePhoneStart } = buildCloudAgentActionsBundle({
     machines,
     limits: agentLimits,
     desktop: () => runtime.getCloudDesktop?.() ?? null,
@@ -5478,13 +5508,20 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
     logger: runtime.logger,
   });
   return {
-    ...verbs,
-    ...cloudSignIns,
-    ...savedChatReads(credentials),
-    ...keptLaneRestoreActions(runtime),
-    /** Whether ADE Cloud exists for this account; the only `cloud` action served when it doesn't. */
-    access: async () => ({ enabled: await cloudAccessEnabled(credentials) }),
+    service: {
+      ...verbs,
+      ...cloudSignIns,
+      ...savedChatReads(credentials),
+      ...keptLaneRestoreActions(runtime),
+      /** Whether ADE Cloud exists for this account; the only `cloud` action served when it doesn't. */
+      access: async () => ({ enabled: await cloudAccessEnabled(credentials) }),
+    },
+    approvePhoneStart,
   };
+}
+
+function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
+  return buildCloudDomainBundle(runtime).service;
 }
 
 /**
@@ -5988,8 +6025,13 @@ export function getAdeActionDomainServices(
     mac_apps: buildMacAppsDomainService(runtime),
     composio_apps: buildComposioAppsDomainService(runtime),
     integration_connect: buildIntegrationConnectDomainService(runtime),
-    cloud: buildCloudDomainService(runtime),
-    cloud_phone: toService(cloudPhoneDomainFor(runtime)),
+    ...(() => {
+      const cloudBundle = buildCloudDomainBundle(runtime);
+      return {
+        cloud: cloudBundle.service,
+        cloud_phone: toService(cloudPhoneDomainFor(runtime, cloudBundle.approvePhoneStart)),
+      };
+    })(),
     mcp_registry: buildMcpRegistryDomainService(runtime),
     account_settings: buildAccountSettingsDomainService(runtime),
     account_vault: buildAccountVaultDomainService(runtime),
