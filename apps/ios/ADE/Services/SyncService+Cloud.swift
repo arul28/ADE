@@ -1662,7 +1662,9 @@ extension SyncService {
   /// those publishes ran. False when either read got no answer.
   func readCloudForPull() async -> Bool {
     async let machines: Void = AccountService.shared.loadMachines()
-    async let projects: Void = AccountProjectStore.shared.refresh()
+    // `startingNow`: a read already out may have started before a new project
+    // copy was published; join it, then run one that starts after this pull.
+    async let projects: Void = AccountProjectStore.shared.refresh(startingNow: true)
     await refreshCloudServerInstances()
     await machines
     await projects

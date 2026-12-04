@@ -402,6 +402,23 @@ final class ProjectHostRecoveryTests: XCTestCase {
         currentConnectionGeneration: 7
       )
     )
+    // A write the host is still running on the open link lost no transport.
+    XCTAssertTrue(
+      syncProjectHostRecoveryLostTransport(
+        error: SyncRequestTimeout.stillRunningError(machineName: "Mac Studio"),
+        sentAtConnectionGeneration: 7,
+        currentConnectionGeneration: 7
+      )
+    )
+    // A socket close is code 24 too: it is not a running write, so the same
+    // generation leaves nothing to hold.
+    XCTAssertFalse(
+      syncProjectHostRecoveryLostTransport(
+        error: syncSocketCloseError(closeCodeRawValue: 1006, reason: nil),
+        sentAtConnectionGeneration: 7,
+        currentConnectionGeneration: 7
+      )
+    )
   }
 
   func testAnsweredRejectionStillEndsTheRepair() {

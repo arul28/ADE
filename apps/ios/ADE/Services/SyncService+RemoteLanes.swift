@@ -155,6 +155,15 @@ func syncCloudMachineConsumesProjectLiveSlot(
   if let instance, instance.isResting || instance.isGone { return false }
   return true
 }
+
+/// The host whose repository the open project is: the account project's host
+/// when the account lists it, else the host of the open checkout's own origin
+/// (a repository not yet added to the account project list still has one).
+/// `owner/name` alone matches the same names on every Git host, so a nil host
+/// must not reach the cloud-lane match.
+func syncActiveProjectRepoHost(accountHost: String?, rosterOriginUrl: String?) -> String? {
+  nonEmptyTrimmed(accountHost)?.lowercased() ?? workRepoHost(originUrl: rosterOriginUrl)
+}
 @MainActor private var syncAutoPairRunning = false
 private let syncFleetAutoPairLog = Logger(subsystem: "com.ade.ios", category: "fleet")
 
@@ -188,13 +197,21 @@ extension SyncService {
 
   private func remoteReposForActiveProject(machines: [MachineFleet.Machine]) -> [WorkRemoteMachineRepo] {
     guard !machines.isEmpty, let activeProject else { return [] }
+    let rosterOrigin = rosterProject(for: activeProject)?.repoOriginUrl
     let identity = workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName)
-      ?? workRepoIdentity(originUrl: rosterProject(for: activeProject)?.repoOriginUrl)
+      ?? workRepoIdentity(originUrl: rosterOrigin)
+    // A repository the account does not list yet still has a host: the open
+    // checkout's own origin. Without it `owner/name` would match the same
+    // names on another Git host.
+    let account = accountCopiesOfActiveProject()
+      ?? syncActiveProjectRepoHost(accountHost: nil, rosterOriginUrl: rosterOrigin).map { host in
+        WorkAccountCopies(host: host) { _ in (ids: [], main: nil) }
+      }
     return workRemoteMachineRepos(
       machines: machines,
       identity: identity,
       folderKey: hubProjectFolderKey(activeProject.rootPath, displayName: activeProject.displayName),
-      account: accountCopiesOfActiveProject()
+      account: account
     )
   }
 
@@ -284,7 +301,10 @@ extension SyncService {
     let cloudKeys = syncActiveProjectAwakeCloudMachineKeys(
       instances: cloudServerInstances,
       identity: activeProjectRepoIdentity(),
-      accountHost: accountProject?.host
+      accountHost: syncActiveProjectRepoHost(
+        accountHost: accountProject?.host,
+        rosterOriginUrl: activeProject.flatMap { rosterProject(for: $0)?.repoOriginUrl }
+      )
     )
     for key in cloudKeys where seen.insert(key.lowercased()).inserted {
       keys.append(key)

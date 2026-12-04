@@ -750,11 +750,7 @@ final class MachineConnection {
     guard let request = pending.removeValue(forKey: requestId) else {
       if let waiter = lateWriteWaiters.removeValue(forKey: requestId) {
         lateWriteWaiterOrder.removeAll { $0 == requestId }
-        syncService?.handleLateWriteCommandResult(
-          action: waiter.action,
-          machineName: waiter.machineName,
-          result: result
-        )
+        applyLateWriteResult(waiter: waiter, result: result)
       }
       return
     }
@@ -768,6 +764,32 @@ final class MachineConnection {
       }
     }
     request.continuation.resume(with: result)
+  }
+
+  /// A write on this machine answered after this link's client wait ran out.
+  /// It is this machine's result: refresh this machine's roster so its lanes
+  /// and chats show the write. Never the focused machine's banner or
+  /// projections, which describe another computer.
+  private func applyLateWriteResult(waiter: LateWriteWaiter, result: Result<Any, Error>) {
+    switch result {
+    case .success(let raw):
+      do {
+        _ = try unwrapSyncCommandResponse(raw)
+      } catch {
+        let message = SyncUserFacingError.message(for: error)
+        machineConnectionLog.notice(
+          "late_write_result_failed action=\(waiter.action, privacy: .public) error=\(message, privacy: .public)"
+        )
+        return
+      }
+      machineConnectionLog.notice("late_write_result_succeeded action=\(waiter.action, privacy: .public)")
+      requestRosterSnapshot()
+    case .failure(let error):
+      let message = SyncUserFacingError.message(for: error)
+      machineConnectionLog.notice(
+        "late_write_result_failed action=\(waiter.action, privacy: .public) error=\(message, privacy: .public)"
+      )
+    }
   }
 
   /// Store a project's icon on this machine (its own project id and root), the

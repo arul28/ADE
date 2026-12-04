@@ -400,11 +400,13 @@ func isSyncRequestTimeoutError(_ error: Error) -> Bool {
 /// True when a non-queueable write command hit the phone's client wait while
 /// the link stayed open and the phone is still waiting for the host's real
 /// result (ADE-313). Callers must not offer a duplicate-creating "Try again".
+///
+/// The marker is the only tell: `code: 24` is already the socket-close and
+/// transport-silence error, which is an answered failure, not a running write.
 func isSyncWriteStillRunningError(_ error: Error) -> Bool {
   let nsError = error as NSError
   return nsError.domain == "ADE"
-    && (nsError.code == SyncRequestTimeout.stillRunningErrorCode
-      || nsError.userInfo[syncWriteStillRunningKey] as? Bool == true)
+    && nsError.userInfo[syncWriteStillRunningKey] as? Bool == true
 }
 
 private let syncReadCommandPrefixes = ["get", "list", "read", "search"]
@@ -1016,7 +1018,9 @@ enum SyncRequestTimeout {
   /// A launch cancel waits up to 15 s for an in-flight checkout, then runs a
   /// full lane delete — the desktop gives it 5 minutes for the same reason.
   static let chatLaunchCancelTimeoutNanoseconds: UInt64 = 300_000_000_000
-  static let stillRunningErrorCode = 24
+  /// Its own code, never 24: that is the socket-close and transport-silence
+  /// error, and code alone must never classify a running write.
+  static let stillRunningErrorCode = 39
   static let message = "The machine took too long to respond. Try again."
   static let chatSendMessage = "\(Brand.name) couldn't confirm whether this message started. Your draft was restored; check the transcript before sending again."
 

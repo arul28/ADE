@@ -2515,6 +2515,19 @@ extension SyncRecoveryPolicyTests {
     XCTAssertFalse(syncCloudMachineConsumesProjectLiveSlot(isCloud: true, instance: instances[3], isWaking: false))
     XCTAssertTrue(syncCloudMachineConsumesProjectLiveSlot(isCloud: true, instance: instances[2], isWaking: true))
     XCTAssertTrue(syncCloudMachineConsumesProjectLiveSlot(isCloud: true, instance: instances[0], isWaking: false))
+
+    // The account project's host decides when it has one; a repository the
+    // account does not list yet falls back to the open checkout's origin host,
+    // so `owner/name` cannot match the same names on another Git host.
+    XCTAssertEqual(
+      syncActiveProjectRepoHost(accountHost: "GitHub.com", rosterOriginUrl: "git.example.com/yoink-labs/learnt"),
+      "github.com"
+    )
+    XCTAssertEqual(
+      syncActiveProjectRepoHost(accountHost: nil, rosterOriginUrl: "git@git.example.com:yoink-labs/learnt.git"),
+      "git.example.com"
+    )
+    XCTAssertNil(syncActiveProjectRepoHost(accountHost: "  ", rosterOriginUrl: nil))
   }
 
   // MARK: - ADE-313: slow writes hold late-result waiter instead of double-running
@@ -2541,6 +2554,39 @@ extension SyncRecoveryPolicyTests {
     XCTAssertFalse(syncShouldHoldLateWriteResult(action: "chat.send", policy: explicitWrite, queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry))
     XCTAssertFalse(syncShouldHoldLateWriteResult(action: "lanes.rename", policy: queueableWrite, queueWhenOffline: true, attemptedLiveFailurePolicy: .enqueueSafely))
     XCTAssertTrue(syncShouldHoldLateWriteResult(action: "lanes.delete", policy: explicitWrite, queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry))
+
+    // One `bots.call` carries its method in `args`: the inner method decides,
+    // never the outer descriptor's policy.
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "chat.read"], policy: explicitWrite,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "getState"], policy: explicitWrite,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertTrue(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "chat.approve"], policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertTrue(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "updateNotes"], policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    XCTAssertTrue(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "ask"], policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    // `chat.send` keeps its own draft-restoring recovery.
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: ["method": "chat.send"], policy: explicitWrite,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
+    // A malformed call without a method falls back to the outer policy.
+    XCTAssertFalse(syncShouldHoldLateWriteResult(
+      action: "bots.call", args: nil, policy: explicitRead,
+      queueWhenOffline: false, attemptedLiveFailurePolicy: .preserveForManualRetry
+    ))
   }
 
   @MainActor
