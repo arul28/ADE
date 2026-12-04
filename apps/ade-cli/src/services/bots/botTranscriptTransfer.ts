@@ -270,7 +270,6 @@ async function pullLivePeerTranscript(
 
   if (hasMore && beforeOffset > 0) complete = false;
   const envelopes = pagesNewestFirst.reverse().flat();
-  if (!envelopes.length) return null;
   return { sourceSessionId: sessionId, envelopes, complete };
 }
 
@@ -325,6 +324,7 @@ export async function transferMovedBotTranscript(
   // 1. Live peer pull (already-online old home only, `wake: false`).
   let fullEnvelopes: AgentChatEventEnvelope[] | null = null;
   let partialEnvelopes: AgentChatEventEnvelope[] | null = null;
+  let confirmedEmpty = args.copy.sourceChat?.eventCount === 0 && !(args.copy.tail ?? "").trim();
   let resolvedSourceSessionId: string | null = sourceSessionIdHint;
   const peer = await pullLivePeerTranscript(deps, {
     botId: args.botId,
@@ -335,13 +335,17 @@ export async function transferMovedBotTranscript(
     deps.logger.warn("bots.move_peer_transcript_failed", { botId: args.botId, error: errorText(error) });
     return null;
   });
-  if (peer && peer.envelopes.length > 0) {
-    if (peer.complete) {
-      fullEnvelopes = peer.envelopes;
-      resolvedSourceSessionId = peer.sourceSessionId;
-    } else {
-      partialEnvelopes = peer.envelopes;
-      resolvedSourceSessionId = peer.sourceSessionId;
+  if (peer) {
+    if (peer.envelopes.length > 0) {
+      if (peer.complete) {
+        fullEnvelopes = peer.envelopes;
+        resolvedSourceSessionId = peer.sourceSessionId;
+      } else {
+        partialEnvelopes = peer.envelopes;
+        resolvedSourceSessionId = peer.sourceSessionId;
+      }
+    } else if (peer.complete && !(args.copy.tail ?? "").trim()) {
+      confirmedEmpty = true;
     }
   }
 
@@ -378,13 +382,17 @@ export async function transferMovedBotTranscript(
             });
           }
         }
-        if (saved && saved.envelopes.length > 0) {
-          if (!saved.olderPartLeftOut) {
-            fullEnvelopes = saved.envelopes;
-            resolvedSourceSessionId = saved.chat.chatId;
-          } else if (!partialEnvelopes || saved.envelopes.length > partialEnvelopes.length) {
-            partialEnvelopes = saved.envelopes;
-            resolvedSourceSessionId = saved.chat.chatId;
+        if (saved) {
+          if (saved.envelopes.length > 0) {
+            if (!saved.olderPartLeftOut) {
+              fullEnvelopes = saved.envelopes;
+              resolvedSourceSessionId = saved.chat.chatId;
+            } else if (!partialEnvelopes || saved.envelopes.length > partialEnvelopes.length) {
+              partialEnvelopes = saved.envelopes;
+              resolvedSourceSessionId = saved.chat.chatId;
+            }
+          } else if (saved.chat.lastSeq === 0 && !(args.copy.tail ?? "").trim()) {
+            confirmedEmpty = true;
           }
         }
       }
@@ -459,7 +467,7 @@ export async function transferMovedBotTranscript(
     };
   }
 
-  return { outcome: "none", imported: 0, totalEvents: 0 };
+  return { outcome: "none", imported: 0, totalEvents: 0, ...(confirmedEmpty ? { confirmedEmpty: true } : {}) };
 }
 
 /**

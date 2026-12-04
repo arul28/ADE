@@ -113,6 +113,8 @@ export type CtoConversationImportResult = {
   outcome: "full" | "tail" | "none" | "already";
   imported: number;
   totalEvents: number;
+  /** True when the source home or copy confirmed the scout genuinely had no messages yet. */
+  confirmedEmpty?: boolean;
 };
 
 export type CtoTakenCopyRecord = {
@@ -874,8 +876,12 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       }
       // If the old home had a conversation (recorded source chat or non-empty
       // tail) yet nothing could be imported, leave the move un-taken so adopt
-      // retries once the old home or account copy becomes reachable.
-      const expectedConversation = Boolean(copy.sourceChat?.sessionId || fromHome?.sessionId || copy.tail.trim());
+      // retries once the old home or account copy becomes reachable. Allow a
+      // confirmed empty scout (zero events and empty tail) to finish moving.
+      const confirmedEmptySource = Boolean(imported.confirmedEmpty)
+        || (copy.sourceChat?.eventCount === 0 && !copy.tail.trim());
+      const expectedConversation = !confirmedEmptySource
+        && Boolean(copy.sourceChat?.sessionId || fromHome?.sessionId || copy.tail.trim());
       if (imported.outcome === "none" && expectedConversation) {
         logger.warn("cto.account_copy_transcript_missing_retry", {
           hasSourceChat: Boolean(copy.sourceChat?.sessionId || fromHome?.sessionId),
