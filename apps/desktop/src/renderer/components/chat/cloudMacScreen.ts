@@ -385,11 +385,11 @@ export class CloudMacScreen {
         // A page that never said anything may well be drawing: don't cover it.
         if (this.frame) this.settle(this.frame);
         if (!this.reported) {
-          captureProblem("The DAEX Cloud Mac's viewer page reported nothing", { level: "warning" });
+          captureProblem("The DAEX Cloud Mac's viewer page reported nothing", { level: "warning", fingerprint: ["cloud-mac-view", "silent"] });
           this.set({ live: null });
           return;
         }
-        if (!this.state.gaveUp) captureProblem("The DAEX Cloud Mac's viewer page showed no picture", { level: "warning" });
+        if (!this.state.gaveUp) captureProblem("The DAEX Cloud Mac's viewer page showed no picture", { level: "warning", fingerprint: ["cloud-mac-view", "no-picture"] });
         this.set({ gaveUp: true });
         this.stuckTimer = window.setTimeout(() => {
           this.stuckTimer = undefined;
