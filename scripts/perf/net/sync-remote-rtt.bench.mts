@@ -361,12 +361,18 @@ async function main(): Promise<void> {
     const startOut = runNode([measureBrainScript, "start", "--dir", brainDir, "--n", "host", "--cli", cliPath]);
     started = true;
     const brainInfo = JSON.parse(startOut.trim().split("\n").pop()!);
-    const syncPort = Number(brainInfo.syncPort);
+    let syncPort = Number(brainInfo.syncPort);
     if (!syncPort || syncPort === 8787) throw new Error(`Refusing unsafe syncPort=${syncPort}`);
 
-    // Register synthetic project on host brain, boot its project host so runtime RPC is advertised, and configure PIN.
+    // Register synthetic project on host brain, then restart it once so it hosts
+    // the project at start and enables `allowDirectPinRuntimeHost` (`rpcChannel: true`)
+    // deterministically across macOS, Linux, and Windows (matches rig.mjs).
     runNode([measureBrainScript, "cli", "--dir", brainDir, "--n", "host", "--cli", cliPath, "--cwd", projectDir, "--", "projects", "add", projectDir]);
-    runNode([measureBrainScript, "cli", "--dir", brainDir, "--n", "host", "--cli", cliPath, "--cwd", projectDir, "--", "lanes", "list", "--json"]);
+    runNode([measureBrainScript, "stop", "--dir", brainDir, "--n", "host"]);
+    const restartOut = runNode([measureBrainScript, "start", "--dir", brainDir, "--n", "host", "--cli", cliPath]);
+    const restartedInfo = JSON.parse(restartOut.trim().split("\n").pop()!);
+    syncPort = Number(restartedInfo.syncPort);
+    if (!syncPort || syncPort === 8787) throw new Error(`Refusing unsafe syncPort=${syncPort}`);
     const secretsDir = path.join(brainDir, "home", ".ade", "secrets");
     fs.mkdirSync(secretsDir, { recursive: true });
     fs.writeFileSync(
