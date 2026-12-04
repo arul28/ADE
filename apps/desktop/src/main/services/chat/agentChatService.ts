@@ -1247,11 +1247,10 @@ import {
 } from "./ctoQuietTurn";
 import { createCtoReviewTurns, ctoLearnedEvent } from "./ctoLearningLoop";
 import {
-  addCtoReactionFeedback,
   ctoReactableMessage,
   ctoReactionFeedbackSinceLastTurn,
   parseCtoReactionFeedback,
-  removeCtoReactionFeedback,
+  recordCtoReactionChange,
   restoreCtoReactionFeedback,
   settleCtoReactionFeedback,
   stageCtoReactionFeedback,
@@ -1259,9 +1258,9 @@ import {
   type CtoReactionFeedbackQueue,
 } from "./ctoReactionFeedback";
 import {
-  CTO_REACTION_ACTION_DEBOUNCE_MS,
-  buildCtoReactionActionPrompt,
-  decideCtoReactionAction,
+  CTO_REACTION_WAKE_DEBOUNCE_MS,
+  CTO_REACTION_WAKE_REASON,
+  buildCtoReactionWakePrompt,
 } from "./ctoReactionActions";
 import {
   CrossMachineHandoffReturnRefusedError,
@@ -6946,16 +6945,11 @@ type ManagedChatSession = {
    * (`ctoReactionFeedbackSinceLastTurn`).
    */
   ctoReactionFeedback?: CtoReactionFeedbackQueue;
-  /** CTO only: debounced actionable reaction (👍 approve / 👎 stop) timer, cancelled on undo/swap/new message. */
+  /** CTO only: debounced silent reaction wake timer, reset on each reaction and cancelled on net no-op or new person message. */
   ctoReactionActionPending?: {
     timer: ReturnType<typeof setTimeout>;
     token: number;
-    action: "approve" | "stop_and_ask";
-    targetKey: string;
-    partId?: string;
   } | null;
-  /** CTO only: dedupe keys for approval reactions that already triggered a turn. */
-  ctoReactionActedKeys?: Set<string>;
   preferredExecutionLaneId: string | null;
   selectedExecutionLaneId: string | null;
   lastLaneDirectiveKey: string | null;
@@ -29045,7 +29039,23 @@ export function createAgentChatService(args: {
     }
     if (managed.session.identityKey === "cto") {
       managed.ctoTurn ??= newCtoQuietTurnState();
+      const wasSilentWake = Boolean(managed.ctoTurn.silentWake);
+      if (decoratedEvent.type === "status" && wasSilentWake && decoratedEvent.silentTurn === undefined) {
+        decoratedEvent = { ...decoratedEvent, silentTurn: true };
+      }
       if (stepCtoQuietTurn(managed.ctoTurn, decoratedEvent, managed.session.provider)) return;
+      if (wasSilentWake && !managed.ctoTurn.silentWake && decoratedEvent.type !== "done") {
+        // Silent reaction wake just promoted to visible (replied, ran a real
+        // tool, or asked the person): notify clients so the working indicator
+        // and Scouts rail appear immediately.
+        commitChatEvent(managed, {
+          type: "status",
+          turnStatus: "started",
+          silentTurn: false,
+          ...("turnId" in decoratedEvent && decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
+        }, options);
+        scheduleBotStatus(managed);
+      }
       // Attach `replyTo` on scout replies when an explicit target was set or
       // when the turn knows which person message it is answering (the renderer
       // hides the indicator whenever the target sits directly above the reply).
@@ -29226,6 +29236,13 @@ export function createAgentChatService(args: {
         if (storedEvent.status === "completed") {
           managed.ctoFreshThreadUnused = false;
           noteCtoTurnForStory(managed);
+        }
+        if (
+          managed.ctoReactionFeedback?.pending.length
+          && !managed.ctoReactionActionPending
+          && !hasLivePendingInput(managed)
+        ) {
+          scheduleCtoReactionWake(managed);
         }
       }
     }
@@ -76205,6 +76222,66 @@ export function createAgentChatService(args: {
 
   let ctoReactionActionSeq = 0;
 
+  /**
+   * Schedules a single debounced silent wake for a scout after the person's
+   * last reaction change settles (4 s). Coalesces bursts of reactions into one
+   * wake, steers without interrupting if the scout is already working, and
+   * holds off while a pending input/approval card is open.
+   */
+  const scheduleCtoReactionWake = (managed: ManagedChatSession): void => {
+    cancelPendingCtoReactionAction(managed);
+    if (managed.deleted || managed.session.archivedAt) return;
+    if (!managed.ctoReactionFeedback?.pending.length) return;
+    const sessionId = managed.session.id;
+    const token = ++ctoReactionActionSeq;
+    const timer = setTimeout(() => {
+      if (managed.ctoReactionActionPending?.token !== token) return;
+      managed.ctoReactionActionPending = null;
+      if (managed.deleted || managed.session.archivedAt) return;
+      const liveFeedback = managed.ctoReactionFeedback;
+      if (!liveFeedback?.pending.length) return;
+      const liveHasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
+      if (liveHasPendingInput) {
+        // Never wake or auto-approve while a tool/input card waits on the person.
+        // Keep the batch in `pending`; `onCtoTurnSettled` will reschedule once the card clears.
+        return;
+      }
+      const batch = liveFeedback.pending.slice();
+      liveFeedback.pending = [];
+      persistChatState(managed);
+      const liveTurnActive = managed.session.status === "active" || runtimeMidTurn(managed);
+      if (!liveTurnActive) {
+        managed.ctoTurn ??= newCtoQuietTurnState();
+        managed.ctoTurn.silentWakePending = true;
+        managed.ctoTurn.silentWake = true;
+      }
+      const prompt = buildCtoReactionWakePrompt(batch);
+      void steer({
+        sessionId,
+        text: prompt,
+        metadata: {
+          hostContinuation: {
+            reason: CTO_REACTION_WAKE_REASON,
+          },
+        },
+      }).catch((error) => {
+        if (!liveTurnActive && managed.ctoTurn) {
+          managed.ctoTurn.silentWakePending = false;
+          managed.ctoTurn.silentWake = false;
+        }
+        restoreCtoReactionFeedback(liveFeedback, batch);
+        persistChatState(managed);
+        logger.warn("agent_chat.cto_reaction_wake_failed", {
+          sessionId,
+          count: batch.length,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, CTO_REACTION_WAKE_DEBOUNCE_MS);
+    timer.unref?.();
+    managed.ctoReactionActionPending = { timer, token };
+  };
+
   const reactToMessage = async (args: AgentChatReactToMessageArgs): Promise<AgentChatReactToMessageResult> => {
     const isRemoval = args.emoji === null || (args.emoji as unknown) === "";
     const emoji = isRemoval ? null : normalizeChatReactionEmoji(args.emoji);
@@ -76244,117 +76321,22 @@ export function createAgentChatService(args: {
       ...(emoji ? {} : { removed: true as const }),
       ...(part ? { part } : {}),
     });
-    if (emoji) {
-      addCtoReactionFeedback(feedback.pending, {
-        targetKey,
-        emoji,
-        quote: message.quote,
-        ...(part ? { partId: part.id, partQuote: part.quote } : {}),
-      });
-    } else {
-      removeCtoReactionFeedback(feedback.pending, targetKey, part?.id);
-    }
+    recordCtoReactionChange(feedback.pending, {
+      targetKey,
+      emoji,
+      previousEmoji: currentForTarget,
+      quote: message.quote,
+      ...(part ? { partId: part.id, partQuote: part.quote } : {}),
+    });
     persistChatState(managed);
     onCtoMessageReaction?.();
 
-    // Debounced autonomous action for 👍 (approve question) / 👎 (stop & ask).
-    // Any quick change or undo cancels the pending timer so at most one turn runs.
-    const turnActive = managed.session.status === "active";
-    const hasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
-    const decision = decideCtoReactionAction({
-      emoji,
-      isNewestAssistantMessage: message.isNewestAssistantMessage,
-      hasNewerPersonMessage: message.hasNewerPersonMessage,
-      turnActive,
-      hasPendingInput,
-      messageText: message.text,
-      partQuote: part?.quote ?? null,
-    });
-    cancelPendingCtoReactionAction(managed);
-    if (decision === "approve" || decision === "stop_and_ask") {
-      const actionKey = `${decision}:${targetKey}:${part?.id ?? ""}`;
-      if (!(decision === "approve" && managed.ctoReactionActedKeys?.has(actionKey))) {
-        const token = ++ctoReactionActionSeq;
-        const timer = setTimeout(() => {
-          if (managed.ctoReactionActionPending?.token !== token) return;
-          managed.ctoReactionActionPending = null;
-          if (managed.deleted || managed.session.archivedAt) return;
-          const latestEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
-          const latest = ctoReactableMessage(latestEvents, targetKey);
-          if (!latest) return;
-          const liveEmoji = part ? (latest.partReactions.get(part.id)?.emoji ?? null) : latest.current;
-          if (liveEmoji !== emoji) return;
-          const liveTurnActive = managed.session.status === "active";
-          const liveHasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
-          if (
-            decision === "approve"
-            && (liveTurnActive || liveHasPendingInput || !latest.isNewestAssistantMessage || latest.hasNewerPersonMessage)
-          ) {
-            return;
-          }
-          managed.ctoReactionActedKeys ??= new Set();
-          managed.ctoReactionActedKeys.add(actionKey);
-          // Remove from passive feedback so the new turn doesn't double-report it.
-          const liveFeedback = ctoReactionFeedbackFor(managed, latestEvents);
-          removeCtoReactionFeedback(liveFeedback.pending, targetKey, part?.id);
-          persistChatState(managed);
-          const prompt = buildCtoReactionActionPrompt(decision, {
-            quote: latest.quote,
-            partQuote: part?.quote ?? null,
-          });
-          const actionEmoji = decision === "approve" ? ("👍" as const) : ("👎" as const);
-          const actionMeta = {
-            ctoReactionAction: {
-              kind: decision,
-              targetKey,
-              emoji: actionEmoji,
-              ...(part ? { partId: part.id } : {}),
-            },
-            hostContinuation: {
-              reason: "cto_reaction_action" as const,
-              label: decision === "approve" ? "Approved with 👍" : "Stopped with 👎",
-            },
-          };
-          void steer({
-            sessionId,
-            text: prompt,
-            metadata: actionMeta,
-            ...(decision === "stop_and_ask" && liveTurnActive ? { dispatchMode: "interrupt" as const } : {}),
-          }).catch((error) => {
-            managed.ctoReactionActedKeys?.delete(actionKey);
-            // Restore passive feedback only if the current reaction still matches the failed action.
-            const failedEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
-            const currentMsg = ctoReactableMessage(failedEvents, targetKey);
-            const currentLiveEmoji = currentMsg
-              ? (part ? (currentMsg.partReactions.get(part.id)?.emoji ?? null) : currentMsg.current)
-              : null;
-            if (currentLiveEmoji === actionEmoji) {
-              const failedFeedback = ctoReactionFeedbackFor(managed, failedEvents);
-              addCtoReactionFeedback(failedFeedback.pending, {
-                targetKey,
-                emoji: actionEmoji,
-                quote: latest.quote,
-                ...(part ? { partId: part.id, partQuote: part.quote } : {}),
-              });
-              persistChatState(managed);
-            }
-            logger.warn("agent_chat.cto_reaction_action_failed", {
-              sessionId,
-              targetKey,
-              decision,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
-        }, CTO_REACTION_ACTION_DEBOUNCE_MS);
-        timer.unref?.();
-        managed.ctoReactionActionPending = {
-          timer,
-          token,
-          action: decision,
-          targetKey,
-          ...(part ? { partId: part.id } : {}),
-        };
-      }
+    // Debounced silent wake after the last reaction settles (4 s). A net no-op
+    // (e.g. adding then removing before the timer fires) cancels any wake.
+    if (feedback.pending.length > 0) {
+      scheduleCtoReactionWake(managed);
+    } else {
+      cancelPendingCtoReactionAction(managed);
     }
 
     return { targetKey, emoji, ...(part ? { part } : {}), changed: true };
@@ -82002,6 +81984,7 @@ export function createAgentChatService(args: {
       ...(liveSession?.status === "active"
         ? { turnOpenWorkCount: liveManaged?.turnOpenWork?.size ?? 0 }
         : {}),
+      ...(liveManaged?.ctoTurn?.silentWake ? { silentTurn: true as const } : {}),
       // Omitted when nothing is live, like every other optional field here: a
       // zero record carries no information and would ride along on every
       // summary read for every session.
@@ -85328,7 +85311,8 @@ export function createAgentChatService(args: {
     const botId = scoutIdOfSession(managed.session);
     if (!botId) return;
     const sessionId = managed.session.id;
-    const working = managed.session.status === "active" || runtimeMidTurn(managed) || Boolean(managed.botAskInFlight);
+    const silentWake = Boolean(managed.ctoTurn?.silentWake);
+    const working = !silentWake && (managed.session.status === "active" || runtimeMidTurn(managed) || Boolean(managed.botAskInFlight));
     const handRaisedAt = sessionService.get(sessionId)?.attentionRequestedAt ?? null;
     const needsYou = hasLivePendingInput(managed) || Boolean(handRaisedAt);
     const reply = managed.botLastReply ?? null;

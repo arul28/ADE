@@ -327,7 +327,8 @@ struct WorkChatMessageFold {
       // shows what came of it.
       if envelope.userMessageAdeReason == "cto_child_report"
           || envelope.userMessageAdeReason == "cto_review"
-          || envelope.userMessageAdeReason == "cto_reaction_action" { return }
+          || envelope.userMessageAdeReason == "cto_reaction_action"
+          || envelope.userMessageAdeReason == "cto_reaction_wake" { return }
       if let steerId {
         consumedSettledSteerIds.insert(steerId)
         if hiddenSteerIds.contains(steerId) { return }
@@ -1446,6 +1447,7 @@ func makeWorkChatEnvelope(from entry: AgentChatEventEnvelope) -> WorkChatEnvelop
   envelope.userMessageFromSideChat = entry.userMessageFromSideChat
   envelope.userMessageAdeReason = entry.userMessageAdeReason
   envelope.userMessageAdeReasonLabel = entry.userMessageAdeReasonLabel
+  envelope.statusSilentTurn = entry.statusSilentTurn
   envelope.userMessageGuestAuthorName = entry.userMessageGuestAuthorName
   envelope.userMessageBotAuthor = entry.userMessageBotAuthor
   envelope.userMessageIsRecoveryHandOff = entry.userMessageIsRecoveryHandOff

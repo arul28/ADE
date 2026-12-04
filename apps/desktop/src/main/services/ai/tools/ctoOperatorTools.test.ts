@@ -1397,6 +1397,79 @@ describe("createCtoOperatorTools", () => {
     expect(simulated).toMatchObject({ success: false, error: "Declined by the user: Not yet" });
   });
 
+  it("gates runMachineAction directly from ADE_ACTION_ACCESS, fails closed on writes/unknown, and asks for sensitive personal reads", async () => {
+    const home = { machineId: "home-id", name: "MacBook", isThisMachine: true };
+    const win = { machineId: "win-id", name: "windows", isThisMachine: false };
+    const runAction = vi.fn(async () => ({ ok: true }));
+    const requestApproval = vi.fn(async () => ({ approved: true }));
+    const crossMachine = {
+      homeMachine: () => home,
+      resolveMachine: vi.fn(async (query: string) => query === "windows" ? win : home),
+      listMachines: vi.fn(async () => ({ state: "ok", projectOrigin: null, machines: [] })),
+      runAction,
+      listActions: vi.fn(async () => ({ count: 0, actions: [] })),
+      peekRoster: () => null,
+    };
+    const tools = createCtoOperatorTools(buildDeps({
+      crossMachine: crossMachine as any,
+      requestApproval,
+    }));
+
+    // Declared reads without a read-verb prefix run straight away with no approval card.
+    const agStatus = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "ai",
+      action: "antigravitySignInStatus",
+    } as never) as any;
+    const cliStatus = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "ai",
+      action: "cliLoginStatus",
+    } as never) as any;
+    expect(agStatus).toMatchObject({ success: true, readOnly: true });
+    expect(cliStatus).toMatchObject({ success: true, readOnly: true });
+    expect(requestApproval).not.toHaveBeenCalled();
+
+    // Declared writes whose names start with a read verb still require approval.
+    const portLease = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "lane",
+      action: "portGetLease",
+    } as never) as any;
+    const webhookList = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "automations",
+      action: "webhookList",
+    } as never) as any;
+    const unknownAction = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "future_domain",
+      action: "getSomethingNew",
+    } as never) as any;
+    expect(portLease).toMatchObject({ success: false, error: expect.stringContaining("changes something") });
+    expect(webhookList).toMatchObject({ success: false, error: expect.stringContaining("changes something") });
+    expect(unknownAction).toMatchObject({ success: false, error: expect.stringContaining("changes something") });
+
+    // Sensitive personal-data reads still ask with "Access on <machine>" and report readOnly: true.
+    const textsMissingPurpose = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "messages",
+      action: "recent",
+    } as never) as any;
+    expect(textsMissingPurpose).toMatchObject({ success: false, error: expect.stringContaining("personal data") });
+
+    const textsApproved = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "messages",
+      action: "recent",
+      purpose: "check for the verification code",
+    } as never) as any;
+    expect(textsApproved).toMatchObject({ success: true, readOnly: true });
+    expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Access on windows",
+    }));
+  });
+
   it("answers a usage summary by default and the full breakdowns only when asked", async () => {
     // The owner's 2026-10-24 run: the whole snapshot is about 1 MB, more than
     // an agent can read, and the daily breakdowns are nearly all of it. The

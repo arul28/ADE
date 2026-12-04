@@ -43,6 +43,13 @@ export type CtoQuietTurnState = {
   correction: string | null;
   /** A review turn's message is in: that turn writes no text, whenever it starts. */
   reviewPending: boolean;
+  /**
+   * True while a silent background wake (e.g. reaction) is running and has not
+   * yet emitted visible text, non-`noReply` tool work, or a user request.
+   */
+  silentWake: boolean;
+  /** A silent wake's opening message is staged: the turn starts with `silentWake: true`. */
+  silentWakePending: boolean;
   /** The person's message that started this turn (auto-attached as `replyTo` on replies when known). */
   replyTarget: AgentChatReplyTo | null;
   /** Explicitly chosen by the scout via `replyTo` tool for its next reply; cleared once attached. */
@@ -65,6 +72,8 @@ export function newCtoQuietTurnState(): CtoQuietTurnState {
     reactTarget: null,
     correction: null,
     reviewPending: false,
+    silentWake: false,
+    silentWakePending: false,
     replyTarget: null,
     explicitReplyTo: null,
     midTaskTargets: [],
@@ -168,6 +177,14 @@ function ctoTurnReadsNewMessage(
 export function startCtoQuietTurn(state: CtoQuietTurnState): void {
   state.quiet = state.reviewPending ? { turnId: null, review: true } : null;
   state.reviewPending = false;
+  state.silentWake = state.silentWakePending;
+  state.silentWakePending = false;
+}
+
+const NO_REPLY_TOOL_RE = /(?:^|__|[./:])noReply$/;
+
+function isNoReplyToolName(tool: string | null | undefined): boolean {
+  return typeof tool === "string" && NO_REPLY_TOOL_RE.test(tool.trim());
 }
 
 const DELEGATION_TOOL_RE = /(?:^|__|:)(?:spawnChat|messageChat|sendToChat|respondToChat|Agent|subagent)$/i;
@@ -225,6 +242,7 @@ export function ctoSilentPersonTurnFallback(
  * the same match it clears on.
  */
 export function ctoTurnEndsQuiet(state: CtoQuietTurnState | undefined, turnId: string): boolean {
+  if (state?.silentWake) return true;
   const quiet = state?.quiet;
   return Boolean(quiet && (!quiet.turnId || quiet.turnId === turnId));
 }
@@ -238,6 +256,8 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
   if (event.type === "done") {
     state.reactTarget = null;
     state.reviewPending = false;
+    state.silentWake = false;
+    state.silentWakePending = false;
     state.replyTarget = null;
     state.explicitReplyTo = null;
     state.midTaskTargets = [];
@@ -255,6 +275,8 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     if (ctoTurnReadsPersonMessage(event, provider)) {
       state.reactTarget = key;
       state.reviewPending = false;
+      state.silentWake = false;
+      state.silentWakePending = false;
       state.personWroteInTurn = true;
       state.personRespondedInTurn = false;
       const preview = clipReplyToPreview(event.displayText?.trim() || event.text);
@@ -287,23 +309,52 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     return false;
   }
   if (event.type === "user_message_reaction") {
+    state.silentWake = false;
+    state.silentWakePending = false;
     if (state.personWroteInTurn) state.personRespondedInTurn = true;
     return false;
   }
   if (event.type === "subagent_started") {
+    state.silentWake = false;
+    state.silentWakePending = false;
     state.delegatedInTurn = true;
     return false;
   }
-  if (event.type === "tool_call" && DELEGATION_TOOL_RE.test(event.tool)) {
-    state.delegatedInTurn = true;
+  if (event.type === "tool_call" || event.type === "tool_result") {
+    if (state.silentWake) {
+      if (isNoReplyToolName(event.tool)) return true;
+      state.silentWake = false;
+      state.silentWakePending = false;
+    }
+    if (event.type === "tool_call" && DELEGATION_TOOL_RE.test(event.tool)) {
+      state.delegatedInTurn = true;
+    }
     return false;
+  }
+  if (
+    state.silentWake
+    && (
+      event.type === "cto_learned"
+      || event.type === "approval_request"
+      || event.type === "ade_card"
+      || event.type === "error"
+    )
+  ) {
+    state.silentWake = false;
+    state.silentWakePending = false;
+    return false;
+  }
+  if (event.type === "reasoning" && state.silentWake) {
+    return true;
   }
   if ((event.type === "text" || (event.type === "reasoning" && state.quiet?.review)) && state.quiet) {
     const eventTurnId = event.turnId?.trim() || null;
     if (!state.quiet.turnId || !eventTurnId || eventTurnId === state.quiet.turnId) return true;
   }
-  if (event.type === "text" && event.text.trim().length > 0 && state.personWroteInTurn) {
-    state.personRespondedInTurn = true;
+  if (event.type === "text" && event.text.trim().length > 0) {
+    state.silentWake = false;
+    state.silentWakePending = false;
+    if (state.personWroteInTurn) state.personRespondedInTurn = true;
   }
   return false;
 }

@@ -3,6 +3,7 @@ import type { AgentChatEvent, AgentChatProvider } from "../../../shared/types/ch
 import {
   ctoNoReplyRefusal,
   ctoSilentPersonTurnFallback,
+  ctoTurnEndsQuiet,
   newCtoQuietTurnState,
   resolveCtoFinalReplyTarget,
   startCtoQuietTurn,
@@ -249,5 +250,34 @@ describe("stepCtoQuietTurn", () => {
     // Once replyNow answers m-2, the final reply once again targets the opening request m-1.
     state.answeredMidTaskKeys.add("message:m-2");
     expect(resolveCtoFinalReplyTarget(state)).toEqual({ targetKey: "message:m-1", preview: "Opening request" });
+  });
+
+  it("keeps a silent reaction wake hidden through reasoning and noReply, and promotes to visible on reply or real tool work", () => {
+    const silent = newCtoQuietTurnState();
+    silent.silentWakePending = true;
+    startCtoQuietTurn(silent);
+    expect(silent.silentWake).toBe(true);
+
+    // Reasoning and noReply tool calls are dropped while silent.
+    expect(stepCtoQuietTurn(silent, { type: "reasoning", text: "Just a 👍, no reply needed.", turnId: "t-1" }, "claude")).toBe(true);
+    expect(stepCtoQuietTurn(silent, { type: "tool_call", tool: "mcp__ade__noReply", itemId: "tc-1", args: {}, turnId: "t-1" }, "claude")).toBe(true);
+    expect(stepCtoQuietTurn(silent, { type: "tool_result", tool: "mcp__ade__noReply", itemId: "tc-1", result: { success: true }, turnId: "t-1" }, "claude")).toBe(true);
+    expect(ctoTurnEndsQuiet(silent, "t-1")).toBe(true);
+    stepCtoQuietTurn(silent, done("t-1"), "claude");
+    expect(silent.silentWake).toBe(false);
+
+    // Real tool work promotes the turn to visible immediately.
+    const promotedByTool = newCtoQuietTurnState();
+    promotedByTool.silentWakePending = true;
+    startCtoQuietTurn(promotedByTool);
+    expect(stepCtoQuietTurn(promotedByTool, { type: "tool_call", tool: "mcp__ade__spawnChat", itemId: "tc-2", args: {}, turnId: "t-2" }, "codex")).toBe(false);
+    expect(promotedByTool.silentWake).toBe(false);
+
+    // Visible reply promotes the turn to visible immediately.
+    const promotedByText = newCtoQuietTurnState();
+    promotedByText.silentWakePending = true;
+    startCtoQuietTurn(promotedByText);
+    expect(stepCtoQuietTurn(promotedByText, said("On it.", "t-3"), "claude")).toBe(false);
+    expect(promotedByText.silentWake).toBe(false);
   });
 });

@@ -5,13 +5,15 @@ import {
   ctoReactionFeedbackSection,
   ctoReactionFeedbackSinceLastTurn,
   parseCtoReactionFeedback,
+  recordCtoReactionChange,
   removeCtoReactionFeedback,
   restoreCtoReactionFeedback,
   settleCtoReactionFeedback,
   stageCtoReactionFeedback,
+  type CtoReactionFeedback,
   type CtoReactionFeedbackQueue,
 } from "./ctoReactionFeedback";
-import { assistantTextInvitesApproval, decideCtoReactionAction } from "./ctoReactionActions";
+import { assistantTextInvitesApproval, buildCtoReactionWakePrompt, decideCtoReactionAction } from "./ctoReactionActions";
 import { assistantReactionPartId, type AgentChatEvent } from "../../../shared/types/chat";
 
 describe("the CTO's untold reactions", () => {
@@ -163,5 +165,28 @@ describe("actionable scout reactions", () => {
       turnActive: false,
       messageText: "Should I start now?",
     })).toBe("cancel");
+  });
+
+  it("coalesces reaction adds, changes, removals, and net no-ops for silent wakes", () => {
+    const pending: CtoReactionFeedback[] = [];
+    // Add then remove before the scout hears -> net no-op.
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: "👍", previousEmoji: null, quote: "Deployed" });
+    expect(pending).toHaveLength(1);
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: null, previousEmoji: "👍", quote: "Deployed" });
+    expect(pending).toEqual([]);
+
+    // Add then swap before the scout hears -> single entry with final emoji.
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: "👍", previousEmoji: null, quote: "Deployed" });
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: "🔥", previousEmoji: "👍", quote: "Deployed" });
+    expect(pending).toEqual([{ targetKey: "message:m-1", emoji: "🔥", quote: "Deployed" }]);
+
+    // Removing or changing a reaction the scout ALREADY saw stays in pending.
+    const afterSeen: CtoReactionFeedback[] = [];
+    recordCtoReactionChange(afterSeen, { targetKey: "message:m-2", emoji: null, previousEmoji: "👍", quote: "Ready?" });
+    recordCtoReactionChange(afterSeen, { targetKey: "message:m-3", emoji: "👎", previousEmoji: "👍", quote: "Plan" });
+    const prompt = buildCtoReactionWakePrompt(afterSeen);
+    expect(prompt).toContain('Removed 👍 reaction on: "Ready?"');
+    expect(prompt).toContain('Changed reaction 👍 → 👎');
+    expect(prompt).toContain("call noReply immediately");
   });
 });

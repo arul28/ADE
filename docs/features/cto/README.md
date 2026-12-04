@@ -386,12 +386,16 @@ paragraph, list item, or block — using 24 emojis (`CHAT_REACTION_EMOJIS`,
 Part reactions appear as Slack-style emoji chips directly under the matched
 paragraph or block (falling back under the message's last line when unmatched);
 whole-message reactions sit in an always-visible row under the last line, separate
-from the hover footer. Clicking/tapping a chip removes it. Unseen reactions go
-into the next turn's context ("Reactions since your last turn", persisted as
-`ctoReactionFeedback`). A debounced `👎` interrupts/asks what went wrong; a
-debounced `👍` on the scout's newest unanswered question (never while a turn is
-running or any tool-permission/input card is pending) approves and proceeds.
-Mid-task and out-of-order scout replies attach a clickable `↩ <preview>`
+from the hover footer. Clicking/tapping a chip removes it. Reaction changes (add, change, or remove)
+coalesce over a 4-second settle window on the scout's home machine and wake the
+scout silently (`hostContinuation.reason: "cto_reaction_wake"`, net no-ops
+cancel). While silent, desktop, web, and iOS hide the wake row, reasoning,
+`noReply`, working line, avatar animation, and Scouts-rail "Working" state; the
+turn promotes to visible only if the scout replies, runs real tool work, or
+needs the person (otherwise it ends quietly with nothing shown). If the scout is
+already working, settled reactions steer into the running turn without ever
+interrupting; if a pending input/approval card is open, they wait until it
+clears. Mid-task and out-of-order scout replies attach a clickable `↩ <preview>`
 reply-to link back to the person message they answer, hidden when that message
 sits directly above the reply.
 

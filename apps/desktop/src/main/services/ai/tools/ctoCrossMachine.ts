@@ -16,6 +16,8 @@
  * typed tool call that names no machine never touches it.
  */
 
+import { adeActionAccess } from "../../../../shared/adeActionAccess";
+
 /** One machine on the account, as `listMachines` reports it. */
 export type CtoMachineSummary = {
   /** The account machine key. Stable; pass it back as `machine`. */
@@ -132,69 +134,38 @@ export const CTO_CROSS_MACHINE_DISABLED_MESSAGE =
   "Turned off in Settings › CTO (\"Let the CTO reach my other machines\"). Ask the user to turn it on there.";
 
 /**
- * Is this action a read? Read-only calls run without asking; everything else
- * is treated as a change and goes through the CTO's confirmation card.
- *
- * The action registry carries no read/write flag, so this reads the verb. It is
- * deliberately narrow and fails closed: a verb it does not recognize counts as
- * a change. `getOrCreate…`-style names are excluded even though they start
- * with a read verb, and so is `simulate…`, which can write a proposal.
+ * Declared `read` actions that access the person's own private data (texts,
+ * notes, mail, calendar, contacts, location, passwords). They still require
+ * the person's approval card even though `ADE_ACTION_ACCESS` marks them `read`.
  */
-export function isReadOnlyAdeActionName(action: string): boolean {
-  const name = action.trim();
-  if (!name || /OrCreate|AndMark|AndClear/.test(name)) return false;
-  return /^(get|list|read|search|find|preview|inspect|describe|peek|count|is|has|can)(?=[A-Z0-9]|$)/.test(name);
-}
-
-/**
- * Reads whose names do not start with a read verb (`lane_launch_status`), so
- * the verb rule takes them for changes. Exact names only: anything not listed
- * still asks. A new read in one of these shapes goes here.
- *
- * Left out on purpose, so they keep asking: the person's own data (texts,
- * notes, mail, calendar, contacts, passwords) and reads that start something
- * (a cloud phone, a sign-in).
- */
-const OTHER_READ_ADE_ACTIONS: Readonly<Record<string, readonly string[]>> = {
-  account: ["status"],
-  account_settings: ["deletedKeys"],
-  account_vault: ["pendingKeys"],
-  ai: ["jevStatus", "museBinaryStatus", "pinnedToolStatus", "cursorAuthStatus", "opencodeAccounts", "opencodeAuthMethods", "piLoginProviders"],
-  android_emulator: ["deviceLeaseStatus", "recordList"],
-  app_control: ["windows"],
-  archive: ["summary"],
-  automation_planner: ["validateDraft"],
-  automations: ["linearIngressGetStatus", "webhookList", "webhookListDeliveries", "webhookGetDelivery"],
-  budget: ["checkBudget"],
-  chat: ["modelCatalog", "fileSearch", "codexFuzzyFileSearch"],
-  cloud: [
-    "access", "status", "hours", "limits", "lanes", "lane_show", "lane_git", "lane_launch_status", "project_overview",
-    "saved_chats_list", "saved_chats_read", "saved_chat_machine", "sessions_list", "session_read", "backups_list", "jobs_list",
-    "cloud_sign_in_status", "kept_lane_move_preview", "kept_lane_move_status",
-  ],
-  composio_apps: ["catalog"],
-  file: ["blame", "quickOpen"],
-  github: ["detectRepo"],
-  integration_connect: ["status"],
-  ios_simulator: ["deviceList", "deviceLeaseStatus", "runtimeList", "derivedDataList", "recordList", "recordingsTotalBytes"],
-  lane: [
-    "checkBranchName", "diagnosticsGetLaneHealth", "diagnosticsGetStatus", "oauthGetStatus", "oauthListSessions",
-    "portGetLease", "portListConflicts", "portListLeases", "proxyGetPreviewInfo", "proxyGetStatus",
-  ],
-  lane_share: ["moveList", "moveReceiveStatus", "movePackStatus"],
-  linear_issue_tracker: ["fetchIssueById", "fetchIssuesByIds", "fetchIssueComments"],
-  mcp_registry: ["chatStatus"],
-  project_config: ["diffAgainstDisk", "validate"],
-  provider_logins: ["status"],
-  proxy: ["status"],
-  search: ["query", "indexStatus"],
-  storage: ["cleanupPreview", "deletedLaneChatsSummary"],
-  terminal: ["activeForChat"],
+const SENSITIVE_READ_ADE_ACTIONS: Readonly<Record<string, readonly string[]>> = {
+  messages: ["status", "recent", "chats", "codeWait"],
+  mac_apps: ["contactsSearch", "notesList", "remindersList", "calendarList", "mailList", "locationGet"],
+  passwords: ["status", "activity", "code", "list", "loginsForPage", "previewLaneEnv"],
+  built_in_browser: ["messagesStatus", "messagesRecent", "messagesChats"],
 };
 
-/** Does this action only read? Anything unknown counts as a change. */
+export type ScoutAdeActionKind = "read" | "sensitive_read" | "write";
+
+/**
+ * Classifies a DAEX action for a scout's `runMachineAction` approval gate,
+ * backed directly by the exhaustive `ADE_ACTION_ACCESS` table (enforced by
+ * `actionPolicy.test.ts`). Anything declared `write` or unknown fails closed
+ * as `"write"` so a real change can never slip through without asking.
+ */
+export function classifyAdeActionForScout(domain: string, action: string): ScoutAdeActionKind {
+  const d = domain.trim();
+  const a = action.trim();
+  if (!d || !a) return "write";
+  const access = adeActionAccess(d, a);
+  if (access !== "read") return "write";
+  if (SENSITIVE_READ_ADE_ACTIONS[d]?.includes(a)) return "sensitive_read";
+  return "read";
+}
+
+/** Does this action only read (and not touch private personal data)? Anything unknown counts as a change. */
 export function isReadOnlyAdeAction(domain: string, action: string): boolean {
-  return isReadOnlyAdeActionName(action) || Boolean(OTHER_READ_ADE_ACTIONS[domain.trim()]?.includes(action.trim()));
+  return classifyAdeActionForScout(domain, action) === "read";
 }
 
 /**

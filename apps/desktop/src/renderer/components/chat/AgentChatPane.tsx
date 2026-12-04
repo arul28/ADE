@@ -2175,7 +2175,7 @@ function deriveTranscriptTurnActive(events: AgentChatEventEnvelope[]): boolean {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!.event;
     if (event.type === "done") return false;
-    if (event.type === "status") return event.turnStatus === "started";
+    if (event.type === "status") return event.turnStatus === "started" && event.silentTurn !== true;
   }
   return false;
 }
@@ -13259,19 +13259,25 @@ export function AgentChatPane({
       if (touchTimestamp) {
         touchSession(envelope.sessionId, touchTimestamp);
       }
+      const isSilentReactionUserMsg = envelope.event.type === "user_message"
+        && envelope.event.metadata?.hostContinuation?.reason === "cto_reaction_wake";
+      const isSilentStatus = envelope.event.type === "status" && envelope.event.silentTurn === true;
       if (
-        envelope.event.type === "user_message"
-        || (envelope.event.type === "status" && envelope.event.turnStatus === "started")
+        (envelope.event.type === "user_message" && !isSilentReactionUserMsg)
+        || (envelope.event.type === "status" && envelope.event.turnStatus === "started" && !isSilentStatus)
       ) {
         if (isRemoteChat && envelope.event.type === "status") {
           remoteDeltaArmedSessionsRef.current.add(envelope.sessionId);
         }
         patchSessionSummary(
           envelope.sessionId,
-          activeTurnSessionSummaryPatch(
-            envelope.timestamp,
-            envelope.event.type === "status",
-          ),
+          {
+            ...activeTurnSessionSummaryPatch(
+              envelope.timestamp,
+              envelope.event.type === "status",
+            ),
+            silentTurn: false,
+          },
         );
       }
 

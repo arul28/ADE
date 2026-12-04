@@ -2596,6 +2596,8 @@ struct WorkChatEnvelope: Identifiable, Equatable {
   var userMessageAdeReason: String? = nil
   /// The host's line for that reason (`metadata.hostContinuation.label`).
   var userMessageAdeReasonLabel: String? = nil
+  /// True on a `status` event while a silent background wake has not produced visible work yet.
+  var statusSilentTurn: Bool? = nil
   /// The other person on a shared lane who wrote this user message (`metadata.author`).
   var userMessageGuestAuthorName: String? = nil
   var userMessageBotAuthor: WorkBotAuthor? = nil
