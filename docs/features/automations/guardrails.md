@@ -130,7 +130,7 @@ runs are the exception; the delegator answers from Linear.
 
 ## Budget caps
 
-The spend cap (Settings › Project › Agents; see
+The spend cap (Settings › Usage; see
 [usage tracking](../onboarding-and-settings/usage-tracking.md#spend-cap))
 follows the account. Each cap has an Automations choice, block or warn,
 apart from the one for chats. A run asks `budgetCapService.checkSpendCap`

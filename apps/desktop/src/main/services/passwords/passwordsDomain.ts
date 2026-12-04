@@ -2,7 +2,7 @@ import type { AdeRuntime } from "../../../../../ade-cli/src/bootstrap";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PasswordLaneEnvPreview, PasswordSecretsImportResult } from "../../../shared/types/passwords";
+import type { PasswordLaneEnvPreview, PasswordSecretCopies, PasswordSecretsImportResult } from "../../../shared/types/passwords";
 import { listIgnoredDotenvFiles } from "../projects/projectRemovalState";
 import { projectSecretScopes } from "../secrets/projectSecretService";
 import { capturePasswordsAnalytics } from "../analytics/featureProductAnalytics";
@@ -35,6 +35,17 @@ async function readMainCheckoutEnv(projectRoot: string | null | undefined, rawPa
   if (!stat.isFile()) throw new AdeExpectedError("Pick a .env file to import.", "user");
   if (stat.size > PROJECT_SECRET_ENV_MAX_BYTES) throw new AdeExpectedError("That .env file is larger than 1 MB.", "user");
   return { path: wanted, entries: parseProjectSecretEnv(await fs.readFile(absolute, "utf8")) };
+}
+
+/** `saveSecret`'s `copies`, or null when it has none. A list it can't read is refused, never read as "every project". */
+function secretCopiesArg(value: unknown): PasswordSecretCopies | null {
+  if (value === undefined || value === null) return null;
+  const { projectScopes, ids } = value as { projectScopes?: unknown; ids?: unknown };
+  if (!Array.isArray(projectScopes) || !projectScopes.every((scope) => scope === null || (typeof scope === "string" && scope.length > 0))
+    || !Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0)) {
+    throw new AdeExpectedError("Pick the projects this secret is for.", "user");
+  }
+  return { projectScopes: projectScopes as Array<string | null>, ids: ids as string[] };
 }
 
 /**
@@ -145,6 +156,18 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
     },
     saveSecret: async (args?: unknown) => {
       const input = objectArg(args);
+      const copies = secretCopiesArg(input.copies);
+      if (copies) {
+        const saved = await passwords.saveSecretCopies({
+          name: text(input.name),
+          value: text(input.value),
+          copies,
+          ...(typeof input.notes === "string" ? { notes: input.notes } : {}),
+          ...(typeof input.deviceOnly === "boolean" ? { deviceOnly: input.deviceOnly } : {}),
+        });
+        markFeatureFound("secrets");
+        return saved;
+      }
       const saved = await passwords.saveSecret({
         ...(typeof input.id === "string" ? { id: input.id } : {}),
         name: text(input.name),

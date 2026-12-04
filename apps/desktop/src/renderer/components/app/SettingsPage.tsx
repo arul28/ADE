@@ -1,38 +1,8 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import type { Icon as PhosphorIcon } from "@phosphor-icons/react";
-import {
-  AndroidLogo,
-  ArrowLeft,
-  ArrowRight,
-  Bell,
-  Brain,
-  ChartLineUp,
-  ChatCircle,
-  ClockCounterClockwise,
-  DeviceMobile,
-  Desktop,
-  GearSix,
-  GitBranch,
-  Wrench,
-  HardDrives,
-  Keyboard,
-  MagnifyingGlass,
-  MapPin,
-  Palette,
-  Password,
-  PuzzlePiece,
-  Robot,
-  ShareNetwork,
-  Cloud,
-  UsersThree,
-  FolderSimple,
-  SlidersHorizontal,
-  UserCircle,
-} from "@phosphor-icons/react";
+import { ArrowLeft, HardDrives } from "@phosphor-icons/react";
 import { RemoteSettingsBanner } from "../settings/RemoteContextBadge";
 import { ADE_CLOUD_PLACE_ID, ProvidersPlaceProvider, SettingsMachineScopeProvider, type ProvidersPlace } from "../settings/SettingsMachineScope";
-import { SettingsSearchAnchorsContext } from "../settings/settingsSearchContext";
 import { useSettingsMachinePage } from "../settings/SettingsMachinesNav";
 import { SettingsMachinesContext, settingsMachineNames, type ProviderPageLink, type SettingsMachinesValue } from "../settings/machines/settingsMachinesContext";
 import { providerDescriptor } from "../settings/providers/descriptors";
@@ -40,25 +10,19 @@ import { BRAND } from "../../../shared/brand";
 import { MachinePicker, reachableMachines } from "../settings/ProvidersMachinePicker";
 import { useProjectMachines, type ProjectMachine } from "../../state/projectMachines";
 import { Banner } from "../ui/notice";
-import { SettingsSidebarHeader } from "../settings/SettingsSidebarHeader";
+import { SettingsSidebar } from "../settings/SettingsSidebar";
 import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import {
   SETTINGS_ENTRIES,
   availableSettingsTabs,
   resolveSettingsHash,
   resolveSettingsTab,
-  searchSettingsEntries,
   clearWebMachineBindingResolver,
   setWebMachineBindingResolver,
   setStandaloneSettingsResolver,
   clearStandaloneSettingsResolver,
-  settingsTabLabel,
-  type SettingEntry,
   type SettingsTabId,
   DEFAULT_SETTINGS_TAB,
-  type SettingsTab,
-  SETTINGS_GROUPS,
-  groupScopeHint,
   isAccountOnlyTab,
   isMachineSelectableSettingsTab,
   isMachineSettingsTab,
@@ -70,15 +34,13 @@ import {
 import { isWebClientMode } from "../../lib/webClientMode";
 import { useAppStore } from "../../state/appStore";
 import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
-import { COLORS, SANS_FONT, LABEL_STYLE } from "../lanes/laneDesignTokens";
+import { COLORS, SANS_FONT } from "../lanes/laneDesignTokens";
 import { ProjectSidebarSlot, useHasProjectSidebar } from "./projectSidebar/ProjectSidebarSlot";
 import {
   BOUND_MACHINE_ENTRY_IDS,
   STANDALONE_TAB_IDS,
   TabContent,
   decodeSettingsHash,
-  integrationPageForAnchor,
-  openIntegrationFromUrl,
   providerIdFromHash,
   settingsTabPickerKind,
 } from "../settings/settingsTabContent";
@@ -92,72 +54,6 @@ import { isIntegrationId } from "../settings/integrations/integrationBrand";
  * rendered. Several of them (Providers, Storage, Usage) open IPC on mount, so
  * rendering every tab at once would make opening settings expensive.
  */
-
-const TAB_ICONS: Record<SettingsTabId, PhosphorIcon> = {
-  general: GearSix,
-  machines: Desktop,
-  advanced: Wrench,
-  account: UserCircle,
-  chat: ChatCircle,
-  keyboard: Keyboard,
-  notifications: Bell,
-  stats: ChartLineUp,
-  "lanes-git": GitBranch,
-  "project-agents": Robot,
-  deleted: ClockCounterClockwise,
-  storage: HardDrives,
-  location: MapPin,
-  passwords: Password,
-  integrations: PuzzlePiece,
-  agents: Brain,
-  apple: DeviceMobile,
-  android: AndroidLogo,
-  appearance: Palette,
-  behaviour: SlidersHorizontal,
-  "ade-mcp": ShareNetwork,
-  "ade-cloud": Cloud,
-  sharing: UsersThree,
-  projects: FolderSimple,
-};
-
-/**
- * Each page's icon sits on its own colour, so a page is found by colour as
- * much as by name. White glyphs, so each tint is dark enough to carry one.
- */
-const TAB_ICON_TINTS: Record<SettingsTabId, string> = {
-  general: "#7d7d85",
-  account: "#2f7cf6",
-  "ade-cloud": "#2a9fd8",
-  sharing: "#1f9fb0",
-  projects: "#3f7fd9",
-  chat: "#2fa24f",
-  notifications: "#e5483d",
-  appearance: "#a855f7",
-  behaviour: "#5b63e6",
-  keyboard: "#6b6b73",
-  apple: "#8a8a92",
-  android: "#2e9e62",
-  agents: "#d9467a",
-  integrations: "#e8890c",
-  "ade-mcp": "#6457e8",
-  passwords: "#c98a06",
-  stats: "#ec6a35",
-  "lanes-git": "#e0532f",
-  "project-agents": "#9b4fd8",
-  deleted: "#9a6a3a",
-  storage: "#2f8fd0",
-  location: "#e23d62",
-  machines: "#5a6577",
-  advanced: "#6f6f77",
-};
-
-/** Shown in the top row, right under General, whatever their group. */
-const UNDER_GENERAL_TAB_IDS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>(["ade-cloud"]);
-
-/** The group a tab is listed in: its own, or General's for a tab shown under General. */
-function shownGroup(tab: { id: SettingsTabId; group: string }): string {
-  return UNDER_GENERAL_TAB_IDS.has(tab.id) ? "overview" : tab.group;
-}
 
 /** Tabs whose content sits in the centred `SettingsColumn`. */
 const CENTERED_COLUMN_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
@@ -174,24 +70,17 @@ const CENTERED_COLUMN_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>(
   "sharing",
   "projects",
   "passwords",
-  "behaviour",
+  "browser",
   "ade-mcp",
   "ade-cloud",
   "agents",
   "lanes-git",
-  "project-agents",
   "deleted",
   "storage",
   "location",
   "integrations",
 ]);
 
-
-/** Tour targets kept stable across the nine-tab split. */
-const TOUR_IDS: Partial<Record<SettingsTabId, string>> = {
-  agents: "backgroundJobs",
-  "lanes-git": "laneTemplates",
-};
 
 /** Whether anything on this tab needs a machine to write to. */
 function tabHasMachineSettings(tab: SettingsTabId): boolean {
@@ -215,32 +104,6 @@ function WebNoMachineNotice() {
         title: "Connect to a project to edit machine settings.",
       }}
     />
-  );
-}
-
-/** Matches for the current query that live on other tabs. */
-function CrossTabResults({
-  results,
-  onPick,
-  alsoHere,
-}: {
-  results: SettingEntry[];
-  onPick: (entry: SettingEntry) => void;
-  /** This page has matches too, so the list is "also" rather than "only". */
-  alsoHere: boolean;
-}) {
-  if (results.length === 0) return null;
-  return (
-    <div className="ade-settings-xresults">
-      <div className="ade-settings-xresults__head">{alsoHere ? "Also on other pages" : "On other pages"}</div>
-      {results.slice(0, 8).map((entry) => (
-        <button key={entry.id} type="button" className="ade-settings-xresults__row" onClick={() => onPick(entry)}>
-          <span className="ade-settings-xresults__label">{entry.label}</span>
-          <span className="ade-settings-xresults__tab">{settingsTabLabel(entry.tab)}</span>
-          <ArrowRight size={12} className="ade-settings-xresults__arrow" />
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -343,8 +206,8 @@ export function SettingsPage({
   const tabs = useMemo(
     () => {
       const all = availableSettingsTabs();
-      // With no project open there is no Project group at all.
-      return standalone ? all.filter((tab) => STANDALONE_TAB_IDS.has(tab.id) && tab.group !== "project") : all;
+      // With no project open its pages have nothing to show.
+      return standalone ? all.filter((tab) => STANDALONE_TAB_IDS.has(tab.id) && !isProjectSettingsTab(tab.id)) : all;
     },
     // `machineBound` and `cloudEnabled` are read by the manifest's resolvers,
     // not here: the list has to be recomputed when they change.
@@ -375,15 +238,12 @@ export function SettingsPage({
 
   const [section, setSection] = useState<SettingsTabId>(resolvedTab ?? defaultTab);
   // The machine the open page is about. Providers and Machines follow
-  // `?machine=`; This computer's own pages (General, Appearance, Behaviour,
+  // `?machine=`; This computer's own pages (General, Appearance, Browser,
   // Apple devices, Advanced) are always This computer, whatever it says.
   const thisMachine = machines.find((machine) => machine.machineId === THIS_MACHINE_ID) ?? null;
   const pageMachine: ProjectMachine | null = isThisComputerOnlyTab(section)
     ? (thisMachine ?? selectedMachine)
     : selectedMachine;
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const deferredQuery = useDeferredValue(query);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const openProvider = searchParams.get("provider")?.trim() || providerIdFromHash(location.hash);
 
@@ -468,11 +328,9 @@ export function SettingsPage({
     if (page?.provider) nextParams.set("provider", page.provider);
     if (page?.from) nextParams.set("from", page.from);
     if (page?.addAccount) nextParams.set("add", "1");
-    // One integration's page belongs to the Integrations tab only.
-    if (next !== "integrations") {
-      nextParams.delete("integration");
-      nextParams.delete("mcpServer");
-    }
+    // So does one integration's page; a setting on one opens it by its hash.
+    nextParams.delete("integration");
+    nextParams.delete("mcpServer");
     // The machine travels with Machines pages only. Account and Project pages
     // have no machine, and a stale one in the URL would mislead the next link.
     // Appearance describes this computer's own screen, so it never carries one.
@@ -550,85 +408,6 @@ export function SettingsPage({
     contentRef.current?.scrollTo({ top: 0 });
   }, [section, openProvider]);
 
-  const trimmedQuery = deferredQuery.trim();
-  const { matchesThisTab, matchesOtherTabs } = useMemo(() => {
-    if (!trimmedQuery) {
-      return { matchesThisTab: null as SettingEntry[] | null, matchesOtherTabs: [] as SettingEntry[] };
-    }
-    const all = searchSettingsEntries(trimmedQuery);
-    // Integrations mounts one integration's page at a time (or the home), so a
-    // match on another integration's page is a link, like another tab's.
-    const openIntegration = section === "integrations" ? openIntegrationFromUrl(searchParams, location.hash) : null;
-    const elsewhere = (entry: SettingEntry) =>
-      entry.tab !== section
-      || (section === "integrations" && integrationPageForAnchor(entry.anchor) !== openIntegration);
-    return {
-      matchesThisTab: all.filter((entry) => !elsewhere(entry)),
-      matchesOtherTabs: all.filter(elsewhere),
-    };
-  }, [trimmedQuery, section, searchParams, location.hash, cloudEnabled]);
-
-  // Searching hides non-matching cards on this tab. Sections own their own
-  // markup, so the filter runs over the `data-settings-anchor` ids the
-  // manifest guarantees each card carries.
-  useEffect(() => {
-    const root = contentRef.current;
-    if (!root) return;
-    const applyFilter = () => {
-      const cards = root.querySelectorAll<HTMLElement>("[data-settings-anchor]");
-      const groups = root.querySelectorAll<HTMLElement>("[data-settings-group]");
-      if (!trimmedQuery) {
-        cards.forEach((card) => { card.style.display = ""; });
-        groups.forEach((group) => { group.style.display = ""; });
-        return;
-      }
-      const visible = new Set((matchesThisTab ?? []).map((entry) => entry.anchor));
-      cards.forEach((card) => {
-        card.style.display = visible.has(card.dataset.settingsAnchor ?? "") ? "" : "none";
-      });
-      // Some settings are intentionally nested inside a larger card (for
-      // example, update preferences inside the ADE status card). Keep that
-      // parent mounted when a child is the search result; otherwise the child
-      // would be marked visible inside an ancestor that remains display:none.
-      cards.forEach((card) => {
-        if (card.style.display !== "none") return;
-        const hasVisibleChild = [...card.querySelectorAll<HTMLElement>("[data-settings-anchor]")]
-          .some((child) => child !== card && visible.has(child.dataset.settingsAnchor ?? ""));
-        if (hasVisibleChild) card.style.display = "";
-      });
-      // A group whose cards all filtered out would otherwise leave a heading
-      // hanging over nothing.
-      // A `ModernSection` is both a group and a card: when it matched itself,
-      // it stays.
-      groups.forEach((group) => {
-        const matchedItself = group.hasAttribute("data-settings-anchor") && group.style.display !== "none";
-        const hasVisibleCard = matchedItself || [...group.querySelectorAll<HTMLElement>("[data-settings-anchor]")]
-          .some((card) => card.style.display !== "none");
-        group.style.display = hasVisibleCard ? "" : "none";
-      });
-    };
-    applyFilter();
-    if (!trimmedQuery) return;
-    // A page can mount cards without a tab or URL change: Storage's
-    // Space / Archive / Rules views, or a card that finishes loading. While a
-    // search is on, filter those too, at most once a frame.
-    let frame = 0;
-    const observer = new MutationObserver(() => {
-      if (frame) return;
-      frame = window.requestAnimationFrame(() => {
-        frame = 0;
-        applyFilter();
-      });
-    });
-    observer.observe(root, { childList: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-    // `location.search` and `location.hash`: a sub-page (one provider or
-    // integration, opened by its param or a deeplink) is a new set of matches.
-  }, [trimmedQuery, matchesThisTab, section, location.search, location.hash]);
-
   // Providers with no machine is about every computer; `?machine=` is one
   // computer's own tools, and `?machine=ade-cloud` is ADE Cloud's. A machine
   // this window doesn't know is never shown as another one.
@@ -646,77 +425,7 @@ export function SettingsPage({
     && ((oneMachine && !machinesListed)
       || (!machinesSettled && machineParam != null && machineParam !== ADE_CLOUD_PLACE_ID && !machineNamed));
 
-  const projectDisplayName = useAppStore((state) => state.project?.displayName);
-  const hasOpenProject = Boolean(projectDisplayName);
-  const repoGroupLabel = projectDisplayName ?? "This repository";
   const hasProjectSidebar = useHasProjectSidebar();
-
-  const renderTabButton = (tab: SettingsTab) => {
-    const Icon = TAB_ICONS[tab.id];
-    // A computer's AI tools are part of that computer's page.
-    const isActive = (providersPlace === "computer" ? "machines" : section) === tab.id;
-    const isHovered = hoveredId === tab.id;
-    return (
-      <button
-        key={tab.id}
-        type="button"
-        data-tour={`settings.${TOUR_IDS[tab.id] ?? tab.id}`}
-        aria-current={isActive ? "page" : undefined}
-        // Providers and Machines open on every computer from the sidebar.
-        onClick={() => navigateToTab(tab.id, undefined, isMachineSettingsTab(tab.id) ? null : undefined)}
-        onMouseEnter={() => setHoveredId(tab.id)}
-        onMouseLeave={() => setHoveredId(null)}
-        style={{
-          display: "flex",
-          width: "100%",
-          alignItems: "center",
-          gap: 9,
-          padding: "6px 10px",
-          border: "none",
-          background: isActive
-            ? "var(--shell-sidebar-item-active-bg)"
-            : isHovered
-              ? "var(--shell-sidebar-item-hover-bg)"
-              : "transparent",
-          color: isActive
-            ? "var(--shell-sidebar-item-active-fg)"
-            : isHovered
-              ? "var(--shell-sidebar-item-hover-fg)"
-              : "var(--shell-sidebar-item-fg)",
-          fontFamily: SANS_FONT,
-          fontSize: 12.5,
-          fontWeight: isActive ? 600 : 500,
-          letterSpacing: "-0.01em",
-          cursor: "pointer",
-          borderRadius: 7,
-          textAlign: "left",
-          transition: "background 120ms ease, color 120ms ease",
-        }}
-      >
-        <span
-          aria-hidden
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: 20,
-            height: 20,
-            flexShrink: 0,
-            borderRadius: 5,
-            background: TAB_ICON_TINTS[tab.id],
-            boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.18)",
-          }}
-        >
-          <Icon size={12.5} weight="bold" color="#fff" />
-        </span>
-        <span>{tab.label}</span>
-      </button>
-    );
-  };
-
-  const sidebarHeader = (
-    <SettingsSidebarHeader onOpenAccount={() => navigateToTab("account")} />
-  );
 
   // The machine a page acts on, as the section components see it: the picked
   // machine for Providers and a machine's own page, This computer for its own
@@ -779,87 +488,31 @@ export function SettingsPage({
       if (resolved) navigateToTab(resolved, anchor);
     },
   }), [machines, thisMachineDeviceName, navigateToTab]);
-  const totalMatches = (matchesThisTab?.length ?? 0) + matchesOtherTabs.length;
-  const noMatchesHere = trimmedQuery.length > 0 && (matchesThisTab?.length ?? 0) === 0;
-  const searchAnchors = useMemo(
-    () => (matchesThisTab ? matchesThisTab.map((entry) => entry.anchor) : null),
-    [matchesThisTab],
+  const sidebar = (
+    <SettingsSidebar
+      tabs={tabs}
+      // A computer's AI tools are part of that computer's page.
+      activeTab={providersPlace === "computer" ? "machines" : section}
+      standalone={standalone}
+      hasProjectSidebar={hasProjectSidebar}
+      onOpen={navigateToTab}
+    />
   );
-
-  // Inside a project the section list lives in the project sidebar. Outside
-  // one (the hosted web client, tests) the page keeps its own column.
-  const sectionList = (
-    <>
-      {SETTINGS_GROUPS.map((group) => {
-        // ADE Cloud sits right under General (owner, B14-7); its scope stays
-        // the App group's (the account). General comes first in `tabs`.
-        const groupTabs = tabs.filter((tab) => shownGroup(tab) === group.id);
-        // A group with nothing reachable in it is not rendered (the hosted web
-        // client drops whole pages whose writes have nowhere to land).
-        if (!groupTabs.length) return null;
-        // General is one row on its own, above the groups.
-        if (group.id === "overview") {
-          return (
-            <div key={group.id} style={{ marginBottom: 14 }}>
-              {groupTabs.map((tab) => renderTabButton(tab))}
-            </div>
-          );
-        }
-        const label = group.id === "project"
-          ? (hasOpenProject ? `Project: ${repoGroupLabel}` : "Project")
-          : group.label ?? THIS_MACHINE_NAME;
-        const hint = group.id === "project" && hasOpenProject
-          ? `${repoGroupLabel}. ${groupScopeHint(group.id)}`
-          : groupScopeHint(group.id);
-        return (
-          <div key={group.id} style={{ marginBottom: 14 }}>
-            <div
-              // The Project group is labelled with the repository's name.
-              data-ph-mask={group.id === "project" ? "" : undefined}
-              style={{
-                ...LABEL_STYLE,
-                fontFamily: SANS_FONT,
-                paddingLeft: 10,
-                marginBottom: 6,
-                // The group name is the scope, so it carries the weight the
-                // per-row chips used to; muting it would hide the one thing
-                // this reorganisation exists to say.
-                color: "var(--shell-sidebar-item-fg)",
-                opacity: 0.75,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-              title={hint}
-            >
-              {label}
-            </div>
-            {groupTabs.map((tab) => renderTabButton(tab))}
-          </div>
-        );
-      })}
-    </>
-  );
+  // Pages of one family share a sidebar row; the title line switches between them.
+  const family = activeTab.family ? tabs.filter((tab) => tab.family === activeTab.family) : [];
+  const pageTitle = activeTab.family ?? activeTab.label;
 
   return (
     <div style={{ display: "flex", height: "100%", overflow: "hidden" }}>
       {hasProjectSidebar ? (
-        <ProjectSidebarSlot active={active}>
-          {sidebarHeader}
-          <nav
-            aria-label="Settings sections"
-            data-ph-unmask=""
-            style={{ flex: 1, minHeight: 0, padding: "4px 8px 12px", overflowY: "auto" }}
-          >
-            {sectionList}
-          </nav>
-        </ProjectSidebarSlot>
+        // Inside a project the pages are listed in the project sidebar.
+        <ProjectSidebarSlot active={active}>{sidebar}</ProjectSidebarSlot>
       ) : (
         <div
           style={{
             display: "flex",
             flexDirection: "column",
-            width: 220,
+            width: 232,
             flexShrink: 0,
             background: "var(--shell-sidebar-bg)",
             backdropFilter: "blur(20px)",
@@ -867,14 +520,11 @@ export function SettingsPage({
             borderRight: "1px solid var(--shell-sidebar-border)",
           }}
         >
-          {sidebarHeader}
-          <nav aria-label="Settings sections" data-ph-unmask="" style={{ flex: 1, minHeight: 0, padding: "4px 8px 12px", overflowY: "auto" }}>
-            {sectionList}
-          </nav>
+          {sidebar}
         </div>
       )}
 
-      <div ref={contentRef} data-settings-searching={trimmedQuery ? "true" : undefined} style={{ flex: 1, overflow: "auto", background: COLORS.pageBg, padding: 24 }}>
+      <div ref={contentRef} style={{ flex: 1, overflow: "auto", background: COLORS.pageBg, padding: 24 }}>
         {/* The remote banner contrasts a remote machine against this desktop.
             A browser has no "this one", and every section already states its
             own scope, so web gets the per-section lines instead. */}
@@ -892,17 +542,15 @@ export function SettingsPage({
             same measure, so the title and search line up with the content. */}
         <div className={CENTERED_COLUMN_TABS.has(section) ? "ade-settings-page--column" : undefined}>
         <header className="ade-settings-page-header" style={{ marginBottom: 20 }} data-ph-unmask="">
-          {/* One fixed title row on every page: back, machine breadcrumb,
-              title and search share a 32px line, so the title and the search
-              box sit at the same height whichever page is open. The page's
-              one-line description goes under it. */}
+          {/* One fixed title row on every page: back, title and what the page
+              switches between share a 32px line, so the title sits at the same
+              height whichever page is open. Its one-line description goes under it. */}
           <div
             style={{
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
               gap: 16,
-              // Too narrow for both: the search goes under the title, never over it.
               flexWrap: "wrap",
               rowGap: 8,
               minHeight: 32,
@@ -951,7 +599,7 @@ export function SettingsPage({
                     </>
                   )
                   : providersPlace === "ade-cloud" ? `${activeTab.label} on ${BRAND.CLOUD_NAME}`
-                    : titlePicker ? `${activeTab.label} on` : activeTab.label}
+                    : titlePicker ? `${pageTitle} on` : pageTitle}
               </h1>
               {titlePicker ? (
                 <span style={{ marginLeft: 8 }} data-ph-mask="">
@@ -967,24 +615,15 @@ export function SettingsPage({
               ) : null}
             </div>
 
-            <label className="ade-settings-search" style={{ marginLeft: "auto" }}>
-              <MagnifyingGlass size={14} style={{ color: COLORS.textDim, flexShrink: 0 }} />
-              <input
-                type="search"
-                value={query}
-                placeholder="Search all settings"
-                aria-label="Search all settings"
-                onChange={(event) => setQuery(event.target.value)}
-                // Inline so it beats the global input focus ring; the label
-                // draws the one ring this field has.
-                style={{ border: "none", outline: "none", boxShadow: "none", background: "transparent" }}
-              />
-              {trimmedQuery ? (
-                <span style={{ fontFamily: SANS_FONT, fontSize: 11, color: COLORS.textDim, whiteSpace: "nowrap" }}>
-                  {totalMatches === 1 ? "1 match" : `${totalMatches} matches`}
-                </span>
-              ) : null}
-            </label>
+            {family.length > 1 ? (
+              <div className="kit-seg" data-case="sentence" role="group" aria-label={pageTitle}>
+                {family.map((tab) => (
+                  <button key={tab.id} type="button" aria-pressed={tab.id === section} onClick={() => navigateToTab(tab.id)}>
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
           {/* No scope badge. The sidebar already files each page under where
               it saves; the description is the page's one hint. */}
@@ -995,37 +634,6 @@ export function SettingsPage({
           ) : null}
         </header>
 
-        {trimmedQuery ? (
-          <CrossTabResults
-            results={matchesOtherTabs}
-            alsoHere={(matchesThisTab?.length ?? 0) > 0}
-            onPick={(entry) => {
-              setQuery("");
-              // A provider found by search is every computer's, whichever machine's page is open.
-              navigateToTab(entry.tab, entry.anchor, entry.tab === "agents" ? null : undefined);
-            }}
-          />
-        ) : null}
-
-        {/* Only say "nothing" when nothing anywhere matches; when other pages
-            match, the result list above already answers the search. */}
-        {noMatchesHere && matchesOtherTabs.length === 0 ? (
-          <div
-            style={{
-              padding: "12px 16px",
-              marginBottom: 16,
-              fontFamily: SANS_FONT,
-              fontSize: 12,
-              color: COLORS.textMuted,
-              background: COLORS.recessedBg,
-              border: `1px solid ${COLORS.borderMuted}`,
-              borderRadius: 10,
-            }}
-          >
-            No setting matches “{trimmedQuery}”.
-          </div>
-        ) : null}
-
         <SettingsMachinesContext.Provider value={machinesValue}>
         <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
           {pageScope ? (
@@ -1033,15 +641,11 @@ export function SettingsPage({
             // or be saved onto, the next machine's page.
             <SettingsMachineScopeProvider key={pageScope.machineId} scope={pageScope}>
               <ProvidersPlaceProvider place={providersPlace}>
-                <SettingsSearchAnchorsContext.Provider value={searchAnchors}>
-                  {machinePending ? null : <TabContent tab={section} machine={pageScope} standalone={standalone} />}
-                </SettingsSearchAnchorsContext.Provider>
+                {machinePending ? null : <TabContent tab={section} machine={pageScope} standalone={standalone} />}
               </ProvidersPlaceProvider>
             </SettingsMachineScopeProvider>
           ) : (
-            <SettingsSearchAnchorsContext.Provider value={searchAnchors}>
-              <TabContent tab={section} machine={null} standalone={standalone} />
-            </SettingsSearchAnchorsContext.Provider>
+            <TabContent tab={section} machine={null} standalone={standalone} />
           )}
         </div>
         </SettingsMachinesContext.Provider>

@@ -585,6 +585,7 @@ import { createBuiltInBrowserService } from "./services/builtInBrowser/builtInBr
 import { createBuiltInBrowserHandoffSessionListener } from "./services/builtInBrowser/builtInBrowserHandoffSession";
 import { BUILT_IN_BROWSER_DISK_CACHE_BYTES, BUILT_IN_BROWSER_PARTITION } from "./services/builtInBrowser/builtInBrowserConstants";
 import { startBuiltInBrowserDesktopBridgeServer } from "./services/builtInBrowser/desktopBridgeServer";
+import { createDesktopAppSettings } from "./services/settings/desktopAppSettings";
 import { renderScenePreview } from "./services/scenes/scenePreviewRenderer";
 import { configureBuiltInBrowserWebAuthn, openBuiltInBrowserSession } from "./services/builtInBrowser/builtInBrowserWebAuthn";
 import { LocalRuntimeConnectionPool } from "./services/localRuntime/localRuntimeConnectionPool";
@@ -2744,6 +2745,12 @@ app.whenReady().then(async () => {
   // "Update & restart" pressed on another machine, forwarded by this machine's
   // brain. Built once the update service exists, further down.
   let remoteUpdateInstaller: RemoteUpdateInstaller | null = null;
+  // Filled in once each exists, further down.
+  const appHeldSettings: {
+    updates: ReturnType<typeof createAutoUpdateService> | null;
+    quit: ReturnType<typeof createQuitPrompt> | null;
+    quickPrompt: ReturnType<typeof registerQuickPrompt> | null;
+  } = { updates: null, quit: null, quickPrompt: null };
   /** Windows: this desktop runs elevated, so the background service cannot reach it. */
   let elevatedDesktop = false;
   ipcMain.handle(IPC.appGetElevatedDesktop, (event) => {
@@ -2771,6 +2778,12 @@ app.whenReady().then(async () => {
       appControlScreencastRecorder,
       demoEngine: chromiumDemoEngine,
       getAppUpdateInstaller: () => remoteUpdateInstaller,
+      desktopSettings: createDesktopAppSettings({
+        browser: builtInBrowserService,
+        updates: () => appHeldSettings.updates,
+        quit: () => appHeldSettings.quit,
+        quickPrompt: () => appHeldSettings.quickPrompt,
+      }),
       // `ade scene preview`: a hidden, isolated window per render. The fonts
       // come from the packaged renderer's assets, or the packages in a dev run.
       scenePreview: (request) => renderScenePreview(request, {
@@ -10437,6 +10450,8 @@ app.whenReady().then(async () => {
     restartService: () => restartBrainForRepair(machineRecoveryService, productAnalyticsService),
     armResume: (chats) => armResumeForChats(chats),
   });
+  appHeldSettings.quit = quitPrompt;
+  appHeldSettings.updates = autoUpdateService;
   registerBackgroundServiceControls({
     logger: localRuntimeLogger,
     analytics: productAnalyticsService,
@@ -11950,7 +11965,7 @@ app.whenReady().then(async () => {
     const key = session.binding?.key ?? (session.project ? `local:${session.project.rootPath}` : null);
     return { ownerWindowId: win.id, key, project: session.project, binding: session.binding };
   };
-  quickPromptPicks = registerQuickPrompt({
+  quickPromptPicks = appHeldSettings.quickPrompt = registerQuickPrompt({
     logger: getMachineMainLogger(),
     globalStatePath,
     savedSettings: saved.quickPrompt,

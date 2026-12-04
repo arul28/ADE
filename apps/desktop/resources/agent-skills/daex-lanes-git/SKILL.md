@@ -69,7 +69,7 @@ A branch that was pushed, tracks a remote or has a PR cannot be renamed.
 worktree, taking any uncommitted work in it with them. Archive a lane only when
 the user asked for cleanup, or a workflow that owns lane lifecycle requires it.
 Archived lanes are listed by `daex archive list --kind lane --text`. The user
-restores or deletes them in Settings → Archive; see the `daex-cli-control-plane`
+restores or deletes them in Settings → Deleted & Archived; see the `daex-cli-control-plane`
 skill for the archive commands.
 
 ## Sharing a lane with another person

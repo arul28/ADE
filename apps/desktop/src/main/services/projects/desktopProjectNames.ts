@@ -1,4 +1,5 @@
 import path from "node:path";
+import { ProjectRegistry } from "../../../../../ade-cli/src/services/projects/projectRegistry";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import {
   decideProjectRecordName,
@@ -47,6 +48,22 @@ type LocalNames = {
   /** Saves (or, with null, drops) this computer's name for a project folder. False when the folder isn't a project here. */
   set(rootPath: string, name: string | null): boolean;
 };
+
+export function projectNamesOnThisComputer(): LocalNames {
+  return {
+    // One read of the project list for every folder a window asks about.
+    getMany: (rootPaths) => new Map(
+      [...new ProjectRegistry().findAtRootPaths(rootPaths)].map(([root, record]) => [root, record?.displayName ?? null]),
+    ),
+    set: (rootPath, name) => {
+      const registry = new ProjectRegistry();
+      const record = registry.findAtRootPath(rootPath);
+      if (!record) return false;
+      registry.setDisplayName(record.projectId, name ?? path.basename(record.rootPath));
+      return true;
+    },
+  };
+}
 
 export function createDesktopProjectNames(args: {
   accountSettings: AccountSettingsPort;

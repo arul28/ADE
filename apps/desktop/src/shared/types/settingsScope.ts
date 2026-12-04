@@ -1,5 +1,5 @@
 /**
- * The setting scope vocabulary, and the one place its user-facing copy lives.
+ * The setting scope vocabulary.
  *
  * This sits in `shared/` rather than beside the renderer's settings manifest
  * because `shared/accountSettingsScope.ts` — which decides the key a setting
@@ -9,15 +9,11 @@
  * and the manifest re-exports it.
  */
 
-import { THIS_MACHINE_NAME } from "../machineIdentity";
-import { BRAND } from "../brand";
-
 /**
  * Where a setting is persisted, and therefore who it affects.
  *
  * Two axes, not one. **Who** owns it — your account, or this computer — and
- * **how much** it covers — everything you do, or one repository. The sidebar
- * group IS the scope, so these four values are also the four groups.
+ * **how much** it covers — everything you do, or one repository.
  *
  * The placement rule is mechanical, which is what makes it checkable: if a
  * value holds a path, a port, or a fact about hardware, it is machine scope,
@@ -54,49 +50,3 @@ export type SettingScope =
  * all from a browser, and what do we tell the user about where it went".
  */
 export type SettingWebScope = "machine" | "account" | "browser" | "hidden";
-
-/** The chip's wording for one scope: where it is kept, and who that reaches. */
-export type SettingScopeCopy = {
-  /**
-   * The chip's text. The machine scopes take theirs from `THIS_MACHINE_NAME`
-   * rather than spelling it out — a hardcoded "This Mac" made one object claim
-   * two different machines, and lied outright on Windows.
-   */
-  label: string;
-  /** Answers "stored in". A place, not a sentence. */
-  storedIn: string;
-  /** Answers "affects". One sentence, ending in a full stop. */
-  affects: string;
-};
-
-/**
- * The single statement of what each scope means.
- *
- * This copy used to be written out three times — in the chip, in the sidebar
- * group hint, and implicitly in the group table — and the three had already
- * drifted apart. The chip's wording won because it is the one users read while
- * deciding whether to change a setting.
- */
-export const SCOPE_COPY: Record<SettingScope, SettingScopeCopy> = {
-  account: {
-    label: "Account",
-    storedIn: `Your ${BRAND.NAME} account`,
-    affects: "Every computer you sign in on.",
-  },
-  "account-repo": {
-    label: "Account · this repo",
-    storedIn: `Your ${BRAND.NAME} account, filed under this repository`,
-    affects: "Every computer you sign in on, but only inside this repository.",
-  },
-  machine: {
-    label: THIS_MACHINE_NAME,
-    storedIn: "This computer only",
-    affects:
-      "Only this computer. It holds a path, a port, or a piece of hardware, so it would mean nothing anywhere else.",
-  },
-  "machine-repo": {
-    label: `${THIS_MACHINE_NAME} · this repo`,
-    storedIn: "This computer, filed under this repository",
-    affects: "Only this computer, and only inside this repository.",
-  },
-};

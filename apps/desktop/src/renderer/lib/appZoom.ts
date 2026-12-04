@@ -55,7 +55,7 @@ export function resetAppZoom(): void {
   setAppZoom(DEFAULT_ZOOM);
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribeAppZoom(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -64,7 +64,7 @@ function subscribe(listener: () => void): () => void {
 
 /** The current display zoom, re-rendering when it changes. */
 export function useAppZoom(): number {
-  return useSyncExternalStore(subscribe, getAppZoom);
+  return useSyncExternalStore(subscribeAppZoom, getAppZoom);
 }
 
 /** Tests only: forget the cached level so the next read comes from storage. */

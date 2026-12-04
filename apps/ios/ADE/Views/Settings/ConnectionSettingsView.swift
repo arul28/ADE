@@ -209,7 +209,7 @@ struct ConnectionSettingsView: View {
   }
 
   /// The root list, as the desktop's settings sidebar lays it out: who you
-  /// are, then Machines and General, then You, App, Project and System. On the Duo's
+  /// are, then each group in turn. On the Duo's
   /// inner display held landscape this is the left column and each row's page
   /// fills the right one (`DuoSettingsSplit`).
   private var settingsList: some View {
@@ -245,16 +245,16 @@ struct ConnectionSettingsView: View {
   private var visibleRoutes: [SettingsRoute] {
     SettingsRoute.allCases.filter { route in
       if route == .adeCloud { return syncService.cloudSettingsOffered }
-      return route.group != .project || syncService.activeProject != nil
+      return route.group != .projects || syncService.activeProject != nil
     }
   }
 
   /// The desktop names the project group after the open project
   /// ("Project: ADE").
   private func groupTitle(_ group: SettingsRouteGroup) -> String? {
-    guard group == .project else { return group.title }
+    guard group == .projects else { return group.title }
     guard let project = syncService.activeProject else { return group.title }
-    return "\(group.title ?? "Project"): \(project.displayName)"
+    return "Project: \(project.displayName)"
   }
 
   private func rowValue(_ route: SettingsRoute) -> String? {

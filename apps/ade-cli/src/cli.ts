@@ -180,6 +180,7 @@ import { readInstalledDesktopApp } from "../../desktop/src/main/services/native/
 import { SCENE_GUIDE } from "../../desktop/src/shared/sceneGuide";
 import { findSettingsEntries, isAdeCloudSettingEntry, settingsEntryLabel } from "../../desktop/src/shared/settingsManifest";
 import { settingAgentAccess } from "../../desktop/src/shared/settingsAgentAccess";
+import { SETTING_VALUES } from "../../desktop/src/shared/settingValues";
 import { setAdeCloudSkillVisible, setAgentSkillAccessRefresh } from "../../desktop/src/shared/agentSkillRoots";
 import { cloudAccessKey, rememberedCloudAccess, useCloudAccessMemory } from "../../desktop/src/main/services/adeCloud/cloudAccessMemory";
 import { OPEN_PLACES } from "../../desktop/src/shared/openPlaces";
@@ -1071,6 +1072,8 @@ export type InvocationStepCall = { name: string; domain?: string; action?: strin
 
 export type FormatterId =
   | "settings-find"
+  | "settings-list"
+  | "settings-value"
   | "status"
   | "doctor"
   | "brain-status"
@@ -1877,6 +1880,8 @@ const TOP_LEVEL_HELP = `${ADE_BANNER}
     $ daex scouts list | show | ask | create        ${BRAND.BOTS_NAME}: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
+    $ daex settings list <words>                    Settings you can change by name, and what each accepts
+    $ daex settings get|set|reset <id> [value]      Read or change one; --on "<computer>" where it can differ per computer
     $ daex settings find <words>                    Where a ${BRAND.NAME} setting or page is, as a link the chat shows as a chip
     $ daex update status | check | install | dismiss Read auto-update state and drive install
     $ daex tools status | ensure | gc               Inspect and populate the pinned agent-CLI cache
@@ -5163,7 +5168,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   old folder after a move, lanes whose folder or git link is broken, missing
   dependencies, virtualenvs made for another folder, agents that don't trust the
   folder yet, history filed under an old path, the drive. The same list as
-  Settings → Overview. Reading is safe; a fix changes data or files, so it is
+  Settings → General. Reading is safe; a fix changes data or files, so it is
   CTO-only (agents read the report and offer fixes to the person).
 
     $ daex health --text                             Issues, each with its fix id
@@ -5171,7 +5176,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex --role cto health --fix update-paths --text  Run one fix and show the new report
 
   The report lists what the person ignored. Ignoring and showing again are the
-  person's, in Settings (General, or Project → Location): agents cannot hide a
+  person's, in Settings (General, or Location): agents cannot hide a
   warning from the person, and the runtime cannot tell this terminal from an
   agent's.
 `,
@@ -5180,7 +5185,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
 
   Reports what ${BRAND.NAME} is holding on disk (chats/terminal history, lane worktrees,
   build output, caches, proof attachments, recovery backups, database) and the
-  volume's free space, like Settings → Project → Disk space on the
+  volume's free space, like Settings → Disk space on the
   desktop. The snapshot is read-only; compression is lossless and safe.
   Maintenance runs the policy-driven ledger sweep (prune/compress/vacuum).
   Target-scoped cleanup (which deletes files) is left to the action bridge.
@@ -21916,6 +21921,8 @@ type SettingsFindRow = {
   link: string;
   /** Null when an agent may change it; else why only the person may. */
   onlyUser: string | null;
+  /** The names `daex settings set` takes for it. */
+  names?: string[];
 };
 
 /**
@@ -21930,6 +21937,7 @@ function findSettings(query: string): { query: string; results: SettingsFindRow[
       path: settingsEntryLabel(entry),
       link: `${BRAND.LINK_SCHEME_FOR_NEW_LINKS}://settings/${entry.id}`,
       onlyUser: access.agent === "owner-only" ? access.explanation : null,
+      names: SETTING_VALUES.filter((value) => value.entryId === entry.id).slice(0, 4).map((value) => value.id),
     };
   });
   const words = new Set(query.toLowerCase().split(/[^a-z0-9-]+/).filter(Boolean));
@@ -21948,11 +21956,31 @@ function findSettings(query: string): { query: string; results: SettingsFindRow[
 function formatSettingsFind(value: unknown): string {
   const results = isRecord(value) && Array.isArray(value.results) ? value.results as SettingsFindRow[] : [];
   if (results.length === 0) return "No setting matches. Try other words, or name the page (Providers, Notifications).";
-  const lines = results.map((row) => `${row.path}  ${row.link}${row.onlyUser ? `  [user only: ${row.onlyUser}]` : ""}`);
+  const lines = results.map((row) => `${row.path}  ${row.link}${row.onlyUser ? `  [user only: ${row.onlyUser}]` : ""}${row.names?.length ? `  change: daex settings set ${row.names.join(" | ")}` : ""}`);
   const userOnly = results.some((row) => row.onlyUser)
     ? ` [user only]: ${BRAND.NAME} refuses an agent's change, so do not look for another way; tell the user to change it there.`
     : "";
   return `${lines.join("\n")}\nPut the link in your reply; ${BRAND.NAME} shows it as a chip.${userOnly}`;
+}
+
+function formatSettingsList(value: unknown): string {
+  const rows = (Array.isArray(value) ? value : []).filter(isRecord);
+  if (!rows.length) return "No setting matches. Try other words, or `daex settings find <words>` for one only the person changes.";
+  return rows.map((row) => `${row.id}  ${row.label}: ${row.accepts}. Applies to ${row.where}.${row.asksFirst ? " Asks the person first." : ""}`).join("\n");
+}
+
+function formatSettingsValue(value: unknown): string {
+  if (!isRecord(value)) return String(value);
+  if (typeof value.status === "string") {
+    const change = `${value.label}: ${value.text} (${value.where})`;
+    return value.status === "saved" ? `Saved. ${change}` : `Not changed. ${value.next}`;
+  }
+  const exceptions = (Array.isArray(value.exceptions) ? value.exceptions : []).filter(isRecord);
+  return [
+    `${value.label}: ${value.text} (${value.where})`,
+    ...exceptions.map((row) => `  ${row.computer}: ${row.text}`),
+    `Accepts ${value.accepts}.${value.asksFirst ? " An agent's change asks the person first." : ""}`,
+  ].join("\n");
 }
 
 function buildSettingsPlan(args: string[]): CliPlan {
@@ -21961,6 +21989,34 @@ function buildSettingsPlan(args: string[]): CliPlan {
     const query = args.filter((arg) => !arg.startsWith("--")).join(" ").trim();
     if (!query) throw new CliUsageError("daex settings find needs words, e.g. daex settings find providers");
     return { kind: "static", value: findSettings(query), formatter: "settings-find" };
+  }
+  if (sub === "list" || sub === "ls") {
+    const query = args.filter((arg) => !arg.startsWith("--")).join(" ").trim();
+    return {
+      kind: "execute",
+      label: "settings list",
+      formatter: "settings-list",
+      steps: [actionStep("result", "settings", "list", query ? { query } : {})],
+    };
+  }
+  if (sub === "get" || sub === "set" || sub === "reset") {
+    const on = readRepeatedValues(args, ["--on"]);
+    const everywhere = readFlag(args, ["--everywhere"]);
+    const id = requireValue(firstPositional(args), "setting id (find it with `daex settings list <words>`)");
+    const value = sub === "set" ? requireValue(firstPositional(args), "value") : undefined;
+    return {
+      kind: "execute",
+      label: `settings ${sub}`,
+      formatter: "settings-value",
+      // A change that needs the person's yes waits for their card.
+      ...(sub === "get" ? {} : { minTimeoutMs: CARD_REQUEST_DEFAULT_TIMEOUT_MS + 60_000 }),
+      steps: [actionStep("result", "settings", sub, {
+        id,
+        ...(value === undefined ? {} : { value }),
+        ...(on.length ? { on: sub === "get" ? on[0]! : on } : {}),
+        ...(everywhere ? { everywhere: true } : {}),
+      })],
+    };
   }
   if (sub === "pr-transcript-gists" || sub === "transcript-gists" || sub === "gist-transcripts") {
     const mode = (firstPositional(args) ?? "status").toLowerCase();
@@ -32229,9 +32285,10 @@ async function runServe(
       );
     });
   }).catch(() => undefined);
-  const personalChatScope = createPersonalChatScope(
-    runtimeProfile ? { runtimeProfile } : undefined,
-  );
+  const personalChatScope = createPersonalChatScope({
+    ...(runtimeProfile ? { runtimeProfile } : {}),
+    computerSettings: () => (syncEnabled ? machineAccountStoresForRecords().settings : null),
+  });
   // Fixed for this process: an embedded runtime, a development build and a
   // brain with sync off never open a store for it. Every other gate (an
   // account with ADE Cloud, its switch, a synced vault) is checked on each pass.
@@ -43444,6 +43501,10 @@ function formatTextOutput(
   switch (formatter) {
     case "settings-find":
       return formatSettingsFind(value);
+    case "settings-list":
+      return formatSettingsList(value);
+    case "settings-value":
+      return formatSettingsValue(value);
     case "status":
       return renderKeyValues(`${BRAND.NAME} status`, [
         ["ok", isRecord(value) ? value.ok : null],
@@ -46495,7 +46556,7 @@ async function runResetCommand(
     const ancestor = findAdeAncestor(deps, { allowPid: plan.waitPid });
     if (ancestor) {
       throw new CliUsageError(
-        `This terminal runs inside ${BRAND.NAME}, and the reset would stop it half-way. Run \`daex reset --all\` from a terminal outside ${BRAND.NAME} (for example Terminal.app), or use Settings → About → Reset ${BRAND.NAME}.`,
+        `This terminal runs inside ${BRAND.NAME}, and the reset would stop it half-way. Run \`daex reset --all\` from a terminal outside ${BRAND.NAME} (for example Terminal.app), or use Settings → Advanced → Reset ${BRAND.NAME}.`,
       );
     }
   }

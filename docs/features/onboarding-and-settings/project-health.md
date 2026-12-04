@@ -45,7 +45,7 @@ Most checks matter after a project moves ([project-move.md](./project-move.md)).
 | `old-copy` | The parked original still on disk | delete from Settings → Location |
 | `drive` | A different drive under the project's drive name; no Time Machine backup | — |
 | `network-share` | Windows project on a WSL or network share, where SQLite can lock | — (keep projects on a local drive) |
-| `stale-lanes` | Lanes with a merged/closed PR, or 14 days idle with no open PR | archive from Settings → Project → Lanes |
+| `stale-lanes` | Lanes with a merged/closed PR, or 14 days idle with no open PR | archive from Settings → Lanes |
 | `stuck-sessions` | Chats or terminals marked running whose process is gone | — |
 | `git-leftovers` | Lock files older than 10 minutes; a stopped rebase, merge or cherry-pick | — |
 

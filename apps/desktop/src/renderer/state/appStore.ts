@@ -81,6 +81,7 @@ import {
 } from "../../shared/theme";
 import { applyAdeTheme } from "../theme/applyTheme";
 import {
+  asScheduledLook,
   dueSlot,
   lookFromState,
   markSlotApplied,
@@ -4797,7 +4798,7 @@ registerRootAppearanceStore(rootAppStore);
  * for a slot another window already applied and saved.
  */
 export function applyScheduledLook(look: ScheduledLook, options: { persist?: boolean } = {}): void {
-  rootAppStore.setState((prev) => {
+  asScheduledLook(() => rootAppStore.setState((prev) => {
     const next = withScheduledLook(prev, look, prev.systemColorScheme);
     if (options.persist !== false && !patchStoredLook(next)) persistUserPreferencesFrom(next);
     return {
@@ -4806,7 +4807,7 @@ export function applyScheduledLook(look: ScheduledLook, options: { persist?: boo
       themeFollowsSystem: next.themeFollowsSystem,
       interfacePreferences: next.interfacePreferences,
     };
-  });
+  }));
 }
 
 /** Put the slot in charge on screen and record it, so a change by hand afterwards holds until the next slot. */

@@ -1,12 +1,11 @@
-import { Sparkle } from "@phosphor-icons/react";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
 import { useChatConfigToggle } from "./useChatConfigToggle";
 
 /**
  * Whether ADE suggests the next prompt for providers that do not suggest one
  * themselves. Claude Code always shows its own. Codex has its own switch, on
- * by default; every other provider shares one, off by default. Saved to this
- * project's `.ade/local.yaml`, so it is per project and per machine.
+ * by default; every other provider shares one, off by default. The same in every project
+ * on every computer.
  */
 export function PromptSuggestionsSection() {
   const codex = useChatConfigToggle("codexPromptSuggestionsEnabled", { defaultOn: true });
@@ -24,8 +23,6 @@ export function PromptSuggestionsSection() {
       group="Composer"
       title="Next prompt"
       hint="A one-line guess at your next message in the empty prompt box. Tab fills it in. Claude Code suggests its own."
-      icon={<Sparkle size={16} weight="bold" />}
-      tone="teal"
     >
       <ModernRows>
         <ModernRow

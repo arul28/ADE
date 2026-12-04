@@ -6,6 +6,7 @@
 import React, { type ReactNode } from "react";
 import { SolidLogo } from "../providers/ProviderHero";
 import { SettingsToggle } from "../primitives";
+import { SharedSettingsButton } from "../where/SharedSettingsButton";
 import { integrationBrand, integrationThemeVars, type IntegrationHeroBrand, type IntegrationId } from "./integrationBrand";
 import type { IntegrationCredentialStorage } from "../../../../shared/types/integrationCredentialStorage";
 import "../providers/providerPage.css";
@@ -109,6 +110,7 @@ export function IntegrationHero({
         <b>Top bar</b>
         <small>{topBar.label}</small>
       </span>
+      <SharedSettingsButton group="topbar" setting="Top bar buttons" />
       <SettingsToggle label={`Show ${topBar.label} in the top bar`} checked={topBar.checked} onChange={topBar.onChange} />
     </div>
   ) : null;

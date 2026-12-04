@@ -1,0 +1,7 @@
+/* New lanes: where a value applies on the left, its controls on the right, one height. */
+.ade-nl-start .cl-field, .ade-nl-pattern .cl-field, .ade-nl-start .cl-on { height: 30px; }
+.ade-ap-rowcontrol:has(> .ade-nl-start, > .ade-nl-pattern) { max-width: 100%; min-width: 0; }
+/* As wide as the Branch names field; Remote | Local is as wide as its two words, and wraps under a squeezed field. */
+.ade-nl-start { display: flex; flex-wrap: wrap; width: calc(240px + 8px + 150px); max-width: 100%; }
+.ade-nl-start > :first-child { flex: 1 1 200px; width: auto; min-width: 0; }
+.ade-nl-start > .cl-on { flex: none; width: auto; grid-auto-columns: auto; }

@@ -3,6 +3,7 @@ import { mergeLaneEnvInitConfig, mergeLaneOverrides } from "./laneEnvInitMerge";
 import { resolveLaneOverlayContext, type LaneOverlayContextDependencies } from "./laneOverlayContext";
 import type { createLaneEnvironmentService } from "./laneEnvironmentService";
 import type { createLaneTemplateService } from "./laneTemplateService";
+import { isCredentialKey } from "../../../shared/credentialKeys";
 
 /**
  * The one way a lane's environment is set up after creation: with a lane
@@ -15,6 +16,11 @@ export type LaneEnvironmentSetupDeps = LaneOverlayContextDependencies & {
   laneEnvironmentService: ReturnType<typeof createLaneEnvironmentService>;
   laneTemplateService?: Pick<ReturnType<typeof createLaneTemplateService>, "getTemplate" | "resolveTemplateAsEnvInit"> | null;
 };
+
+/** A key or password with no value on this computer is left out, not set to nothing. */
+function setEnvVars(vars: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(vars).filter(([key, value]) => value.trim() || !isCredentialKey(key)));
+}
 
 export async function runLaneEnvironmentSetup(
   deps: LaneEnvironmentSetupDeps,
@@ -40,7 +46,7 @@ export async function runLaneEnvironmentSetup(
   if (!template) throw new Error(`Template not found: ${templateId}`);
   const templateEnvInit = laneTemplateService.resolveTemplateAsEnvInit(template);
   const mergedOverrides = mergeLaneOverrides(context.overrides, {
-    ...(template.envVars ? { env: template.envVars } : {}),
+    ...(template.envVars ? { env: setEnvVars(template.envVars) } : {}),
     ...(!context.overrides.portRange && template.portRange ? { portRange: template.portRange } : {}),
     envInit: templateEnvInit,
   });

@@ -101,7 +101,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "portRecoverOrphans", "portRelease", "proxyAddRoute", "proxyRemoveRoute", "proxyStart",
       "proxyStop", "refreshSnapshots", "rebaseAbort", "rebasePush", "rebaseRollback",
       "rebaseStart", "rename", "renameBranch", "resolveBranchDrift", "applyTemplate", "saveTemplate",
-      "setDefaultTemplate", "setNewLaneDefaults", "switchBranch", "unarchive", "unlinkLinearIssues",
+      "setDefaultTemplate", "setNewLaneDefaults", "setComputerBranchNames", "switchBranch", "unarchive", "unlinkLinearIssues",
       "updateAppearance",
     ],
   },
@@ -409,6 +409,10 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   mcp_registry: {
     read: ["list", "chatStatus"],
     write: ["request", "remove"],
+  },
+  settings: {
+    read: ["list", "get"],
+    write: ["set", "reset"],
   },
   account_settings: {
     read: [

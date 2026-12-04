@@ -393,7 +393,7 @@ struct SettingsLanesPage: View {
     guard syncService.supportsRemoteAction("lanes.getNewLaneDefaults") else { return }
     defaultsError = nil
     do {
-      let snapshot = try await syncService.loadNewLaneDefaults(disconnectOnTimeout: false)
+      let snapshot = try await syncService.loadNewLaneDefaults(disconnectOnTimeout: false).withSharedBranchNames
       guard syncService.activeProjectId == projectId else { return }
       // A save in flight keeps what the person just picked.
       if !savingStart && !savingPattern {

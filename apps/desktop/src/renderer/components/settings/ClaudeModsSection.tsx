@@ -1,4 +1,3 @@
-import { PuzzlePiece } from "@phosphor-icons/react";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
 import { useChatConfigToggle } from "./useChatConfigToggle";
 import "./ChatSection.css";
@@ -52,8 +51,6 @@ export function ClaudeModsSection() {
       group="Agent behavior"
       title="Claude mods"
       hint="Claude Code plugins that draw in the chat."
-      icon={<PuzzlePiece size={16} weight="bold" />}
-      tone="orange"
     >
       <ModernRows>
         <ModernRow
