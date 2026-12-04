@@ -165,7 +165,7 @@ export async function migrateMachineHomeAtStart(args: {
   const env = args.env ?? process.env;
   if (isAdeCloudComputer(env)) return null;
   const homeDir = os.homedir();
-  const explicit = env.ADE_HOME?.trim();
+  const explicit = env.DAEX_HOME?.trim() || env.ADE_HOME?.trim();
   let channel: "alpha" | null = null;
   if (explicit) {
     const matches = (candidate: "stable" | "alpha") => channelHomes(candidate, homeDir).some((home) => pathsEqual(home, explicit));
@@ -187,9 +187,20 @@ export async function migrateMachineHomeAtStart(args: {
     logger: args.logger,
     isBusy: isHomeBusy,
   });
-  if (outcome.action === "current") {
-    // Another process may have moved the home after early startup cached `~/.ade`.
-    forgetResolvedAdeDirs();
+  if (outcome.action === "moved" || outcome.action === "current") {
+    // If an explicit default env var named the legacy folder (`~/.ade` or
+    // `~/.ade-alpha`), advance it to the canonical moved folder so subsequent
+    // startup steps open handles under `.daex*` directly.
+    if (env.ADE_HOME?.trim() && pathsEqual(env.ADE_HOME.trim(), legacyHome)) {
+      env.ADE_HOME = currentHome;
+    }
+    if (env.DAEX_HOME?.trim() && pathsEqual(env.DAEX_HOME.trim(), legacyHome)) {
+      env.DAEX_HOME = currentHome;
+    }
+    if (outcome.action === "current") {
+      // Another process may have moved the home after early startup cached `~/.ade`.
+      forgetResolvedAdeDirs();
+    }
   }
   if (outcome.action === "moved" || (outcome.action === "current" && outcome.linked)) {
     // macOS keeps each DAEX Claude account's login under a name hashed from

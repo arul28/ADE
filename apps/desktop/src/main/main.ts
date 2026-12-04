@@ -772,7 +772,9 @@ function applyPackagedChannelDefaults(): void {
 
   process.env.ADE_PACKAGE_CHANNEL = process.env.ADE_PACKAGE_CHANNEL || channel;
   process.env.ADE_DESKTOP_APP_NAME = process.env.ADE_DESKTOP_APP_NAME || "ADE Alpha";
-  process.env.ADE_HOME = process.env.ADE_HOME || path.join(os.homedir(), `.ade-${channel}`);
+  if (!process.env.DAEX_HOME?.trim() && !process.env.ADE_HOME?.trim()) {
+    process.env.ADE_HOME = resolveDefaultAdeHome(channel);
+  }
 }
 
 applyPackagedChannelDefaults();
