@@ -723,6 +723,8 @@ export const BOTS_CALL_READ_METHODS = [
   "chat.listScheduledWork", "chat.getFallbackChain", "chat.listChildren", "chat.getImageDataUrl", "chat.getContextUsage",
   // The Activity tab's PRs and proof: what the scout's chat and the chats it started produced.
   "chat.listOutputs",
+  // The pictures and videos its replies show.
+  "chat.listProof", "chat.readProof",
 ] as const;
 
 /** `bots.call` methods only the person's own client may send. */

@@ -75,6 +75,7 @@ import { pickCtoCheckout, pickLiveCheckout, type RegisteredCheckoutRank } from "
 import { stripHostOnlyChatMetadata } from "../../../../desktop/src/shared/chatAutoResume";
 import { stripHostAuthoredMessageProvenance } from "../../../../desktop/src/main/services/chat/spawnMissionOwnership";
 import { USER_ONLY_CONSENT_CARD_REFUSAL } from "../../../../desktop/src/shared/types/macDesktop";
+import { createSyncArtifactReads } from "../sync/syncFileRequests";
 import { resolveAdeLayout } from "../../../../desktop/src/shared/adeLayout";
 import { getModelById, resolveChatProviderForDescriptor } from "../../../../desktop/src/shared/modelRegistry";
 import { providerSupportsLiveRedirect } from "../../../../desktop/src/shared/types/chat";
@@ -692,7 +693,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       case "slashCommands":
         return await chat.getSlashCommands({ sessionId, laneId: await host.laneId() } as never);
       case "send":
-        return await chat.sendMessage({ ...fromCaller(untrustedArgs(args), caller), sessionId } as never);
+        // A turn may have started since the caller last looked: the message then joins it, as `chat.send` does.
+        return await chat.sendMessage({ ...fromCaller(untrustedArgs(args), caller), sessionId } as never, { routeActiveToSteer: true });
       case "steer":
         return await chat.steer({ ...fromCaller(untrustedArgs(args), caller), sessionId } as never);
       case "interrupt":
@@ -823,6 +825,29 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         }
         proof.sort((left, right) => (left.createdAt < right.createdAt ? 1 : left.createdAt > right.createdAt ? -1 : 0));
         return { prs, proof };
+      }
+      case "listProof": {
+        // The proof in its replies: what its chat holds, or one cited id (a chat it started may have filed it).
+        const artifactId = typeof args.artifactId === "string" ? args.artifactId.trim() : "";
+        return host.runtime.computerUseArtifactBrokerService.listArtifacts({
+          ...(artifactId ? { artifactId, limit: 1 } : { owner: { kind: "chat_session", id: sessionId }, limit: 500 }),
+          ...PROOF_LISTING_ARTIFACT_FILTER,
+        });
+      }
+      case "readProof": {
+        // One proof file by id, whole or (with an offset) one slice. Only ids: the caller never picks a path.
+        const artifactId = requiredArg(args, "artifactId", name);
+        const broker = host.runtime.computerUseArtifactBrokerService;
+        const uri = broker.listArtifacts({ artifactId, limit: 1 })[0]?.uri;
+        if (!uri) throw new BotCallError("That proof isn't here.", "refused");
+        const reads = createSyncArtifactReads({
+          projectRoot: host.runtime.projectRoot,
+          artifactsDir: resolveAdeLayout(host.runtime.projectRoot).artifactsDir,
+          findArtifactUri: () => uri,
+        });
+        return typeof args.offset === "number"
+          ? await reads.readArtifactRange({ artifactId, offset: args.offset, ...(typeof args.length === "number" ? { length: args.length } : {}) })
+          : await reads.readArtifact({ artifactId });
       }
       case "saveTempAttachment": {
         // A fresh name in the runtime's own attachment store; the caller never picks the path.

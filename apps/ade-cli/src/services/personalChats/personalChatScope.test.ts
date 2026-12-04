@@ -551,7 +551,11 @@ describe("PersonalChatScope", () => {
       .resolves.toMatchObject({ action: "send" });
     expect(service.getSessionSummary).toHaveBeenCalledWith("chat-1");
     expect(service.ensureSessionSurface).toHaveBeenCalledWith("chat-1", "personal");
-    expect(service.sendMessage).toHaveBeenCalledWith({ sessionId: "chat-1", text: "continue" });
+    expect(service.sendMessage).toHaveBeenCalledWith(
+      { sessionId: "chat-1", text: "continue" },
+      // A busy chat takes the message into its running turn instead of refusing it.
+      { routeActiveToSteer: true },
+    );
   });
 
   it("strips host-authored metadata from an embedder send and steer", async () => {
@@ -578,7 +582,7 @@ describe("PersonalChatScope", () => {
       sessionId: "chat-1",
       text: "continue",
       metadata: { requestId: "req-1" },
-    });
+    }, expect.anything());
 
     await expect(scope.call("steer", {
       sessionId: "chat-1",

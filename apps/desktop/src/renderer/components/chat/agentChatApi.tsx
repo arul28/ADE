@@ -1,4 +1,5 @@
 import React, { createContext, useContext } from "react";
+import type { ComputerUseArtifactView } from "../../../shared/types";
 
 /**
  * The chat API one chat pane talks to.
@@ -45,6 +46,13 @@ export type MachineBoundAgentChatApi = AgentChatApi & {
   holdsSend?(args: { attachments?: readonly unknown[]; contextAttachments?: readonly unknown[] }): boolean;
 };
 
+export type ChatProofReader = {
+  /** One cited record, or null when that place has none. */
+  get(artifactId: string): Promise<ComputerUseArtifactView | null>;
+  /** Its file. `stop` is asked between slices; true ends the read with null. */
+  read(artifact: ComputerUseArtifactView, stop: () => boolean): Promise<Blob | null>;
+};
+
 /**
  * What a pane is routed to. Absent means the project chat domain. Every
  * scope is bound to one place when it is made, so the pane hides what only a
@@ -67,6 +75,13 @@ export type ChatPaneScope = {
    * otherwise the window's machine.
    */
   machineName?: string | null;
+  /** A scout's name: its cards say who asks. */
+  scoutName?: string;
+  /**
+   * Proof its messages cite, read from the place the chat lives. Null while
+   * that place can't answer; absent where a project runtime serves it.
+   */
+  proof?: ChatProofReader | null;
   /**
    * The scope's computer rests (a scout's DAEX Cloud home that is not
    * connected): no turn runs there, whatever the saved copy ended on, so the

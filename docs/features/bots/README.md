@@ -346,6 +346,23 @@ other paired peer only reads and asks, on both sync ingresses.
 Reading a resting DAEX Cloud scout never wakes it: screens read the account
 copy and the saved chat. Only doing (a send, an ask, a run) wakes it.
 
+### Messages, pictures and proof
+
+- A message to a busy scout joins its running turn. `botHostRouter` and
+  `PersonalChatScope` send with `routeActiveToSteer`, for every chat provider.
+- A scout's chat is not in a project. Its uploads and picture reads go to the
+  scout's home through `bots.call`, never to a project's `chat.*` action.
+- Proof that a reply cites (also proof a child chat filed) is read with
+  `chat.listProof` and `chat.readProof` on the home. Desktop and web use
+  `botProofReader.ts`; the iPhone uses `fetchBotChatProof`.
+
+### When a scout asks before it changes something
+
+`runMachineAction` runs reads at once (`isReadOnlyAdeAction`; a read whose name
+has no read verb goes in `OTHER_READ_ADE_ACTIONS`). Anything else needs a
+`purpose` in plain words. The card shows the scout's face and "<name> wants to
+<purpose>", and a quiet line from the app says which computer and which action.
+
 ### Asking a scout
 
 An ask is a message into the scout's chat with a note saying who asked. With a

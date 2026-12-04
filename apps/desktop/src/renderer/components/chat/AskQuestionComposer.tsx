@@ -15,8 +15,11 @@ import {
   sendLabel,
 } from "../../../shared/pendingInputAnswers";
 import { pendingInputHeaderLabel } from "../../../shared/pendingInputLabels";
+import { CtoAvatar } from "../cto/avatar/CtoAvatar";
+import { useCtoLook } from "../cto/ctoLook";
 import { ProviderLogo } from "../shared/ProviderLogos";
 import { cn } from "../ui/cn";
+import { useChatPaneScope } from "./agentChatApi";
 import { QuestionOptionPreview } from "./questionOptionPreview";
 import { isImeComposing } from "../../lib/imeComposition";
 
@@ -285,6 +288,8 @@ export function AskQuestionComposer({
     requestAnimationFrame(reclaimLostFocus);
   }, [reclaimLostFocus]);
   const questions = request.questions;
+  const scoutLook = useCtoLook();
+  const scoutName = useChatPaneScope()?.scoutName;
   const [page, setPage] = useState(0);
   const [picksById, setPicks] = useState<Record<string, string[]>>({});
   const [notesById, setNotes] = useState<Record<string, string>>({});
@@ -331,6 +336,14 @@ export function AskQuestionComposer({
     () => optionsForQuestion(request, question, safePage),
     [question, request, safePage],
   );
+
+  // Allow or Deny and nothing to type: the two answers are the two buttons.
+  // Mark-then-Send and a Decline beside Deny would only say them again.
+  const answerButtons = questions.length === 1 && !question?.multiSelect && question?.allowsFreeform === false
+    && options.length === 2 && options.some((option) => option.value === "deny")
+    && options.every((option) => !option.description && !option.preview)
+    ? options
+    : null;
 
   const answered = answeredQuestionCount(questions, picksById, effectiveNotes);
   const canProceed = answerState(picks, note) !== "EMPTY";
@@ -454,6 +467,7 @@ export function AskQuestionComposer({
       onDecline();
       return;
     }
+    if (answerButtons) return;
     if (!inField && /^[1-9]$/.test(event.key)) {
       const option = options[Number(event.key) - 1];
       if (option) {
@@ -480,6 +494,14 @@ export function AskQuestionComposer({
 
   if (!question) return null;
 
+  // A scout's own card wears its face and name, not the app's.
+  const askerMark = scoutName
+    ? <CtoAvatar look={scoutLook} state="idle" size={22} />
+    : <ProviderLogo family={request.source} size={10} />;
+  const askerLabel = scoutName
+    ? `${scoutName} ${request.blocking === false ? "has a question" : "asks"}`
+    : pendingInputHeaderLabel(request.source, request.kind, { blocking: request.blocking });
+
   /* FOLDED. The gate is still open and still blocking — it has just collapsed
      to one line so the transcript gets the screen back. Deliberately NOT a
      dismiss: `×` declines, this only hides. */
@@ -492,8 +514,8 @@ export function AskQuestionComposer({
           onClick={() => setFolded(false)}
           className="grid w-full grid-cols-[17px_minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-fg/[0.03]"
         >
-          <span className="inline-flex h-[17px] w-[17px] items-center justify-center rounded-full bg-[color:color-mix(in_srgb,var(--chat-accent)_16%,transparent)]">
-            <ProviderLogo family={request.source} size={10} />
+          <span className={cn("inline-flex h-[17px] w-[17px] items-center justify-center rounded-full", !scoutName && "bg-[color:color-mix(in_srgb,var(--chat-accent)_16%,transparent)]")}>
+            {askerMark}
           </span>
           <span className="min-w-0 truncate text-[length:calc(var(--chat-font-size)*12.5/14)] text-fg/62">
             <b className="font-medium text-fg/90">{label}</b> — {text}
@@ -517,7 +539,7 @@ export function AskQuestionComposer({
     <div
       ref={setRootNode}
       role="group"
-      aria-label={pendingInputHeaderLabel(request.source, request.kind, { blocking: request.blocking })}
+      aria-label={askerLabel}
       data-testid="ask-question-composer"
       onKeyDown={onKeyDown}
       /* The footer advertises "1-9 pick · ↵ send · esc decline", but the
@@ -539,11 +561,13 @@ export function AskQuestionComposer({
       className="border-t-[1.5px] border-[color:color-mix(in_srgb,var(--chat-accent)_30%,transparent)] outline-none"
     >
       <div className="flex items-center gap-2.5 px-3.5 pt-3">
-        <span className="inline-flex h-[17px] w-[17px] flex-none items-center justify-center rounded-full bg-[color:color-mix(in_srgb,var(--chat-accent)_16%,transparent)]">
-          <ProviderLogo family={request.source} size={10} />
+        <span className={cn("inline-flex flex-none items-center justify-center rounded-full", scoutName ? "h-[22px] w-[22px]" : "h-[17px] w-[17px] bg-[color:color-mix(in_srgb,var(--chat-accent)_16%,transparent)]")}>
+          {askerMark}
         </span>
-        <span className={cn("font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.15em]", ACCENT_TEXT)}>
-          {pendingInputHeaderLabel(request.source, request.kind, { blocking: request.blocking })}
+        <span className={scoutName
+          ? "min-w-0 truncate text-[length:calc(var(--chat-font-size)*12.5/14)] font-medium text-fg/75"
+          : cn("font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.15em]", ACCENT_TEXT)}>
+          {askerLabel}
         </span>
         <span className="flex-1" />
         {questions.length > 1 ? (
@@ -599,7 +623,7 @@ export function AskQuestionComposer({
         </button>
       </div>
 
-      {question.header ? (
+      {question.header && !(answerButtons && scoutName) ? (
         <div className="px-3.5 pt-3 font-mono text-[length:calc(var(--chat-font-size)*9.5/14)] font-bold uppercase tracking-[0.17em] text-fg/26">
           {question.header}
         </div>
@@ -631,6 +655,27 @@ export function AskQuestionComposer({
         </div>
       ) : null}
 
+      {answerButtons ? (
+        <div className="flex justify-end gap-2 px-3.5 pb-3 pt-1">
+          {[...answerButtons].sort((a, b) => Number(b.value === "deny") - Number(a.value === "deny")).map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              disabled={responding}
+              data-testid={`ask-question-answer-${option.value}`}
+              onClick={() => onSubmit(buildAnswers(questions, { [question.id]: [option.value] }, {}))}
+              className={cn(
+                "rounded-lg px-3.5 py-1.5 text-[length:calc(var(--chat-font-size)*12.5/14)] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40",
+                option.value === "deny"
+                  ? "text-fg/70 hover:bg-fg/[0.06] hover:text-fg/90"
+                  : "bg-[color:color-mix(in_srgb,var(--chat-accent)_92%,black_8%)] text-black hover:bg-[color:var(--chat-accent)]",
+              )}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      ) : (<>
       <div className={cn("border-t", HAIRLINE)}>
         <div
           data-testid={`ask-question-options-viewport-${question.id}`}
@@ -865,6 +910,7 @@ export function AskQuestionComposer({
           })}
         </button>
       </div>
+      </>)}
     </div>
   );
 }

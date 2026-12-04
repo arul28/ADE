@@ -137,12 +137,13 @@ func botSessionSummary(from raw: Any, bot: BotSummary) -> AgentChatSessionSummar
   return try? JSONDecoder().decode(AgentChatSessionSummary.self, from: data)
 }
 
-/// A resting home's chat, as the account's saved copy names it.
-func botRestingSummary(_ bot: BotSummary, sessionId: String) -> AgentChatSessionSummary {
+/// The chat a scout's account status names, without asking its home: what a
+/// resting home shows, and a live one until it answers.
+func botRegistrySummary(_ bot: BotSummary, sessionId: String) -> AgentChatSessionSummary {
   AgentChatSessionSummary(
     sessionId: sessionId,
     laneId: "",
-    provider: "claude",
+    provider: chatLaunchInferredProvider(modelId: bot.brain?.modelId),
     model: bot.brain?.modelId ?? "",
     modelId: bot.brain?.modelId,
     title: bot.name,
@@ -324,6 +325,9 @@ struct BotScreenFixture {
 struct BotScreen: View {
   let botId: String
   var fixture: BotScreenFixture? = nil
+  /// Set in a wide display's detail column: the page is a column beside the
+  /// Scouts list, with nothing to go back to. Called when the scout is gone.
+  let onCloseColumn: (() -> Void)?
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
@@ -334,6 +338,8 @@ struct BotScreen: View {
   @StateObject private var model: BotPageModel
   @State private var phase: BotScreenPhase = .loading
   @State private var attempt = 0
+  /// The home that answered for the chat on screen (its fleet key).
+  @State private var openedHome: String?
   /// A wake for a held first message is running (one at a time).
   @State private var heldWaking = false
   @State private var profileOpen = false
@@ -346,8 +352,9 @@ struct BotScreen: View {
   @State private var firstSending = false
   @State private var firstError: String?
 
-  init(botId: String, fixture: BotScreenFixture? = nil) {
+  init(botId: String, fixture: BotScreenFixture? = nil, onCloseColumn: (() -> Void)? = nil) {
     self.botId = botId
+    self.onCloseColumn = onCloseColumn
     self.fixture = fixture
     let model = fixture?.model ?? BotPageModel(botId: botId)
     model.isFixture = fixture != nil
@@ -372,7 +379,7 @@ struct BotScreen: View {
           state: .idle,
           line: "This \(Brand.botNoun) was deleted",
           actionTitle: "Back",
-          action: { dismiss() }
+          action: close
         )
         .navigationTitle("")
       }
@@ -380,31 +387,29 @@ struct BotScreen: View {
     .adeScreenBackground()
   }
 
+  private func close() {
+    if let onCloseColumn { onCloseColumn() } else { dismiss() }
+  }
+
   @ViewBuilder
   private func page(_ bot: BotSummary) -> some View {
     let view = homeView(bot)
     stage(bot, view: view)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .safeAreaInset(edge: .top, spacing: 0) {
-        BotHeaderBar(
-          bot: bot,
-          home: view,
-          live: live,
-          status: statusPhrase(bot, view: view),
-          clip: headerClip(bot, view: view),
-          playKey: headerPlayKey,
-          onBack: { dismiss() },
-          onProfile: { profileOpen = true },
-          onSettings: { settingsOpen = true }
-        )
-      }
+      .modifier(BotPageChrome(
+        bot: bot,
+        home: view,
+        live: live,
+        status: statusPhrase(bot, view: view),
+        clip: headerClip(bot, view: view),
+        playKey: headerPlayKey,
+        isColumn: onCloseColumn != nil,
+        onBack: { dismiss() },
+        onProfile: { profileOpen = true },
+        onSettings: { settingsOpen = true }
+      ))
       .environment(\.ctoBotAvatar, CtoBotAvatarContext(look: bot.look, cloudHome: view.kind == .cloud, homeOffline: view.offline))
       .environment(\.ctoLiveModel, live)
-      .navigationTitle("")
-      .navigationBarBackButtonHidden(true)
-      .toolbar(.hidden, for: .navigationBar)
-      .toolbar(.hidden, for: .tabBar)
-      .adeRootTabBarHidden()
       .task(id: loadKey(bot, view: view)) {
         wireLive(bot)
         await load(bot, view: view)
@@ -446,7 +451,7 @@ struct BotScreen: View {
       .sheet(isPresented: $settingsOpen) {
         BotSettingsScreen(botId: bot.id, model: model, fixture: fixture, onDeleted: {
           settingsOpen = false
-          dismiss()
+          close()
         })
         .environmentObject(syncService)
         .environmentObject(machineFleet)
@@ -647,7 +652,7 @@ struct BotScreen: View {
         // Resting: the saved copy, read from the account. Nothing wakes.
         syncService.setBotChatScope(sessionId: sessionId, botId: bot.id, homeFleetKey: chatKey)
         live.sessionId = sessionId
-        phase = .chat(botRestingSummary(bot, sessionId: sessionId))
+        phase = .chat(botRegistrySummary(bot, sessionId: sessionId))
         return
       }
       phase = .firstMessage
@@ -656,14 +661,22 @@ struct BotScreen: View {
 
   /// Opens the scout's never-ending chat on its live home, delivering a held
   /// first message first. A few quick retries cover a home that just woke.
+  ///
+  /// The chat its status names is on screen at once, with the conversation
+  /// this phone has: the home's answer comes in behind it, and a message sent
+  /// meanwhile waits for it (`BotsStore.chatOpening`).
   @MainActor
   private func ensure(_ bot: BotSummary, fleetKey: String) async {
-    if case .chat(let current) = phase, current.botId == bot.id, syncService.botChatId(for: current.sessionId) == bot.id,
-       syncService.routedRemoteMachineChat(current.sessionId)?.machineKey == fleetKey || fleetKey == syncService.focusedMachineKey {
+    if openedHome == fleetKey, case .chat(let current) = phase, current.botId == bot.id, syncService.botChatId(for: current.sessionId) == bot.id {
       // Already open on this home.
       return
     }
-    phase = .loading
+    openedHome = nil
+    if !store.hasHeldFirstMessage(for: bot.id), let sessionId = nonEmptyTrimmed(bot.status?.sessionId) {
+      show(botRegistrySummary(bot, sessionId: sessionId), bot: bot, fleetKey: fleetKey)
+    } else {
+      phase = .loading
+    }
     if let pending = store.takeFirstMessage(for: bot.id) {
       do {
         _ = try await syncService.botsCall(bot, method: "chat.startScout", args: ["text": pending])
@@ -678,27 +691,23 @@ struct BotScreen: View {
         return
       }
     }
-    var args: [String: Any] = [:]
-    if let modelId = bot.brain?.modelId { args["modelId"] = modelId }
-    if let effort = bot.brain?.reasoningEffort { args["reasoningEffort"] = effort }
-    var lastError: Error?
-    for tryIndex in 0..<4 {
-      if tryIndex > 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
+    do {
+      let summary = try await store.openChat(bot, fleetKey: fleetKey, sync: syncService)
       guard !Task.isCancelled else { return }
-      do {
-        let raw = try await syncService.botsCall(bot, method: "ensureSession", args: args)
-        guard let summary = botSessionSummary(from: raw, bot: bot) else {
-          throw BotRegistryRefusal(message: "The \(Brand.botNoun)'s chat didn't open.")
-        }
-        syncService.setBotChatScope(sessionId: summary.sessionId, botId: bot.id, homeFleetKey: fleetKey)
-        live.sessionId = summary.sessionId
-        phase = .chat(summary)
-        return
-      } catch {
-        lastError = error
-      }
+      show(summary, bot: bot, fleetKey: fleetKey)
+      openedHome = fleetKey
+    } catch {
+      // A chat already on screen stays: it is readable, and a send says why it
+      // can't go.
+      guard !Task.isCancelled, phase == .loading else { return }
+      phase = .failed(error.localizedDescription)
     }
-    phase = .failed(lastError?.localizedDescription ?? "The \(Brand.botNoun)'s chat didn't open.")
+  }
+
+  private func show(_ summary: AgentChatSessionSummary, bot: BotSummary, fleetKey: String) {
+    syncService.setBotChatScope(sessionId: summary.sessionId, botId: bot.id, homeFleetKey: fleetKey)
+    live.sessionId = summary.sessionId
+    if phase != .chat(summary) { phase = .chat(summary) }
   }
 
   /// A new cloud scout's first message. A connected brain takes it (it
@@ -777,22 +786,106 @@ struct BotScreen: View {
   }
 }
 
-/// The page's header: back, the pill (avatar, name, one status phrase; it
-/// opens the profile) and the settings gear, floating over the thread.
-struct BotHeaderBar: View {
+/// The page's controls: back, the pill (avatar, name, one status phrase; it
+/// opens the profile) and the settings gear. Placed as a Work chat's are:
+/// - a phone: one row of glass over the thread;
+/// - the Duo's outer display: back and the pill over the thread, the gear on
+///   the rail;
+/// - a wide display's detail column: the pill on the column's top row, the
+///   gear and the app tabs on the rail (or the top bar, where there is none).
+struct BotPageChrome: ViewModifier {
   let bot: BotSummary
   let home: BotHomeView
   @ObservedObject var live: CtoLiveModel
   let status: String?
   let clip: BotAvatarState
   let playKey: Int
+  let isColumn: Bool
   let onBack: () -> Void
   let onProfile: () -> Void
   let onSettings: () -> Void
 
+  @Environment(\.duoLayout) private var duo
+  @State private var displayHasEdgeRail = false
+  @State private var displayHasSideRail = false
+  @State private var columnWidth: CGFloat = 0
+
   private var shownStatus: String { status ?? (home.kind == .cloud ? Brand.cloudName : home.label) }
 
-  var body: some View {
+  func body(content: Content) -> some View {
+    if isColumn {
+      content
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { columnWidth = $0 }
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ScoutsRailToolbar()
+          pillItem
+          ToolbarSpacer(.fixed, placement: .topBarTrailing)
+          ToolbarItem(placement: .topBarTrailing) { settingsItem }
+        }
+    } else {
+      content
+        .onGeometryChange(for: [Bool].self) { proxy in
+          [workDisplayHasEdgeRail(proxy), workDisplayHasSideRail(proxy)]
+        } action: { next in
+          if displayHasEdgeRail != next[0] { displayHasEdgeRail = next[0] }
+          if displayHasSideRail != next[1] { displayHasSideRail = next[1] }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { row }
+        .navigationTitle("")
+        .navigationBarBackButtonHidden(true)
+        // With a rail, the bar's trailing items are the rail's top.
+        .toolbar {
+          if displayHasSideRail {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+              Button(action: onProfile) {
+                Label("\(bot.name) info", systemImage: "info.circle")
+              }
+              settingsItem
+            }
+          }
+        }
+        // The prompt box lines up with the rail's end, as in the other chats.
+        .environment(\.workCompactEdgeRail, displayHasEdgeRail)
+        .toolbar(displayHasEdgeRail ? .automatic : .hidden, for: .tabBar)
+        .toolbar(displayHasSideRail ? .automatic : .hidden, for: .navigationBar)
+        .adeRootTabBarHidden(!displayHasEdgeRail)
+    }
+  }
+
+  private var settingsItem: some View {
+    Button(action: onSettings) {
+      Label("\(bot.name) settings", systemImage: "gearshape")
+    }
+  }
+
+  /// The column's top row keeps the pill; it never turns onto the rail.
+  @ToolbarContentBuilder
+  private var pillItem: some ToolbarContent {
+    #if compiler(>=6.4) && !ADE_IOS_SDK_27_0
+    if #available(iOS 27.1, *) {
+      columnPill.axisBehavior(.horizontalOnly)
+    } else {
+      columnPill
+    }
+    #else
+    columnPill
+    #endif
+  }
+
+  private var columnPill: some ToolbarContent {
+    ToolbarItem(placement: .topBarLeading) { pill.frame(width: columnPillWidth) }
+      .sharedBackgroundVisibility(.hidden)
+  }
+
+  /// Without the edge bar the top row also holds the tabs menu and the gear.
+  private var columnPillWidth: CGFloat {
+    let reserved: CGFloat = duo.hasEdgeBar ? 84 : (duo.hasFold ? 400 : 240)
+    return min(360, max(150, columnWidth - reserved))
+  }
+
+  private var row: some View {
     HStack(alignment: .center, spacing: 8) {
       Button(action: onBack) {
         WorkChatGlassCircleLabel(systemName: "chevron.left", glyphSize: 18)
@@ -800,47 +893,53 @@ struct BotHeaderBar: View {
       .buttonStyle(.plain)
       .accessibilityLabel("Back")
 
-      Button {
-        ADEHaptics.light()
-        onProfile()
-      } label: {
-        HStack(spacing: 9) {
-          BotAvatarView(look: bot.look, size: 34, state: clip, playKey: playKey, offline: home.offline)
-          VStack(alignment: .leading, spacing: 0) {
-            Text(bot.name)
-              .font(.subheadline.weight(.semibold))
-              .foregroundStyle(ADEColor.textPrimary)
-              .lineLimit(1)
-            Text(shownStatus)
-              .font(.caption2.weight(.medium))
-              .foregroundStyle(status == "Needs you" ? ADEColor.warning : (home.offline ? ADEColor.warning : ADEColor.textSecondary))
-              .lineLimit(1)
-          }
-          Spacer(minLength: 0)
-        }
-        .padding(.leading, 5)
-        .padding(.trailing, 14)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .dynamicTypeSize(...workComposerMaxDynamicType)
-        .workChatGlass(in: Capsule(style: .continuous))
-        .contentShape(Capsule())
-      }
-      .buttonStyle(.plain)
-      .layoutPriority(1)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel("\(bot.name), \(shownStatus)")
-      .accessibilityHint("Opens \(bot.name)'s activity, apps, memory and computer.")
-      .accessibilityAddTraits(.isHeader)
+      pill
+        .layoutPriority(1)
 
-      Button(action: onSettings) {
-        WorkChatGlassCircleLabel(systemName: "gearshape", glyphSize: 17)
+      if !displayHasSideRail {
+        Button(action: onSettings) {
+          WorkChatGlassCircleLabel(systemName: "gearshape", glyphSize: 17)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(bot.name) settings")
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("\(bot.name) settings")
     }
     .padding(.horizontal, 12)
     .padding(.top, 2)
     .padding(.bottom, 6)
+  }
+
+  private var pill: some View {
+    Button {
+      ADEHaptics.light()
+      onProfile()
+    } label: {
+      HStack(spacing: 9) {
+        BotAvatarView(look: bot.look, size: 34, state: clip, playKey: playKey, offline: home.offline)
+        VStack(alignment: .leading, spacing: 0) {
+          Text(bot.name)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(ADEColor.textPrimary)
+            .lineLimit(1)
+          Text(shownStatus)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(status == "Needs you" || home.offline ? ADEColor.warning : ADEColor.textSecondary)
+            .lineLimit(1)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(.leading, 5)
+      .padding(.trailing, 14)
+      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .dynamicTypeSize(...workComposerMaxDynamicType)
+      .workChatGlass(in: Capsule(style: .continuous))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("\(bot.name), \(shownStatus)")
+    .accessibilityHint("Opens \(bot.name)'s activity, apps, memory and computer.")
+    .accessibilityAddTraits(.isHeader)
   }
 }
 
@@ -893,7 +992,7 @@ struct BotProfileSheet: View {
         VStack(alignment: .leading, spacing: 0) {
           switch tab {
           case .activity: activity
-          case .apps: apps
+          case .apps: BotAppsPart(bot: bot, home: home, isFixture: model.isFixture)
           case .memory: memory
           case .computer: computer
           }
@@ -1094,17 +1193,6 @@ struct BotProfileSheet: View {
     .padding(.horizontal, ADEKit.inset)
     .frame(minHeight: 48)
     .contentShape(Rectangle())
-  }
-
-  @ViewBuilder
-  private var apps: some View {
-    CtoSectionTitle(title: "Apps")
-    // The connected apps' sign-ins and per-scout switches are desktop pages.
-    Text("Apps \(bot.name) can use are connected from \(Brand.name) on a computer; the phone can't sign in to them.")
-      .font(.subheadline)
-      .foregroundStyle(ADEColor.textSecondary)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.vertical, 6)
   }
 
   @ViewBuilder

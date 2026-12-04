@@ -352,7 +352,7 @@ struct DuoHomeWide<Title: View, Projects: View, Composer: View, ChatsDestination
   private var pagesLayout: some View {
     Group {
       if chatsPresented {
-        DuoPersonalChatsWindow(onClose: { chatsPresented = false })
+        ScoutsRoot(onClose: { chatsPresented = false })
       } else {
         projectPages
       }
@@ -528,24 +528,23 @@ struct DuoHomeWide<Title: View, Projects: View, Composer: View, ChatsDestination
   }
 }
 
-// MARK: - Chats window
+// MARK: - Scouts window
 
-/// Chats on the inner display (and an iPad): the Work tab's shape for the
-/// conversations that belong to no project. The chat list (with search) on
-/// the left, the picked chat on the right with its actions on the rail, and
-/// "Pick a chat" until one is. Home returns to the Hub. A phone keeps the
-/// pushed list it has always had.
-struct DuoPersonalChatsWindow: View {
+/// The Scouts page at any width. A phone has the list, with a scout or chat
+/// pushed over it; a wide display has Work's shape: the list on the left, the
+/// picked one on the right with its buttons on the rail. What is open survives
+/// a fold.
+struct ScoutsRoot: View {
   let onClose: () -> Void
+  #if DEBUG
+  var fixtureChats: [AgentChatSessionSummary]? = nil
+  var fixtureOwnComputerOff = false
+  var fixtureScout: ((String) -> BotScreenFixture?)? = nil
+  #endif
 
-  private struct Selection: Equatable {
-    let summary: AgentChatSessionSummary
-    let machineKey: String?
-    var id: String { "\(machineKey ?? "focused")|\(summary.sessionId)" }
-    static func == (lhs: Selection, rhs: Selection) -> Bool { lhs.id == rhs.id }
-  }
-
-  @State private var selection: Selection?
+  @ObservedObject private var bots = BotsStore.shared
+  @Environment(\.duoLayout) private var duo
+  @State private var selection: ScoutsSelection?
   @State private var listShown = true
   /// The chat column's tools pane and rail, the same model Work's chat column
   /// owns: handed to the chat, it builds the column's one stack itself, so its
@@ -554,17 +553,15 @@ struct DuoPersonalChatsWindow: View {
 
   var body: some View {
     Group {
-      if listShown {
+      if !duo.isWide {
+        NavigationStack {
+          list
+        }
+      } else if listShown {
         DuoTwoPages(flatShare: 0.38, sideBySideWhenUpright: true) {
           NavigationStack {
-            PersonalChatsScreen(
-              onSelect: { summary, machineKey in
-                selection = Selection(summary: summary, machineKey: machineKey)
-              },
-              selectedSessionId: selection?.summary.sessionId,
-              onClose: onClose
-            )
-            .duoLeadingColumnContent()
+            list
+              .duoLeadingColumnContent()
           }
         } second: {
           detail
@@ -574,49 +571,95 @@ struct DuoPersonalChatsWindow: View {
       }
     }
     .onChange(of: selection) { _, _ in pane.close() }
+    // A link to a scout: the list opens it, so it has to be there.
+    .onChange(of: bots.pendingScoutId) { _, id in if id != nil { listShown = true } }
+  }
+
+  private var list: PersonalChatsScreen {
+    var screen = PersonalChatsScreen(isColumn: duo.isWide, shown: $selection, onClose: onClose)
+    #if DEBUG
+    screen.fixtureChats = fixtureChats
+    screen.fixtureOwnComputerOff = fixtureOwnComputerOff
+    #endif
+    return screen
+  }
+
+  private func scoutFixture(_ id: String) -> BotScreenFixture? {
+    #if DEBUG
+    return fixtureScout?(id)
+    #else
+    return nil
+    #endif
   }
 
   @ViewBuilder
   private var detail: some View {
-    if let selection {
+    switch selection {
+    case .chat(let entry):
       // No stack around it: with `duoPane` the chat is its own stack (two
       // nested stacks would merge bars and lose the rail).
       WorkSessionDestinationView(
-        sessionId: selection.summary.sessionId,
+        sessionId: entry.summary.sessionId,
         initialOpeningPrompt: nil,
-        initialSession: makePersonalChatSessionStub(selection.summary),
-        initialChatSummary: selection.summary,
+        initialSession: makePersonalChatSessionStub(entry.summary),
+        initialChatSummary: entry.summary,
         transitionNamespace: nil,
-        isLive: selection.summary.archivedAt == nil,
+        isLive: entry.summary.archivedAt == nil,
         navigationChrome: .column,
         showsLaneActions: false,
-        navigationTitleOverride: selection.summary.title,
+        navigationTitleOverride: entry.summary.title,
         lanes: [],
         personalChat: true,
-        personalChatMachineKey: selection.machineKey,
+        personalChatMachineKey: entry.machineKey,
         duoPane: pane,
         duoPaneOpen: pane.isOpen,
         duoShowsSidebar: listShown,
         onDuoToggleSidebar: { withAnimation(.snappy(duration: 0.25)) { listShown.toggle() } },
         onDuoBack: {
-          self.selection = nil
+          selection = nil
           // Nothing picked and no list would leave no way to pick one.
           listShown = true
         }
       )
-      .id(selection.id)
-    } else {
+      .id(entry.id)
+    case .scout(let id):
       NavigationStack {
-        // New chat is the list's own compose button (one per screen), and
-        // the list already says what these chats are; this column only says
-        // what to do.
+        BotScreen(botId: id, fixture: scoutFixture(id), onCloseColumn: { selection = nil })
+      }
+      .id(id)
+    case nil:
+      NavigationStack {
+        // New is the list's own button (one per screen); this column only
+        // says what to do.
         ContentUnavailableView(
-          "Pick a chat",
+          "Pick a \(Brand.botNoun) or a chat",
           systemImage: "bubble.left.and.bubble.right",
           description: Text("Choose one from the list.")
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ADEColor.pageBackground.ignoresSafeArea())
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ScoutsRailToolbar() }
+      }
+    }
+  }
+}
+
+/// The app tabs, and on the edge bar the ⋯ with Activity and Settings, which
+/// the rail's bottom never carries.
+struct ScoutsRailToolbar: ToolbarContent {
+  @Environment(\.duoLayout) private var duo
+
+  var body: some ToolbarContent {
+    DuoAppTabsToolbar(includesUtilities: !duo.hasEdgeBar)
+    ToolbarItem(placement: .topBarTrailing) {
+      if duo.hasEdgeBar {
+        ADEMenu {
+          DuoAppUtilityMenuItems()
+        } label: {
+          Label("More", systemImage: "ellipsis")
+        }
       }
     }
   }
@@ -786,7 +829,7 @@ private struct DuoHomeFixtureScreen: View {
           title: { title },
           projects: { roster },
           composer: { HubInlineComposer(expanded: $composerExpanded, onCreated: { _ in }) },
-          chatsDestination: { PersonalChatsScreen(scouts: true) }
+          chatsDestination: { PersonalChatsScreen() }
         )
       } else {
         NavigationStack {

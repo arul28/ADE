@@ -447,9 +447,7 @@ struct ContentView: View {
   /// The Scouts tab: every scout, then the plain project-less chats.
   private var ctoTab: some TabContent<RootTab> {
     Tab(value: RootTab.cto) {
-      NavigationStack {
-        PersonalChatsScreen(onClose: { syncService.showProjectHub() }, scouts: true)
-      }
+      ScoutsRoot(onClose: { syncService.showProjectHub() })
       .adeRootTabBarVisibility()
     } label: {
       Label { Text(Brand.botsTabLabel) } icon: { Image(uiImage: BotsIconArt.cluster(size: 16)) }

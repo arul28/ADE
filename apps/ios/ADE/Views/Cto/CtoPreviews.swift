@@ -590,11 +590,7 @@ private struct CtoThreadFixture: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .topBarLeading) {
-            // The phone's real header: back to the Hub, then the CTO's pill.
-            HStack(spacing: 0) {
-              DuoHubBackInCapsule()
-              CtoHeaderPillLabel(model: live)
-            }
+            CtoHeaderPillLabel(model: live)
             .fixedSize()
             .glassEffect(.regular, in: Capsule())
           }

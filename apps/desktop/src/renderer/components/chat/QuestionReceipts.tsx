@@ -4,6 +4,7 @@ import type { PendingInputRequest } from "../../../shared/types";
 import { pendingInputHeaderLabel, providerDisplayName } from "../../../shared/pendingInputLabels";
 import { ownQuestionValue, splitAnswerForQuestion } from "../../../shared/pendingInputAnswers";
 import { cn } from "../ui/cn";
+import { useChatPaneScope } from "./agentChatApi";
 import {
   CHAT_CARD_MICRO_TEXT,
   ChatCard,
@@ -66,8 +67,9 @@ export function AnsweredQuestionReceipt({
 }) {
   const [open, setOpen] = useState(false);
   const questions = request.questions;
-  const provider = providerDisplayName(request.source);
-  const label = headerLabel ?? pendingInputHeaderLabel(request.source, request.kind);
+  const scoutName = useChatPaneScope()?.scoutName;
+  const provider = scoutName ?? providerDisplayName(request.source);
+  const label = scoutName ? `${scoutName} asked` : headerLabel ?? pendingInputHeaderLabel(request.source, request.kind);
   const summary = resolution === "accepted" ? answerSummary(request, answers) : "";
 
   const meta = resolution === "accepted"
@@ -166,7 +168,8 @@ export function OpenQuestionReceipt({
   request: PendingInputRequest;
   headerLabel?: string;
 }) {
-  const label = headerLabel ?? pendingInputHeaderLabel(request.source, request.kind);
+  const scoutName = useChatPaneScope()?.scoutName;
+  const label = scoutName ? `${scoutName} asks` : headerLabel ?? pendingInputHeaderLabel(request.source, request.kind);
   const first = request.questions[0];
   return (
     <ChatCard skin="line" data-testid="open-question-receipt">

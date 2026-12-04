@@ -18,6 +18,7 @@ import { CTO_PANEL_DOCK_MIN_WIDTH } from "../cto/ctoSessionViewState";
 import { DEFAULT_CTO_AVATAR_LOOK } from "../../../shared/types/cto";
 import { BotAvatar } from "./avatar/BotAvatar";
 import { createBotAgentChatApi, createBotCtoBridge } from "./botAgentChatApi";
+import { createBotProofReader } from "./botProofReader";
 import { useBotHomeProjectPin } from "./useBotHomeProjectPin";
 import { useBotHome, type BotHomeView } from "./botHome";
 import { BotSidePanel, type BotPanelTab } from "./BotSidePanel";
@@ -239,7 +240,12 @@ function BotPageBody({
     modelCatalogScopeKey: `bot:${botId}`,
     machineName: home.label,
     resting: home.resting,
-  }), [agentChat, botId, home.label, home.resting]);
+    scoutName: bot.name,
+    // A resting cloud home is not asked: that would wake it, and its saved pictures show.
+    proof: home.live && home.target ? createBotProofReader(botId, home.target) : null,
+  // Keyed on the home's key (its target and liveness), not the object.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [agentChat, bot.name, botId, home.key, home.label, home.resting]);
   // A resting cloud home's chat: its pane shows what the account's queue holds for it.
   useEffect(() => {
     if (home.resting && home.machineKey && statusSessionId) rememberAdeCloudChatAddress(statusSessionId, home.machineKey);

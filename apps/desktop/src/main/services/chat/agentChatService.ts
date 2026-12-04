@@ -17976,7 +17976,8 @@ export function createAgentChatService(args: {
               loadedToolPacks: () => managed.ctoToolPacks,
               // Destructive CTO tools raise the SAME approval card an agent's
               // tool call raises; the user answers it through `approveToolUse`.
-              requestApproval: async ({ title, description, detail }) => {
+              scoutName: () => scoutName(scout.botId),
+              requestApproval: async ({ title, description, note, detail }) => {
                 // The user's time on the card is not the tool's working time,
                 // so the tool's deadline stops while it is open; the card has
                 // its own, much longer cap.
@@ -17988,13 +17989,14 @@ export function createAgentChatService(args: {
                   source: "ade",
                   questions: [{
                     id: "tool_decision",
-                    header: "Tool approval",
+                    header: "Needs your OK",
                     question: description,
+                    ...(note ? { impact: note } : {}),
                     options: [
-                      { label: "Allow", value: "allow", recommended: true },
+                      { label: "Allow", value: "allow" },
                       { label: "Deny", value: "deny" },
                     ],
-                    allowsFreeform: true,
+                    allowsFreeform: false,
                   }],
                   providerMetadata: { toolApproval: true, detail: detail ?? null },
                   eventDescription: description,

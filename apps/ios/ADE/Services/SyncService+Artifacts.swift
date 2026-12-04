@@ -27,6 +27,13 @@ extension SyncService {
   /// picture their answers cited failed. Nil when that host predates
   /// `computerUse.listArtifacts`.
   func fetchRemoteChatComputerUseArtifacts(sessionId: String) async throws -> [ComputerUseArtifactSummary]? {
+    if botChatId(for: sessionId) != nil {
+      guard let proof = try? await fetchBotChatProof(sessionId: sessionId, args: [:]) else {
+        // A resting or older home: what this phone's own copy has.
+        return try await fetchComputerUseArtifacts(ownerKind: "chat_session", ownerId: sessionId)
+      }
+      return proof.sorted { $0.createdAt < $1.createdAt }
+    }
     let action = "computerUse.listArtifacts"
     guard supportsChatRemoteAction(action, sessionId: sessionId) else { return nil }
     let scope = chatCommandScope(for: sessionId)
@@ -53,6 +60,9 @@ extension SyncService {
   /// answer can cite proof another chat there filed, or proof older than the
   /// chat's list page. Nil when the host predates the read or has no such id.
   func fetchRemoteChatComputerUseArtifact(sessionId: String, artifactId: String) async throws -> ComputerUseArtifactSummary? {
+    if botChatId(for: sessionId) != nil {
+      return try await fetchBotChatProof(sessionId: sessionId, args: ["artifactId": artifactId]).first { $0.id == artifactId }
+    }
     let action = "computerUse.listArtifacts"
     guard supportsChatRemoteAction(action, sessionId: sessionId) else { return nil }
     let scope = chatCommandScope(for: sessionId)
@@ -66,6 +76,19 @@ extension SyncService {
     return ((response as? [[String: Any]]) ?? [])
       .compactMap { computerUseArtifactSummary(fromHostView: $0, ownerId: sessionId) }
       .first { $0.id == artifactId }
+  }
+
+  /// A scout's proof is on its home, whatever project this phone has open. A
+  /// resting home throws: reading never wakes it.
+  private func fetchBotChatProof(sessionId: String, args: [String: Any]) async throws -> [ComputerUseArtifactSummary] {
+    let scope = chatCommandScope(for: sessionId)
+    let response = try await sendCommand(
+      action: chatActionName("chat.listProof", sessionId: sessionId),
+      args: args,
+      targetProjectId: scope.projectId,
+      targetProjectRootPath: scope.rootPath
+    )
+    return ((response as? [[String: Any]]) ?? []).compactMap { computerUseArtifactSummary(fromHostView: $0, ownerId: sessionId) }
   }
 
   /// One `ComputerUseArtifactView` as the host's broker returns it, in the

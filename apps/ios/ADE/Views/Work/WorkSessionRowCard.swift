@@ -259,6 +259,8 @@ private struct WorkSessionRowRenderSignature: Equatable {
   /// Spawned BY the CTO. Held separately from `isSubagent` because it REPLACES
   /// it on screen rather than adding to it — see `lineageMark`.
   let isCtoChild: Bool
+  /// The scout that started it; nil for a project CTO from before scouts.
+  let parentBotId: String?
   /// The chat's live goal; drawn as a quiet glyph on line 1.
   let activeGoal: SessionActiveGoal?
   /// The chat has a side chat (`/side`); drawn as a small mark on line 1.
@@ -390,6 +392,7 @@ private struct WorkSessionRowRenderSignature: Equatable {
     // filtered out of every roster the phone holds — so there is no parent
     // summary here to ask, and nothing to derive it from.
     self.isCtoChild = session.isCtoChild
+    self.parentBotId = session.isCtoChild ? session.parentBotId : nil
     self.activeGoal = workSessionActiveGoal(session: session, summary: chatSummary)
     self.hasSideChat = (session.sideChatSessionId ?? chatSummary?.sideChatSessionId)?
       .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -731,7 +734,11 @@ struct WorkSessionRow: View, Equatable {
     } else if showsCtoLineage {
       HStack(spacing: 3) {
         Image(systemName: "brain")
-        Text("CTO")
+        if let botId = renderSignature.parentBotId {
+          WorkParentScoutName(botId: botId)
+        } else {
+          Text("CTO")
+        }
       }
       .font(font.weight(.semibold))
       // Muted, not accent: lineage is identity, and identity never spends a
@@ -1133,10 +1140,10 @@ struct WorkSessionRow: View, Equatable {
       parts.append("has a question")
     }
     // The glyphs are `accessibilityHidden`, so the lineage has to be stated
-    // here or it is colour-and-shape-only meaning. "Started by the CTO" is the
+    // here or it is colour-and-shape-only meaning. "Started by a scout" is the
     // more specific answer and stands in for "subagent".
     if renderSignature.isCtoChild {
-      parts.append("started by the CTO")
+      parts.append(renderSignature.parentBotId == nil ? "started by the CTO" : "started by a scout")
     } else if renderSignature.isSubagent {
       parts.append("subagent")
     }
@@ -1375,5 +1382,17 @@ struct WorkSessionRowStatusSlot: View {
       return "\(label) \(elapsed)"
     }
     return label
+  }
+}
+
+/// The name of the scout that started a chat, short enough for the row's line.
+/// Its own view, so only these rows follow the scouts list.
+private struct WorkParentScoutName: View {
+  let botId: String
+  @ObservedObject private var store = BotsStore.shared
+
+  var body: some View {
+    let name = store.bot(botId)?.name ?? Brand.botNoun
+    Text(name.count > 16 ? "\(name.prefix(15))…" : name)
   }
 }
