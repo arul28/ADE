@@ -59,7 +59,10 @@ function reduce(state: CtoLiveState, action: Action): CtoLiveState {
         }
         return patch(state, { turnActive: true, streamingText: false, lastTurnFailed: false, step: null, silentTurn: false });
       }
-      return patch(state, { turnActive: false, streamingText: false, step: null, silentTurn: false });
+      // A non-started status is not the end of the turn for the avatar: Cursor
+      // sends `completed` before `done`, and `done` is what consumes the silent
+      // flag (so a wake that produced nothing still gets no happy blip).
+      return patch(state, { turnActive: false, streamingText: false, step: null });
     case "done":
       if (event.status === "completed") {
         return {
