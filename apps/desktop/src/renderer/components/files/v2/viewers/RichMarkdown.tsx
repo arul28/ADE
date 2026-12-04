@@ -18,6 +18,7 @@
 import {
   type CSSProperties,
   type ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -144,6 +145,8 @@ type MarkdownImageContext = {
   workspaceId?: string;
   filePath?: string;
   files?: PinnedFilesApi;
+  /** Calls `listener` when the workspace says this path changed, or appeared. */
+  subscribeChange?: (path: string, listener: () => void) => () => void;
 };
 
 function MarkdownImage({
@@ -169,10 +172,22 @@ function MarkdownImage({
     | { status: "error"; reason: string }
   >(() => (resolvedWorkspacePath ? { status: "loading" } : { status: "idle" }));
   const [externalFailed, setExternalFailed] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
     setExternalFailed(false);
   }, [src]);
+
+  // A linked image is not the tab's own file, so the workbench's per-tab
+  // reload never reaches it. The document's change feed names this image's
+  // path; read the bytes again when it fires (also after an error, when a
+  // missing image appears).
+  useEffect(() => {
+    if (!resolvedWorkspacePath || !context.subscribeChange) return undefined;
+    return context.subscribeChange(resolvedWorkspacePath, () => {
+      setReloadToken((token) => token + 1);
+    });
+  }, [context.subscribeChange, resolvedWorkspacePath]);
 
   useEffect(() => {
     const files = context.files;
@@ -221,7 +236,7 @@ function MarkdownImage({
         createdObjectUrl = null;
       }
     };
-  }, [context.files, context.workspaceId, resolvedWorkspacePath]);
+  }, [context.files, context.workspaceId, reloadToken, resolvedWorkspacePath]);
 
   if (resolvedWorkspacePath) {
     if (workspaceState.status === "ready") {
@@ -576,9 +591,35 @@ export function RichMarkdown({
   filePath,
   files,
 }: RichMarkdownProps) {
+  // One workspace change subscription for the whole document: its linked
+  // images each want their own path, and a listener per image would add one
+  // IPC listener per image.
+  const imageChangeListenersRef = useRef(new Map<string, Set<() => void>>());
+  useEffect(() => {
+    if (!workspaceId || !files) return undefined;
+    return files.onChange((event) => {
+      // `*` is the web adapter's stand-in before it knows a workspace id.
+      if (event.workspaceId !== workspaceId && event.workspaceId !== "*") return;
+      for (const path of [event.path, event.oldPath]) {
+        if (!path) continue;
+        for (const listener of imageChangeListenersRef.current.get(path) ?? []) listener();
+      }
+    });
+  }, [files, workspaceId]);
+  const subscribeChange = useCallback((path: string, listener: () => void) => {
+    const listeners = imageChangeListenersRef.current;
+    const existing = listeners.get(path);
+    const forPath = existing ?? new Set<() => void>();
+    if (!existing) listeners.set(path, forPath);
+    forPath.add(listener);
+    return () => {
+      forPath.delete(listener);
+      if (forPath.size === 0) listeners.delete(path);
+    };
+  }, []);
   const imageContext = useMemo<MarkdownImageContext>(
-    () => ({ workspaceId, filePath, files }),
-    [workspaceId, filePath, files],
+    () => ({ workspaceId, filePath, files, subscribeChange }),
+    [workspaceId, filePath, files, subscribeChange],
   );
   const components = useMemo(
     () => buildComponents({ onSectionClick, imageContext }),

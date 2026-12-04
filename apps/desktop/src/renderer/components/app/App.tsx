@@ -1539,6 +1539,13 @@ function CrossMachineLookupSync(): null {
   return null;
 }
 
+/**
+ * How long a notification or link waits for this tab's chat lookup before it
+ * moves on. A machine that just went offline answers late (its IPC budget can
+ * be 30 s), and the click must not be held that long.
+ */
+const LOCAL_SESSION_LOOKUP_MS = 4_000;
+
 function AppNavigationBridge() {
   const navigate = useNavigate();
   const project = useAppStore((s) => s.project);
@@ -1559,6 +1566,11 @@ function AppNavigationBridge() {
   const tabCopyPin = useTabCopyPin();
   const tabCopyPinRef = React.useRef(tabCopyPin);
   tabCopyPinRef.current = tabCopyPin;
+  // The binding key this render saw. A pin is null both while React catches up
+  // with a main-driven project switch and while the tab's machine is offline;
+  // comparing the store with this render's key tells the two apart.
+  const tabBindingKeyRef = React.useRef(projectBinding?.key ?? null);
+  tabBindingKeyRef.current = projectBinding?.key ?? null;
   const [otherMachineLookups, setOtherMachineLookups] = React.useState(0);
 
   const readOtherMachinesNow = React.useCallback(
@@ -1622,10 +1634,17 @@ function AppNavigationBridge() {
     return true;
   }, [resolveActiveProjectRepo]);
 
+  // The newest navigation this window dispatched. A request still waiting
+  // when a newer one arrives ends, instead of opening over what was asked for
+  // after it.
+  const navigationSeqRef = React.useRef(0);
+
   const dispatchTarget = React.useCallback(async (
     target: AppNavigationTarget,
     options: InboundDeeplinkDispatchOptions = {},
   ): Promise<boolean> => {
+    const navigationSeq = (navigationSeqRef.current += 1);
+    const superseded = () => navigationSeqRef.current !== navigationSeq;
     const laneById = (laneId: string | null | undefined) =>
       laneId ? lanesRef.current.find((lane) => lane.id === laneId) ?? null : null;
     // A lane that names another machine is that machine's lane, even when this
@@ -1688,26 +1707,31 @@ function AppNavigationBridge() {
 
     const currentSessionPin = (): OpenProjectBinding | null => {
       const live = useAppStore.getState().projectBinding ?? null;
-      const refPin = tabCopyPinRef.current;
+      if (!live) return tabCopyPinRef.current;
       // After a main-driven project switch (`IPC.projectBindingChanged`),
-      // Zustand updates before React re-renders `tabCopyPinRef.current`.
-      if (live && live.key !== refPin?.key) return live;
-      return refPin ?? live;
-    };
-    const getLocalSession = async (sessionId: string) => {
-      const pin = currentSessionPin();
-      if (!pin) return null;
-      return (await window.ade?.sessions?.get?.(sessionId, pin).catch(() => null)) ?? null;
+      // Zustand updates before React re-renders `tabCopyPinRef.current`: a
+      // binding key this render has not seen is the newer answer. Without such
+      // a change a null pin is the tab's own answer — its machine is offline,
+      // and the tab calls nothing then — so it is not filled in from the store.
+      if (live.key !== tabBindingKeyRef.current) return live;
+      return tabCopyPinRef.current;
     };
     // A tab switch, cold-start window, or background `ensureProject` can land a
     // beat after `IPC.appNavigate`. Retry briefly before calling the chat
     // missing — mirrors `waitForLane`, and stops as soon as either this tab or
-    // another connected machine finds the session.
-    const waitForLocalSession = async (sessionId: string, isCancelled: () => boolean) => {
+    // another connected machine finds the session. The pin is the copy this
+    // request was addressed to and stays the same for every attempt.
+    const waitForLocalSession = async (
+      sessionId: string,
+      pin: OpenProjectBinding,
+      isCancelled: () => boolean,
+    ) => {
       for (let attempt = 0; attempt < 6 && !isCancelled(); attempt += 1) {
         await new Promise((resolve) => window.setTimeout(resolve, attempt === 0 ? 150 : 500));
         if (isCancelled()) return null;
-        const session = await getLocalSession(sessionId);
+        const session = await window.ade?.sessions?.get?.(sessionId, pin).catch(() => null);
+        // A late answer is not this request's anymore.
+        if (isCancelled()) return null;
         if (session) return session;
       }
       return null;
@@ -1719,29 +1743,56 @@ function AppNavigationBridge() {
       }
       if (target.sessionId && !options.forceLocal) {
         const sessionId = target.sessionId;
-        let found = Boolean(await getLocalSession(sessionId))
-          || readOtherMachinesNow().hasSession(sessionId);
+        // One answer for this request: the copy it was addressed to. A project
+        // switch while it waits is the person leaving it, so every retry keeps
+        // asking that copy and the request ends rather than opening its chat
+        // in the project they picked, or calling a machine that is offline.
+        const requestPin = currentSessionPin();
+        const requestProjectKey = requestPin?.key
+          ?? useAppStore.getState().projectBinding?.key
+          ?? null;
+        const leftRequestProject = () =>
+          requestProjectKey != null
+          && (useAppStore.getState().projectBinding?.key ?? null) !== requestProjectKey;
+        const abandoned = () => superseded() || leftRequestProject();
         // Work lists the chats of every connected machine, so a chat that one
         // of them holds opens there like a local one.
-        if (!found && mayWaitForOtherMachines) {
+        let found = readOtherMachinesNow().hasSession(sessionId);
+        if (!found && (requestPin || mayWaitForOtherMachines)) {
           let cancelled = false;
           found = await new Promise<boolean>((resolve) => {
-            let pending = 2;
+            let pending = (requestPin ? 1 : 0) + (mayWaitForOtherMachines ? 1 : 0);
+            let settled = false;
             const finish = (hit: boolean) => {
-              if (cancelled) return;
-              if (hit) {
-                cancelled = true;
-                resolve(true);
-                return;
-              }
-              pending -= 1;
-              if (pending === 0) resolve(false);
+              if (settled) return;
+              settled = true;
+              cancelled = true;
+              window.clearTimeout(deadline);
+              resolve(hit);
             };
-            void waitForLocalSession(sessionId, () => cancelled).then((session) => finish(Boolean(session)));
-            void onOtherMachines((other) => (other.hasSession(sessionId) ? true : null))
-              .then((hit) => finish(hit === true));
+            const miss = () => {
+              pending -= 1;
+              if (pending === 0) finish(false);
+            };
+            // A lookup that never answers (a machine that went offline can
+            // wait out its whole IPC budget) must not hold the click: the
+            // project-switch modal's Retry, or another machine's answer, is
+            // better than a navigation that never lands.
+            const deadline = window.setTimeout(() => finish(false), LOCAL_SESSION_LOOKUP_MS);
+            if (requestPin) {
+              void waitForLocalSession(sessionId, requestPin, () => cancelled || abandoned())
+                .then((session) => (session ? finish(true) : miss()));
+            }
+            if (mayWaitForOtherMachines) {
+              void onOtherMachines((other) => (other.hasSession(sessionId) ? true : null))
+                .then((hit) => (hit === true ? finish(true) : miss()));
+            }
           });
         }
+        // The person moved on (a newer navigation, or another project): this
+        // window no longer owns the request, so nothing opens and nothing says
+        // the chat is missing.
+        if (abandoned()) return true;
         if (!found) {
           const handled = await resolvePortableFallback("chat", target, options);
           if (handled) return true;

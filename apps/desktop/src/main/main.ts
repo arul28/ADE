@@ -11891,14 +11891,19 @@ app.whenReady().then(async () => {
     }
 
     const rawProjectRoot = item.project.rootPath?.trim() ?? "";
-    const projectRoot = (rawProjectRoot && fs.existsSync(rawProjectRoot) ? rawProjectRoot : null)
-      ?? (item.project.canonicalId?.trim()
+    // A folder that is gone is not an answer: an open context whose project
+    // moved keeps its old path, and returning that dead path here would stop
+    // the search before the moved project's own id is tried.
+    const existingFolder = (root: string | null | undefined): string | null =>
+      root && fs.existsSync(root) ? root : null;
+    const projectRoot = existingFolder(rawProjectRoot)
+      ?? existingFolder(item.project.canonicalId?.trim()
         ? resolveLinkProjectRoot(item.project.canonicalId.trim(), rawProjectRoot || null)
         : null)
-      ?? (item.project.projectId?.trim()
+      ?? existingFolder(item.project.projectId?.trim()
         ? resolveLinkProjectRoot(item.project.projectId.trim(), rawProjectRoot || null)
         : null);
-    if (projectRoot && fs.existsSync(projectRoot)) {
+    if (projectRoot) {
       const delivered = await deliverAppNavigationToProject(projectRoot, request);
       if (!delivered.ok) {
         throw new Error(delivered.message);

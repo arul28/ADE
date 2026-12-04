@@ -106,7 +106,12 @@ describe("RichMarkdown", () => {
         size: 4,
         mimeType: "image/png",
       }));
-      const files = { readFile } as unknown as PinnedFilesApi;
+      const files = {
+        readFile,
+        // The viewer follows the workspace's change feed to reload a linked
+        // image whose own file changed; this test's file stays put.
+        onChange: () => () => undefined,
+      } as unknown as PinnedFilesApi;
 
       const { container, unmount } = render(
         <RichMarkdown
