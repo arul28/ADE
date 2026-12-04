@@ -4,7 +4,7 @@ import { Check, Copy, Eye, EyeSlash, FileLock, LockKey, Prohibit, Sparkle, X } f
 import type { OpenProjectBinding, PendingInputRequest } from "../../../shared/types";
 import { requireChatPin } from "./chatMachinePin";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
-import { SavedValueKeyButton } from "./SavedValuePicker";
+import { SavedValueKeyButton, type SavedValuePick } from "./SavedValuePicker";
 import {
   PROJECT_SECRET_ACTION_QUESTION_ID,
   PROJECT_SECRET_DELIVERY_OPTIONS,
@@ -274,9 +274,9 @@ export function ProjectSecretRequestComposer({
   }, [canSave, delivery, onSave, value]);
 
   const { pin, sessionId } = useChatRuntimeScope();
-  // A saved item answers the card on the chat's computer, by id: the value
-  // is read and saved there, never here. A file asks for Touch ID first.
-  const answerWithSaved = useCallback(async (item: { id: string }) => {
+  // A saved secret answers the card on the chat's computer, by id: the value
+  // is read and saved there, never here. A file asks the person to confirm first.
+  const answerWithSaved = useCallback(async ({ item }: SavedValuePick) => {
     if (!sessionId) throw new Error("This card's chat is not known here.");
     await window.ade.projectSecrets.answerWithSaved({
       sessionId,
@@ -368,7 +368,6 @@ export function ProjectSecretRequestComposer({
                 <SavedValueKeyButton
                   pin={pin}
                   mode="secret"
-                  allowLogins={delivery !== "file"}
                   disabled={responding}
                   fieldRef={inputRef}
                   ensureMasked={mask}

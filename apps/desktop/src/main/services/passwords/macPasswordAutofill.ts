@@ -1,19 +1,14 @@
 import { BrowserWindow, Menu, type IpcMainInvokeEvent } from "electron";
+import { supportsMacPasswordAutofill } from "../../../shared/macPasswordAutofill";
 
 /**
- * macOS (Sonoma, 14, and later) adds **AutoFill → Passwords…** to a native
- * menu opened while a password field has focus. DAEX's own right-click menu
- * already gets it; the key button on a card's password field opens a menu
- * with only Paste under the field, so the person finds it without knowing to
- * right-click. Apple's sheet, Touch ID and the fill are all macOS's: DAEX
- * never reads Apple Passwords, and filling a field sends nothing.
+ * The card's "From Apple Passwords…": a menu with only Paste under the focused
+ * password field. macOS adds AutoFill → Passwords to it, the same item DAEX's
+ * right-click menu already gets. Apple's sheet, Touch ID and the fill are all
+ * macOS's: DAEX never reads Apple Passwords, and filling a field sends nothing.
  *
  * This is the window the person is looking at, so it takes no pin.
  */
-export function supportsMacPasswordAutofill(platform: NodeJS.Platform, systemVersion: string): boolean {
-  return platform === "darwin" && Number.parseInt(systemVersion, 10) >= 14;
-}
-
 export function showMacPasswordAutofillMenu(event: IpcMainInvokeEvent, arg: unknown): void {
   if (!supportsMacPasswordAutofill(process.platform, process.getSystemVersion())) return;
   const win = BrowserWindow.fromWebContents(event.sender);

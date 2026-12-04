@@ -80,14 +80,18 @@ export type PasswordItemSummary = {
   updatedAt: string;
 };
 
-/** One use of a saved item, for Settings › Passwords & Secrets › Activity. */
-/** `passwords.answerLoginWithSaved`: answer the open sign-in card with a saved login. */
+/**
+ * `passwords.answerLoginWithSaved`: answer the open sign-in card with a saved
+ * login. `otherSite` (with the two site names, for the Touch ID line) when the
+ * login was saved for another site than the card's.
+ */
 export type PasswordLoginAnswerWithSavedArgs = {
   sessionId: string;
   itemId: string;
   savedItemId: string;
-};
+} & ({ otherSite?: undefined } | { otherSite: true; savedSite: string; cardSite: string });
 
+/** One use of a saved item, for Settings › Passwords & Secrets › Activity. */
 export type PasswordUseRecord = {
   itemId: string;
   kind: PasswordItemKind;

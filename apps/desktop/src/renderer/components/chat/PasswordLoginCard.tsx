@@ -14,7 +14,7 @@ import { navigateToAppTarget } from "../../lib/openExternal";
 import { integrationThemeVars } from "../settings/integrations/integrationBrand";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { requireChatPin } from "./chatMachinePin";
-import { SavedValueKeyButton } from "./SavedValuePicker";
+import { SavedValueKeyButton, type SavedValuePick } from "./SavedValuePicker";
 import { chatSettingsMachineId } from "./chatDeeplinks";
 import { CardBannerButtons, CardError, CardFieldInput, CardHeading, CardReceipt, cardEscapeHandler } from "./composerCardParts";
 
@@ -82,16 +82,17 @@ export function PasswordLoginRequestComposer({
 
   const passwordRef = useRef<HTMLInputElement | null>(null);
   // A saved login answers the card on the chat's computer, by id: it gains
-  // this exact site there and the agent's sign-in fills it. No value here.
-  const answerWithSaved = useCallback(async (item: { id: string }) => {
+  // this exact address there and the agent's sign-in fills it. No value here.
+  const answerWithSaved = useCallback(async ({ item, otherSite }: SavedValuePick) => {
     const sessionId = scope.sessionId;
     if (!sessionId) throw new Error("This card's chat is not known here.");
-    await window.ade.passwords.answerLoginWithSaved({
-      sessionId,
-      itemId: request.itemId ?? request.requestId,
-      savedItemId: item.id,
-    }, requireChatPin(scope.pin));
-  }, [request.itemId, request.requestId, scope.pin, scope.sessionId]);
+    const target = { sessionId, itemId: request.itemId ?? request.requestId, savedItemId: item.id };
+    await window.ade.passwords.answerLoginWithSaved(
+      // Another site's login: the person confirms it is them, naming both.
+      otherSite ? { ...target, otherSite: true, savedSite: item.sites[0] ?? item.title, cardSite: card.site } : target,
+      requireChatPin(scope.pin),
+    );
+  }, [card.site, request.itemId, request.requestId, scope.pin, scope.sessionId]);
 
   const openSettings = useCallback(() => {
     navigateToAppTarget({ kind: "settings", entryId: "passwords.logins", machineId: chatSettingsMachineId(scope) });

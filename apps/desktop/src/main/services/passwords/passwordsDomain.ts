@@ -44,7 +44,7 @@ async function readMainCheckoutEnv(projectRoot: string | null | undefined, rawPa
  * tables keep them for this computer's own desktop app (user-only,
  * this-desktop-only, secret-bearing).
  */
-export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "passwordService" | "agentChatService" | "builtInBrowserService" | "productAnalyticsService">> & { projectRoot?: string | null }): OpaqueService | null {
+export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "passwordService" | "agentChatService" | "builtInBrowserService" | "productAnalyticsService" | "logger">> & { projectRoot?: string | null }): OpaqueService | null {
   const passwords = runtime.passwordService;
   if (!passwords) return null;
   const objectArg = createDomainArgReaders("passwords").objectArgs;
@@ -233,8 +233,10 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
       ? {
           answerLoginWithSaved: (args?: unknown) => answerPasswordLoginRequestWithSaved({
             listPendingInputs: (input) => chats.listPendingInputs(input),
-            respondToInput: (input) => chats.respondToInput(input),
+            respondToDaexCard: (input) => chats.respondToDaexCard(input),
             passwords,
+            // Every brain has a logger; only a partial runtime built for a test lacks one.
+            logger: runtime.logger ?? { warn: () => {} },
           }, args),
         }
       : {}),

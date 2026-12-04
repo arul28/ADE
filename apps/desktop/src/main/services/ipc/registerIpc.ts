@@ -6907,13 +6907,12 @@ export function registerIpc({
     return [...out.values()];
   });
 
+  // A card's key button on a Mac: the native menu where macOS offers AutoFill → Passwords.
+  handle(IPC.passwordsAppleAutofillMenu, async (event, arg: unknown): Promise<void> => showMacPasswordAutofillMenu(event, arg));
+
   // Passwords & Secrets › Import .env: the person picks a file on this
   // computer; its entries come back to pick from, and are saved through
   // `passwords.importSecrets`.
-  handle(IPC.passwordsAppleAutofillMenu, async (event, arg: unknown): Promise<void> => {
-    showMacPasswordAutofillMenu(event, arg);
-  });
-
   handle(IPC.passwordsChooseEnvFile, async (event): Promise<PasswordEnvFile | null> => {
     const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options: Electron.OpenDialogOptions = {

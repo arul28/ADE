@@ -13,7 +13,19 @@ import {
   type ProjectSecretRequestResult,
 } from "../../../shared/projectSecretRequest";
 import type { ProjectSecretSetArgs, ProjectSecretSummary, ProjectSecretsListResult } from "../../../shared/types/projectSecrets";
-import { cardTimeoutMs, cardWasDeclined, findOpenCard, joinInFlight, readCardArgs, type CardRequestChatInput, type CardSavedAnswerChats } from "../chat/chatCardRequest";
+import {
+  cardTimeoutMs,
+  cardWasDeclined,
+  createCardPicks,
+  findOpenCard,
+  joinInFlight,
+  readCardArgs,
+  readSavedAnswerArgs,
+  notePickUse,
+  type CardLogger,
+  type CardRequestChatInput,
+  type CardSavedAnswerChats,
+} from "../chat/chatCardRequest";
 import { BRAND } from "../../../shared/brand";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import type { PasswordItemSummary } from "../../../shared/types/passwords";
@@ -46,6 +58,14 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
  * raising a second one.
  */
 const inFlightByRequestId = new Map<string, Promise<ProjectSecretRequestResult>>();
+
+/**
+ * A saved secret the person picked on the card (`answerWithSaved`), by chat
+ * and name, for the card's own save: the answer carries the value, and this
+ * says where it was kept, so a "this computer only" secret stays here.
+ */
+const pickedSecrets = createCardPicks<{ value: string; deviceOnly: boolean }>();
+const secretCardKey = (chatSessionId: string, name: string): string => `${chatSessionId}\u0000${name}`;
 
 /**
  * `project_secret.request` — ask the person in this chat for a secret and
@@ -183,8 +203,10 @@ async function askProjectSecret(
     // An existing value is replaced only on an explicit "replace"; an answer
     // that skips the pick keeps it.
     if (!value || (exists && action !== "replace")) return;
+    // Only the pick this exact value came from: a typed answer never matches.
+    const picked = pickedSecrets.take(secretCardKey(chatSessionId, name), (pick) => pick.value === value);
     try {
-      await deps.projectSecrets.set({ name, value });
+      await deps.projectSecrets.set({ name, value, ...(picked?.deviceOnly ? { storage: "device" as const } : {}) });
     } catch (error) {
       // The service's own messages never carry the value.
       const detail = error instanceof Error ? error.message : "unknown error";
@@ -223,37 +245,35 @@ async function askProjectSecret(
 export type ProjectSecretSavedAnswerDeps = CardSavedAnswerChats & {
   passwords: {
     listSummaries(): Promise<PasswordItemSummary[]>;
-    revealValue(input: { itemId: string; field: "password" | "value" }): Promise<string | null>;
+    revealValue(input: { itemId: string; field: "value" }): Promise<string | null>;
     recordUse(input: { itemId: string; kind: "login" | "secret"; target: string; by: "person" | "agent"; chatSessionId: string | null }): Promise<void>;
   };
+  logger: CardLogger;
 };
 
 /**
- * `project_secret.answerWithSaved` — the person picked something already in
+ * `project_secret.answerWithSaved` — the person picked a secret already in
  * Passwords & Secrets on the private secret card. Runs on the machine that
- * runs the chat: the item is read there (so a "this computer only" secret of
- * another computer is never in reach) and answers the card exactly as a
- * typed value would, through the card's own save. Nothing comes back but
- * the name.
+ * runs the chat: the secret is read there (so another computer's "this
+ * computer only" secret is never in reach) and answers the card exactly as a
+ * typed value would, through the card's own save. Nothing comes back but the
+ * name.
  *
- * A saved login's password never goes to a temporary file: that file is the
- * agent's to read, and a website password is not a project secret.
+ * Secrets only: a project secret is the agent's to use (`daex secrets exec`),
+ * so a website login's password never goes in one this way. A secret kept on
+ * this computer only stays on this computer.
  */
 export async function answerProjectSecretRequestWithSaved(
   deps: ProjectSecretSavedAnswerDeps,
   rawArgs: unknown,
 ): Promise<{ name: string }> {
-  const args = readCardArgs(rawArgs);
-  const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
-  const itemId = typeof args.itemId === "string" ? args.itemId.trim() : "";
-  const savedItemId = typeof args.savedItemId === "string" ? args.savedItemId.trim() : "";
-  if (!sessionId || !itemId || !savedItemId) throw new AdeExpectedError("Name the chat, the card and the saved item.", "user");
+  const { args, sessionId, itemId, savedItemId } = readSavedAnswerArgs(rawArgs);
   const request = findOpenCard(deps, sessionId, itemId);
   const card = readProjectSecretRequestCard(request);
   if (!card) throw new AdeExpectedError("That card is not a secret card.", "user");
   const saved = (await deps.passwords.listSummaries()).find((item) => item.id === savedItemId);
-  if (!saved || (saved.kind !== "secret" && saved.kind !== "login")) {
-    throw new AdeExpectedError("That item isn't in Passwords & Secrets on the computer running this chat.", "user");
+  if (saved?.kind !== "secret") {
+    throw new AdeExpectedError("That secret isn't in Passwords & Secrets on the computer running this chat.", "user");
   }
   const asks = (id: string) => request.questions.some((question) => question.id === id);
   // Said out loud, never the card's default: the person's desktop asks for
@@ -264,22 +284,21 @@ export async function answerProjectSecretRequestWithSaved(
   }
   // A runtime that writes no files asks no "where": the value is saved.
   const delivery: ProjectSecretDelivery = asks(PROJECT_SECRET_DELIVERY_QUESTION_ID) && asked ? asked : "secrets";
-  if (delivery === "file" && saved.kind === "login") {
-    throw new AdeExpectedError("A saved login's password can't go into a file the agent can read. Pick a saved secret, or paste the value.", "user");
-  }
-  const value = await deps.passwords.revealValue({ itemId: savedItemId, field: saved.kind === "login" ? "password" : "value" });
+  const value = await deps.passwords.revealValue({ itemId: savedItemId, field: "value" });
   if (!value) throw new AdeExpectedError(`${saved.title} has no value to use.`, "user");
   const answers: Record<string, string[]> = { [PROJECT_SECRET_VALUE_QUESTION_ID]: [value] };
   if (asks(PROJECT_SECRET_DELIVERY_QUESTION_ID)) answers[PROJECT_SECRET_DELIVERY_QUESTION_ID] = [delivery];
   // Picking a saved item over an existing value is the person's "replace".
   if (asks(PROJECT_SECRET_ACTION_QUESTION_ID)) answers[PROJECT_SECRET_ACTION_QUESTION_ID] = ["replace"];
-  await deps.respondToInput({ sessionId, itemId, answers });
-  void deps.passwords.recordUse({
+  await pickedSecrets.deliver(secretCardKey(sessionId, card.name), { value, deviceOnly: saved.deviceOnly }, () =>
+    // Said out loud: a chat card reads a missing decision as "decline".
+    deps.respondToDaexCard({ sessionId, itemId, decision: "accept", answers }));
+  notePickUse(deps.logger, "project_secret.saved_pick_activity_failed", deps.passwords.recordUse({
     itemId: savedItemId,
-    kind: saved.kind,
+    kind: "secret",
     target: `${card.name} (${delivery === "file" ? "temporary file" : "secret card"})`,
     by: "person",
     chatSessionId: sessionId,
-  }).catch(() => {});
+  }));
   return { name: card.name };
 }

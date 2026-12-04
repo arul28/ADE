@@ -4723,14 +4723,15 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
           },
         }
       : {}),
-    // The person picked something already in Passwords & Secrets on the
+    // The person picked a secret already in Passwords & Secrets on the
     // secret card: read and saved here, on the chat's machine. Person-only.
     ...(agentChatService && runtime.passwordService
       ? {
           answerWithSaved: (args?: unknown) => answerProjectSecretRequestWithSaved({
             listPendingInputs: (input) => agentChatService.listPendingInputs(input),
-            respondToInput: (input) => agentChatService.respondToInput(input),
+            respondToDaexCard: (input) => agentChatService.respondToDaexCard(input),
             passwords: runtime.passwordService!,
+            logger: runtime.logger,
           }, args),
         }
       : {}),

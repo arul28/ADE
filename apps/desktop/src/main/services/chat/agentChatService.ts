@@ -97673,6 +97673,22 @@ ${schedule.prompt}`
       if (cli && await cliCardInputs.respond(respondArgs)) return;
       return cli ? await agentCliActions.respondToInput(cli, respondArgs) : await respondToInput(respondArgs);
     },
+    /**
+     * The person's answer to a card DAEX drew itself (a saved pick on the
+     * secret or sign-in card). Never falls through to a CLI's own prompt: a
+     * card that closed meanwhile is an error, not an "allow" keypress.
+     */
+    respondToDaexCard: async (respondArgs: AgentChatRespondToInputArgs) => {
+      const cli = agentCliActions.target(respondArgs?.sessionId, "answer");
+      if (!cli) {
+        // DAEX's own cards wait in `localPendingInputs`; anything else is gone.
+        const open = managedSessions.get(respondArgs.sessionId.trim())?.localPendingInputs.has(respondArgs.itemId.trim());
+        if (!open) throw new AdeExpectedError("This card was already answered or closed.", "user");
+        return await respondToInput(respondArgs);
+      }
+      if (await cliCardInputs.respond(respondArgs)) return;
+      throw new AdeExpectedError("This card was already answered or closed.", "user");
+    },
     clearAsk,
     getDeviceSources,
     setDeviceSource,

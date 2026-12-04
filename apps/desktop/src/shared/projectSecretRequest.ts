@@ -52,7 +52,7 @@ export const PROJECT_SECRET_WHERE_IT_GOES =
  * out of chat and logs, but the agent's commands can read the file.
  */
 export const PROJECT_SECRET_FILE_WHERE_IT_GOES =
-  "Kept out of chat and logs, in a private file this agent's commands can read, so never use a personal password here. Deleted when the chat is archived or after 24 hours.";
+  "Kept out of chat and logs, in a private file this agent's commands can read. Never use a personal password here. Deleted when the chat is archived or after 24 hours.";
 
 export const PROJECT_SECRET_DELIVERY_OPTIONS: ReadonlyArray<{
   value: ProjectSecretDelivery;

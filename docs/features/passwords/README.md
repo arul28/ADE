@@ -104,7 +104,9 @@ The **secure sign-in card** (`passwords.requestLogin`) takes the login (**Save &
 sign in**) or **Enter it myself in the browser**; answers never reach the
 transcript or the agent, and only the person can answer
 (`isUserOnlyConsentCard`). Agents can never read a value, change items, or turn
-Passwords on or off.
+Passwords on or off. Agent page observations never carry a filled value or a
+password, code or card field (`agentObservation.ts`), and a filled password stays
+drawn as dots even if the page reveals it.
 
 ### The key button on a card
 
@@ -115,23 +117,28 @@ The secret card and the sign-in card have a key button in their password field
   (`passwords.list` through the chat's pin), so it shows what that computer can
   use: synced items plus its own **This computer only** ones, never another
   computer's. A pick goes back there by id and answers the card there, through
-  the card's own save, so no value reaches the window:
-  `project_secret.answerWithSaved` (a secret, or a login's password; never a
-  login into a temporary file) and `passwords.answerLoginWithSaved` (the login
-  gains the card's exact address, `addLoginOrigin`). Both are person-only and
-  need the running brain. A pick into a temporary file asks Touch ID / Windows
-  Hello on this computer first (`savedCardPersonCheck.ts`, in desktop main
-  before the call leaves), and the brain refuses a pick that does not say where
-  it goes.
+  the card's own save (`respondToDaexCard`, never a CLI's own prompt), so no
+  value reaches the window. Both actions are person-only and need the running
+  brain.
+  - Secret card (`project_secret.answerWithSaved`): **secrets only**. A project
+    secret is the agent's to use, so a login's password never goes in one this
+    way. A **This computer only** secret stays on this computer. A pick into a
+    temporary file asks Touch ID / Windows Hello first, and the brain refuses a
+    pick that does not say where it goes.
+  - Sign-in card (`passwords.answerLoginWithSaved`): logins for the card's site
+    first; the picked login gains the card's exact address (`addLoginOrigin`).
+    A login for **another site** sits under "Other sites", asks Touch ID /
+    Windows Hello naming both sites, and the brain refuses it without
+    `otherSite`.
+  - The Touch ID checks run in desktop main before the call leaves
+    (`savedCardPersonCheck.ts`), on the argument the brain will read.
 - **Apple Passwords** (a Mac on Sonoma or later). macOS adds AutoFill →
   Passwords to a native menu over a focused password field; DAEX's right-click
   menu already gets it. The button's "From Apple Passwords…" masks the field,
   focuses it and opens a Paste-only menu under it (`macPasswordAutofill.ts`,
   `ade.passwords.appleAutofillMenu`; the window's own UI, so no pin). macOS
   fills the field; nothing is sent until the person saves. DAEX never reads
-  Apple Passwords. Agent page observations never carry a filled value or a
-password, code or card field (`agentObservation.ts`), and a filled password stays
-drawn as dots even if the page reveals it.
+  Apple Passwords.
 
 ## Secrets: use, never read
 

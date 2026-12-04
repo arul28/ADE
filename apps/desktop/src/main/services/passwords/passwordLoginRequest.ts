@@ -9,7 +9,19 @@ import {
   type PasswordLoginRequestCard,
   type PasswordLoginRequestResult,
 } from "../../../shared/passwordLoginRequest";
-import { cardTimeoutMs, cardWasDeclined, findOpenCard, joinInFlight, readCardArgs, type CardRequestChatInput, type CardSavedAnswerChats } from "../chat/chatCardRequest";
+import {
+  cardTimeoutMs,
+  cardWasDeclined,
+  createCardPicks,
+  findOpenCard,
+  joinInFlight,
+  readCardArgs,
+  readSavedAnswerArgs,
+  notePickUse,
+  type CardLogger,
+  type CardRequestChatInput,
+  type CardSavedAnswerChats,
+} from "../chat/chatCardRequest";
 import { BRAND } from "../../../shared/brand";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import type { PasswordItemSummary } from "../../../shared/types/passwords";
@@ -29,50 +41,18 @@ export type PasswordLoginSavedAnswerDeps = CardSavedAnswerChats & {
     listSummaries(): Promise<PasswordItemSummary[]>;
     recordUse(input: { itemId: string; kind: "login" | "secret"; target: string; by: "person" | "agent"; chatSessionId: string | null }): Promise<void>;
   };
+  logger: CardLogger;
 };
-
-/**
- * `passwords.answerLoginWithSaved` — the person picked a saved login on the
- * secure sign-in card. The login gains the card's exact address and answers
- * the card as "Save & sign in". Runs on the machine that runs the chat, so
- * the list it picks from is that machine's; no value leaves it or comes back.
- */
-export async function answerPasswordLoginRequestWithSaved(
-  deps: PasswordLoginSavedAnswerDeps,
-  rawArgs: unknown,
-): Promise<{ site: string; itemId: string }> {
-  const args = readCardArgs(rawArgs);
-  const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
-  const itemId = typeof args.itemId === "string" ? args.itemId.trim() : "";
-  const savedItemId = typeof args.savedItemId === "string" ? args.savedItemId.trim() : "";
-  if (!sessionId || !itemId || !savedItemId) throw new AdeExpectedError("Name the chat, the card and the saved login.", "user");
-  const card = readPasswordLoginRequestCard(findOpenCard(deps, sessionId, itemId));
-  if (!card) throw new AdeExpectedError("That card is not a sign-in card.", "user");
-  const saved = (await deps.passwords.listSummaries()).find((item) => item.id === savedItemId);
-  if (saved?.kind !== "login") {
-    throw new AdeExpectedError("That login isn't in Passwords on the computer running this chat.", "user");
-  }
-  const key = cardKey(sessionId, card.origin);
-  pickedLogins.set(key, savedItemId);
-  try {
-    await deps.respondToInput({ sessionId, itemId, answers: { [PASSWORD_LOGIN_CHOICE_QUESTION_ID]: ["save"] } });
-  } finally {
-    if (pickedLogins.get(key) === savedItemId) pickedLogins.delete(key);
-  }
-  void deps.passwords.recordUse({ itemId: savedItemId, kind: "login", target: card.site, by: "person", chatSessionId: sessionId }).catch(() => {});
-  return { site: card.site, itemId: savedItemId };
-}
 
 /** One card per chat and site: an agent that runs `signin` again joins it. */
 const inFlight = new Map<string, Promise<PasswordLoginRequestResult>>();
 
 /**
- * A saved login the person picked on the card, by chat and origin, set only
- * while `answerPasswordLoginRequestWithSaved` delivers its answer. The card's
- * own `beforeAccept` reads it, so the pick is saved and checked exactly where
- * a typed login is, and a failure keeps the card open with the error.
+ * A saved login the person picked on the card, by chat and origin, handed to
+ * the card's own `beforeAccept` (`answerPasswordLoginRequestWithSaved`), so the
+ * pick is saved where a typed login is and a failure keeps the card open.
  */
-const pickedLogins = new Map<string, string>();
+const pickedLogins = createCardPicks<{ itemId: string }>();
 
 const cardKey = (chatSessionId: string, origin: string): string => `${chatSessionId}\u0000${origin}`;
 
@@ -120,20 +100,21 @@ async function askLogin(
       choseSelf = true;
       return;
     }
-    const picked = pickedLogins.get(cardKey(chatSessionId, origin));
+    const username = (answers[PASSWORD_LOGIN_USERNAME_QUESTION_ID]?.[0] ?? "").trim();
+    const password = answers[PASSWORD_LOGIN_PASSWORD_QUESTION_ID]?.[0] ?? "";
+    // A pick answers with no password of its own; a typed login always has one.
+    const picked = password ? null : pickedLogins.take(cardKey(chatSessionId, origin), () => true);
     if (picked) {
       // A saved login the person chose for this page: it gains this exact
       // address, so the agent's sign-in (exact origin only) can fill it.
       try {
-        savedId = (await deps.passwords.addLoginOrigin({ itemId: picked, origin })).id;
+        savedId = (await deps.passwords.addLoginOrigin({ itemId: picked.itemId, origin })).id;
       } catch (error) {
         const detail = error instanceof Error ? error.message : "unknown error";
         throw new Error(`DAEX could not use that login for ${site}: ${detail}`);
       }
       return;
     }
-    const username = (answers[PASSWORD_LOGIN_USERNAME_QUESTION_ID]?.[0] ?? "").trim();
-    const password = answers[PASSWORD_LOGIN_PASSWORD_QUESTION_ID]?.[0] ?? "";
     if (!password) throw new Error("Enter the password, or choose to type it into the page yourself.");
     try {
       savedId = (await deps.passwords.saveLogin({ origins: [origin], username, password })).id;
@@ -177,4 +158,36 @@ async function askLogin(
   if (itemId) return { site, saved: true, itemId };
   if (choseSelf) return { site, saved: false, signInYourself: true };
   return { site, saved: false, declined: true };
+}
+
+/**
+ * `passwords.answerLoginWithSaved` — the person picked a saved login on the
+ * secure sign-in card. The login gains the card's exact address and answers
+ * the card as "Save & sign in". Runs on the machine that runs the chat, so
+ * the list it picks from is that machine's; no value leaves it or comes back.
+ *
+ * The card's address is the agent's page. A login saved for another site goes
+ * there only with `otherSite: true`, which the person's desktop sends after
+ * Touch ID / Windows Hello naming both sites (`savedCardPersonCheck.ts`).
+ */
+export async function answerPasswordLoginRequestWithSaved(
+  deps: PasswordLoginSavedAnswerDeps,
+  rawArgs: unknown,
+): Promise<{ site: string; itemId: string }> {
+  const { args, sessionId, itemId, savedItemId } = readSavedAnswerArgs(rawArgs);
+  const card = readPasswordLoginRequestCard(findOpenCard(deps, sessionId, itemId));
+  if (!card) throw new AdeExpectedError("That card is not a sign-in card.", "user");
+  const saved = (await deps.passwords.listSummaries()).find((item) => item.id === savedItemId);
+  if (saved?.kind !== "login" || !saved.hasPassword) {
+    throw new AdeExpectedError("That login isn't in Passwords on the computer running this chat.", "user");
+  }
+  if (!saved.sites.includes(card.site) && args.otherSite !== true) {
+    throw new AdeExpectedError(`That login is for ${saved.sites[0] ?? saved.title}, not ${card.site}. Confirm using it on ${card.site} first.`, "user");
+  }
+  await pickedLogins.deliver(cardKey(sessionId, card.origin), { itemId: savedItemId }, () =>
+    // Said out loud: a chat card reads a missing decision as "decline".
+    deps.respondToDaexCard({ sessionId, itemId, decision: "accept", answers: { [PASSWORD_LOGIN_CHOICE_QUESTION_ID]: ["save"] } }));
+  notePickUse(deps.logger, "passwords.saved_pick_activity_failed",
+    deps.passwords.recordUse({ itemId: savedItemId, kind: "login", target: card.site, by: "person", chatSessionId: sessionId }));
+  return { site: card.site, itemId: savedItemId };
 }

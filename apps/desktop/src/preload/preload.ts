@@ -1,4 +1,5 @@
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
+import { supportsMacPasswordAutofill } from "../shared/macPasswordAutofill";
 import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../shared/providerMachineSettings";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
@@ -2991,6 +2992,9 @@ function withLocalPinRoot<T extends object>(
   return pin?.kind === "local" && pin.rootPath ? { ...args, rootPath: pin.rootPath } : args;
 }
 
+/** Whether this Mac offers AutoFill → Passwords on a native menu (the cards' key button). */
+const supportsAppleAutofillMenu = supportsMacPasswordAutofill(process.platform, process.getSystemVersion());
+
 /**
  * The fetch of a cached read made through a pin that names the bound copy:
  * the read shares the bound cache entry, and the request goes by its pin.
@@ -3014,9 +3018,6 @@ function boundCopyCacheLoad<T>(
 // project. Callers only pass a pin for explicitly-targeted, intentional work,
 // so the transition guard (which protects the ambiguous *active* binding) does
 // not apply.
-/** macOS Sonoma (14) and later add AutoFill → Passwords to a native menu over a password field. */
-const supportsAppleAutofillMenu = process.platform === "darwin" && Number.parseInt(process.getSystemVersion(), 10) >= 14;
-
 async function callPinnedRuntimeAction<T>(
   pin: OpenProjectBinding,
   domain: string,
