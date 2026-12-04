@@ -7031,7 +7031,12 @@ function registerMacDesktopRemoteCommands({
       const laneId = requireString(payload.laneId, "macDesktop.takeControl requires laneId.");
       const holderId = deriveMacDesktopHolderId(payload.controllerId, context, "macDesktop.takeControl");
       const controllerLabel = asTrimmedString(payload.controllerLabel) ?? "Web viewer";
-      const lease = await macDesktopService.takeControl({ laneId, controllerId: holderId, controllerLabel });
+      const lease = await macDesktopService.takeControl({
+        laneId,
+        controllerId: holderId,
+        controllerLabel,
+        ownPointer: payload.ownPointer === true,
+      });
       rememberMacDesktopConnectionLease(connectionLeases, context.connectionId!, laneId, holderId);
       return lease;
     });

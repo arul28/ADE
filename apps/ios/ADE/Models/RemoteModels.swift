@@ -10468,6 +10468,9 @@ struct WorkToolsMacDesktopWindow: Codable, Equatable, Identifiable {
   var id: Int
   var appName: String
   var title: String?
+  var laneId: String? = nil
+  /// `ade_launched`: DAEX opened the app here, and Stop quits it.
+  var origin: String? = nil
 }
 
 /// Who is driving the lane's screen. `holder` is `agent` or `user`; an unknown

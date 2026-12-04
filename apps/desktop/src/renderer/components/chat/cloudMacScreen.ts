@@ -357,6 +357,12 @@ export class CloudMacScreen {
       this.set({ pip: report.on });
       return;
     }
+    if (report.kind === "escape") {
+      // The next Escape (full screen's way out) is the window's own.
+      this.frame.blur();
+      if (this.state.wantControl) this.setControl(false);
+      return;
+    }
     this.onPageState(report);
   };
 

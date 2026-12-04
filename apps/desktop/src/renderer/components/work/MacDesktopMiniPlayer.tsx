@@ -23,6 +23,7 @@ import { isAdeAvailable } from "../../lib/adeAvailability";
 import { MAC_DESKTOP_LIVE_VIEW_CARD_PRIORITY } from "../chat/macDesktopLiveViewLease";
 import { macDesktopErrorText } from "../chat/macDesktopErrorText";
 import { closeWorkLiveCardForChat, useChatCompanionUiState } from "../chat/chatCompanionUiState";
+import { useSharedDesktopNotice } from "./useSharedDesktopNotice";
 import {
   noteFloatingWorkSurfaceShown,
   useWorkSurfaceElementMounted,
@@ -112,13 +113,16 @@ function useMacDesktopChatScope(args: {
   const recording = capture.startedAt != null;
   const [displayKey, setDisplayKey] = useState<string | null>(null);
   const [mainDisplay, setMainDisplay] = useState<boolean | null>(null);
-  const [displayGone, setDisplayGone] = useState(false);
+  /** The lane copy whose display is gone: never read for the next lane. */
+  const [goneCopy, setGoneCopy] = useState<string | null>(null);
   const [displayUnread, setDisplayUnread] = useState(false);
   // Read through a ref so a caller passing a fresh pin object each render cannot
   // re-issue the stream read; only the pin's key is a dependency.
   const pinRef = useRef(runtimePin);
   pinRef.current = runtimePin;
   const pinKey = runtimePin?.key ?? null;
+  const copyKey = `${pinKey ?? ""}::${laneId ?? ""}`;
+  const displayGone = goneCopy === copyKey;
 
   useEffect(() => {
     const api = window.ade?.macDesktop;
@@ -128,7 +132,7 @@ function useMacDesktopChatScope(args: {
       setLease(null);
       setCapture(NO_MAC_CAPTURE);
       setDisplayKey(null);
-      setDisplayGone(false);
+      setGoneCopy(null);
       return undefined;
     }
     let cancelled = false;
@@ -151,7 +155,7 @@ function useMacDesktopChatScope(args: {
         if (displayTold) return;
         setDisplayKey(workLiveMacDesktopSessionKey(status?.display));
         setMainDisplay(status?.display ? isMacMainDisplay(status.display) : null);
-        if (status) setDisplayGone(!status.display);
+        if (status) setGoneCopy(status.display ? null : copyKey);
       })
       .catch(() => {
         if (!cancelled) setDisplayUnread(true);
@@ -181,14 +185,14 @@ function useMacDesktopChatScope(args: {
           displayTold = true;
           setDisplayKey(workLiveMacDesktopSessionKey(event.display));
           setMainDisplay(isMacMainDisplay(event.display));
-          setDisplayGone(false);
+          setGoneCopy(null);
         }
         return;
       }
       if (event.type === "display-destroyed" && event.laneId === laneId) {
         displayTold = true;
         setDisplayKey(null);
-        setDisplayGone(true);
+        setGoneCopy(copyKey);
         // A recording cannot outlive its display; the stop event may never come.
         // A demo already being made is still being made.
         setCapture((current) => ({ startedAt: null, makingDemo: current.makingDemo }));
@@ -202,13 +206,13 @@ function useMacDesktopChatScope(args: {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [chatSessionId, enabled, laneId, pinKey]);
+  }, [chatSessionId, copyKey, enabled, laneId, pinKey]);
 
   const noteStatus = useCallback((status: MacDesktopStatus | null | undefined) => {
     if (!status?.display || status.display.laneId !== laneId) return;
     setDisplayKey(workLiveMacDesktopSessionKey(status.display));
     setMainDisplay(isMacMainDisplay(status.display));
-    setDisplayGone(false);
+    setGoneCopy(null);
   }, [laneId]);
 
   const noteRecording = useCallback((status: MacDesktopRecordingStatus | null | undefined) => {
@@ -263,6 +267,8 @@ export function MacDesktopMiniPlayer({
   active,
   laneId,
   paneTool,
+  tabClosed,
+  onEnded,
   chatSessionId,
   sessionLaneId = null,
   runtimePin,
@@ -281,6 +287,10 @@ export function MacDesktopMiniPlayer({
   sessionLaneId?: string | null;
   /** The tool filling the tools pane, or null when the pane is closed. */
   paneTool: WorkSidebarTab | null;
+  /** The person closed the tool's tab with ×: the screen floats only when asked for. */
+  tabClosed: boolean;
+  /** The lane's display is gone, so that × is over. */
+  onEnded: (tool: WorkSidebarTab) => void;
   /** The chat on screen. Only a chat that may see the lane's desktop gets it. */
   chatSessionId: string | null;
   runtimePin: OpenProjectBinding | null;
@@ -345,7 +355,11 @@ export function MacDesktopMiniPlayer({
   // per-chat marker, so the two can never disagree.
   const companionUi = useChatCompanionUiState(chatSessionId);
   const floated = companionUi.workLiveCardFloating.includes("mac-desktop");
-  const dismissed = isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "mac-desktop") && !floated;
+  const dismissed = (tabClosed || isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "mac-desktop")) && !floated;
+  useEffect(() => {
+    if (tabClosed && macScope.displayGone) onEnded(desktopTool);
+  }, [desktopTool, macScope.displayGone, onEnded, tabClosed]);
+  useSharedDesktopNotice({ laneId, runtimePin, tabClosed, displayGone: macScope.displayGone });
 
   /**
    * The lane's one decoder, held by this player while nobody shows the pane.

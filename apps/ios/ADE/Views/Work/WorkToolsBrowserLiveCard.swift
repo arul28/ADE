@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// The live picture of one desktop browser tab in the Work tools sheet, and
-/// "Take control": while it is on, a tap clicks the page, a vertical drag
+/// "Take over": while it is on, a tap clicks the page, a vertical drag
 /// scrolls it, and the field under the picture types into it.
 ///
 /// The sheet owns the poll (`workTools.readBrowserTabFrame`) and hands this
@@ -94,7 +94,7 @@ struct WorkToolsBrowserLiveCard: View {
       if !inControl { fieldFocused = false }
     } label: {
       Label(
-        inControl ? "In control" : "Take control",
+        inControl ? "In control" : "Take over",
         systemImage: inControl ? "hand.point.up.left.fill" : "hand.point.up.left"
       )
       .font(.caption.weight(.semibold))
@@ -107,7 +107,7 @@ struct WorkToolsBrowserLiveCard: View {
       )
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(inControl ? "Stop controlling the browser" : "Take control of the browser")
+    .accessibilityLabel(inControl ? "Stop controlling the browser" : "Take over the browser")
   }
 
   private func sizeToggle(_ phoneSize: Binding<Bool>) -> some View {

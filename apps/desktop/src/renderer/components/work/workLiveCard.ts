@@ -149,8 +149,10 @@ export function selectWorkLiveCardTool(args: {
   floatingTools?: readonly WorkLiveScreenTool[] | null;
   /** Per-tool closed markers for this chat, keyed by tool id. */
   closed?: WorkLiveCardClosedByTool | null;
+  /** Tools whose tab the person closed with × while they keep running. */
+  closedTools?: readonly WorkSidebarTab[];
 }): WorkLiveScreenTool | null {
-  const { activeTool, activeChatSessionId, activities, floatingTools, closed } = args;
+  const { activeTool, activeChatSessionId, activities, floatingTools, closed, closedTools } = args;
   let best: WorkLiveActivity | null = null;
   let bestIsFloated = false;
   for (const activity of activities) {
@@ -168,6 +170,7 @@ export function selectWorkLiveCardTool(args: {
       if (activity.tool === activeTool) continue;
       if (activity.lastActivityAt <= 0) continue;
       if (isWorkLivePreviewDisabled(closed, activity.tool)) continue;
+      if (closedTools?.includes(activity.tool)) continue;
     }
     if (
       !best

@@ -8,6 +8,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import type { LaneDiffMode } from "../../../shared/types";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -74,6 +75,9 @@ import { CloudToolGate, type WorkToolOpen } from "./cloudToolGate";
 import { useSideChatView } from "../chat/sideChatState";
 import { withChatPin } from "../chat/chatMachinePin";
 import { machineErrorText } from "../../lib/machineErrorText";
+
+/** An agent whose last call on a device is this recent still uses it. */
+const AGENT_DEVICE_USE_MS = 2 * 60_000;
 
 /** Escape returns to the picker, but only from inside the pane — see `work.tools.picker`. */
 const TOOLS_PICKER_BINDING_ID = "work.tools.picker";
@@ -714,7 +718,15 @@ export function WorkSidebar({
   let barMode: PanelBarMode = "free";
   if (openTile?.heldByPerson) barMode = "held";
   else if (openTile?.agentNow) barMode = "agent";
-  const { takeOver } = handoff;
+  const { takeOver, touch } = handoff;
+  // A simulator answers the first tap, scroll or key, and from then on the agent waits.
+  const onDeviceTouch = (event: SyntheticEvent<HTMLElement>) => {
+    if (!openTile?.kind || !panelChatSessionId) return;
+    if (!(event.target as Element).closest?.("[data-device-picture]")) return;
+    // The agent works in short calls: between two of them the device is still its own.
+    const act = activityByTool[DEVICE_KINDS[openTile.kind].activity];
+    touch(openTile, turnRunning && act != null && (act.running || Date.now() - act.at < AGENT_DEVICE_USE_MS));
+  };
   const takeOverOpenTile = useCallback(() => { if (openTile) takeOver(openTile); }, [openTile, takeOver]);
   const panelBar = openTile ? (
     <WorkToolPanelBar
@@ -730,14 +742,21 @@ export function WorkSidebar({
       told={handoff.told}
       onChooseMachine={catalogState.chooseDeviceMachine}
       onAskMachine={handoff.askMachine}
-      onTakeOver={panelChatSessionId ? takeOverOpenTile : null}
+      // A desktop's Take over is on its own picture: it also holds the agent's input.
+      onTakeOver={panelChatSessionId && !isDesktopWorkTool(openTile.tool) ? takeOverOpenTile : null}
       onHandBack={handoff.handBack}
     />
   ) : null;
   const content = ToolPanel && effectiveTool ? (
     <div className="flex h-full min-h-0 flex-col">
       {panelBar}
-      <div className="min-h-0 flex-1">
+      <div
+        className="min-h-0 flex-1"
+        onPointerDownCapture={onDeviceTouch}
+        onWheelCapture={onDeviceTouch}
+        // Tab only moves the focus past the picture.
+        onKeyDownCapture={(event) => { if (event.key !== "Tab") onDeviceTouch(event); }}
+      >
         <CloudToolGate
           tool={effectiveTool}
           pin={runtimePin}

@@ -22,6 +22,9 @@ import {
   useMacDesktopRealInput,
   type MacDesktopPoint,
 } from "../chat/useMacDesktopRealInput";
+import { desktopSeatKind } from "../../../shared/desktopSeat";
+import { SCREEN_STOP_LABELS, screenStopLoss } from "../chat/macDesktopStopCopy";
+import { ScreenStopQuestion } from "../chat/ScreenStopQuestion";
 import { cn } from "../ui/cn";
 import { Banner } from "../ui/notice";
 import { isDesktopWorkTool, type DesktopWorkTool } from "./workTools";
@@ -110,9 +113,10 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
    * Linux box sends them the wrong way.
    */
   const [unreachable, setUnreachable] = useState(false);
-  // Guards against a slow refresh landing after the pane moved to another lane.
-  const requestedLaneId = useRef(laneId);
-  requestedLaneId.current = laneId;
+  // Guards against a slow refresh landing after the pane moved to another lane or machine.
+  const copyKey = `${runtimePin?.key ?? ""}::${laneId ?? ""}`;
+  const requestedCopy = useRef(copyKey);
+  requestedCopy.current = copyKey;
 
   // Serialized last answer, so the poll can tell "nothing changed" (back off,
   // skip the render) from "the lane did something" (poll fast again).
@@ -134,7 +138,7 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
     }
     try {
       const next = await read(laneId, pin);
-      if (requestedLaneId.current !== laneId) return false;
+      if (requestedCopy.current !== copyKey) return false;
       // Every read is stamped with a fresh `capturedAt`, so it is left out of
       // the comparison; the state is still applied, since the takeover hold
       // reads that stamp.
@@ -145,16 +149,16 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
       setUnreachable(false);
       return changed;
     } catch {
-      if (requestedLaneId.current !== laneId) return false;
+      if (requestedCopy.current !== copyKey) return false;
       // Keep the last state on screen and retry at the base rate instead of
       // backing off: a failed read is one cheap call, and the pane should come
       // back as soon as the machine does.
       setUnreachable(true);
       return true;
     } finally {
-      if (requestedLaneId.current === laneId) setLoaded(true);
+      if (requestedCopy.current === copyKey) setLoaded(true);
     }
-  }, [laneId]);
+  }, [copyKey, laneId]);
 
   useEffect(() => {
     lastStateSignature.current = null;
@@ -191,7 +195,7 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
   // contradict the button right above it. `supportsMacDesktopControl` is a
   // synchronous hello read, so this costs no state.
   const macDesktopControlAvailable = isDesktopWorkTool(tool)
-    && macDesktopWebApi()?.supportsMacDesktopControl?.() === true;
+    && macDesktopWebApi()?.supportsMacDesktopControl?.(runtimePin ?? undefined) === true;
 
   useEffect(() => {
     if (!observationPath) {
@@ -240,10 +244,12 @@ export function WorkToolReadOnlyView({ tool, laneId, runtimePin }: WorkToolReadO
       {isDesktopWorkTool(tool) ? (
         <MacDesktopPanel
           laneId={laneId}
+          runtimePin={runtimePin}
           macDesktop={state.macDesktop}
           observation={observation}
           dataUrl={preview?.path === observationPath ? preview?.dataUrl ?? null : null}
           stateCapturedAt={state.capturedAt}
+          uncertain={unreachable}
           onRefresh={() => void refresh()}
           onLivePlayingChange={setLivePlaying}
         />
@@ -364,31 +370,39 @@ function randomControlToken(): string {
 
 function MacDesktopPanel({
   laneId,
+  runtimePin,
   macDesktop,
   observation,
   dataUrl,
   stateCapturedAt,
+  uncertain,
   onRefresh,
   onLivePlayingChange,
 }: {
   laneId: string;
+  /** The machine the screen is on: every call goes there. */
+  runtimePin: OpenProjectBinding | null;
   macDesktop: WorkToolsMacDesktopState | null;
   observation: WorkToolsObservation | null;
   dataUrl: string | null;
   /** The lane-state read's own clock, for the stale-poll guard below. */
   stateCapturedAt: string | null;
+  /** The last read failed, so the window list can be out of date. */
+  uncertain: boolean;
   onRefresh: () => void;
   /** True from the first drawn frame until the canvas stops. */
   onLivePlayingChange?: (playing: boolean) => void;
 }): JSX.Element {
   const api = macDesktopWebApi();
+  const pinRef = useRef(runtimePin ?? undefined);
+  pinRef.current = runtimePin ?? undefined;
   // The host half and the browser half are separate answers: a host that
   // advertises the contract but a browser without WebCodecs gets the still
   // frame plus one honest line, not a dead pane.
   const hostSupportsLive = Boolean(
     api?.streamSubscribe
     && api.onStreamRecord
-    && api.supportsLiveStream?.() === true,
+    && api.supportsLiveStream?.(runtimePin ?? undefined) === true,
   );
   const browserSupportsLive = isWebCodecsAvailable();
   const liveSupported = hostSupportsLive && browserSupportsLive;
@@ -400,12 +414,24 @@ function MacDesktopPanel({
     && api.returnControl
     && api.renewLease
     && api.input
-    && api.supportsMacDesktopControl?.() === true,
+    && api.supportsMacDesktopControl?.(runtimePin ?? undefined) === true,
   );
   const [retryNonce, setRetryNonce] = useState(0);
   const [streamStatus, setStreamStatus] = useState<H264StreamStatus>("connecting");
   const [streamError, setStreamError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
+  const confirmStopRef = useRef(confirmStop);
+  confirmStopRef.current = confirmStop;
+  const seat = desktopSeatKind({
+    platform: macDesktop?.linuxDesktop ? "linux" : macDesktop?.windowsDesktop ? "win32" : "darwin",
+    display: macDesktop?.display,
+    windowsDesktop: macDesktop?.windowsDesktop,
+  });
+  const stopLoss = macDesktop ? screenStopLoss({ seat, laneId, windows: macDesktop.windows, uncertain }) : null;
+  useEffect(() => {
+    if (!stopLoss) setConfirmStop(false);
+  }, [stopLoss]);
   const [actionError, setActionError] = useState<string | null>(null);
   /** The derived holder id this tab last took, or null when not controlling. */
   const [controlHolderId, setControlHolderId] = useState<string | null>(null);
@@ -442,7 +468,7 @@ function MacDesktopPanel({
   const { pageVisible, connected, subscriptionId, source } = useMacDesktopStreamSubscription({
     api,
     laneId,
-    runtimePin: null,
+    runtimePin,
     enabled: liveSupported,
     nonce: retryNonce,
   });
@@ -492,8 +518,9 @@ function MacDesktopPanel({
   // call per event, `releaseCursor` answered here, and no wire message when the
   // host does not accept input.
   const sendInputCall = useMemo(
-    () => (controlSupported ? createMacDesktopWebInputSender({ laneId, runtimePin: null }) : null),
-    [controlSupported, laneId],
+    () => (controlSupported ? createMacDesktopWebInputSender({ laneId, runtimePin: pinRef.current ?? null }) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the pin's key, not its object
+    [controlSupported, laneId, runtimePin?.key],
   );
 
   const realInput = useMacDesktopRealInput({
@@ -502,7 +529,7 @@ function MacDesktopPanel({
     controllerId: controllerToken,
     enabled: controlHolderId != null,
     toDisplayPoint,
-    runtimePin: null,
+    runtimePin,
     sender: sendInputCall,
     // The desktop deliberately does not post hover moves (the warp floods
     // ScreenCaptureKit and its local glyph is the pointer instead); a remote
@@ -527,7 +554,7 @@ function MacDesktopPanel({
   const heartbeat = useMemo(
     () => createMacDesktopLeaseHeartbeat({
       renew: () => api?.renewLease
-        ? api.renewLease({ laneId, controllerId: controllerToken })
+        ? api.renewLease({ laneId, controllerId: controllerToken }, pinRef.current)
         : Promise.resolve(null),
       onLost: () => {
         setControlHolderId(null);
@@ -556,7 +583,7 @@ function MacDesktopPanel({
     clearRealInputError();
     if (!api?.returnControl) return;
     try {
-      await api.returnControl({ laneId, controllerId: controllerToken });
+      await api.returnControl({ laneId, controllerId: controllerToken }, pinRef.current);
     } catch {
       // The lease is a deadline: a failed hand-back costs at most one TTL, and
       // surfacing it would be a notice about something already self-healing.
@@ -573,7 +600,7 @@ function MacDesktopPanel({
         laneId,
         controllerId: controllerToken,
         controllerLabel: `${BRAND.NAME} Web`,
-      });
+      }, pinRef.current);
       if (!next) throw new Error("The host did not grant control.");
       holdingSinceRef.current = Date.now();
       setControlHolderId(next.holderId);
@@ -611,8 +638,13 @@ function MacDesktopPanel({
       if (event.key !== "Escape") return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (!controlHolderIdRef.current) return;
-      cancelInputRef.current();
-      void returnControlRef.current();
+      // An open Stop question takes Escape first.
+      if (confirmStopRef.current) {
+        setConfirmStop(false);
+      } else {
+        cancelInputRef.current();
+        void returnControlRef.current();
+      }
       event.preventDefault();
       event.stopPropagation();
     };
@@ -642,7 +674,7 @@ function MacDesktopPanel({
     if (!controlHolderId || !api?.onConnectionChange) return undefined;
     return api.onConnectionChange((next) => {
       if (!next) void returnControl();
-    });
+    }, pinRef.current);
   }, [api, controlHolderId, returnControl]);
 
   // The stream the person was driving ended (encoder stopped, display gone).
@@ -652,7 +684,7 @@ function MacDesktopPanel({
     return api.onStreamEnded((ended) => {
       if (ended.subscriptionId !== subscriptionId) return;
       void returnControl();
-    });
+    }, pinRef.current);
   }, [api, controlHolderId, returnControl, subscriptionId]);
 
   // The lease changed hands under this tab — another window took it, or the
@@ -697,13 +729,13 @@ function MacDesktopPanel({
     setBusy(true);
     setActionError(null);
     try {
-      if (action === "start") await api.start?.({ laneId });
+      if (action === "start") await api.start?.({ laneId }, pinRef.current);
       // A Windows screen has a viewer-allowed stop on either seat, so a
       // watch-only phone or browser tab can always end it (an older host only
       // has the private screen's); macOS keeps the controller stop.
-      else if (macDesktop.windowsDesktop && api.stopSeat && api.supportsStopSeat?.()) await api.stopSeat({ laneId });
-      else if (macDesktop.windowsDesktop && display?.mode === "virtual" && api.stopPrivate) await api.stopPrivate({ laneId });
-      else await api.stop?.({ laneId });
+      else if (macDesktop.windowsDesktop && api.stopSeat && api.supportsStopSeat?.(pinRef.current)) await api.stopSeat({ laneId }, pinRef.current);
+      else if (macDesktop.windowsDesktop && display?.mode === "virtual" && api.stopPrivate) await api.stopPrivate({ laneId }, pinRef.current);
+      else await api.stop?.({ laneId }, pinRef.current);
       onRefresh();
     } catch (error) {
       setActionError(extractError(error));
@@ -791,7 +823,7 @@ function MacDesktopPanel({
                 data-testid="mac-desktop-web-takeover"
                 className="rounded-md border border-border/60 px-2 py-1 text-[11px] hover:bg-muted/40 disabled:opacity-50"
               >
-                {controlBusy ? "Taking control…" : "Take control"}
+                {controlBusy ? "Taking over…" : "Take over"}
               </button>
             )
           ) : null}
@@ -799,7 +831,7 @@ function MacDesktopPanel({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void runAction("stop")}
+              onClick={() => (stopLoss ? setConfirmStop(true) : void runAction("stop"))}
               className="rounded-md border border-border/60 px-2 py-1 text-[11px] hover:bg-muted/40 disabled:opacity-50"
             >
               {busy ? "Stopping…" : "Stop"}
@@ -815,6 +847,14 @@ function MacDesktopPanel({
             </button>
           ) : null}
         </div>
+        {confirmStop && stopLoss ? (
+          <ScreenStopQuestion
+            label={SCREEN_STOP_LABELS[seat]}
+            loss={stopLoss}
+            onKeep={() => setConfirmStop(false)}
+            onStop={() => { setConfirmStop(false); void runAction("stop"); }}
+          />
+        ) : null}
         {controlNotice ? (
           <p
             className="mt-1 text-[11px] text-amber-300"

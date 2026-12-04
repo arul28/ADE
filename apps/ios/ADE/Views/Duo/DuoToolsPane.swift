@@ -888,7 +888,7 @@ struct DuoWatchControlSwitch: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(controlling ? "Stop controlling" : "Watching")
+    .accessibilityLabel(controlling ? "Return to agent" : "Watching")
     .accessibilityAddTraits(controlling ? [] : .isSelected)
 
     controlCell
@@ -937,7 +937,7 @@ struct DuoWatchControlSwitch: View {
       .accessibilityHint(controlBlocker.map { "Control is unavailable: \($0)" }
         ?? "Touch and hold to drive it with your touches.")
       .accessibilityAddTraits(controlling ? .isSelected : [])
-      .accessibilityAction(named: "Take control") {
+      .accessibilityAction(named: "Take over") {
         guard controlEnabled, !controlling else { return }
         onBeginControl()
       }

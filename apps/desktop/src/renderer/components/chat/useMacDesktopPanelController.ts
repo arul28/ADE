@@ -37,7 +37,7 @@ import {
   createMacDesktopFastInputSender,
   useMacDesktopRealInput,
 } from "./useMacDesktopRealInput";
-import { useMacDesktopTakeoverGesture } from "./useMacDesktopTakeoverGesture";
+import { useMacDesktopSurfaceInput } from "./useMacDesktopSurfaceInput";
 import { useMacDesktopRecheck, useMacDesktopStatus } from "./useMacDesktopStatus";
 import { macDesktopClaimAppIcons } from "./macDesktopClaimPicker.logic";
 import { macDesktopErrorText } from "./macDesktopErrorText";
@@ -645,7 +645,13 @@ export function useMacDesktopPanelController({
     setBusy(true);
     try {
       const next = await macDesktopApi().takeControl(
-        { laneId, controllerId: macDesktopControllerId(), controllerLabel: webClient ? `${BRAND.NAME} Web` : "You" },
+        {
+          laneId,
+          controllerId: macDesktopControllerId(),
+          controllerLabel: webClient ? `${BRAND.NAME} Web` : "You",
+          // One pointer: this computer's own mouse, never the lagging one in the picture too.
+          ownPointer: window.matchMedia?.("(pointer: fine)").matches === true,
+        },
         pinRef.current,
       );
       if (webClient) {
@@ -819,18 +825,12 @@ export function useMacDesktopPanelController({
     return () => { void window.ade?.app?.setIgnoreMenuShortcuts?.(false); };
   }, [iHaveControl]);
 
-  useMacDesktopTakeoverGesture(surfaceNode, {
-    realInput,
-    takeControl,
-    toDisplayPoint,
-    busy,
-    takeoverBlocked,
-    seat: seatKind,
-    display,
-    laneId,
-    sessionId,
-    controllerId: macDesktopControllerId(),
-  });
+  // Keys go to the screen right after Take over, with no extra click.
+  useEffect(() => {
+    if (iHaveControl) surfaceNode?.focus({ preventScroll: true });
+  }, [iHaveControl, surfaceNode]);
+  // A seat with its own pointer (no person sits at it) keeps the scroll to itself.
+  useMacDesktopSurfaceInput(surfaceNode, realInput, seatKind === "linux" || seatKind === "windows-private");
 
   /* ── Recording and presenting ────────────────────────────────────────── */
 
@@ -1056,6 +1056,11 @@ export function useMacDesktopPanelController({
    */
   const escapeRef = useRef<() => boolean>(() => false);
   escapeRef.current = () => {
+    // An open Stop question takes Escape first.
+    if (confirmStop) {
+      setConfirmStop(false);
+      return true;
+    }
     // Nothing of ours to escape from: let the key through to whatever dialog
     // or menu is open. A global capture listener that swallowed every Escape
     // in the window would break the rest of the app.

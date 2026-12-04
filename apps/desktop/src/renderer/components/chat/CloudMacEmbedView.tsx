@@ -1,43 +1,10 @@
 import { useLayoutEffect, useRef } from "react";
-import { Cursor, Eye } from "@phosphor-icons/react";
 import { cn } from "../ui/cn";
-import { WORK_TOOL_CHROME_CHIP, WORK_TOOL_PRIMARY_BUTTON, WorkToolChromeButton } from "../terminals/workToolChrome";
+import { WORK_TOOL_PRIMARY_BUTTON } from "../terminals/workToolChrome";
 import { MacDesktopPictureCard } from "./MacDesktopPictureOverlays";
+import { ScreenTakeOverLayer } from "./ScreenTakeOver";
 import type { CloudMacEmbed } from "./useCloudMacEmbed";
 import type { CloudMacScreen } from "./cloudMacScreen";
-
-/**
- * Take over and its way back, in the pane's chrome row: Take over asks for a
- * controlling link, and Watch only, spelled out, gives it up.
- */
-export function CloudMacEmbedChromeControls({ embed, suffix }: { embed: CloudMacEmbed; suffix: "" | "-fs" }) {
-  if (embed.phase !== "ready") return null;
-  if (embed.link?.control) {
-    return (
-      <button
-        type="button"
-        data-testid={`cloud-mac-embed-watch-only${suffix}`}
-        onClick={embed.watchOnly}
-        disabled={embed.switching}
-        title="Stop controlling the Mac and only watch"
-        className={cn(WORK_TOOL_CHROME_CHIP, "shrink-0 gap-1.5 whitespace-nowrap px-2 text-fg/90 hover:bg-fg/[0.08]")}
-      >
-        <Eye size={14} />
-        {embed.switching ? "Switching…" : "Watch only"}
-      </button>
-    );
-  }
-  return (
-    <WorkToolChromeButton
-      label={embed.switching ? "Taking over…" : "Take over"}
-      onClick={embed.takeOver}
-      disabled={embed.switching}
-      testId={`mac-desktop-takeover${suffix}`}
-    >
-      <Cursor size={16} />
-    </WorkToolChromeButton>
-  );
-}
 
 /** Which place gets the Mac's one frame when several ask: the biggest view of it. */
 export const CLOUD_MAC_PLACE_PRIORITY = { card: 0, pane: 1, fullscreen: 2 } as const;
@@ -54,10 +21,9 @@ export function CloudMacScreenPlace({ screen, priority }: { screen: CloudMacScre
  * A DAEX Cloud Mac's screen in the Mac Desktop pane: NoMac's own viewer
  * (`useCloudMacEmbed`), drawn in the pane or in full screen.
  *
- * Watch only (`!link.control`): a clear layer covers the frame, so a stray
- * click never reaches the Mac, and hovering it (or tabbing to it) brings up
- * Take over. Controlling: no layer, the mouse and keyboard go straight to the
- * Mac, and the chrome row's Watch only goes back.
+ * Watch only (`!link.control`): Take over's layer covers the frame.
+ * Controlling: no layer, the mouse and keyboard go straight to the Mac, and
+ * the toolbar's Return to agent (or Esc) goes back.
  */
 export function CloudMacEmbedView({
   embed,
@@ -96,34 +62,11 @@ export function CloudMacEmbedView({
   const watching = !embed.wantsControl;
   const drawing = embed.pageShown;
   return (
-    <div className="group absolute inset-0" data-testid={`cloud-mac-embed${suffix}`} data-control={link.control ? "user" : "watch"}>
+    <div className="absolute inset-0" data-testid={`cloud-mac-embed${suffix}`} data-control={link.control ? "user" : "watch"}>
       <CloudMacScreenPlace screen={screen} priority={suffix ? CLOUD_MAC_PLACE_PRIORITY.fullscreen : CLOUD_MAC_PLACE_PRIORITY.pane} />
       {drawing ? null : opening}
       {watching || !link.control ? (
-        <div
-          data-testid={`cloud-mac-embed-watch${suffix}`}
-          // The layer only covers the frame: it handles no pointer event itself, so a
-          // click on it does nothing and Take over gets its own.
-          className="absolute inset-0 z-[11] flex items-center justify-center bg-transparent"
-        >
-          {drawing ? (
-            <button
-              type="button"
-              data-testid={`cloud-mac-embed-takeover${suffix}`}
-              onClick={embed.takeOver}
-              disabled={switching}
-              className={cn(
-                WORK_TOOL_PRIMARY_BUTTON,
-                "h-8 gap-1.5 px-3 opacity-0 shadow-float transition-opacity duration-150 ease-out",
-                "group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
-                switching ? "opacity-100" : null,
-              )}
-            >
-              <Cursor size={14} />
-              {switching ? "Taking over…" : "Take over"}
-            </button>
-          ) : null}
-        </div>
+        <ScreenTakeOverLayer testId={`cloud-mac-embed${suffix}`} busy={switching} onTakeOver={drawing ? embed.takeOver : null} />
       ) : null}
     </div>
   );

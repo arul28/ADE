@@ -209,6 +209,7 @@ import { EMPTY_SUGGESTIONS_STATE, SUGGESTIONS_STORAGE_KEY, type SuggestionsState
 import { ONBOARDING_PROGRESS_STORAGE_KEY, type OnboardingProgress } from "./onboarding/onboardingProgress";
 import { resetOnboardingTiers } from "./onboarding/resetOnboardingTiers";
 import { MOCK_STREAM_URL, createMockAndroidEmulator } from "./browserMockAndroid";
+import { createMockMacScreen } from "./browserMockMacScreen";
 import { applyBrowserMockCloud } from "./browserMockCloud";
 import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
@@ -1817,6 +1818,10 @@ const BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS = {
   lanes: [],
   hostIsLocal: false,
 };
+
+const browserMockMacScreen = (browserMockParam("mockRemoteWork") === null
+  ? createMockMacScreen(BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS)
+  : null) as any;
 
 /** `?mockRemoteWork`'s machine: a Mac whose screen for the work copy is off. */
 function browserMockRemoteMacDesktopStatus() {
@@ -11325,7 +11330,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
      * the Work pane reads the capability on mount, and an undefined namespace
      * would throw there rather than hide a tool.
      */
-    macDesktop: {
+    macDesktop: browserMockMacScreen ?? {
       getStatus: async (_args?: unknown, pin?: OpenProjectBinding | null) => (pin?.kind === "remote" && pin.targetId === BROWSER_MOCK_REMOTE_WORK_TARGET_ID
         ? browserMockRemoteMacDesktopStatus()
         : BROWSER_MOCK_LOCAL_MAC_DESKTOP_STATUS) as any,

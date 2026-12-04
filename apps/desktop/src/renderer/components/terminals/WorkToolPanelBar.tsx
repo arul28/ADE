@@ -30,7 +30,7 @@ export type PanelBarMode = "agent" | "held" | "free";
  *   machine row ASKS the agent: a pick sends it a note ("Please switch the
  *   Apple simulator to …") on the chat's own send path, and changes nothing
  *   itself. The agent keeps its turn.
- * - The person took it over (`held`): Hand back, and the person's own
+ * - The person took it over (`held`): Return to agent, and the person's own
  *   options. An agent that takes input mid-turn was told to leave it alone
  *   and is told when it is free; one that cannot (`canTellAgent` false) is
  *   told nothing, and the row says so.
@@ -112,8 +112,8 @@ export function WorkToolPanelBar({
         <span className="min-w-0 flex-1 truncate font-sans text-[12.5px] text-fg/85">
           You have the {noun}. {heldLine(canTellAgent, told)}
         </span>
-        <button type="button" className={WORK_TOOL_CHROME_CHIP} onClick={onHandBack} title="Give it back to the agent">
-          <span>Hand back</span>
+        <button type="button" className={WORK_TOOL_CHROME_CHIP} onClick={onHandBack} title={`The agent can use the ${noun} again`}>
+          <span>Return to agent</span>
         </button>
       </div>
     );

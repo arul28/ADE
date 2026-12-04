@@ -20,7 +20,7 @@ export function MacDesktopFullscreenView({
   renderPicture,
   renderCaptureOverlay,
   renderVideoOverlay,
-  renderTakeoverHint,
+  renderTakeOver,
 }: {
   controller: MacDesktopPanelController;
   stripMessage: MacDesktopStripMessage | null;
@@ -30,7 +30,7 @@ export function MacDesktopFullscreenView({
   renderPicture: (scope: MacDesktopChromeScope) => ReactNode;
   renderCaptureOverlay: (scope: MacDesktopChromeScope) => ReactNode;
   renderVideoOverlay: (scope: MacDesktopChromeScope) => ReactNode;
-  renderTakeoverHint: (scope: MacDesktopChromeScope) => ReactNode;
+  renderTakeOver: (scope: MacDesktopChromeScope) => ReactNode;
 }) {
   const { expanded, confirmStop, missingPermissions } = controller;
   if (!expanded || typeof document === "undefined") return null;
@@ -65,7 +65,7 @@ export function MacDesktopFullscreenView({
         {renderPicture("fullscreen")}
         {renderCaptureOverlay("fullscreen")}
         {renderVideoOverlay("fullscreen")}
-        {renderTakeoverHint("fullscreen")}
+        {renderTakeOver("fullscreen")}
       </div>
     </div>
     </ViewportOverlayHost>,

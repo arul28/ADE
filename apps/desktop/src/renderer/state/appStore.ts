@@ -354,6 +354,11 @@ export type WorkProjectViewState = {
    * `[workSidebarTool]`, so the one tool that build had open becomes its one tab.
    */
   workSidebarOpenTools: WorkSidebarTab[];
+  /**
+   * Tools whose tab the person closed (×) while they keep running. They do not
+   * float on their own until the tab is opened again or the tool ends.
+   */
+  workSidebarClosedTools?: WorkSidebarTab[];
   workSidebarWidthPct: number;
   /**
    * Where the Work tab's floating live-preview card sits, as fractions of the
@@ -680,6 +685,7 @@ function normalizeWorkProjectViewState(value: unknown): WorkProjectViewState {
       candidate.workSidebarOpenTools,
       activeWorkSidebarTool,
     ),
+    workSidebarClosedTools: normalizeWorkSidebarOpenTools(candidate.workSidebarClosedTools, null),
     workSidebarWidthPct: normalizeWorkSidebarWidthPct(candidate.workSidebarWidthPct),
     workLiveCardPosition: normalizeWorkLiveCardPosition(candidate.workLiveCardPosition),
     workLiveCardWidth: normalizeWorkLiveCardWidth(candidate.workLiveCardWidth),

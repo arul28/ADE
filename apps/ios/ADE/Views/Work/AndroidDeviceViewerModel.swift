@@ -25,7 +25,13 @@ private let androidViewerLog = Logger(subsystem: "com.ade.ios", category: "andro
 @MainActor
 final class AndroidDeviceViewerModel: ObservableObject {
   @Published private(set) var status: AndroidDeviceStatus?
-  @Published private(set) var mode: AppleDeviceViewerMode = .watching
+  @Published private(set) var mode: AppleDeviceViewerMode = .watching {
+    didSet {
+      guard mode != oldValue, let syncService else { return }
+      agentHold.set(mode == .controlling, chatSessionId: chatSessionId, noun: "emulator", using: syncService)
+    }
+  }
+  private let agentHold = DeviceAgentHold()
   /// A sentence the view flashes once (control ended, an input refused).
   @Published private(set) var notice: String?
   /// The machine the lane lives on, when it is not the focused one.

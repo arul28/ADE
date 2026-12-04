@@ -473,6 +473,7 @@ export function buildMacDesktopDomainService(runtime: MacDesktopActionRuntime): 
       laneId: requiredLaneId(args, "takeControl"),
       controllerId: requiredString(args, "controllerId", "takeControl"),
       controllerLabel: optionalString(args, "controllerLabel"),
+      ownPointer: optionalBoolean(args, "ownPointer") === true,
     })),
     returnControl: (args?: unknown) => gated(() => service.returnControl({
       laneId: requiredLaneId(args, "returnControl"),

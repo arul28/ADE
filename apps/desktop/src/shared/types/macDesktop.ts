@@ -847,6 +847,8 @@ export type MacDesktopLeaseState = {
   /** Human label for the strip: a chat title, or "You". */
   holderLabel: string | null;
   grantedAt: string;
+  /** See `MacDesktopTakeoverArgs.ownPointer`. */
+  ownPointer?: boolean;
   /**
    * When the lease lapses without a renewal.
    *
@@ -904,6 +906,8 @@ export type MacDesktopTakeoverArgs = {
   /** The client taking control. A window id, a session id — any stable token. */
   controllerId: string;
   controllerLabel?: string | null;
+  /** The client shows a pointer of its own (a mouse), so the picture leaves the screen's pointer out. */
+  ownPointer?: boolean;
 };
 
 // ---------------------------------------------------------------------------

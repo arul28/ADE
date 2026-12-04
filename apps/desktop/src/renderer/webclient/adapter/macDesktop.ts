@@ -98,6 +98,7 @@ export type MacDesktopWebControlArgs = {
   /** The caller's per-tab token. See the file header. */
   controllerId: string;
   controllerLabel?: string | null;
+  ownPointer?: boolean;
 };
 
 export type MacDesktopWebApi = {
@@ -109,15 +110,15 @@ export type MacDesktopWebApi = {
    * viewer-allowed `macDesktop.stopPrivate` command, so a phone or a
    * non-controller browser tab can stop the lane's Windows screen.
    */
-  stopPrivate: (args: { laneId: string }) => Promise<MacDesktopStopResult | null>;
+  stopPrivate: (args: { laneId: string }, pin?: RuntimePinArg) => Promise<MacDesktopStopResult | null>;
   /**
    * The watch-only Stop for the lane's Windows screen on either seat (private
    * or the user's main desktop), through the viewer-allowed
    * `macDesktop.stopSeat`. A Mac lane's display is refused by the host.
    */
-  stopSeat: (args: { laneId: string }) => Promise<MacDesktopStopResult | null>;
+  stopSeat: (args: { laneId: string }, pin?: RuntimePinArg) => Promise<MacDesktopStopResult | null>;
   /** The host advertises `macDesktop.stopSeat`; an older one only has `stopPrivate`. */
-  supportsStopSeat: () => boolean;
+  supportsStopSeat: (pin?: RuntimePinArg) => boolean;
   /**
    * Both halves of the host contract — the `macDesktopStream` feature bit and
    * the `macDesktop.streamSubscribe` command — because either one missing
@@ -148,7 +149,7 @@ export type MacDesktopWebApi = {
   supportsFullPane: (pin?: RuntimePinArg) => boolean;
   takeControl: (args: MacDesktopWebControlArgs, pin?: RuntimePinArg) => Promise<MacDesktopLeaseState | null>;
   returnControl: (
-    args: Omit<MacDesktopWebControlArgs, "controllerLabel">,
+    args: Omit<MacDesktopWebControlArgs, "controllerLabel" | "ownPointer">,
     pin?: RuntimePinArg,
   ) => Promise<MacDesktopLeaseState | null>;
   /**
@@ -335,6 +336,7 @@ export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi
           laneId: args.laneId,
           controllerId: args.controllerId,
           ...(args.controllerLabel ? { controllerLabel: args.controllerLabel } : {}),
+          ...(args.ownPointer ? { ownPointer: true } : {}),
         },
         mutation,
       ),
