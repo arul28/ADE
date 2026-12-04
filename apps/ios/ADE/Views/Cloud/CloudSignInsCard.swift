@@ -144,8 +144,8 @@ struct CloudSignInsCard: View {
           ADESettingsRow(
             title: "Share my sign-ins with \(Brand.cloudName)",
             hint: status.cloud.enabled
-              ? "Cloud computers use the AI provider accounts you're signed in to on your computers. GitHub is managed in Settings › Integrations › GitHub."
-              : "Off: you sign in to AI providers on each cloud computer yourself. GitHub is managed in Settings › Integrations › GitHub."
+              ? "AI provider sign-ins from your computers. GitHub is managed in Integrations."
+              : "Off: sign in to AI providers on each cloud computer. GitHub is in Integrations."
           ) {
             Toggle("", isOn: Binding(
               get: { status.cloud.enabled },
