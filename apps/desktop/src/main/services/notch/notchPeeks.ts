@@ -185,7 +185,7 @@ export function createNotchPeeks(deps: {
         if (recent(banneredAt, subject, SAME_EVENT_MS)) continue;
         remember(claimedAt, subject, deps.now());
         // A peek nobody has seen yet still needs the banner kept for it.
-        if (drawn.get(event.entry)?.seen !== false) replaced.delete(subject);
+        if (![...drawn.values()].some((peek) => !peek.seen && peek.subjects.includes(subject))) replaced.delete(subject);
         if (!deps.away()) {
           drawEvent({ event, subject }, allowed);
           continue;

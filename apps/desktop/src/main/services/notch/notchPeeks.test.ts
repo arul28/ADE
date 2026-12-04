@@ -38,7 +38,7 @@ function start() {
   });
   return {
     state,
-    report: (windowId = 1) => peeks.report({ entered: [done], left: [] }, windowId),
+    report: (windowId = 1, entry = done.entry) => peeks.report({ entered: [{ ...done, entry }], left: [] }, windowId),
     lose: () => peeks.lost(),
     appear: () => peeks.peekEvent({ type: "shown", ids: [state.peeks.at(-1)!] }),
     banner: () => peeks.holdBanner(notchChatSubject("chat-1", "done"), () => { state.banners += 1; }),
@@ -70,6 +70,13 @@ describe("createNotchPeeks", () => {
     ["the report comes after the banner", (r) => { r.banner(); r.wait(NOTCH_BANNER_HOLD_MS); r.report(); }, { peeks: 0, banners: 1, summaryBanners: 0 }],
     ["the Mac drops the peek while the banner waits", (r) => { r.banner(); r.report(); r.drop(); }, { peeks: 1, banners: 1, summaryBanners: 0 }],
     ["the Mac drops the peek after the banner gave way", (r) => { r.banner(); r.report(); r.wait(NOTCH_BANNER_HOLD_MS); r.drop(); }, { peeks: 1, banners: 1, summaryBanners: 0 }],
+    ["the notch goes before a peek nobody saw gives way to the chat's next one", (r) => {
+      r.banner();
+      r.report();
+      r.wait(NOTCH_BANNER_HOLD_MS);
+      r.state.notch = false;
+      r.report(1, "chat-1:done:2");
+    }, { peeks: 1, banners: 1, summaryBanners: 0 }],
     ["none when the chat was muted before the Mac dropped its peek", (r) => {
       r.banner();
       r.report();
