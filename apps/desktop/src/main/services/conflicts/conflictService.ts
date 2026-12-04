@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { readRefShaViaFs, resolveGitDirViaFs } from "../git/gitHeadFs";
 import type {
   ApplyConflictProposalArgs,
   BatchOverlapEntry,
@@ -168,7 +169,24 @@ function extractOverlapFiles(row: ConflictPredictionRow | undefined): string[] {
  * refresh. The cache key carries the cwd, so a repo-wide ref collapses to one
  * subprocess while `HEAD` stays correctly distinct per worktree.
  */
-async function readHeadSha(cwd: string, ref = "HEAD"): Promise<string> {
+async function readHeadSha(
+  cwd: string,
+  ref = "HEAD",
+  memo?: Map<string, Promise<string>>,
+): Promise<string> {
+  if (memo) {
+    const key = `${cwd}\0${ref}`;
+    const existing = memo.get(key);
+    if (existing) return existing;
+    const promise = readHeadSha(cwd, ref);
+    memo.set(key, promise);
+    promise.catch(() => {
+      if (memo.get(key) === promise) memo.delete(key);
+    });
+    return promise;
+  }
+  const viaFs = await readRefShaViaFs(cwd, ref);
+  if (viaFs) return viaFs;
   const res = await runGitRepoCached(
     ["rev-parse", ref],
     { cwd, timeoutMs: 10_000 },
@@ -581,8 +599,11 @@ export function createConflictService({
 
   const readGitConflictState = async (laneId: string): Promise<GitConflictState & { mergeHeadSha: string | null }> => {
     const lane = laneService.getLaneBaseAndBranch(laneId);
-    const gitDirRes = await runGit(["rev-parse", "--absolute-git-dir"], { cwd: lane.worktreePath, timeoutMs: 10_000 });
-    const gitDir = gitDirRes.exitCode === 0 ? gitDirRes.stdout.trim() : "";
+    let gitDir = (await resolveGitDirViaFs(lane.worktreePath)) ?? "";
+    if (!gitDir) {
+      const gitDirRes = await runGit(["rev-parse", "--absolute-git-dir"], { cwd: lane.worktreePath, timeoutMs: 10_000 });
+      gitDir = gitDirRes.exitCode === 0 ? gitDirRes.stdout.trim() : "";
+    }
     const hasRebase =
       gitDir.length > 0 &&
       (fs.existsSync(path.join(gitDir, "rebase-apply")) || fs.existsSync(path.join(gitDir, "rebase-merge")));
@@ -856,9 +877,12 @@ export function createConflictService({
     return true;
   };
 
-  const predictLaneVsBase = async (lane: LaneSummary): Promise<void> => {
-    const laneHead = await readHeadSha(lane.worktreePath, "HEAD");
-    const baseHead = await readHeadSha(projectRoot, compareBaseForLane(lane));
+  const predictLaneVsBase = async (
+    lane: LaneSummary,
+    shaMemo?: Map<string, Promise<string>>,
+  ): Promise<void> => {
+    const laneHead = await readHeadSha(lane.worktreePath, "HEAD", shaMemo);
+    const baseHead = await readHeadSha(projectRoot, compareBaseForLane(lane), shaMemo);
     if (reuseCurrentPrediction(lane.id, null, laneHead, baseHead)) return;
     const mergeBase = await readMergeBase(projectRoot, baseHead, laneHead);
     const merge = await runGitMergeTree({
@@ -893,9 +917,13 @@ export function createConflictService({
     });
   };
 
-  const predictPairwise = async (laneA: LaneSummary, laneB: LaneSummary): Promise<void> => {
-    const laneAHead = await readHeadSha(laneA.worktreePath, "HEAD");
-    const laneBHead = await readHeadSha(laneB.worktreePath, "HEAD");
+  const predictPairwise = async (
+    laneA: LaneSummary,
+    laneB: LaneSummary,
+    shaMemo?: Map<string, Promise<string>>,
+  ): Promise<void> => {
+    const laneAHead = await readHeadSha(laneA.worktreePath, "HEAD", shaMemo);
+    const laneBHead = await readHeadSha(laneB.worktreePath, "HEAD", shaMemo);
     const [leftLane, rightLane, leftSha, rightSha] =
       laneA.id < laneB.id
         ? [laneA, laneB, laneAHead, laneBHead]
@@ -990,17 +1018,21 @@ export function createConflictService({
     };
   };
 
-  const getRiskMatrixAndOverlaps = async (lanes: LaneSummary[]): Promise<{
+  const getRiskMatrixAndOverlaps = async (
+    lanes: LaneSummary[],
+    shaMemo?: Map<string, Promise<string>>,
+  ): Promise<{
     matrix: RiskMatrixEntry[];
     overlaps: BatchOverlapEntry[];
   }> => {
     const latest = getLatestRows();
+    const memo = shaMemo ?? new Map<string, Promise<string>>();
     const currentHeadShaByLaneId = new Map<string, string | null>();
     const currentBaseShaByLaneId = new Map<string, string | null>();
     await Promise.all(lanes.map(async (lane) => {
       const [headSha, baseSha] = await Promise.all([
-        readHeadSha(lane.worktreePath, "HEAD").catch(() => null),
-        readHeadSha(projectRoot, compareBaseForLane(lane)).catch(() => null),
+        readHeadSha(lane.worktreePath, "HEAD", memo).catch(() => null),
+        readHeadSha(projectRoot, compareBaseForLane(lane), memo).catch(() => null),
       ]);
       currentHeadShaByLaneId.set(lane.id, headSha);
       currentBaseShaByLaneId.set(lane.id, baseSha);
@@ -1073,6 +1105,7 @@ export function createConflictService({
 
   const buildBatchAssessment = async (options: {
     lanes?: LaneSummary[];
+    shaMemo?: Map<string, Promise<string>>;
     progress?: { completedPairs: number; totalPairs: number };
     truncated?: boolean;
     comparedLaneIds?: string[];
@@ -1084,7 +1117,7 @@ export function createConflictService({
   } = {}): Promise<BatchAssessmentResult> => {
     const lanes = options.lanes ?? await listActiveLanes();
     const statuses = await Promise.all(lanes.map((lane) => getLaneStatusInternal(lane)));
-    const { matrix, overlaps } = await getRiskMatrixAndOverlaps(lanes);
+    const { matrix, overlaps } = await getRiskMatrixAndOverlaps(lanes, options.shaMemo);
     return {
       lanes: statuses,
       matrix,
@@ -1448,7 +1481,8 @@ export function createConflictService({
         };
       }
 
-      const before = await buildBatchAssessment();
+      const shaMemo = new Map<string, Promise<string>>();
+      const before = await buildBatchAssessment({ lanes, shaMemo });
       const targetLane = args.laneId ? lanes.find((lane) => lane.id === args.laneId) : null;
       if (args.laneId && !targetLane) {
         throw new Error(`Lane not found: ${args.laneId}`);
@@ -1525,6 +1559,9 @@ export function createConflictService({
 
       for (const lane of basePredictionLanes) {
         try {
+          // Read fresh SHAs after acquiring the pair lock (pure-fs via
+          // readHeadShaViaFs) so a prediction cannot overwrite a newer result
+          // with SHAs sampled at the start of the run.
           await runSerializedPairTask(`base:${lane.id}`, async () => {
             await predictLaneVsBase(lane);
           });

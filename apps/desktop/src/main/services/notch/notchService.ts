@@ -106,6 +106,7 @@ export function registerNotch(args: {
   let measured: (() => void) | null = null;
   let quickPromptOn = false;
   let watching = false;
+  let disposed = false;
   let leaveTimer: NodeJS.Timeout | null = null;
   let caughtUpAt = 0;
   const lostListeners = new Set<() => void>();
@@ -237,7 +238,11 @@ export function registerNotch(args: {
     screen.on("display-removed", onScreensChanged);
     powerMonitor.on("resume", onBack);
     powerMonitor.on("unlock-screen", onBack);
-    syncHelper();
+    // Defer the initial helper spawn until after `createWindow()` so spawning
+    // `ade-notch-helper` does not sit on the cold-start critical path.
+    setImmediate(() => {
+      if (!disposed) syncHelper();
+    });
   }
 
   /** Settings asks whether there is a notch: with nothing on, the helper runs just long enough to say. */
@@ -295,6 +300,7 @@ export function registerNotch(args: {
   });
 
   app.once("will-quit", () => {
+    disposed = true;
     peeks.dispose();
     helper?.dispose();
   });

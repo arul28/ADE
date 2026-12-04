@@ -5,6 +5,7 @@ import type { ChatWorkflowScriptPlan } from "../../../shared/chatWorkflowScript"
 import { pluralCount } from "../../../shared/formatting";
 import { cn } from "../ui/cn";
 import { formatDurationMs, formatSubagentDurationMs } from "../../lib/format";
+import { useDocumentVisible } from "../../lib/useDocumentVisible";
 import { formatContextTokens } from "./usage/contextUsageModel";
 import type { ChatSubagentSnapshot } from "./chatExecutionSummary";
 
@@ -347,11 +348,13 @@ export function ChatWorkflowActiveCard({
     run.parent.status === "running"
       && run.progress.agents.some((agent) => Boolean(agent.lastActivityAt))
   ));
+  const documentVisible = useDocumentVisible();
   useEffect(() => {
-    if (!hasTimedRunningActivity) return;
-    const interval = window.setInterval(() => refreshRelativeTimes(), 5_000);
+    if (!hasTimedRunningActivity || !documentVisible) return;
+    refreshRelativeTimes();
+    const interval = window.setInterval(refreshRelativeTimes, 5_000);
     return () => window.clearInterval(interval);
-  }, [hasTimedRunningActivity, refreshRelativeTimes]);
+  }, [documentVisible, hasTimedRunningActivity, refreshRelativeTimes]);
   if (runs.length === 0) return null;
   const nowMs = Date.now();
 

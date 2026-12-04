@@ -79,7 +79,7 @@ function launchEnv({ runDir, cacheDir, mode, userDataDir, project }) {
   Object.assign(env, {
     ADE_HOME: path.join(runDir, "ade-home"),
     ADE_DESKTOP_USER_DATA_PATH: userDataDir ?? path.join(runDir, "user-data"),
-    ADE_RUNTIME_SOCKET_PATH: path.join(runDir, "ade-home", "sock", "ade.sock"),
+    ...(process.platform === "win32" ? {} : { ADE_RUNTIME_SOCKET_PATH: path.join(runDir, "ade-home", "sock", "ade.sock") }),
     ADE_DISABLE_RUNTIME_SERVICE_INSTALL: "1",
     ADE_DISABLE_SYNC_HOST: "1",
     ADE_COMPILE_CACHE_DIR: cacheDir,
@@ -118,12 +118,44 @@ function eventNames(adeHome) {
 
 // The installed app's brain and other agents' dev brains are always running; only a brain
 // started by this launch (its environment carries this launch's ADE_HOME) counts as a violation.
-const brainPids = () => spawnSync("pgrep", ["-f", "cli.cjs serve|/bin/ade serve"], { encoding: "utf8" }).stdout
-  .split("\n").filter(Boolean);
+const brainPids = () => {
+  if (process.platform === "win32") return [];
+  const out = spawnSync("pgrep", ["-f", "cli.cjs serve|/bin/ade serve"], { encoding: "utf8" }).stdout ?? "";
+  return out.split("\n").filter(Boolean);
+};
 
 function brainsOwnedBy(pids, adeHome) {
-  return pids.filter((pid) => spawnSync("ps", ["eww", "-o", "command=", "-p", pid], { encoding: "utf8" }).stdout
+  if (process.platform === "win32" || pids.length === 0) return [];
+  return pids.filter((pid) => (spawnSync("ps", ["eww", "-o", "command=", "-p", pid], { encoding: "utf8" }).stdout ?? "")
     .includes(`ADE_HOME=${adeHome}`));
+}
+
+function killLaunchTree(child) {
+  const pid = child?.pid;
+  if (!pid) return;
+  if (process.platform === "win32") {
+    // Never taskkill an already-exited PID on Windows (PIDs recycle quickly).
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  try { process.kill(-pid, "SIGKILL"); } catch { /* group already empty */ }
+}
+
+async function removeDirBestEffort(dir) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = error?.code;
+      if (process.platform !== "win32" || (code !== "EBUSY" && code !== "EPERM") || attempt === 5) {
+        console.error(`[desktop-main-start] could not remove ${dir}: ${code ?? error?.message}`);
+        return;
+      }
+      await sleep(150 * (attempt + 1));
+    }
+  }
 }
 
 async function launchOnce({ electronBin, tmpRoot, cacheDir, mode, index, userDataDir, project }) {
@@ -139,7 +171,8 @@ async function launchOnce({ electronBin, tmpRoot, cacheDir, mode, index, userDat
   const child = spawn(electronBin, ["--use-mock-keychain", "."], {
     cwd: desktopDir,
     env,
-    detached: true,
+    detached: process.platform !== "win32",
+    windowsHide: true,
     stdio: ["ignore", stdoutFd, stderrFd],
   });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
@@ -151,16 +184,17 @@ async function launchOnce({ electronBin, tmpRoot, cacheDir, mode, index, userDat
   clearTimeout(timer);
   const wallMs = Date.now() - started;
   if (outcome === "timeout") {
-    try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+    killLaunchTree(child);
     await exited;
   }
-  // Electron helpers share the launch's process group; take any left behind.
-  try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already empty */ }
+  // Electron helpers share the launch's process group on POSIX; take any left behind.
+  killLaunchTree(child);
   fs.closeSync(stdoutFd);
   fs.closeSync(stderrFd);
 
-  const newBrains = brainPids().filter((pid) => !brainsBefore.has(pid));
-  const ownBrains = brainsOwnedBy(newBrains, env.ADE_HOME);
+  const trackBrains = process.platform !== "win32";
+  const newBrains = trackBrains ? brainPids().filter((pid) => !brainsBefore.has(pid)) : [];
+  const ownBrains = trackBrains ? brainsOwnedBy(newBrains, env.ADE_HOME) : [];
   for (const pid of ownBrains) {
     try { process.kill(Number(pid), "SIGKILL"); } catch { /* already gone */ }
   }
@@ -181,10 +215,10 @@ async function launchOnce({ electronBin, tmpRoot, cacheDir, mode, index, userDat
     node: marks.node,
     electron: marks.electron,
     events: eventNames(env.ADE_HOME),
-    ownBrainsStarted: ownBrains.length,
-    otherNewBrainProcesses: newBrains.length - ownBrains.length,
+    ownBrainsStarted: trackBrains ? ownBrains.length : null,
+    otherNewBrainProcesses: trackBrains ? newBrains.length - ownBrains.length : null,
   };
-  fs.rmSync(runDir, { recursive: true, force: true });
+  await removeDirBestEffort(runDir);
   return result;
 }
 
@@ -234,10 +268,14 @@ async function main() {
     console.error(`[desktop-main-start] run ${i + 1}/${opts.runs}: bundle=${result.bundleMs.toFixed(0)} ready=${result.readyMs.toFixed(0)} window=${result.windowMs.toFixed(0)}`);
     await sleep(500);
   }
-  const ownBrainsStarted = launches.reduce((sum, l) => sum + l.ownBrainsStarted, 0);
-  const otherNewBrainProcesses = launches.reduce((sum, l) => sum + l.otherNewBrainProcesses, 0);
+  const ownBrainsStarted = launches.every((l) => typeof l.ownBrainsStarted === "number")
+    ? launches.reduce((sum, l) => sum + l.ownBrainsStarted, 0)
+    : null;
+  const otherNewBrainProcesses = launches.every((l) => typeof l.otherNewBrainProcesses === "number")
+    ? launches.reduce((sum, l) => sum + l.otherNewBrainProcesses, 0)
+    : null;
   const cacheFiles = countFiles(cacheDir);
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  await removeDirBestEffort(tmpRoot);
 
   const summary = {
     bundle: summarize(runs.map((r) => r.bundleMs)),

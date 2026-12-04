@@ -410,7 +410,7 @@ html[data-motion="reduced"] .adecd-hero-plan[data-celebrate] { animation: none !
   aspect-ratio: 1;
   background: conic-gradient(from 0deg, rgba(167, 139, 250, 0.2) 0deg, #ffd27a 50deg, #f472b6 95deg, rgba(167, 139, 250, 0.2) 150deg, rgba(167, 139, 250, 0.2) 360deg);
   transform: translate(-50%, -50%) rotate(0deg);
-  animation: adecd-cta-light 6s linear infinite;
+  animation: adecd-cta-light 6s steps(120) infinite;
 }
 .adecd-cta::after {
   content: "";
@@ -439,7 +439,6 @@ html[data-motion="reduced"] .adecd-hero-plan[data-celebrate] { animation: none !
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  backdrop-filter: blur(8px);
 }
 .adecd-glassbtn:hover { background: rgba(255, 255, 255, 0.11); }
 .adecd-glassbtn:focus-visible { outline: 2px solid var(--adec-lamp); outline-offset: 2px; }

@@ -1,4 +1,4 @@
-import { execFile, spawnSync, type ExecFileException } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { captureError } from "../../../shared/sentry/capture";
 import { forwardLogToSentry } from "../../../shared/sentry/logBridge";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
@@ -10,6 +10,7 @@ import {
 } from "../../../shared/githubRemote";
 import type { GitHubRepoRef } from "../../../shared/types/git";
 import { createRepeatedFailureGate } from "../logging/repeatedFailure";
+import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
 
 /**
  * Resolves SSH host aliases that point at GitHub.
@@ -198,6 +199,26 @@ function runSshConfigLookupSync(remote: SshRemote): SshConfigLookup {
 
 function runSshConfigLookup(remote: SshRemote): Promise<SshConfigLookup> {
   const args = sshConfigArgs(remote);
+  if (offThreadSpawnEnabled()) {
+    return execFileOffThread("ssh", args, {
+      timeoutMs: SSH_CONFIG_TIMEOUT_MS,
+      maxBuffer: SSH_CONFIG_MAX_OUTPUT_BYTES,
+    })
+      .then((res) => {
+        if (res.error || res.exitCode !== 0) {
+          const err: { code?: unknown } = res.error
+            ? (res.error as NodeJS.ErrnoException)
+            : { code: res.timedOut ? "ETIMEDOUT" : res.exitCode };
+          reportLookupFailure(remote, err, Boolean(res.timedOut));
+          return { hostname: null, failed: !isMissingSsh(err), missing: isMissingSsh(err) };
+        }
+        return { hostname: readHostname(res.stdout), failed: false, missing: false };
+      })
+      .catch((error) => {
+        captureError(error, { fingerprint: ["github-ssh-alias", "spawn"], tags: { kind: "spawn" } });
+        return { hostname: null, failed: true, missing: false };
+      });
+  }
   return new Promise((resolve) => {
     try {
       execFile(

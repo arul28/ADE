@@ -3722,6 +3722,7 @@ function migrate(db: MigrationDb, rawDb: DatabaseSyncType) {
   db.run("create index if not exists idx_cp_lane_a on conflict_predictions(lane_a_id)");
   db.run("create index if not exists idx_cp_lane_b on conflict_predictions(lane_b_id)");
   db.run("create index if not exists idx_cp_predicted_at on conflict_predictions(predicted_at)");
+  db.run("create index if not exists idx_cp_project_pair_time on conflict_predictions(project_id, lane_a_id, lane_b_id, predicted_at desc)");
 
   db.run(`
     create table if not exists conflict_proposals (
@@ -3864,6 +3865,7 @@ function migrate(db: MigrationDb, rawDb: DatabaseSyncType) {
   `);
   db.run("create index if not exists idx_pull_requests_lane_id on pull_requests(lane_id)");
   db.run("create index if not exists idx_pull_requests_project_id on pull_requests(project_id)");
+  db.run("create index if not exists idx_pull_requests_project_state on pull_requests(project_id, state)");
 
   // A PR can be opened from more than one chat over the lifetime of a lane,
   // and a chat can move on to more than one PR. Keep that relationship in a

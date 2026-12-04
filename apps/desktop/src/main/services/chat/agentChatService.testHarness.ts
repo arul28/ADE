@@ -2157,16 +2157,37 @@ async function waitFor(condition: () => boolean, timeoutMs = 5_000): Promise<voi
 }
 
 function installRealTranscriptParser(): void {
-  vi.mocked(parseAgentChatTranscript).mockImplementation((raw) =>
-    raw.split(/\r?\n/).filter((line) => line.trim().length > 0).flatMap((line) => {
-      try {
-        const parsed = JSON.parse(line) as AgentChatEventEnvelope;
-        return parsed?.event ? [parsed] : [];
-      } catch {
-        return [];
+  vi.mocked(parseAgentChatTranscript).mockImplementation((raw, options) => {
+    const sessionIdFilter = options?.sessionIdFilter;
+    const outStartOffsets = options?.outStartOffsets;
+    const byteLength = options?.byteLength;
+    const trackOffsets = Boolean(outStartOffsets && byteLength);
+    const startOffset = options?.startOffset ?? 0;
+    const events: AgentChatEventEnvelope[] = [];
+    let lineStart = 0;
+    let rawByteOffset = 0;
+    while (lineStart < raw.length) {
+      const nl = raw.indexOf("\n", lineStart);
+      const lineEndWithNl = nl >= 0 ? nl + 1 : raw.length;
+      const rawLine = raw.slice(lineStart, lineEndWithNl);
+      const trimmed = rawLine.trim();
+      if (trimmed.length > 0) {
+        try {
+          const parsed = JSON.parse(trimmed) as AgentChatEventEnvelope;
+          const sid = typeof parsed?.sessionId === "string" ? parsed.sessionId.trim() : "";
+          if (parsed?.event && (sessionIdFilter === undefined || sid === sessionIdFilter)) {
+            events.push(parsed);
+            if (trackOffsets) outStartOffsets!.push(startOffset + rawByteOffset);
+          }
+        } catch {
+          // Ignore malformed lines.
+        }
       }
-    }),
-  );
+      if (trackOffsets) rawByteOffset += byteLength!(rawLine);
+      lineStart = lineEndWithNl;
+    }
+    return events;
+  });
 }
 
 /** The chat's dedicated transcript, the only file chats write events to. */

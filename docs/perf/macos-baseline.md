@@ -4007,3 +4007,50 @@ surface is on screen, and removes listeners. Their cost:
   terminal holds; this adds no read or timer.
 - `daex chat status` reads each spawned child's session row once per call (a
   map lookup in the brain), only for a parent with spawned chats.
+
+## Desktop performance pass (macOS + Windows parity, 2026-12-04)
+
+Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.3.0 / Electron 44.10.1), comparing branch base `main` (`a65fc5d6f7`) against `perf/desktop-app-performance-boost` under the same conditions. Ceilings are unchanged.
+
+### Boot, bundles, and packaging
+
+| Metric | How | Before (`a65fc5d6f7`) | After |
+| --- | --- | ---: | ---: |
+| Desktop main start, warm (`bundle` median / min) | `desktop-main-start.mjs --mode warm --runs 7` | 267 / 251 ms | 232 / 224 ms (-13.1%) |
+| Desktop main start, warm (`ready` median / min) | same | 304 / 296 ms | 263 / 257 ms (-13.5%) |
+| Desktop main start, warm (`window` median / min) | same | 444 / 434 ms | 388 / 377 ms (-12.6%) |
+| Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | 467.7 / 259.0 ms | 434.7 / 248.3 ms |
+| `apps/ade-cli/dist/cli.cjs` size | build output | 18,889,949 B | 18,778,444 B (-111.5 KB) |
+| Desktop boot JS (`app-boot`) | `npm --prefix apps/desktop run build` | 2,138 KB | 1,933 KB (-205 KB) |
+| Desktop boot CSS (`app-boot.css`) | same | 802 KB | 766 KB (-36 KB) |
+| Desktop boot eager `vendor-markdown` | `dist/renderer/index.html` + `vite.bootChunks.ts` guard | 157 KB (React landed in markdown chunk) | 0 KB (isolated into `vendor-react` 137 KB) |
+| Packaged `app.asar` / `asarUnpack` dead deps | `apps/desktop/package.json` | `@linear/sdk`, `@gravity-ai/ui`, `@lobehub/emojilib` in `dependencies` | moved to `devDependencies` (~9.0 MB removed) |
+| Hosted web client signed-out (`bench:webclient -- --skip-chat`) | `npm --prefix apps/desktop run bench:webclient -- --skip-chat` | 256.5 KB entry graph | 262.9 KB entry graph (7 JS), 48 ms FCP, 86.2 ms gate visible, 0 ms long tasks, 2.9 MB heap |
+
+### Services, Git, and transcript pipeline
+
+| Metric | How | Before (`a65fc5d6f7`) | After |
+| --- | --- | ---: | ---: |
+| Branch diff file click (1,951 files, 15 clicks) | `branch-file-diff.bench.mts . HEAD~50 15 patch` | 3 git/click, median 136 ms (total 2,092 ms) | 1 git/click, median 10 ms (total 151 ms, 13.6× faster) |
+| Conflict sweep, unchanged (8 lanes) | `conflict-sweep.bench.mts 8` | 9 git procs, 12–14 ms | 0 git procs, 3–4 ms (3.5× faster) |
+| Conflict sweep, after one lane commits (8 lanes) | same | 42 git procs, 473 ms | 33 git procs, 237 ms (2.0× faster) |
+| Conflict sweep, cold first pass (8 lanes) | same | 171 git procs | 153 git procs (-18 spawns) |
+| `sessions.list` (unscoped / lane / chat-scoped) | `session-list.bench.mts` | 22.17 / 9.78 / 5.28 ms | 20.90 / 8.57 / 0.02 ms (264× faster chat-scoped) |
+| Transcript pipeline, 5 largest real chats (mean `openMs`) | `chat-transcript.bench.mts` | 57.66 ms (`mismatches: 0`) | 51.32 ms (`mismatches: 0`, -11.0%) |
+| Transcript resident-cap `below-cap` (`openMs` / `fullRebuildMs`) | same | 104.7 / 89.2 ms | 89.6 / 77.6 ms (-14.4% / -13.0%) |
+| Transcript resident-cap `at-count-cap` (`openMs` / `fullRebuildMs`) | same | 101.9 / 95.0 ms | 80.0 / 76.4 ms (-21.5% / -19.6%) |
+| Files quick-open index build | `file-index.bench.mts` | 146 ms | 121 ms |
+| RPC 10 MB read (framed / JSONL) | `rpc-read.bench.mts` | 5.2 / 5.1 ms | 5.0 / 5.1 ms |
+
+### Live desktop UI (isolated 1,000-chat synthetic project, 20 lanes, ~15,000 DOM nodes)
+
+Measured on a detached dev desktop (`sync: off`, `no-github.cjs` + `no-agents.cjs`, no `ADE_PERF_RUN_ID`) opened to the seeded 1,000-chat synthetic project (`make-synthetic-project.mts`):
+
+| Metric | How | Measured |
+| --- | --- | ---: |
+| Warm tab switches across all 8 tabs (median first frame / median settled / worst long frame) | `interaction.mjs tabs 4` | 25.5 ms / 51.3 ms / **0 ms** |
+| Warm `/files` / `/automations` / `/cto` / `/history` / `/settings` settled | same | 17 / 25 / 29 / 51 / 42 ms (0 ms long frames) |
+| Route sweep idle `taskMsPerS` across 7 tabs (8 s idle, 0 long tasks, 0 running animations) | `route-sweep.mjs ... 8` | 0.9 ms/s (PRs), 1.2 (Lanes), 2.8 (History/Settings), 3.0 (Files/Automations), 5.6 (Work) |
+| Idle process CPU / RSS (10 s) | `process-cpu.mjs 10` | main 0.1% (252 MB), GPU 0.3% (111 MB), renderer 0.3% (581 MB), brain 0.2% (287 MB) |
+
+Key changes: React Compiler (`babel-plugin-react-compiler`, target React 18) enabled across desktop and webclient builds; `vendor-react`/`runtime-helpers` chunk isolation + build-time guard keeping `vendor-markdown`/`vendor-monaco`/`vendor-terminal` out of desktop boot; lazy `UpdateRequiredScreen`, `MusicTabContent`, and web-only recovery screens; inline Cursor SVG removing `@lobehub/icons` from boot; lazy `bonjour-service`, cached `package.json` / window-state reuse, deferred `configureGithubShellShim` and `notchService` helper startup, and overlapped Windows DPAPI decrypt; `AppShell` background-hook leaf isolation, `SessionListProjectContext` removing 3 store subscriptions per `SessionCard`, and stable empty-array selector defaults; removal of persistent `backdrop-filter` across PRs, History, lane cards, Settings sidebar, and stepped cloud animations; hidden-surface layout guard in `MeasuredEventRow`, cached `getInfo()` in `AutomationsPage`, key-scoped `CtoPage` session effect, and visibility-gated idle intervals; pure-fs `readRefShaViaFs`/`resolveGitDirViaFs` + per-sweep `shaMemo` in `conflictService` and `gitOperationsService`, fs-validated `branchCompareCache` + parallel `gitShowText` in `diffService`, parallel `buildLaneStatus`, single-pass JSONL offset parsing + `WeakMap` timestamp cache + O(1)/zero-alloc hot paths in chat transcript builders, `sessions.list` zero-chat short-circuit, async/off-thread `rg` in `ctoOperatorTools`, off-thread spawns in `machinePowerReader`/`githubSshAlias`/`prService`, composite SQLite indexes on `conflict_predictions` and `pull_requests`, hoisted ICU collators, and `yaml` deduplication in `apps/ade-cli`.

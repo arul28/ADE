@@ -2,14 +2,28 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createCtoOperatorTools, type CtoOperatorToolDeps } from "./ctoOperatorTools";
 import { AGENT_CHAT_PERMISSION_MODE_VALUES } from "../../../../shared/types/chat";
 
-// Mock only execFileSync on node:child_process so searchCodebase can exercise it deterministically.
-// Preserve the rest of the module (e.g. spawn, exec) for unrelated tests.
+// Mock async execFile on node:child_process (and keep off-thread spawn disabled
+// in this unit suite so Windows and POSIX exercise the same deterministic path).
 const execFileSyncMock = vi.fn();
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+vi.mock("../../shared/offThreadSpawn", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    execFileSync: (...args: unknown[]) => execFileSyncMock(...args),
+    offThreadSpawnEnabled: () => false,
+  };
+});
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    execFile: (cmd: unknown, argv: unknown, opts: unknown, cb: (err: unknown, stdout?: string) => void) => {
+      try {
+        const out = execFileSyncMock(cmd, argv, opts);
+        queueMicrotask(() => cb(null, typeof out === "string" ? out : ""));
+      } catch (error) {
+        queueMicrotask(() => cb(error));
+      }
+    },
   };
 });
 

@@ -1246,6 +1246,17 @@ export async function buildRosterSnapshot(args: BuildRosterSnapshotArgs): Promis
       });
     }),
   );
+  // Prune cache entries for projects no longer in the roster (or expired)
+  // without evicting entries that belong to the current roster scan.
+  if (diskProjectCache.size > records.length) {
+    const activeDbPaths = new Set(records.map((record) => resolveAdeLayout(record.rootPath).dbPath));
+    const pruneNow = Date.now();
+    for (const [dbPath, entry] of diskProjectCache) {
+      if (!activeDbPaths.has(dbPath) || pruneNow - entry.at >= DISK_PROJECT_CACHE_MAX_AGE_MS) {
+        diskProjectCache.delete(dbPath);
+      }
+    }
+  }
   // The account changed while the build ran: its links were made for the
   // account read above, so none of them goes out.
   if (accountUserId !== undefined && (args.accountUserId?.() ?? null) !== accountUserId) {

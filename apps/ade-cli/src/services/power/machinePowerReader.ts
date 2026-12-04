@@ -19,6 +19,7 @@ import {
   type MachineBattery,
   type MachinePower,
 } from "../../../../desktop/src/shared/types/power";
+import { execFileOffThread, offThreadSpawnEnabled } from "../../../../desktop/src/main/services/shared/offThreadSpawn";
 import { resolveTrustedWindowsTool } from "../../lib/trustedWindowsTools";
 
 /**
@@ -44,6 +45,12 @@ function defaultExecFileText(
   args: string[],
   timeoutMs: number,
 ): Promise<string | null> {
+  if (offThreadSpawnEnabled()) {
+    return execFileOffThread(command, args, {
+      timeoutMs,
+      maxBuffer: 1024 * 1024,
+    }).then((res) => (res.error || res.exitCode !== 0 ? null : res.stdout));
+  }
   return new Promise((resolve) => {
     execFile(
       command,

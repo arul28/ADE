@@ -13,7 +13,7 @@ export function WIPRow({ wipNodes }: WIPRowProps) {
   return (
     <div className={cn(
       "flex items-center gap-3 px-3 py-2 border-b border-fg/[0.06]",
-      "bg-[var(--color-warning)]/5 backdrop-blur-xl"
+      "bg-[var(--color-warning)]/8"
     )}>
       <Spinner size={14} weight="bold" className="text-[var(--color-warning)] animate-spin" />
       <span className="font-sans text-[11px] font-medium text-[var(--color-warning)]">

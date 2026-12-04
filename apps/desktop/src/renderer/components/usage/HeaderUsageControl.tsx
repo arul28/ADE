@@ -6,6 +6,7 @@ import type {
   UsageSnapshot,
 } from "../../../shared/types";
 import { subscribeUsagePopoverRequests } from "../../lib/usagePopover";
+import { useDocumentVisible } from "../../lib/useDocumentVisible";
 import { cn } from "../ui/cn";
 import { HeaderSheet } from "../app/HeaderSheet";
 import { headerUsageProviders, quotaPopoverProviders } from "./usageLimitModel";
@@ -280,6 +281,8 @@ export function HeaderUsageControl({
     setProviderConnections(undefined);
   }, [bindingRevision]);
 
+  const documentVisible = useDocumentVisible();
+
   // Fetch provider connection status so the header only shows configured
   // Claude/Codex usage meters.
   useEffect(() => {
@@ -288,6 +291,7 @@ export function HeaderUsageControl({
       setProviderConnections(undefined);
       return;
     }
+    if (!documentVisible) return;
     // `bindingRevision` is a dependency, not a value: provider connections are
     // resolved by whichever runtime the project is bound to, so a rebind (open
     // a project, connect a remote) has to re-ask. The bare `void` is what keeps
@@ -312,7 +316,7 @@ export function HeaderUsageControl({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [bindingRevision, deferInitialRead, open]);
+  }, [bindingRevision, deferInitialRead, documentVisible, open]);
 
   const detectedProviders = useMemo<UsageProvider[]>(() => headerUsageProviders({
     connections: providerConnections,

@@ -1215,3 +1215,28 @@ Raw outputs of this pass: `%TEMP%\ade-perf-windows\before\`.
   launcher rows in `db-reads` and `spawn`.
 
 Raw outputs of round 1: `%TEMP%\ade-perf-windows\r1\out\`.
+
+## Desktop performance pass (2026-12-04)
+
+Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v24.13.1, Electron 44.10.1), comparing `main` (`a65fc5d6f7`) against `perf/desktop-app-performance-boost` in the same synced worktree. Ceilings are unchanged.
+
+| Metric | How | Before (`a65fc5d6f7`) | After |
+| --- | --- | ---: | ---: |
+| Desktop main start, warm (`bundle` / `ready` / `window` median of 5) | `desktop-main-start.mjs --mode warm --runs 5` (now Windows-compatible) | not runnable on Windows (`pgrep`/`ps`) | **129 / 151 / 295 ms** (min 126 / 149 / 284 ms) |
+| Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | — | **634.4 / 438.0 ms** (`cli.cjs` 18,773,780 B, -31% with compile cache) |
+| Branch diff file click (1,951 files, 15 clicks) | `branch-file-diff.bench.mts . HEAD~50 15 patch` | 3 git/click, median 258 ms (total 3,876 ms) | **1 git/click, median 35 ms (total 530 ms, 7.4× faster)** |
+| Conflict sweep, unchanged (8 lanes) | `conflict-sweep.bench.mts 8` | 9 git procs, 101–118 ms | **0 git procs, 9–14 ms (~10× faster)** |
+| Conflict sweep, after one lane commits (8 lanes) | same | 42 git procs, 1,022 ms | **33 git procs, 838 ms (-18.0%)** |
+| Conflict sweep, cold first pass (8 lanes) | same | 188 git procs, 4,412 ms | **153 git procs, 3,590 ms (-18.6%, -35 git spawns)** |
+| `sessions.list` (unscoped / lane / chat-scoped) | `session-list.bench.mts` | 187.23 / 22.76 / 13.13 ms | **169.54 / 21.76 / 0.07 ms (187× faster chat-scoped)** |
+| Transcript pipeline, 5 largest real chats (mean `openMs` / worst step) | `chat-transcript.bench.mts` | 55.28 ms / 14.3 ms (`mismatches: 0`) | **49.36 ms / 10.7 ms (`mismatches: 0`, -10.7% / -25.2%)** |
+| Transcript `575d6532` (22k events) `openMs` | same | 76.6 ms | **49.2 ms (-35.8%)** |
+| Transcript resident-cap `below-cap` (`openMs` / `fullRebuildMs`) | same | 44.0 / 42.4 ms | **40.0 / 31.8 ms (-9.1% / -25.0%)** |
+| Transcript resident-cap `at-count-cap` (`openMs` / `fullRebuildMs`) | same | 124.2 / 118.6 ms | **108.0 / 109.8 ms (-13.0% / -7.4%)** |
+| Slash command discovery (median max block / wall, 0 mismatches) | `slash-discovery.bench.mts` | — | **1.5 ms / 13.7 ms** |
+| Files quick-open index build / RPC 10 MB read (framed / JSONL) | `file-index` / `rpc-read` | 435 ms / 7.4 / 6.1 ms | 452 ms / 7.8 / 6.8 ms |
+
+Windows-specific wins included in this branch:
+- Overlapped startup PowerShell DPAPI decrypt (`readExistingOsBoundKeyMaterialAsync`) with `app.whenReady()` setup in `apps/desktop/src/main/main.ts` and deferred `configureGithubShellShim` past first window creation.
+- Moved `rg` in `ctoOperatorTools.ts`, `ssh -G` in `githubSshAlias.ts`, power probes in `machinePowerReader.ts`, and `gh` in `prService.ts` onto `offThreadSpawn` on Windows (`windowsHide: true`), and eliminated remaining `localeCompare(..., opts)` ICU re-instantiations across main and renderer via `compareTextInsensitive`/`compareTextNumeric`.
+- Added Windows process-tree cleanup and guardrails to `scripts/perf/desktop-main-start.mjs` so Electron main-process start can now be benchmarked directly on Windows.

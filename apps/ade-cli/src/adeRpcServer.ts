@@ -6771,9 +6771,11 @@ async function buildLaneStatus(runtime: AdeRuntime, laneId: string): Promise<Rec
     throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `Lane not found: ${laneId}`);
   }
 
-  const changes = await runtime.diffService.getChanges(laneId);
-  const conflict = await runtime.conflictService.getLaneStatus({ laneId });
-  const gitConflictState = await runtime.gitService.getConflictState({ laneId });
+  const [changes, conflict, gitConflictState] = await Promise.all([
+    runtime.diffService.getChanges(laneId, { includeNumstat: false }),
+    runtime.conflictService.getLaneStatus({ laneId }),
+    runtime.gitService.getConflictState({ laneId }),
+  ]);
 
   return {
     lane: mapLaneSummary(lane as unknown as Record<string, unknown>),

@@ -133,6 +133,10 @@ export default defineConfig([
         ...(options.alias ?? {}),
         sqlite: "node:sqlite",
         electron: path.join(packageRoot, "src", "electronUnavailableStub.cjs"),
+        // Deduplicate `yaml`: cli.ts resolves apps/ade-cli/node_modules/yaml
+        // while shared/githubIssueTemplates.ts resolved apps/desktop/node_modules/yaml,
+        // bundling 118 KB / 72 files twice into cli.cjs.
+        yaml: path.join(cliNodeModules, "yaml"),
       };
     },
   },
