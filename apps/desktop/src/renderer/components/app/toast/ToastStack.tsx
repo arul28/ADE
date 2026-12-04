@@ -2,6 +2,7 @@ import { useEffect, type CSSProperties } from "react";
 import { useNoticeCornerHeld } from "./cornerNoticeDock";
 import { AnimatePresence, motion, type HTMLMotionProps } from "motion/react";
 
+import { NoticeButton } from "../../ui/notice/NoticeParts";
 import { ToastCard } from "../../ui/notice/ToastCard";
 import { NOTICE_FLOAT_SURFACE } from "../../ui/notice/noticeTones";
 import { FLOATS_OVER_BROWSER_PROPS } from "../../ui/overlayState";
@@ -65,28 +66,9 @@ export function ToastStack() {
             {...TOAST_MOTION_PROPS}
             style={{ display: "flex", justifyContent: "flex-end", flexShrink: 0, zIndex: 1 }}
           >
-            <button
-              type="button"
-              className="ade-notice-btn"
-              data-variant="float"
-              onClick={clearAllToasts}
-              {...FLOATS_OVER_BROWSER_PROPS}
-              style={{
-                ...NOTICE_FLOAT_SURFACE,
-                pointerEvents: "auto",
-                height: 26,
-                padding: "0 12px",
-                borderRadius: 999,
-                border: "1px solid var(--color-border)",
-                fontFamily: "var(--font-sans)",
-                fontSize: 12,
-                fontWeight: 500,
-                color: "var(--color-secondary-fg)",
-                cursor: "pointer",
-              }}
-            >
-              Clear all
-            </button>
+            <div {...FLOATS_OVER_BROWSER_PROPS} style={{ ...NOTICE_FLOAT_SURFACE, display: "flex", borderRadius: 999, pointerEvents: "auto" }}>
+              <NoticeButton action={{ label: "Clear all", onClick: clearAllToasts }} tone="neutral" size="md" />
+            </div>
           </motion.div>
         ) : null}
       </AnimatePresence>

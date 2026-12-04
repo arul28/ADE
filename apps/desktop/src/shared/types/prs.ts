@@ -490,8 +490,8 @@ export type GitHubWebhookIngestResult = {
   linkedPrIds: string[];
   reason: string | null;
   /**
-   * A late event that GitHub's own newer answer contradicts: it says the PR is
-   * open and it has merged or closed since, or the reverse. Nothing may act on it.
+   * A late event that GitHub's own newer answer contradicts: whether the PR is
+   * open, closed or merged has changed since. Nothing may act on it.
    */
   contradicted?: boolean;
 };

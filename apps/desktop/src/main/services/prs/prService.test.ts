@@ -3092,8 +3092,9 @@ describe("prService.ingestGithubWebhook", () => {
     { name: "keeps a merge when an older open event arrives", saved: "merged", eventAt: "2026-05-01T08:00:00Z", expected: "merged", contradicted: true },
     { name: "keeps a merge when an event with a later time says open", saved: "merged", eventAt: "2026-05-01T12:00:00Z", expected: "merged", contradicted: true },
     { name: "keeps a close when an older open event arrives", saved: "closed", eventAt: "2026-05-01T08:00:00Z", expected: "closed", contradicted: true },
+    { name: "keeps a merge when an older close event arrives", saved: "merged", eventAt: "2026-05-01T08:00:00Z", eventState: "closed", expected: "merged", contradicted: true },
     { name: "applies a real reopen", saved: "closed", eventAt: "2026-05-01T12:00:00Z", expected: "open", contradicted: undefined },
-  ])("$name", async ({ saved, eventAt, expected, contradicted }) => {
+  ])("$name", async ({ saved, eventAt, eventState = "open", expected, contradicted }) => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-05-01T18:00:00Z") });
     const db = makeMockDb();
     const rows = installPullRequestRowStore(db, [
@@ -3107,7 +3108,7 @@ describe("prService.ingestGithubWebhook", () => {
       payload: {
         action: "reopened",
         repository: { full_name: `${REPO.owner}/${REPO.name}`, owner: { login: REPO.owner }, name: REPO.name },
-        pull_request: makeGitHubPull({ number: 90, updated_at: eventAt }),
+        pull_request: makeGitHubPull({ number: 90, updated_at: eventAt, state: eventState }),
       },
     });
 

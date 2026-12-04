@@ -93,8 +93,9 @@ type AutomationIngressServiceArgs = {
   /**
    * Fired when a webhook event changed PR state — wired to the PR poller's
    * targeted reconciliation so freshness rides the webhook, not the next tick.
+   * `late`: only events that are no longer news named these PRs.
    */
-  onPrStateIngested?: (prIds: string[]) => void;
+  onPrStateIngested?: (prIds: string[], options?: { late: true }) => void;
   /**
    * Also hand each relay delivery to automations as its typed event
    * (`github.pr_opened`, `github.issue_labeled`, ...), so `github.*` rules run.
@@ -740,7 +741,7 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
       args.onPrStateIngested?.(ingested.linkedPrIds);
     }
 
-    if (!args.automationService) return null;
+    if (!args.automationService || ingested?.contradicted) return null;
     const mapped = mapGithubWebhookToTrigger(githubEvent, payload);
     if (!mapped) {
       return await args.automationService.dispatchIngressTrigger({
@@ -1207,13 +1208,17 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
       updateGithubRelayStatus({ healthy: false });
       return;
     }
-    const committedIngestedPrIds = new Set<string>();
+    /** PR id -> true while only events that are no longer news named it. */
+    const committedIngestedPrIds = new Map<string, boolean>();
     const flushCommittedPrReconciliation = (): void => {
       if (committedIngestedPrIds.size === 0) return;
-      const prIds = Array.from(committedIngestedPrIds);
+      const prIds = Array.from(committedIngestedPrIds.keys());
+      const latePrIds = prIds.filter((prId) => committedIngestedPrIds.get(prId));
+      const newsPrIds = prIds.filter((prId) => !committedIngestedPrIds.get(prId));
       committedIngestedPrIds.clear();
       try {
-        args.onPrStateIngested?.(prIds);
+        if (newsPrIds.length > 0) args.onPrStateIngested?.(newsPrIds);
+        if (latePrIds.length > 0) args.onPrStateIngested?.(latePrIds, { late: true });
       } catch (error) {
         args.logger.warn("automations.github_relay_reconcile_schedule_failed", {
           prIds,
@@ -1452,7 +1457,7 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
       let outdatedEvents = 0;
       const outdatedPrIds = new Set<string>();
       while (true) {
-        const pageIngestedPrIds = new Set<string>();
+        const pageIngestedPrIds = new Map<string, boolean>();
         const pageUrl = new URL(eventsUrl);
         if (pageCursor) pageUrl.searchParams.set("after", pageCursor);
         else pageUrl.searchParams.delete("after");
@@ -1516,7 +1521,7 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
             for (const prId of ingested.linkedPrIds) {
               if (outdatedPrIds.has(prId)) continue;
               outdatedPrIds.add(prId);
-              pageIngestedPrIds.add(prId);
+              if (!pageIngestedPrIds.has(prId)) pageIngestedPrIds.set(prId, true);
             }
             pageLastCursor = eventCursor ?? eventId;
             await run.wait(yieldToEventLoop());
@@ -1527,7 +1532,10 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
           // Batch every delivery in this drain into one targeted reconciliation
           // so a burst of check-run webhooks cannot fan out into repeated REST reads.
           if (ingested?.processed && !ingested.duplicate && ingested.linkedPrIds.length > 0) {
-            for (const prId of ingested.linkedPrIds) pageIngestedPrIds.add(prId);
+            const late = !isPrNews(lastDeliveryAt);
+            for (const prId of ingested.linkedPrIds) {
+              pageIngestedPrIds.set(prId, late && pageIngestedPrIds.get(prId) !== false);
+            }
           }
           const logDispatchFailure = (error: unknown, triggerType: string) => {
             args.logger.warn("automations.github_relay_dispatch_failed", {
@@ -1598,7 +1606,9 @@ export function createAutomationIngressService(args: AutomationIngressServiceArg
         // durable cursor on the next drain.
         if (pageLastCursor && pageLastCursor !== pageCursor) {
           setIngressCursor({ source: "github-relay", cursor: pageLastCursor });
-          for (const prId of pageIngestedPrIds) committedIngestedPrIds.add(prId);
+          for (const [prId, late] of pageIngestedPrIds) {
+            committedIngestedPrIds.set(prId, late && committedIngestedPrIds.get(prId) !== false);
+          }
           flushCommittedPrReconciliation();
         }
         lastSeenCursor = pageLastCursor;

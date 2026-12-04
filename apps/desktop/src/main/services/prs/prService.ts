@@ -4405,13 +4405,22 @@ export function createPrService({
     let newest: { state: string; atMs: number } | null = null;
     for (const saved of [projected, linked]) {
       if (!saved?.state) continue;
-      // GitHub never reopens a merged PR, so no event undoes a merge.
+      // GitHub never reopens a merged PR, so no event undoes a merge and no
+      // saved state outweighs one.
       if (saved.state === "merged" && event.state !== "merged") return "merged";
+      if (event.state === "merged" && saved.state !== "merged") continue;
       const atMs = parseIsoMs(saved.updated_at);
       if (!newest || atMs > newest.atMs) newest = { state: saved.state, atMs };
     }
     return newest && newest.atMs > parseIsoMs(event.updated_at) ? newest.state : null;
   };
+
+  /** An old event whose open, closed or merged is no longer true. Draft counts as open. */
+  const isContradicted = (event: GitHubPrProjectionRow, newerState: string | null): boolean =>
+    newerState != null
+    && newerState !== event.state
+    && !(isActivePrState(newerState) && isActivePrState(event.state))
+    && !isPrNews(event.updated_at);
 
   /**
    * Read what GitHub says now about every PR that changed since `sinceMs`,
@@ -10861,7 +10870,15 @@ export function createPrService({
         [projectId, deliveryId],
       ) ?? null;
       if (existingDelivery && existingDelivery.status !== "error") {
+        // A replay that stopped half-way sends its saved events again.
+        const rawPull = readWebhookPullPayload(eventName, payload);
+        const projection = rawPull
+          ? projectionFromRawPull(rawPull, eventName, deliveryId, githubWebhookRepoFromPayload(payload))
+          : null;
         return {
+          ...(projection && isContradicted(projection, savedStateNewerThanEvent(projection))
+            ? { contradicted: true }
+            : {}),
           processed: false,
           duplicate: true,
           repoOwner: null,
@@ -10934,6 +10951,7 @@ export function createPrService({
 
       if (projection) {
         const newerState = savedStateNewerThanEvent(projection);
+        const contradicted = isContradicted(projection, newerState);
         if (newerState) {
           // The linked row is still read from GitHub again (`linkedPrIds`).
           const row = getRowForRepoPr(projection.repo_owner, projection.repo_name, Number(projection.github_pr_number));
@@ -10944,10 +10962,12 @@ export function createPrService({
           linkedPrIds = applyProjectionToLinkedPrRows(projection);
         }
         const repo = canonicalRepoFor({ owner: projection.repo_owner, name: projection.repo_name });
-        const webhookMembership = githubStackStore.parseMembership(
+        // A contradicted event says nothing about the PR's stack now; the event
+        // that made the newer state reads the stack from GitHub.
+        const webhookMembership = contradicted ? null : githubStackStore.parseMembership(
           isRecord(rawPull?.stack) ? rawPull.stack : payload.stack,
         );
-        const previousStackNumber = githubStackStore.knownStackNumberForPr(
+        const previousStackNumber = contradicted ? null : githubStackStore.knownStackNumberForPr(
           repo,
           Number(projection.github_pr_number),
         );
@@ -11016,11 +11036,7 @@ export function createPrService({
           if (adoptedRow) linkedPrIds.push(adoptedRow.id);
         }
         linkedPrIds = [...new Set(linkedPrIds)];
-        const contradicted = newerState != null
-          && isActivePrState(newerState as PrState) !== isActivePrState(projection.state as PrState)
-          && !isPrNews(projection.updated_at);
-        // Such an event changed nothing here, unless its PR is in a stack.
-        if (!contradicted || stackNumber) {
+        if (!contradicted) {
           invalidateGithubSnapshotCache();
           scheduleCoalescedPrsUpdated();
         }

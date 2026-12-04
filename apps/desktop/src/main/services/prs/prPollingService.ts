@@ -313,6 +313,7 @@ export function createPrPollingService({
   let lastPrFingerprint = "";
   const lastFingerprintByPrId = new Map<string, string>();
   const pendingTargetedPrIds = new Set<string>();
+  const pendingNewsPrIds = new Set<string>();
 
   const lastByPrId = new Map<
     string,
@@ -336,7 +337,7 @@ export function createPrPollingService({
   /**
    * The first look at a PR after a gap. Like the first poll after a start, it
    * is a baseline: checks and reviews that changed while nobody watched are
-   * remembered, not announced.
+   * remembered, not announced. A PR GitHub just sent an event about is news.
    */
   const isFirstReadAfterGap = (previousSyncedAtMs: number): boolean =>
     Date.now() - readingSinceMs <= PR_NEWS_MAX_AGE_MS
@@ -367,10 +368,13 @@ export function createPrPollingService({
     scheduleImmediatePoll();
   };
 
-  const reconcilePrs = (prIds: string[]) => {
+  /** Read these PRs now. `late`: only old events named them, so what changed may be old too. */
+  const reconcilePrs = (prIds: string[], options: { late?: boolean } = {}) => {
     for (const prId of prIds) {
       const normalized = String(prId ?? "").trim();
-      if (normalized) pendingTargetedPrIds.add(normalized);
+      if (!normalized) continue;
+      pendingTargetedPrIds.add(normalized);
+      if (!options.late) pendingNewsPrIds.add(normalized);
     }
     scheduleImmediatePoll();
   };
@@ -399,6 +403,8 @@ export function createPrPollingService({
       if (Date.now() - lastReadAtMs > PR_NEWS_MAX_AGE_MS) readingSinceMs = Date.now();
       const targetedPrIds = Array.from(pendingTargetedPrIds);
       pendingTargetedPrIds.clear();
+      const newsPrIds = new Set(pendingNewsPrIds);
+      pendingNewsPrIds.clear();
       const relayHealthy = isGithubRelayHealthy?.() === true;
       let existing = prService.listAll();
       // Discovery force-refreshes the whole repo snapshot, which is far
@@ -552,7 +558,7 @@ export function createPrPollingService({
         }
         const shouldNotifyStatusKind = (kind: PrNotificationKind): boolean => {
           if (pr.state !== "open" && pr.state !== "draft") return false;
-          if (!prev || isFirstReadAfterGap(prev.syncedAtMs)) return false;
+          if (!prev || (!newsPrIds.has(pr.id) && isFirstReadAfterGap(prev.syncedAtMs))) return false;
           if (kind === "checks_failing") return failure.announce;
           if (kind === "review_requested") return review.announceRequested;
           if (kind === "changes_requested") return review.announceChangesRequested;

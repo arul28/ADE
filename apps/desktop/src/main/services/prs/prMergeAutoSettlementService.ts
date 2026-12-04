@@ -148,7 +148,7 @@ export function createPrMergeAutoSettlementService(args: {
   // merge transition, so retain that bounded watch set instead of every state
   // we have ever observed.
   const previouslyWatchablePrIds = new Set<string>();
-  /** Of those, merges a past pass could not finish filing: still to announce, however late. */
+  /** Merges a past pass watched but could not finish filing: still to announce, however late. */
   const unannouncedMergePrIds = new Set<string>();
   let pendingOriginFollowupCursor: { createdAt: string; laneId: string } | null = null;
 
@@ -486,6 +486,7 @@ export function createPrMergeAutoSettlementService(args: {
     // successful pass, so a snapshot that returns early does not silently
     // consume its own evidence.
     const previouslyWatchedPrIds = new Set(previouslyWatchablePrIds);
+    const previouslyUnannouncedPrIds = new Set(unannouncedMergePrIds);
     // Ids whose merge this pass watched but could not finish filing, because a
     // session became active mid-settle. Kept watchable so the retry can still
     // announce: `watchedItMerge` is what gates the toast, and a merged PR is
@@ -499,10 +500,7 @@ export function createPrMergeAutoSettlementService(args: {
         if (pr.state === "draft" || pr.state === "open") previouslyWatchablePrIds.add(pr.id);
       }
       unannouncedMergePrIds.clear();
-      for (const id of unfinishedMergePrIds) {
-        previouslyWatchablePrIds.add(id);
-        unannouncedMergePrIds.add(id);
-      }
+      for (const id of unfinishedMergePrIds) unannouncedMergePrIds.add(id);
     };
     const settings = getSessionLifecycleSettings(args.db);
     const state = getPrMergeAutoSettlementState(args.db);
@@ -545,8 +543,8 @@ export function createPrMergeAutoSettlementService(args: {
       const settledSessionIds: string[] = [];
       let abandonedThisPr = false;
       // Watched it merge, and not hours ago while this computer slept.
-      const watchedItMerge = previouslyWatchedPrIds.has(pr.id)
-        && (unannouncedMergePrIds.has(pr.id) || isPrNews(pr.mergedAt, Date.parse(polledAt)));
+      const watchedItMerge = previouslyUnannouncedPrIds.has(pr.id)
+        || (previouslyWatchedPrIds.has(pr.id) && isPrNews(pr.mergedAt, Date.parse(polledAt)));
       for (const session of rows) {
         const currentSettings = getSessionLifecycleSettings(args.db);
         const currentState = getPrMergeAutoSettlementState(args.db);
