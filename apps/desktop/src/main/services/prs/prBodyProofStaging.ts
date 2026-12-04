@@ -12,6 +12,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { CLOUD_PATHS, type CloudPrProofUploadResponse } from "../../../../../account-directory/src/cloud/contract";
+import { BRAND } from "../../../shared/brand";
 import { prBodyProofIds, rewritePrBodyProofForGithub, type PrBodyProofFile } from "../../../shared/prBodyProof";
 import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
@@ -180,4 +182,70 @@ export function stagePrBodyProof(args: {
     if (stillCited.has(entry.id)) warnings.push(`${entry.id} is uploaded, but it also stays as a citation in a comparison whose other side could not be uploaded`);
   }
   return { rewritten: posted.length ? rewritten : args.body, posted, skipped, warnings };
+}
+
+/** Hosted PR proof uploader: puts one file in DAEX Cloud's proof store and returns its public HTTPS URL. */
+export type HostedPrProofUploader = (filePath: string, contentType: string) => Promise<string>;
+
+/** The hosted proof store's per-file limit; GitHub's own video limit is larger. */
+export const HOSTED_PR_PROOF_MAX_BYTES = 10 * 1024 * 1024;
+
+const HOSTED_PR_PROOF_TIMEOUT_MS = 10 * 60_000;
+
+const EXT_TO_HOSTED_MIME: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+};
+
+/** Returns the supported hosted-proof MIME type for a staged filename, or null. */
+export function hostedPrProofMimeForFile(filePath: string): string | null {
+  return EXT_TO_HOSTED_MIME[path.extname(filePath).toLowerCase()] ?? null;
+}
+
+/** Uploads one proof file to `POST /cloud/pr-proof` and returns its public URL. */
+export async function uploadHostedPrProofFile(
+  filePath: string,
+  contentType: string,
+  auth: {
+    baseUrl: string;
+    getAccessToken: () => Promise<string | null>;
+    fetchImpl?: typeof fetch;
+    onMissingToken?: () => never;
+    timeoutMs?: number;
+  },
+): Promise<string> {
+  const token = (await auth.getAccessToken())?.trim() || "";
+  if (!token) {
+    if (auth.onMissingToken) auth.onMissingToken();
+    throw new Error(`${BRAND.CLOUD_NAME} proof upload requires a signed-in ${BRAND.NAME} account.`);
+  }
+  const bytes = await fs.promises.readFile(filePath);
+  const fetchFn = auth.fetchImpl ?? fetch;
+  const endpoint = `${auth.baseUrl.replace(/\/+$/, "")}${CLOUD_PATHS.prProof}`;
+  const response = await fetchFn(endpoint, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": contentType,
+    },
+    body: bytes,
+    signal: AbortSignal.timeout(auth.timeoutMs ?? HOSTED_PR_PROOF_TIMEOUT_MS),
+  });
+  const payload = await response.json().catch(() => null) as (CloudPrProofUploadResponse & { error?: { message?: string } }) | null;
+  if (!response.ok) {
+    const detail = payload?.error?.message?.trim() || `HTTP ${response.status}`;
+    throw new Error(`${BRAND.CLOUD_NAME} proof upload failed: ${detail}`);
+  }
+  const url = typeof payload?.url === "string" ? payload.url.trim() : "";
+  if (!/^https?:\/\//.test(url)) {
+    throw new Error(`${BRAND.CLOUD_NAME} proof upload returned an invalid URL.`);
+  }
+  return url;
 }

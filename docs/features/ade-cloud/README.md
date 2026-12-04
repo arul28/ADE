@@ -1706,6 +1706,17 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   at boot and sign-in even with no project open (such as a scout's computer).
 - Commits use the account's GitHub noreply identity, else `NEUTRAL_GIT_IDENTITY`
   (`cloudGitIdentity.ts`), never over a person's value.
+- **Sign-ins on DAEX Cloud** (`CloudSignIns.tsx`, `WebAccountCloudCards.tsx`,
+  `CloudSignInsCard.swift`) includes a **GitHub** row showing the account's real
+  GitHub sign-in state (DAEX for GitHub App, shared `gh` CLI login, or saved PAT)
+  and links to **Settings › Integrations › GitHub**
+  (`ade://settings/integrations.github`), which opens directly on desktop, web,
+  and iPhone. The AI-provider sharing switch does not turn off GitHub.
+- Hosted PR proof fallback (`POST /cloud/pr-proof`) covers both CLI proof
+  commands (`daex prs create`, `daex prs body`, `daex proof publish`, including
+  ownerless shells, stripped shells like Pi, and `gh < 2.99.0`) and brain-side
+  PR body repair (`prShellBodyRepair.ts`) when only the DAEX GitHub App is
+  connected.
 
 ### Metadata, request ids and launch records
 

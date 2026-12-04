@@ -1603,6 +1603,7 @@ export function createPrService({
   openExternal,
   onHotRefreshChanged,
   refreshDefaultBranchAfterMerge,
+  uploadHostedProofFile,
 }: {
   db: AdeDb;
   logger: Logger;
@@ -1623,6 +1624,8 @@ export function createPrService({
    * branch instead of waiting for the background auto-pull. Never throws.
    */
   refreshDefaultBranchAfterMerge?: (baseBranch: string) => Promise<void>;
+  /** Hosted R2 PR proof uploader (`POST /cloud/pr-proof`) for shell body repair when `gh --attach` cannot upload. */
+  uploadHostedProofFile?: ((filePath: string, contentType: string) => Promise<string>) | null;
 }) {
   const PR_COLUMNS = `id, lane_id, project_id, repo_owner, repo_name, github_pr_number,
     github_url, github_node_id, title, state, base_branch, head_branch,
@@ -2488,6 +2491,8 @@ export function createPrService({
       ...opts,
       preferUploadToken: ghArgs.some((arg) => arg === "--attach" || arg.startsWith("--attach=")),
     }),
+    hasUploadToken: () => Boolean((githubService as { readUploadToken?: () => string | null }).readUploadToken?.()),
+    uploadHostedFile: uploadHostedProofFile ?? null,
   });
 
   /**

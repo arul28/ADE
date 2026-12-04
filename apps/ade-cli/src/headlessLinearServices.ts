@@ -112,6 +112,7 @@ import { createLinearClient as createLinearClientImpl } from "../../desktop/src/
 import { createLinearIssueTracker as createLinearIssueTrackerImpl } from "../../desktop/src/main/services/cto/linearIssueTracker";
 import { createFileService as createFileServiceImpl } from "../../desktop/src/main/services/files/fileService";
 import { createPrService as createPrServiceImpl } from "../../desktop/src/main/services/prs/prService";
+import { uploadHostedPrProofFile } from "../../desktop/src/main/services/prs/prBodyProofStaging";
 import { createAutomationSecretService as createAutomationSecretServiceImpl } from "../../desktop/src/main/services/automations/automationSecretService";
 import { EncryptedFileCredentialStore } from "./services/credentials/credentialStore";
 import { ghConfigDir } from "./services/credentials/ghConfigDir";
@@ -3648,6 +3649,16 @@ export function createHeadlessLinearServices(
     getLinearIssueTracker: () => issueTracker,
     refreshDefaultBranchAfterMerge: args.refreshDefaultBranchAfterMerge,
     onHotRefreshChanged: () => args.onPrHotRefreshChanged?.(),
+    uploadHostedProofFile: args.getAccountAccessToken && args.getAccountDirectoryBaseUrl
+      ? async (filePath, contentType) => {
+          const baseUrl = args.getAccountDirectoryBaseUrl?.()?.trim() || "";
+          if (!baseUrl) throw new Error("DAEX Cloud proof upload requires an account directory URL.");
+          return await uploadHostedPrProofFile(filePath, contentType, {
+            baseUrl,
+            getAccessToken: () => args.getAccountAccessToken!(),
+          });
+        }
+      : null,
   });
   const agentChatService = createHeadlessAgentChatService(
     args.projectRoot,

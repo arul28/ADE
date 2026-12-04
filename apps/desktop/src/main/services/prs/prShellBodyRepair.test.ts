@@ -158,4 +158,55 @@ describe("createShellPrBodyRepair", () => {
     await repair.repair(request());
     expect(reads).toEqual([12, 13, 12, 12]);
   });
+
+  it("uploads via the hosted fallback when only a GitHub App token exists (no gh --attach call)", async () => {
+    fs.writeFileSync(path.join(projectRoot, ".ade", "artifacts", "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const body = "Fixed the layout.\n![After](ade-proof://own-1)";
+    const hostedUrl = "https://directory.example/pr-proof/0123456789abcdef0123456789abcdef.png";
+    const runGh = vi.fn(async () => ({ exitCode: 0, stdout: "gh version 2.99.1\n", stderr: "" }));
+    const uploadHostedFile = vi.fn(async () => hostedUrl);
+    const linked: Array<{ artifactIds: string[]; prUrl: string }> = [];
+    const { deps, repair } = build({
+      fetchPull: async () => pullWith(body),
+      runGh,
+      hasUploadToken: () => false,
+      uploadHostedFile,
+    });
+
+    const result = await repair.repair(request({
+      listOwnedProof: () => [{ id: "own-1", kind: "screenshot", title: "After", description: "After", uri: ".ade/artifacts/shot.png", mimeType: "image/png" }],
+      linkProofToPr: (link) => { linked.push(link); },
+    }));
+
+    expect(result).toEqual({ status: "repaired", footer: true, uploaded: ["own-1"], skipped: [] });
+    expect(runGh).not.toHaveBeenCalled();
+    expect(uploadHostedFile).toHaveBeenCalledTimes(1);
+    expect(deps.patchBody).toHaveBeenCalledWith(
+      repo,
+      12,
+      `Fixed the layout.\n![After](${hostedUrl})<!-- ade-proof:own-1 -->${FOOTER}`,
+    );
+    expect(linked).toEqual([{ artifactIds: ["own-1"], prUrl: "https://github.com/acme/app/pull/12" }]);
+  });
+
+  it("falls back to hosted proof when gh is older than 2.99.0", async () => {
+    fs.writeFileSync(path.join(projectRoot, ".ade", "artifacts", "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const body = "![After](ade-proof://own-1)";
+    const hostedUrl = "https://directory.example/pr-proof/fedcba9876543210fedcba9876543210.png";
+    const runGh = vi.fn(async () => ({ exitCode: 0, stdout: "gh version 2.65.0 (2025-01-01)\n", stderr: "" }));
+    const uploadHostedFile = vi.fn(async () => hostedUrl);
+    const { deps, repair } = build({
+      fetchPull: async () => pullWith(body),
+      runGh,
+      uploadHostedFile,
+    });
+
+    const result = await repair.repair(request({
+      listOwnedProof: () => [{ id: "own-1", kind: "screenshot", title: "After", description: "After", uri: ".ade/artifacts/shot.png", mimeType: "image/png" }],
+    }));
+
+    expect(result).toEqual({ status: "repaired", footer: true, uploaded: ["own-1"], skipped: [] });
+    expect(uploadHostedFile).toHaveBeenCalledTimes(1);
+    expect(deps.patchBody).toHaveBeenCalledWith(repo, 12, `![After](${hostedUrl})<!-- ade-proof:own-1 -->${FOOTER}`);
+  });
 });

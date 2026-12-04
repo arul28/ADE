@@ -17,11 +17,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { prBodyProofIds } from "../../../shared/prBodyProof";
+import { prBodyProofIds, rewritePrBodyProofForGithub, type PrBodyProofFile } from "../../../shared/prBodyProof";
+import { BRAND } from "../../../shared/brand";
 import type { LaneSummary } from "../../../shared/types";
 import type { Logger } from "../logging/logger";
 import { asString, getErrorMessage } from "../shared/utils";
-import { ghVersionCanAttach, parseGhVersion, stagePrBodyProof, type PublishableArtifact } from "./prBodyProofStaging";
+import {
+  ghVersionCanAttach,
+  HOSTED_PR_PROOF_MAX_BYTES,
+  hostedPrProofMimeForFile,
+  parseGhVersion,
+  stagePrBodyProof,
+  type HostedPrProofUploader,
+  type PublishableArtifact,
+} from "./prBodyProofStaging";
 
 type GitHubRepoRef = { owner: string; name: string };
 
@@ -58,6 +67,10 @@ export type ShellPrBodyRepairDeps = {
   stampBody: (text: string, lane: LaneSummary, repo: GitHubRepoRef, prNumber: number) => string;
   patchBody: (repo: GitHubRepoRef, prNumber: number, body: string) => Promise<void>;
   runGh: (args: string[], opts: { cwd: string; timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  /** False when only a GitHub App token is present (`gh --attach` always fails with 404). */
+  hasUploadToken?: () => boolean;
+  /** Optional hosted R2 fallback (`POST /cloud/pr-proof`) when `gh --attach` cannot upload. */
+  uploadHostedFile?: HostedPrProofUploader | null;
 };
 
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -140,35 +153,104 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
     const owners: Array<{ kind: "chat_session" | "lane"; id: string }> = [{ kind: "chat_session", id: sessionId }, { kind: "lane", id: lane.id }];
     if (args.sessionId !== sessionId) owners.push({ kind: "chat_session", id: args.sessionId });
     const artifacts = citedIds.length ? args.listOwnedProof({ ids: citedIds, owners }) : [];
-    if (artifacts.length && !(await canAttach())) logger.info("prs.shell_body_repair_no_gh_attach", { prNumber });
+    const preferGhAttach = deps.hasUploadToken ? deps.hasUploadToken() : true;
+    const canUseGhAttach = artifacts.length > 0 && preferGhAttach ? await canAttach() : false;
+    if (artifacts.length && preferGhAttach && !canUseGhAttach) logger.info("prs.shell_body_repair_no_gh_attach", { prNumber });
 
-    if (artifacts.length && ghCanAttach) {
+    if (artifacts.length && (canUseGhAttach || deps.uploadHostedFile)) {
       const staging = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ade-pr-body-proof-"));
       try {
         const staged = stagePrBodyProof({ body, artifacts, projectRoot: deps.projectRoot, staging });
         if (staged.posted.length) {
-          const next = deps.stampBody(staged.rewritten, lane, repo, prNumber);
-          await fs.promises.writeFile(path.join(staging, "body.md"), next);
-          if (!(await stillReads(repo, prNumber, body))) return skip(args, "superseded");
           const prUrl = asString(pull?.html_url) || `https://github.com/${repo.owner}/${repo.name}/pull/${prNumber}`;
-          // Run from the staging directory: gh resolves `./proof-N.ext` against it.
-          const edit = await deps.runGh(
-            ["pr", "edit", prUrl, "--body-file", "body.md", ...staged.posted.flatMap((entry) => ["--attach", `./${entry.file}`])],
-            { cwd: staging, timeoutMs: UPLOAD_TIMEOUT_MS },
-          );
-          if (edit.exitCode === 0) {
-            const uploaded = staged.posted.map((entry) => entry.id);
-            try {
-              args.linkProofToPr({ artifactIds: uploaded, prUrl });
-            } catch (error) {
-              logger.warn("prs.shell_body_repair_proof_link_failed", { prNumber, error: getErrorMessage(error) });
+          if (canUseGhAttach) {
+            const next = deps.stampBody(staged.rewritten, lane, repo, prNumber);
+            await fs.promises.writeFile(path.join(staging, "body.md"), next);
+            if (!(await stillReads(repo, prNumber, body))) return skip(args, "superseded");
+            // Run from the staging directory: gh resolves `./proof-N.ext` against it.
+            const edit = await deps.runGh(
+              ["pr", "edit", prUrl, "--body-file", "body.md", ...staged.posted.flatMap((entry) => ["--attach", `./${entry.file}`])],
+              { cwd: staging, timeoutMs: UPLOAD_TIMEOUT_MS },
+            );
+            if (edit.exitCode === 0) {
+              const uploaded = staged.posted.map((entry) => entry.id);
+              try {
+                args.linkProofToPr({ artifactIds: uploaded, prUrl });
+              } catch (error) {
+                logger.warn("prs.shell_body_repair_proof_link_failed", { prNumber, error: getErrorMessage(error) });
+              }
+              const footer = next !== staged.rewritten;
+              logger.info("prs.shell_body_repaired", { sessionId, prNumber, footer, uploaded, skipped: staged.skipped });
+              return { status: "repaired", footer, uploaded, skipped: staged.skipped };
             }
-            const footer = next !== staged.rewritten;
-            logger.info("prs.shell_body_repaired", { sessionId, prNumber, footer, uploaded, skipped: staged.skipped });
-            return { status: "repaired", footer, uploaded, skipped: staged.skipped };
+            logger.warn("prs.shell_body_repair_upload_failed", { prNumber, error: edit.stderr.trim().slice(0, 500) });
           }
-          // The footer still goes back below; the citations stay for ADE to show.
-          logger.warn("prs.shell_body_repair_upload_failed", { prNumber, error: edit.stderr.trim().slice(0, 500) });
+
+          // Hosted R2 fallback: covers App-only accounts (GitHub refuses App
+          // tokens on `--attach`), older `gh` binaries, or a failed `--attach`.
+          if (deps.uploadHostedFile) {
+            const hostedFiles = new Map<string, PrBodyProofFile>();
+            const hostedSkipped = [...staged.skipped];
+            for (const entry of staged.posted) {
+              const filePath = path.join(staging, entry.file);
+              const mime = hostedPrProofMimeForFile(entry.file);
+              if (!mime) {
+                hostedSkipped.push({ id: entry.id, reason: `it could not be uploaded to ${BRAND.CLOUD_NAME}'s proof store` });
+                continue;
+              }
+              let size = entry.bytes;
+              try {
+                size = fs.statSync(filePath).size;
+              } catch {
+                // Fall back to staged byte size.
+              }
+              if (size > HOSTED_PR_PROOF_MAX_BYTES) {
+                hostedSkipped.push({ id: entry.id, reason: `it exceeds ${BRAND.CLOUD_NAME}'s 10 MB proof upload limit` });
+                continue;
+              }
+              try {
+                const url = await deps.uploadHostedFile(filePath, mime);
+                hostedFiles.set(entry.id, { file: url, video: /\.(mp4|m4v|webm|mov)$/i.test(entry.file) });
+              } catch (error) {
+                logger.warn("prs.shell_body_repair_hosted_upload_failed", {
+                  prNumber,
+                  artifactId: entry.id,
+                  error: getErrorMessage(error),
+                });
+                hostedSkipped.push({ id: entry.id, reason: `it could not be uploaded to ${BRAND.CLOUD_NAME}'s proof store` });
+              }
+            }
+            const hostedPosted = staged.posted.filter((entry) => hostedFiles.has(entry.id));
+            if (hostedPosted.length) {
+              const rewrittenHosted = rewritePrBodyProofForGithub(body, (id) => hostedFiles.get(id) ?? null);
+              const kept: typeof hostedPosted = [];
+              for (const entry of hostedPosted) {
+                if (rewrittenHosted.includes(`](${hostedFiles.get(entry.id)!.file})`)) {
+                  kept.push(entry);
+                } else {
+                  hostedSkipped.push({ id: entry.id, reason: "the other side of its comparison could not be uploaded" });
+                }
+              }
+              if (kept.length) {
+                const next = deps.stampBody(rewrittenHosted, lane, repo, prNumber);
+                try {
+                  if (!(await stillReads(repo, prNumber, body))) return skip(args, "superseded");
+                  await deps.patchBody(repo, prNumber, next);
+                  const uploaded = kept.map((entry) => entry.id);
+                  try {
+                    args.linkProofToPr({ artifactIds: uploaded, prUrl });
+                  } catch (error) {
+                    logger.warn("prs.shell_body_repair_proof_link_failed", { prNumber, error: getErrorMessage(error) });
+                  }
+                  const footer = next !== rewrittenHosted;
+                  logger.info("prs.shell_body_repaired", { sessionId, prNumber, footer, uploaded, skipped: hostedSkipped, mode: "hosted" });
+                  return { status: "repaired", footer, uploaded, skipped: hostedSkipped };
+                } catch (error) {
+                  logger.warn("prs.shell_body_repair_hosted_patch_failed", { prNumber, error: getErrorMessage(error) });
+                }
+              }
+            }
+          }
         }
       } finally {
         await fs.promises.rm(staging, { recursive: true, force: true }).catch((error) => {

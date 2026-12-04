@@ -454,4 +454,48 @@ describe("ghUploadEnv", () => {
     expect(editBody).not.toContain("./proof-");
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  it("fills ADE_GH_SHIM_OWNER from PR URL in hosted mode, supports App-only stripped shells (Pi), and falls back on older gh", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-gh-up-"));
+    const endpoint = path.join(dir, "gh.sock");
+    const server = createGithubShellTokenServer({
+      endpoint,
+      answer: () => async (_owner, options) => (options?.use === "upload" ? null : "ghu_app"),
+    });
+    const uploader = vi.fn(async () => "https://directory.example/pr-proof/0123456789abcdef0123456789abcdef.png");
+    try {
+      await server.start();
+      const ownerlessShell: NodeJS.ProcessEnv = {
+        GH_CONFIG_DIR: path.join(dir, "empty-gh"),
+        ADE_GH_TOKEN_ENDPOINT: endpoint,
+      };
+      const hostedFromOwnerless = await resolveProofUploadPlan(ownerlessShell, {
+        uploadHostedFile: uploader,
+        pr: "https://github.com/acme-org/repo/pull/42",
+      });
+      expect(hostedFromOwnerless.mode).toBe("hosted");
+      expect(hostedFromOwnerless.env.ADE_GH_SHIM_OWNER).toBe("acme-org");
+
+      // Stripped shell (e.g. Pi) with no endpoint and an App-only token.
+      const strippedShell: NodeJS.ProcessEnv = { GH_CONFIG_DIR: path.join(dir, "empty-gh") };
+      const hostedFromStripped = await resolveProofUploadPlan(strippedShell, {
+        uploadHostedFile: uploader,
+        pr: "https://github.com/acme-org/repo/pull/42",
+        resolveReadToken: async (owner) => (owner === "acme-org" ? "ghu_app_pi" : null),
+      });
+      expect(hostedFromStripped.mode).toBe("hosted");
+      expect(hostedFromStripped.env.GH_TOKEN).toBe("ghu_app_pi");
+
+      // Machine with gh < 2.99.0 falls back to hosted upload when available.
+      const olderGhRun = (() => ({ status: 0, stdout: "gh version 2.65.0\n", stderr: "" })) as unknown as Run;
+      const hostedFromOldGh = await resolveProofUploadPlan(
+        { GH_TOKEN: "gho_local_user", GH_CONFIG_DIR: path.join(dir, "empty-gh") },
+        { uploadHostedFile: uploader, run: olderGhRun },
+      );
+      expect(hostedFromOldGh.mode).toBe("hosted");
+    } finally {
+      await server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

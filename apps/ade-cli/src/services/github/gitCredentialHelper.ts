@@ -130,13 +130,13 @@ export type GitCredentialMissingReason = GitTransportMissingReason;
 export function formatGitCredentialMissingMessage(reason: GitCredentialMissingReason): string {
   switch (reason.kind) {
     case "app_not_installed":
-      return `${BRAND.NAME}'s GitHub App isn't installed on ${reason.owner}. Install it on ${reason.owner}, or sign in with \`gh auth login -h github.com -s repo -s workflow\` (or add a personal access token) in Settings › GitHub.`;
+      return `${BRAND.NAME}'s GitHub App isn't installed on ${reason.owner}. Install it on ${reason.owner}, or sign in with \`gh auth login -h github.com -s repo -s workflow\` (or add a personal access token) in Settings › Integrations › GitHub (ade://settings/integrations.github).`;
     case "app_write_not_approved":
-      return `${BRAND.NAME}'s GitHub App on ${reason.owner} doesn't have write permission yet. Approve its permissions on GitHub, or connect GitHub CLI / add a token in Settings › GitHub.`;
+      return `${BRAND.NAME}'s GitHub App on ${reason.owner} doesn't have write permission yet. Approve its permissions on GitHub, or connect GitHub CLI / add a token in Settings › Integrations › GitHub (ade://settings/integrations.github).`;
     case "app_needs_reauth":
-      return `your ${BRAND.NAME} GitHub sign-in expired. Reconnect GitHub in ${BRAND.NAME}'s Settings › GitHub.`;
+      return `your ${BRAND.NAME} GitHub sign-in expired. Reconnect GitHub in Settings › Integrations › GitHub (ade://settings/integrations.github).`;
     case "cli_only":
-      return `GitHub CLI only mode is on, and no gh sign-in is shared with your ${BRAND.NAME} account. Run \`gh auth login -h github.com -s repo -s workflow\` on your computer.`;
+      return `GitHub CLI only mode is on, and no gh sign-in is shared with your ${BRAND.NAME} account. Run \`gh auth login -h github.com -s repo -s workflow\` on your computer, or change it in Settings › Integrations › GitHub (ade://settings/integrations.github).`;
   }
 }
 
@@ -149,7 +149,7 @@ function failureLine(error: unknown, detail?: string | null): string {
   if (cleanDetail) return `daex git credential: ${cleanDetail}\n`;
   const code = (error as NodeJS.ErrnoException | null)?.code;
   const why = typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? ` (${code})` : "";
-  return `daex git credential: ${BRAND.NAME} has no GitHub sign-in it can use on this computer${why}. Connect GitHub in ${BRAND.NAME}'s Settings › GitHub.\n`;
+  return `daex git credential: ${BRAND.NAME} has no GitHub sign-in it can use on this computer${why}. Connect GitHub in Settings › Integrations › GitHub (ade://settings/integrations.github).\n`;
 }
 
 export async function runGitCredentialHelper(

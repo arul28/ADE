@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import { Plugs, ShareNetwork } from "@phosphor-icons/react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { GithubLogo, Plugs, ShareNetwork } from "@phosphor-icons/react";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { captureError } from "../../../shared/sentry/capture";
 import { PROVIDER_LOGINS_CLOUD_SETTING, readCloudSetting } from "../../../shared/providerLoginsCloudSetting";
 import { MCP_SERVERS_SETTING_KEY, MCP_TRANSPORT_LABEL, normalizeMcpRegistry } from "../../../shared/mcpRegistry";
+import { settingsRouteFor } from "../../../shared/settingsManifest";
+import { useGithubAccountApp } from "../../lib/useGithubAccountApp";
 import { Banner } from "../ui/notice";
+import { describeCloudGithubSignIn } from "./cloudDashboard/CloudSignIns";
 import { SettingsToggle } from "./primitives/SettingsControls";
 import { BRAND } from "../../../shared/brand";
 
@@ -66,10 +70,25 @@ function ReadFailed({ id, onRetry }: { id: string; onRetry: () => void }) {
  * (the picks, the keys switched off, Claude's smart balance) as it is.
  */
 export function WebSignInSharingCard() {
+  const navigate = useNavigate();
+  const accountApp = useGithubAccountApp();
   const [read, reload, replace] = useAccountSetting(PROVIDER_LOGINS_CLOUD_SETTING);
   const [pending, setPending] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const on = read.state === "ready" ? readCloudSetting(read.value).enabled : null;
+  const githubSummary = useMemo(
+    () => describeCloudGithubSignIn({
+      appLoaded: accountApp.loaded,
+      appConnected: accountApp.connected,
+      appNeedsReauth: accountApp.needsReauth,
+      appLogin: accountApp.status?.githubLogin ?? null,
+      // Standalone web has no computer vault read; the GitHub App is the web-managed sign-in.
+      vaultLoaded: true,
+      ghCli: false,
+      pat: false,
+    }),
+    [accountApp.connected, accountApp.loaded, accountApp.needsReauth, accountApp.status?.githubLogin],
+  );
 
   const setOn = async (next: boolean) => {
     const store = window.ade?.accountSettings;
@@ -102,20 +121,36 @@ export function WebSignInSharingCard() {
   };
 
   return (
-    <section id="web-sign-in-sharing" className="kit-card adecd-card" aria-label={`Share sign-ins with ${BRAND.CLOUD_NAME}`}>
+    <section id="cloud-sign-ins" className="kit-card adecd-card" aria-label={`Sign-ins on ${BRAND.CLOUD_NAME}`}>
       <header className="kit-card-head">
         <ShareNetwork size={14} />
         Sign-ins on {BRAND.CLOUD_NAME}
       </header>
-      <div className="kit-card-body">
+      <div className="kit-card-body adecd-signins">
+        <ul className="kit-panel adecd-signin-list">
+          <li>
+            <button type="button" className="adecd-signin" onClick={() => navigate(settingsRouteFor("integrations.github"))}>
+              <span className="adecd-signin-logo" aria-hidden="true"><GithubLogo size={20} weight="duotone" /></span>
+              <span className="adecd-signin-text">
+                <b>GitHub</b>
+                <span className="adecd-signin-wrap">{githubSummary.detail}</span>
+              </span>
+              <span
+                className="kit-dot"
+                data-state={githubSummary.tone === "neutral" ? undefined : githubSummary.tone}
+                aria-label={githubSummary.dotLabel}
+              />
+            </button>
+          </li>
+        </ul>
         {read.state === "failed" ? <ReadFailed id="web-sign-in-sharing-read" onRetry={reload} /> : null}
         <div className="adecd-signin-switch">
           <div>
             <b>Share my sign-ins with {BRAND.CLOUD_NAME}</b>
             <small>
               {on === false
-                ? "Off: you sign in on each cloud computer yourself."
-                : "Cloud computers use the sign-ins and keys saved in your account."}
+                ? "Off: you sign in to AI providers on each cloud computer yourself. GitHub is managed in Settings › Integrations › GitHub."
+                : "Cloud computers use the AI provider sign-ins and keys saved in your account. GitHub is managed in Settings › Integrations › GitHub."}
             </small>
           </div>
           <SettingsToggle

@@ -10978,15 +10978,22 @@ function buildDiffPlan(args: string[]): CliPlan {
  */
 async function createHostedPrProofUploader(): Promise<HostedPrProofUploader | null> {
   try {
-    const [{ resolveMachineAdeLayout }, { getSharedAccountAuthService }, { getSignedInAccountAccessToken }, { DEFAULT_ADE_ACCOUNT_DIRECTORY_URL, resolveTrustedAccountDirectoryBaseUrl }] = await Promise.all([
+    const [{ resolveMachineAdeLayout }, { getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl }, { getSignedInAccountAccessToken }, { DEFAULT_ADE_ACCOUNT_DIRECTORY_URL, resolveTrustedAccountDirectoryBaseUrl }] = await Promise.all([
       import("./services/projects/machineLayout"),
       import("./services/account/sharedAccountAuthService"),
       import("./services/account/accountAuthService"),
       import("../../desktop/src/shared/accountDirectory"),
     ]);
-    const auth = getSharedAccountAuthService({ secretsDir: resolveMachineAdeLayout().secretsDir });
+    const secretsDir = resolveMachineAdeLayout().secretsDir;
+    const auth = getSharedAccountAuthService({ secretsDir });
     if (!auth.getStatus().signedIn) return null;
-    const baseUrl = resolveTrustedAccountDirectoryBaseUrl(process.env.DAEX_ACCOUNT_DIRECTORY_URL ?? process.env.ADE_ACCOUNT_DIRECTORY_URL) ?? DEFAULT_ADE_ACCOUNT_DIRECTORY_URL;
+    const baseUrl = (() => {
+      try {
+        return getSharedAccountDirectoryBaseUrl({ secretsDir })?.trim() || null;
+      } catch {
+        return null;
+      }
+    })() ?? resolveTrustedAccountDirectoryBaseUrl(process.env.DAEX_ACCOUNT_DIRECTORY_URL ?? process.env.ADE_ACCOUNT_DIRECTORY_URL) ?? DEFAULT_ADE_ACCOUNT_DIRECTORY_URL;
     return (filePath, contentType) => uploadProofFileToDaexCloud(filePath, contentType, {
       baseUrl,
       getAccessToken: () => getSignedInAccountAccessToken(auth),
@@ -10995,6 +11002,44 @@ async function createHostedPrProofUploader(): Promise<HostedPrProofUploader | nu
     // The upload still falls back to the usual "needs a gh login" refusal;
     // report the cause so a broken account sign-in doesn't look like one.
     captureError(error, { fingerprint: ["proof-publish-hosted-uploader", error instanceof Error ? error.name : "unknown"] });
+    return null;
+  }
+}
+
+/**
+ * Resolves DAEX's GitHub token for a stripped shell (such as Pi, which drops
+ * `ADE_GH_TOKEN_ENDPOINT`) when `daex proof publish` / `daex prs create` runs.
+ */
+async function resolveCliProofGithubToken(owner: string | null): Promise<string | null> {
+  try {
+    const [
+      { resolveMachineAdeLayout },
+      { getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl },
+      { getSignedInAccountAccessToken },
+    ] = await Promise.all([
+      import("./services/projects/machineLayout"),
+      import("./services/account/sharedAccountAuthService"),
+      import("./services/account/accountAuthService"),
+    ]);
+    const secretsDir = resolveMachineAdeLayout().secretsDir;
+    const auth = getSharedAccountAuthService({ secretsDir });
+    const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const github = createHeadlessGitHubService(process.cwd(), quiet, {
+      getAccountAccessToken: (options) => getSignedInAccountAccessToken(auth, options),
+      getAccountUserId: () => {
+        const status = auth.getStatus();
+        return status.signedIn ? status.userId?.trim() || null : null;
+      },
+      getAccountDirectoryBaseUrl: () => {
+        try {
+          return getSharedAccountDirectoryBaseUrl({ secretsDir }) || null;
+        } catch {
+          return null;
+        }
+      },
+    });
+    return await github.getGitTransportTokenOrThrowAsync(owner ? { owner } : undefined).catch(() => null);
+  } catch {
     return null;
   }
 }
@@ -11026,9 +11071,21 @@ function proofIntoPrBodySteps(options: {
       method: "ade/actions/call",
       unwrapToolResult: true,
       optional: options.optional,
-      prepare: async () => {
+      prepare: async (values) => {
         const uploadHostedFile = await createHostedPrProofUploader();
-        uploadPlan = await resolveProofUploadPlan(process.env, { uploadHostedFile }).catch(fail);
+        const prArg = (() => {
+          try {
+            return options.pr(values);
+          } catch {
+            return null;
+          }
+        })();
+        uploadPlan = await resolveProofUploadPlan(process.env, {
+          uploadHostedFile,
+          pr: prArg,
+          cwd: roots().cwd,
+          resolveReadToken: resolveCliProofGithubToken,
+        }).catch(fail);
       },
       params: (values) => {
         let ids = options.ids ?? [];
@@ -16996,7 +17053,13 @@ function buildProofPlan(args: string[], explicitProjectRoot: string | null = nul
           prepare: async (values) => {
             try {
               const uploadHostedFile = await createHostedPrProofUploader();
-              uploadPlan = await resolveProofUploadPlan(process.env, { uploadHostedFile });
+              const proofRoots = findProjectRoots(process.cwd());
+              uploadPlan = await resolveProofUploadPlan(process.env, {
+                uploadHostedFile,
+                pr,
+                cwd: explicitProjectRoot ?? proofRoots.workspaceRoot,
+                resolveReadToken: resolveCliProofGithubToken,
+              });
               if (uploadPlan.mode === "hosted") {
                 const listed = firstArray(unwrapActionEnvelope(values.list) as JsonObject, ["artifacts"]);
                 const byId = new Map(listed.map((artifact) => [asString(artifact.id) ?? "", artifact]));

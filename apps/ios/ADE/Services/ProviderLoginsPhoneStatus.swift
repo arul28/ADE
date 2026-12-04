@@ -97,6 +97,14 @@ struct ProviderLoginsPhoneStatus: Decodable, Equatable {
     let carry: String
     let message: String
     let local: Local
+    /// Copilot only: the account has a GitHub CLI login in the vault.
+    let gitHubLogin: Bool?
+  }
+
+  /// Account-level GitHub credentials in the vault (`integration/github-cli` and `integration/github`).
+  struct GitHub: Decodable, Equatable {
+    let ghCli: Bool
+    let pat: Bool
   }
 
   /// A Claude pass for ADE Cloud, by name and state only.
@@ -118,9 +126,10 @@ struct ProviderLoginsPhoneStatus: Decodable, Equatable {
   let cloud: Cloud
   let signIns: [SignIn]
   let providers: [Provider]
+  let gitHub: GitHub?
   let claudePasses: [Pass]?
 
-  private enum CodingKeys: String, CodingKey { case thisComputer, cloud, signIns, providers, claudePasses }
+  private enum CodingKeys: String, CodingKey { case thisComputer, cloud, signIns, providers, gitHub, claudePasses }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -129,6 +138,7 @@ struct ProviderLoginsPhoneStatus: Decodable, Equatable {
     // One sign-in a newer brain shapes differently drops alone.
     signIns = (try? c.decode(ADELossyArray<SignIn>.self, forKey: .signIns))?.wrappedValue ?? []
     providers = (try? c.decode(ADELossyArray<Provider>.self, forKey: .providers))?.wrappedValue ?? []
+    gitHub = try? c.decodeIfPresent(GitHub.self, forKey: .gitHub)
     claudePasses = (try? c.decodeIfPresent(ADELossyArray<Pass>.self, forKey: .claudePasses))?.wrappedValue
   }
 

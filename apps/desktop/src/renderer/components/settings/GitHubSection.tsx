@@ -309,7 +309,7 @@ export function GitHubSection() {
     accountAppStatus: accountAppUi.status,
     accountAppLoaded: accountAppUi.loaded,
     machineAccountApp: githubStatus?.accountApp ?? null,
-    machineCannotUseAccountApp: !isThisMachine && githubStatus != null && githubStatus.accountApp == null,
+    machineCannotUseAccountApp: !isThisMachine && pin != null && githubStatus != null && githubStatus.accountApp == null,
   });
   const effectiveAccountApp = resolvedAccountAxis.accountAppSummary;
   const accountFlowActive = resolvedAccountAxis.source === "account" && resolvedAccountAxis.state !== "checking";
@@ -841,7 +841,7 @@ export function GitHubSection() {
           <GitHubAppInstallPanel
             pin={pin}
             accountApp={githubStatus?.accountApp ?? null}
-            machineCannotUseAccountApp={!isThisMachine && githubStatus != null && githubStatus.accountApp == null}
+            machineCannotUseAccountApp={!isThisMachine && pin != null && githubStatus != null && githubStatus.accountApp == null}
             onAccountAppChanged={handleRefreshStatus}
           />
         )}

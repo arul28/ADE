@@ -13,22 +13,38 @@ import SwiftUI
 struct ADESettingsPage<Content: View>: View {
   let title: String
   var subtitle: String?
+  var scrollToId: String? = nil
+  var onScrolled: (() -> Void)? = nil
   @ViewBuilder var content: () -> Content
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: ADEKit.sectionGap) {
-        if let subtitle, !subtitle.isEmpty {
-          ADESettingsPageIntro(text: subtitle)
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: ADEKit.sectionGap) {
+          if let subtitle, !subtitle.isEmpty {
+            ADESettingsPageIntro(text: subtitle)
+          }
+          content()
         }
-        content()
+        .padding(.horizontal, 16)
+        .padding(.top, subtitle == nil ? 12 : 0)
+        .padding(.bottom, 36)
       }
-      .padding(.horizontal, 16)
-      .padding(.top, subtitle == nil ? 12 : 0)
-      .padding(.bottom, 36)
+      .onAppear { scrollIfRequested(proxy) }
+      .onChange(of: scrollToId) { _, _ in scrollIfRequested(proxy) }
     }
     .background(ADEColor.pageBackground.ignoresSafeArea())
     .adeSettingsPageTitle(title)
+  }
+
+  private func scrollIfRequested(_ proxy: ScrollViewProxy) {
+    guard let target = scrollToId, !target.isEmpty else { return }
+    DispatchQueue.main.async {
+      withAnimation(.easeInOut(duration: 0.25)) {
+        proxy.scrollTo(target, anchor: .top)
+      }
+      onScrolled?()
+    }
   }
 }
 
@@ -50,8 +66,19 @@ struct ADESettingsPageIntro: View {
 
 extension ADESettingsPage {
   /// One of Settings' pages, under its sidebar title and description.
-  init(route: SettingsRoute, @ViewBuilder content: @escaping () -> Content) {
-    self.init(title: route.title, subtitle: route.subtitle, content: content)
+  init(
+    route: SettingsRoute,
+    scrollToId: String? = nil,
+    onScrolled: (() -> Void)? = nil,
+    @ViewBuilder content: @escaping () -> Content
+  ) {
+    self.init(
+      title: route.title,
+      subtitle: route.subtitle,
+      scrollToId: scrollToId,
+      onScrolled: onScrolled,
+      content: content
+    )
   }
 }
 

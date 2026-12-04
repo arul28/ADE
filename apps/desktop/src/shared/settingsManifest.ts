@@ -1803,11 +1803,11 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   {
     id: "integrations.github",
     label: "GitHub",
-    keywords: ["git", "pr", "pull request", "token", "pat", "app", "auth", "webhook"],
+    keywords: ["git", "gh", "pr", "pull request", "push", "commit", "cloud", "daex cloud", "token", "pat", "app", "auth", "webhook"],
     tab: "integrations",
     anchor: "github-connection",
     scope: "machine",
-    web: "hidden",
+    web: "account",
     group: "GitHub",
   },
   {

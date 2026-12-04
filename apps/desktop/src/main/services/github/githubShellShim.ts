@@ -180,6 +180,7 @@ ade_tok=$(curl -q -sf --noproxy '*' --max-time ${SHIM_CLIENT_TIMEOUT_SEC} --unix
 # A sandbox that blocks the endpoint (Codex plan mode, for one) would leave
 # only gh's own "run gh auth login" message, which is the wrong fix.
 [ -n "$ade_unreached" ] && printf '%s\\n' "gh: DAEX could not reach its GitHub token from here (this command's sandbox may block it); running gh without it. Do not run gh auth login." >&2
+[ -z "$ade_unreached" ] && [ -n "$ade_use" ] && [ -z "$ade_tok" ] && printf '%s\\n' "gh: GitHub refuses --attach uploads from DAEX's GitHub App sign-in. Use \`daex proof publish\`, \`daex prs create\`, or \`daex prs body\` instead, or connect GitHub CLI / a token in Settings › Integrations › GitHub (ade://settings/integrations.github)." >&2
 case $ade_tok in ''|*[!A-Za-z0-9_.-]*) ade_step_aside "$@" ;; esac
 GH_TOKEN=$ade_tok
 ADE_GH_TOKEN_SOURCE=account_app
@@ -430,6 +431,8 @@ async function ghMode(args) {
     // A sandbox that blocks the endpoint (Codex plan mode, for one) would
     // leave only gh's own "run gh auth login" message, which is the wrong fix.
     process.stderr.write("gh: DAEX could not reach its GitHub token from here (this command's sandbox may block it); running gh without it. Do not run gh auth login.\\n");
+  } else if (wantsUpload && typeof token !== "string") {
+    process.stderr.write("gh: GitHub refuses --attach uploads from DAEX's GitHub App sign-in. Use \`daex proof publish\`, \`daex prs create\`, or \`daex prs body\` instead, or connect GitHub CLI / a token in Settings › Integrations › GitHub (ade://settings/integrations.github).\\n");
   }
   if (typeof token !== "string") return runGh(real, args, env);
   runGh(real, args, Object.assign({}, env, { GH_TOKEN: token, ADE_GH_TOKEN_SOURCE: "account_app" }));
