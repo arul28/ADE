@@ -532,6 +532,7 @@
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   justify-content: space-between;
 }
+.ade-ig-hero-panel > .ade-ig-hero-toggle:first-child { margin-top: -14px; border-top: 0; }
 .ade-ig-hero[data-light="true"] .ade-ig-hero-panel > .ade-ig-hero-toggle { border-top-color: rgba(16, 21, 28, 0.08); }
 
 /* ── Integrations home: what is connected, then what can be added ── */

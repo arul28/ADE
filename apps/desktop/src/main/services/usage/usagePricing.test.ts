@@ -325,6 +325,32 @@ describe("user prices and Map to", () => {
     expect(detail.buildModelDetail({ provider: "claude", model: "Claude Opus 5.5", range, rows: [row("claude-opus-5-5")] }).mappedFrom).toEqual([]);
   });
 
+  it("joins the prices only this computer had to the account's list, once", async () => {
+    const { overrides, file } = await freshModules();
+    const price = (input: number) => ({ input, output: 1 });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, prices: { "only-here": price(1), both: price(1) }, aliases: {} }));
+    let row: unknown = { version: 1, prices: { both: price(2), "only-there": price(2) }, aliases: {} };
+    const inputs = () => Object.fromEntries(Object.entries(overrides.readUsagePriceOverrides().prices).map(([model, { input }]) => [model, input]));
+    const unlink = overrides.linkAccountPriceOverrides({
+      userId: () => "user_1",
+      ready: () => true,
+      read: () => structuredClone(row),
+      write: (_scope, _key, value) => {
+        row = structuredClone(value);
+        return true;
+      },
+      sync: async () => {},
+    });
+    expect(inputs()).toEqual({ "only-here": 1, both: 2, "only-there": 2 });
+    expect(row).toMatchObject({ prices: { "only-here": price(1) } });
+
+    // Removed on another computer: this one's old list must not bring it back.
+    row = { version: 1, prices: { both: price(2) }, aliases: {} };
+    overrides.syncAccountPriceOverrides();
+    expect(inputs()).toEqual({ both: 2 });
+    unlink();
+  });
+
   it.each(["constructor", "toString", "__proto__"])("treats a model named %s as any other unpriced model", async (modelId) => {
     const { overrides, detail } = await freshModules();
     fs.writeFileSync(path.join(adeHome, "usage-price-overrides.json"), `{"version":1,"prices":{},"aliases":{"__proto__":"x"}}`);

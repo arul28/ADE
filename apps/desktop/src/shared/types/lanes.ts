@@ -1269,6 +1269,8 @@ export type NewLaneDefaultsSnapshot = {
    * brains and for a project saved on this computer only (no remote).
    */
   branchNames?: SetComputerBranchNamesArgs;
+  /** The machine that answered, as `branchNames.computers` names it. Absent when it has no id yet. */
+  computer?: string;
   /** Who the start is for. Absent when it can't be shared (older brains, signed out, no remote). */
   startProjects?: NewLaneProjects;
 };

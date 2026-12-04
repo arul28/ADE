@@ -659,13 +659,14 @@ export function createLaneBranchNaming(deps: {
     };
   };
 
-  const accountChoices = (): Pick<NewLaneDefaultsSnapshot, "branchNames" | "startProjects"> => {
+  const accountChoices = (): Pick<NewLaneDefaultsSnapshot, "branchNames" | "computer" | "startProjects"> => {
     const settings = deps.getNewLaneSettings();
     const branchNames = settings?.getBranchNames();
     if (!settings || !branchNames) return {};
+    const computer = settings.computer() ?? undefined;
     return settings.canShareWithProjects()
-      ? { branchNames, startProjects: settings.startProjects() }
-      : { branchNames: { ...branchNames, projects: "this" } };
+      ? { branchNames, computer, startProjects: settings.startProjects() }
+      : { branchNames: { ...branchNames, projects: "this" }, computer };
   };
 
   /** Throws when the pattern is invalid, or a branch on this machine is in its way. */

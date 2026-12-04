@@ -11,7 +11,7 @@ import {
   type McpSecretField,
 } from "../../../../shared/mcpRegistry";
 import type { McpConfigProvider, McpFoundServer, McpServerSignIn } from "../../../../shared/types/mcpRegistry";
-import { useAppStore } from "../../../state/appStore";
+import { useCurrentProject } from "../../../lib/useCurrentProject";
 import { showToast } from "../../app/toast/toastStore";
 import { ProviderLogo } from "../../shared/ProviderLogos";
 import { confirmDialog } from "../../ui/dialog";
@@ -124,7 +124,7 @@ export function McpServersSection() {
   const [searchParams] = useSearchParams();
   const focusServer = searchParams.get("mcpServer")?.trim() ?? "";
   const focusRequest = useRef<{ name: string; pageSelected: boolean; highlighted: boolean } | null>(null);
-  const projectName = useAppStore((state) => state.project?.displayName?.trim() || null);
+  const { name: projectName } = useCurrentProject();
   const [dialog, setDialog] = useState<{ editing: McpRegistryServer | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // A sign-in waits on the browser for minutes, so it is not `busy`: the rest

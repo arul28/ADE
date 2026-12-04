@@ -249,18 +249,20 @@ export function createProjectConfigAccountLayer(args: {
    * or null when the file does. A row that can't be used is as good as none, and a store read
    * that fails leaves the file's value.
    */
-  const rowInEffect = (target: Target, key: MovedKey): HomedRow | null => {
+  const rowInEffect = (target: Target, saved: LayerState, key: MovedKey, here: unknown): HomedRow | null => {
     try {
-      const at = (scope: string, row: string | null): HomedRow | null => {
-        const value = row === null ? undefined : key.parseRow(target.backend.get(scope, row));
-        return row === null || value === undefined ? null : { scope, key: row, value };
-      };
       const home = homeRow(key);
-      const own = home ? at(ACCOUNT_SCOPE_ALL, home) : null;
-      if (own) return own;
+      const ownValue = home === null ? undefined : key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, home));
+      const own = home === null || ownValue === undefined ? null : { scope: ACCOUNT_SCOPE_ALL, key: home, value: ownValue };
       const old = rowAnswer(target, key.row);
-      const value = key.parseRow(old.value);
-      return old.scope === null || value === undefined ? null : { scope: old.scope, key: key.row, value };
+      const oldValue = key.parseRow(old.value);
+      const older = old.scope === null || oldValue === undefined ? null : { scope: old.scope, key: key.row, value: oldValue };
+      const row = own ?? older;
+      if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !stillMirrored(saved, key, key.coerce(here))) return null;
+      if (!own || !key.takenOffRow) return row;
+      const takenOff = takenOffHere(target, key);
+      const projects = [...asList(key.coerce(here)), ...asList(oldValue)].filter((item) => !takenOff.includes(item));
+      return { ...own, value: [...new Set([...projects, ...asList(ownValue)])] };
     } catch (error) {
       readFailed("get", error);
       return null;
@@ -271,9 +273,42 @@ export function createProjectConfigAccountLayer(args: {
   const homeRow = (key: MovedKey): string | null =>
     key.home === "account" ? key.row : accountDeviceSettingKey(args.computer?.() ?? null, key.row);
 
+  const takenOffRow = (key: MovedKey): string | null =>
+    key.takenOffRow ? accountDeviceSettingKey(args.computer?.() ?? null, key.takenOffRow) : null;
+  const takenOffHere = (target: Target, key: MovedKey): unknown[] => {
+    const row = takenOffRow(key);
+    return row === null ? [] : asList(key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, row)));
+  };
+
+  /** Saves what a person set (undefined: cleared) in place of `shown`. False when a write was refused. */
+  const writeHomed = (target: Target, key: MovedKey, home: string, wanted: unknown, shown: unknown, put: (scope: string, row: string, value: unknown) => boolean): boolean => {
+    if (wanted === undefined) {
+      // No row may answer for it any more.
+      return [{ scope: ACCOUNT_SCOPE_ALL, key: home }, ...target.keys.read.map((scope) => ({ scope, key: key.row }))]
+        .filter((place) => target.backend.get(place.scope, place.key) !== undefined)
+        .every((place) => put(place.scope, place.key, undefined));
+    }
+    const offRow = takenOffRow(key);
+    if (offRow === null) return put(ACCOUNT_SCOPE_ALL, home, wanted);
+    const added = asList(wanted).filter((item) => !asList(shown).includes(item));
+    const takenOff = asList(shown).filter((item) => !asList(wanted).includes(item));
+    const join = (list: unknown[], more: unknown[], without: unknown[]) => [...new Set([...list, ...more])].filter((item) => !without.includes(item));
+    return put(ACCOUNT_SCOPE_ALL, offRow, join(takenOffHere(target, key), takenOff, added))
+      && put(ACCOUNT_SCOPE_ALL, home, join(asList(key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, home))), added, takenOff));
+  };
+
+  /** The account's value is about to replace one only this computer's file has: the person can take it back. */
+  const keepInNotice = (saved: LayerState, key: MovedKey, here: unknown, row: HomedRow | null): void => {
+    if (!row || key.home !== "account" || key.staysHere || saved.conflicts.some((entry) => entry.row === key.row)) return;
+    const local = key.coerce(here);
+    if (local === undefined || isDeepStrictEqual(local, row.value) || stillMirrored(saved, key, local)) return;
+    saved.conflicts.push({ row: key.row, localValue: local });
+    args.logger.info("projectConfig.account_move_conflict", { key: key.row });
+  };
+
   /** No row is left, and the file's copy came from one that was deleted: gone here too. */
   const homedGone = (target: Target, saved: LayerState, key: MovedKey, here: unknown): boolean => {
-    if (here === undefined || !stillMirrored(saved, key, key.coerce(here))) return false;
+    if (key.takenOffRow || here === undefined || !stillMirrored(saved, key, key.coerce(here))) return false;
     if (target.deleted.has(key.row)) return true;
     try {
       const row = homeRow(key);
@@ -283,6 +318,12 @@ export function createProjectConfigAccountLayer(args: {
       return false;
     }
   };
+
+  const asList = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+
+  /** What to keep after a change to `saved`. Without a repository only the mirror marks: the notices and the first move are the repository's. */
+  const keptState = (target: Target, saved: LayerState): LayerState =>
+    target.hasRepo || !state ? saved : { ...state, mirrored: saved.mirrored, mirroredValues: saved.mirroredValues };
 
   /** A row's value as the file holds it: an empty list is no entry. */
   const asFileValue = (value: unknown): unknown => Array.isArray(value) && value.length === 0 ? undefined : value;
@@ -430,13 +471,20 @@ export function createProjectConfigAccountLayer(args: {
       const saved = readState(target);
       const { mirrored, moved } = saved;
       let next = local;
+      let shared = false;
       for (const key of homedKeys) {
         const here = key.read(local);
         if (here !== undefined && key.hold(here)) continue;
-        const row = rowInEffect(target, key);
+        const row = rowInEffect(target, saved, key, here);
         if (row) next = key.write(next, asFileValue(row.value));
         else if (homedGone(target, saved, key, here)) next = key.write(next, undefined);
+        if (row && key.staysHere?.(here) && !stillMirrored(saved, key, key.coerce(here))) {
+          // The account says the same now, so this copy follows it from here on.
+          markMirrored(saved, key, row.value);
+          shared = true;
+        }
       }
+      if (shared) writeState(keptState(target, saved));
       if (!target.hasRepo || !moved) return next;
       for (const key of keysFor(target, [local])) {
         const here = key.read(local);
@@ -489,27 +537,20 @@ export function createProjectConfigAccountLayer(args: {
         const here = key.read(file);
         const raw = key.read(candidate);
         if (raw !== undefined && key.hold(raw)) continue;
-        const row = rowInEffect(target, key);
+        const row = rowInEffect(target, saved, key, here);
         const shown = row ? row.value : key.toRow(homedGone(target, saved, key, here) ? undefined : here);
         const wanted = key.toRow(raw);
         const spread = key.home === "account" && wanted !== undefined && row?.scope !== ACCOUNT_SCOPE_ALL
           && isDeepStrictEqual(options.chosen, key.path);
         if (isDeepStrictEqual(wanted, shown) && !spread) {
+          keepInNotice(saved, key, here, row);
           if (row) markMirrored(saved, key, row.value);
           continue;
         }
         const home = homeRow(key);
         // No place of its own here: the file is the setting, unless an older row would hide it.
         if (home === null && !row) continue;
-        let ok = false;
-        if (home !== null && wanted !== undefined) ok = put(ACCOUNT_SCOPE_ALL, home, wanted);
-        else if (home !== null) {
-          // Cleared: no row may answer for it any more.
-          ok = [{ scope: ACCOUNT_SCOPE_ALL, key: home }, ...target.keys.read.map((scope) => ({ scope, key: key.row }))]
-            .filter((place) => target.backend.get(place.scope, place.key) !== undefined)
-            .every((place) => put(place.scope, place.key, undefined));
-        }
-        if (ok) {
+        if (home !== null && writeHomed(target, key, home, wanted, shown, put)) {
           written.push(key.row);
           if (wanted !== undefined) markMirrored(saved, key, wanted);
           else unmarkMirrored(saved, key);
@@ -578,8 +619,7 @@ export function createProjectConfigAccountLayer(args: {
         // A save of the key settles its notice.
         saved.conflicts = saved.conflicts.filter((entry) => !written.includes(entry.row));
       }
-      // Without a repository only the mirror marks are kept: the notices and the first move are the repository's.
-      const kept = target.hasRepo || !state ? saved : { ...state, mirrored: saved.mirrored, mirroredValues: saved.mirroredValues };
+      const kept = keptState(target, saved);
       return { local: toFile, refused, commit: () => writeState(kept) };
     },
 
@@ -655,9 +695,12 @@ export function createProjectConfigAccountLayer(args: {
     fingerprint(): string | null {
       const target = signedIn();
       if (!target) return null;
-      const moved = target.hasRepo && readState(target).moved;
+      const saved = readState(target);
+      const moved = target.hasRepo && saved.moved;
       const rows: unknown[] = moved ? keysFor(target, []).map((key) => [key.row, accountValue(target, key) ?? null]) : [];
-      const homed = homedKeys.map((key) => rowInEffect(target, key)).filter((row) => row !== null);
+      const homed = homedKeys
+        .map((key) => ({ row: rowInEffect(target, saved, key, undefined), takenOff: takenOffHere(target, key) }))
+        .filter(({ row, takenOff }) => row !== null || takenOff.length > 0);
       return moved || homed.length > 0 ? JSON.stringify([...rows, ...homed]) : null;
     },
 
@@ -679,9 +722,10 @@ export function createProjectConfigAccountLayer(args: {
       for (const key of homedKeys) {
         const here = key.read(file);
         if (here !== undefined && key.hold(here)) continue;
-        const row = rowInEffect(target, key);
+        const row = rowInEffect(target, saved, key, here);
         if (!row && !homedGone(target, saved, key, here)) continue;
         const value = row ? asFileValue(row.value) : undefined;
+        keepInNotice(saved, key, here, row);
         if (row) markMirrored(saved, key, row.value);
         else unmarkMirrored(saved, key);
         if (isDeepStrictEqual(value, here)) continue;
@@ -734,10 +778,13 @@ export function createProjectConfigAccountLayer(args: {
       if (!target) return [];
       const keys = keysFor(target, [file]);
       const out: ProjectConfigAccountNotice[] = [];
-      for (const entry of readState(target).conflicts) {
-        const key = keys.find((candidate) => candidate.row === entry.row);
+      const saved = readState(target);
+      for (const entry of saved.conflicts) {
+        const key = [...homedKeys, ...keys].find((candidate) => candidate.row === entry.row);
+        if (!key) continue;
+        const now = key.home ? rowInEffect(target, saved, key, key.read(file))?.value : accountValue(target, key);
         // Settled meanwhile: the account now holds this computer's value.
-        if (!key || isDeepStrictEqual(accountValue(target, key), entry.localValue)) continue;
+        if (isDeepStrictEqual(now, entry.localValue)) continue;
         out.push({ kind: "account_setting", key: key.row, label: key.label });
       }
       for (const key of keys) {
@@ -756,18 +803,23 @@ export function createProjectConfigAccountLayer(args: {
      * in the account; `keep` keeps the account's. Either way the notice goes.
      * `refused`: the account store refused the value, and the notice stays.
      */
-    resolve(row: string, choice: "use_local" | "keep"): "resolved" | "missing" | "refused" {
+    resolve(row: string, choice: "use_local" | "keep", file: ProjectConfigFile): "resolved" | "missing" | "refused" {
       const target = active();
       if (!target) return "missing";
       const pending = readState(target);
       const entry = pending.conflicts.find((candidate) => candidate.row === row);
       if (!entry) return "missing";
       if (choice === "use_local") {
-        const key = keysFor(target, []).find((candidate) => candidate.row === row)
+        const key = homedKeys.find((candidate) => candidate.row === row)
+          ?? keysFor(target, []).find((candidate) => candidate.row === row)
           ?? buildCollectionKeys(rules, [], [row])[0];
         const value = key?.coerce(entry.localValue);
         if (!key || value === undefined) return "missing";
-        if (!attempt(() => target.backend.set(target.scope, key.row, value))) {
+        const home = key.home ? homeRow(key) : null;
+        const here = key.read(file);
+        const put = (scope: string, at: string, next: unknown) => attempt(() => target.backend.set(scope, at, next));
+        const shown = home === null ? undefined : rowInEffect(target, pending, key, here)?.value ?? key.toRow(here);
+        if (!(home === null ? put(target.scope, key.row, value) : writeHomed(target, key, home, value, shown, put))) {
           args.logger.warn("projectConfig.account_setting_write_refused", { key: key.row });
           return "refused";
         }

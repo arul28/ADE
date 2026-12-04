@@ -28,6 +28,7 @@ import { SAMPLE_LANE_NAME, sampleBranchForPattern, sampleBranchPieces } from "..
 import { useBranchVarsAutosave } from "./useBranchVarsAutosave";
 import { BranchPreviewBar, BranchVarsEditor } from "./BranchVarsEditor";
 import { WhereButton, useWhereComputers } from "./where/WhereButton";
+import { useCurrentProject } from "../../lib/useCurrentProject";
 import { startSourceBranch } from "../lanes/laneStartOptions";
 import { LaneStartBranchField, LaneStartOnSwitch } from "../lanes/LaneStartPicker";
 import { ComposerPopover, PopItem } from "../lanes/createLaneComposerChips";
@@ -228,8 +229,8 @@ export function NewLaneSettingsSection() {
 }
 
 function useProjectName(snapshot: NewLaneDefaultsSnapshot | null): string {
-  const name = useAppStore((state) => state.project?.displayName?.trim());
-  return name || snapshot?.scope.repo?.split("/").pop() || "this project";
+  const { name } = useCurrentProject();
+  return name?.trim() || snapshot?.scope.repo?.split("/").pop() || "this project";
 }
 
 /** The fields of a branch-names change; null clears one. */
@@ -289,10 +290,16 @@ function BranchNameRows({
   flash: () => void;
   fail: (message: string) => void;
 }) {
-  const { pin } = useSettingsMachineScope();
+  const { pin, machineName } = useSettingsMachineScope();
   const projectRoot = useAppStore(selectActiveProjectRoot);
-  const { computers } = useWhereComputers();
+  const { computers: listed } = useWhereComputers();
   const names = snapshot.branchNames;
+  // The list can't be read offline, and a computer can be missing from it. The
+  // one these settings come from always counts: its own names still apply.
+  const here = names && snapshot.computer;
+  const computers = here && !listed.some((computer) => computer.id === here)
+    ? [{ id: here, name: machineName, isThis: pin?.kind !== "remote" }, ...listed]
+    : listed;
   // `defaults` is what the machine we asked uses, which may be its own names.
   const everywhere = names?.everywhere ?? snapshot.defaults;
   const known = computers.map((computer) => computer.id);
@@ -352,7 +359,7 @@ function BranchNameRows({
       {lines.map(({ ids, naming }, index) => (
         <BranchPatternRow
           key={ids[0]}
-          where={(flush) => (
+          where={(flush) => computers.length < 2 ? machineName : (
             <WhereButton
               setting="Branch names"
               computers={computers}

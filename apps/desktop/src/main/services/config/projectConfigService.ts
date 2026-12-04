@@ -3776,7 +3776,7 @@ export function createProjectConfigService({
      */
     resolveAccountSettingNotice(args: { key: string; choice: "use_local" | "keep" }): ProjectConfigSnapshot {
       const choice = args?.choice === "use_local" ? "use_local" : "keep";
-      const outcome = accountLayer && typeof args?.key === "string" ? accountLayer.resolve(args.key, choice) : "missing";
+      const outcome = accountLayer && typeof args?.key === "string" ? accountLayer.resolve(args.key, choice, readLocalFileConfig()) : "missing";
       if (outcome === "refused") {
         // The notice stays; the person can try again.
         throw new Error(`${BRAND.NAME} couldn't save this computer's value to your ${BRAND.NAME} account. Try again.`);

@@ -111,7 +111,7 @@ export function AccountSettingNotices({
             id: `account-setting-${notice.key}`,
             tone: "info",
             title: `${notice.label}: ${computer} had a different value.`,
-            detail: `${BRAND.NAME} now uses the value saved in your account for this repository.`,
+            detail: `${BRAND.NAME} now uses the value saved in your account.`,
             busy: busyKey === notice.key,
             error: busyKey === null && error ? error : undefined,
             actions: [

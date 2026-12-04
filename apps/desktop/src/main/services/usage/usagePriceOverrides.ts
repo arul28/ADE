@@ -40,6 +40,8 @@ export type UsagePriceOverridesFile = PriceOverridesList & {
   accountUserId?: string;
   /** The list this computer had before an account's replaced it. */
   own?: PriceOverridesList;
+  /** `own` has joined an account's list. Once is enough: a price removed there must not come back. */
+  ownJoined?: true;
   /** Models changed while the account could not be asked; they join its list when it can. */
   unsent?: { accountUserId: string; models: string[] };
 };
@@ -117,6 +119,7 @@ function loadPriceOverrides(): LoadedPriceOverrides {
     file = parsePriceOverridesFile(raw);
     if (isRecord(raw) && typeof raw.accountUserId === "string") file.accountUserId = raw.accountUserId;
     if (isRecord(raw) && isRecord(raw.own)) file.own = parsePriceOverridesFile(raw.own);
+    if (isRecord(raw) && raw.ownJoined === true) file.ownJoined = true;
     if (isRecord(raw) && isRecord(raw.unsent) && typeof raw.unsent.accountUserId === "string" && Array.isArray(raw.unsent.models)) {
       file.unsent = { accountUserId: raw.unsent.accountUserId, models: raw.unsent.models.filter((key): key is string => typeof key === "string") };
     }
@@ -178,10 +181,13 @@ function savePriceOverridesFile(file: UsagePriceOverridesFile): void {
 
 const listOf = ({ version, prices, aliases }: PriceOverridesList): PriceOverridesList => ({ version, prices, aliases });
 
+/** The list this computer made itself. */
+const ownList = (file: UsagePriceOverridesFile): PriceOverridesList | undefined => file.accountUserId ? file.own : listOf(file);
+
 /** `list` as the account's copy here, keeping aside the list this computer made itself. */
 function asAccountFile(list: PriceOverridesList, userId: string, before: UsagePriceOverridesFile): UsagePriceOverridesFile {
-  const own = before.accountUserId ? before.own : listOf(before);
-  return { ...listOf(list), accountUserId: userId, ...(own ? { own } : {}) };
+  const own = ownList(before);
+  return { ...listOf(list), accountUserId: userId, ...(own ? { own, ownJoined: true } : {}) };
 }
 
 /** The account's list, or undefined when it has none this build can read. */
@@ -201,7 +207,7 @@ function carry<T>(key: string, from: Record<string, T>, to: Record<string, T>): 
 /**
  * Brings this computer's file up to the account's list, and tells the usage
  * service when the prices changed. Changes the account has not had yet join
- * its list first. An account with no list changes nothing here, except that
+ * its list first, and once, the models only this computer had a price for. An account with no list changes nothing here, except that
  * another account's list goes away. Signed out, the prices stay as they are.
  */
 export function syncAccountPriceOverrides(): void {
@@ -210,20 +216,28 @@ export function syncAccountPriceOverrides(): void {
   if (!account || !userId) return;
   const file = loadPriceOverrides().file;
   const unsent = file.unsent?.accountUserId === userId ? file.unsent.models : [];
-  // Merging into a list this computer has not read yet could undo another computer's change.
-  if (unsent.length > 0 && !account.ready()) return;
   let list = readAccountList(account);
-  if (unsent.length > 0) {
-    const merged = list ?? listOf(file);
-    for (const key of unsent) {
-      carry(key, file.prices, merged.prices);
-      carry(key, file.aliases, merged.aliases);
-    }
-    if (fitsAccount(merged)) {
+  const own = file.ownJoined ? undefined : ownList(file);
+  const onlyHere = own && list
+    ? [...Object.keys(own.prices), ...Object.keys(own.aliases)].filter((key) => !(key in list!.prices) && !(key in list!.aliases))
+    : [];
+  if (unsent.length > 0 || onlyHere.length > 0) {
+    // Merging into a list this computer has not read yet could undo another computer's change.
+    if (!account.ready()) return;
+    const join = (mine: readonly string[]): PriceOverridesList | null => {
+      const merged = readAccountList(account) ?? listOf(file);
+      for (const [keys, from] of [[mine, own ?? file], [unsent, file]] as const) {
+        for (const key of keys) {
+          carry(key, from.prices, merged.prices);
+          carry(key, from.aliases, merged.aliases);
+        }
+      }
+      return fitsAccount(merged) ? merged : null;
+    };
+    const merged = join(onlyHere) ?? (unsent.length > 0 && onlyHere.length > 0 ? join([]) : null);
+    if (merged) {
       if (!account.write(ACCOUNT_SCOPE_ALL, PRICE_OVERRIDES_ACCOUNT_KEY, merged, { expectedAccountUserId: userId })) return;
       list = merged;
-    } else {
-      list = readAccountList(account);
     }
   }
   let next: UsagePriceOverridesFile;

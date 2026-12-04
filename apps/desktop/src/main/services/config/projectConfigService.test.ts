@@ -1848,6 +1848,16 @@ describe("projectConfigService - settings that follow the account", () => {
     noRemote.origin.url = null;
     const all = [a, b, noRemote];
 
+    // Paused and resumed elsewhere before this computer could take part: its own pause stays.
+    const before = makeAccountStore();
+    const late = makeComputer("pause-late", before, { ai: { chat: { scheduledWorkPaused: true } } });
+    before.rows.set("all|ai.chat.scheduledWorkPaused", false);
+    late.service.moveSettingsToAccount();
+    late.edit((local) => { local.github = { autoMapByBranch: true }; });
+    expect(paused(late)).toBe(true);
+    late.service.updateAiConfig({ chat: { scheduledWorkPaused: false } });
+    expect(paused(late)).toBe(false);
+
     all.forEach((computer) => computer.service.moveSettingsToAccount());
     a.edit((local) => { local.github = { autoMapByBranch: true }; });
     expect(all.map(paused)).toEqual([true, false, false]);
@@ -1881,12 +1891,26 @@ describe("projectConfigService - settings that follow the account", () => {
     expect(all.map(paused)).toEqual([true, false, true]);
   });
 
-  it("turning a provider off affects only that computer, in all its projects, starting from the list in effect", () => {
+  it("a whole-account setting keeps the value only this computer had in a notice, and the notice can put it back", () => {
+    const store = makeAccountStore();
+    store.rows.set("all|ai.chat.sendOnEnter", false);
+    const late = makeComputer("late", store, { ai: { chat: { sendOnEnter: true } } });
+    const value = () => late.service.get().effective.ai?.chat?.sendOnEnter;
+    // A save before the first move must not lose it either.
+    late.edit((local) => { local.github = { autoMapByBranch: true }; });
+    late.service.moveSettingsToAccount();
+    expect(value()).toBe(false);
+    expect(late.service.get().accountNotices).toEqual([expect.objectContaining({ kind: "account_setting", key: "ai.chat.sendOnEnter" })]);
+    late.service.resolveAccountSettingNotice({ key: "ai.chat.sendOnEnter", choice: "use_local" });
+    expect([value(), store.rows.get("all|ai.chat.sendOnEnter"), late.service.get().accountNotices]).toEqual([true, true, undefined]);
+  });
+
+  it("turning a provider off or on affects only that computer, in all its projects, and each project keeps its older list", () => {
     const store = makeAccountStore();
     store.rows.set(`${SCOPE}|ai.disabledProviders`, ["droid"]);
     const off = (computer: ReturnType<typeof makeComputer>) => computer.service.get().effective.ai?.disabledProviders ?? [];
     const laptop = makeComputer("laptop", store, {});
-    const laptopOther = makeComputer("laptop", store, {});
+    const laptopOther = makeComputer("laptop", store, { ai: { disabledProviders: ["cursor"] } });
     laptopOther.origin.url = "https://github.com/acme/other.git";
     // Personal chats and projects with no remote follow it too.
     const laptopNoRemote = makeComputer("laptop", store, {});
@@ -1895,13 +1919,14 @@ describe("projectConfigService - settings that follow the account", () => {
     for (const computer of [laptop, laptopOther, desktop]) computer.service.moveSettingsToAccount();
 
     laptop.service.updateAiConfig({ disabledProviders: [...off(laptop), "qwen"] });
-    expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([["droid", "qwen"], ["droid", "qwen"], ["droid"]]);
-    expect(off(laptopNoRemote)).toEqual(["droid", "qwen"]);
-    laptopNoRemote.service.updateAiConfig({ disabledProviders: ["qwen"] });
-    expect([off(laptop), off(desktop)]).toEqual([["qwen"], ["droid"]]);
+    expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([["droid", "qwen"], ["cursor", "qwen"], ["droid"]]);
+    expect(off(laptopNoRemote)).toEqual(["qwen"]);
+    laptopNoRemote.service.updateAiConfig({ disabledProviders: [] });
+    expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([["droid"], ["cursor"], ["droid"]]);
     // Everything on again: the older row for the repository must not turn one off.
     laptop.service.updateAiConfig({ disabledProviders: [] });
     laptop.service.moveSettingsToAccount();
-    expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([[], [], ["droid"]]);
+    laptopOther.service.moveSettingsToAccount();
+    expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([[], ["cursor"], ["droid"]]);
   });
 });
