@@ -675,6 +675,7 @@ struct AppControlViewer: View {
       updateLifecycle()
       updateIdleTimer()
     }
+    .notesLaneWatching(laneId: laneId, using: syncService)
     .onDisappear {
       stopSession()
       if !isPreview { UIApplication.shared.isIdleTimerDisabled = false }

@@ -198,6 +198,21 @@ extension SyncService {
     return isCloudFleetKey(focusedMachineKey) ? ADECloudMachine.name : focusedMachineAccountName ?? "your computer"
   }
 
+  /// A person watches one of the lane's screens on this phone. Only a DAEX
+  /// Cloud computer counts it, to stay awake; it never wakes one. A lost one is
+  /// followed by the next, a minute later.
+  func noteLaneWatching(laneId: String) async {
+    guard isCloudFleetKey(workParseRemoteLaneId(laneId)?.machineKey ?? focusedMachineKey),
+      laneCommandDescriptor("workTools.noteWatching", laneId: laneId)?.policy.allowsPhone == true
+    else { return }
+    _ = try? await sendCommand(
+      action: "workTools.noteWatching",
+      args: ["laneId": laneId],
+      disconnectOnTimeout: false,
+      timeoutNanoseconds: Self.workToolsRequestTimeoutNanoseconds
+    )
+  }
+
   /// The paired machines (fleet keys) with a copy of the open project: the
   /// account's copies first (the main copy first), then every machine whose
   /// roster lists the repository. The focused machine is left out; it has its

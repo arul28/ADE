@@ -31,6 +31,11 @@ import { markExpected } from "../../../shared/expectedError";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
 import { captureWebPreConnectStep } from "../preConnectAnalytics";
+import { personActiveWithin } from "../../state/sponsoredPresence";
+
+/** The desktop's own limit (`PERSON_ACTIVE_WITHIN_S`), and the one for input this window can't see. */
+const PERSON_ACTIVE_MS = 3 * 60_000;
+const PERSON_IN_FRAME_MS = 30 * 60_000;
 
 /**
  * `window.ade.cloud` for the web app: enough for Settings › ADE Cloud (the
@@ -683,6 +688,10 @@ export function createWebCloudNamespace(
     },
     setPhoneProvider: (provider) => billing.setPhoneProvider(provider),
     pickPlanCleanup: (input) => billing.pickPlanCleanup(input),
+    // "Still watching", as the desktop's. A cloud Mac's page is another site's: input in it never
+    // reaches this window, so a person driving the Mac counts for longer.
+    personIsHere: async () =>
+      document.hasFocus() && personActiveWithin(document.activeElement?.tagName === "IFRAME" ? PERSON_IN_FRAME_MS : PERSON_ACTIVE_MS),
     // A running DAEX Cloud Mac's screen, straight from the account server (no pin, no wake), as the desktop asks it.
     macView: async (instanceId, input) => {
       const answer = await runAdeCloudAccountCall(cloudApi(), { call: "macView", instanceId, control: input?.control === true });

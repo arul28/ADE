@@ -75,7 +75,7 @@ export const WORK_TOOLS_MAC_DESKTOP_CONTROL_HINT = "Take over here, or watch fro
 
 /** Empty state when this machine has no desktop attached at all. */
 export const WORK_TOOLS_NO_DESKTOP_MESSAGE =
-  `Tools run on the desktop. Open ${BRAND.NAME} on your Mac to see them here.`;
+  `Tools run on the desktop. Open ${BRAND.NAME} on your computer to see them here.`;
 
 /** A lane-state read failed: the machine dropped or its brain is restarting. */
 export const WORK_TOOLS_UNREACHABLE_MESSAGE = "Can't reach this machine right now. Retrying…";
@@ -134,15 +134,15 @@ export function workToolsUnavailableMessage(
       return "Couldn't read the browser's state.";
     case "desktop_not_attached_for_project":
       // Distinct from the default on purpose: ADE Desktop *is* running, it just
-      // doesn't have this project open, so "open ADE on your Mac" would send the
+      // doesn't have this project open, so "open ADE on your computer" would send the
       // user to look at an app that is already in front of them.
-      return `${BRAND.NAME} Desktop doesn't have this project open. Open it on your Mac to see its tabs.`;
+      return `${BRAND.NAME} Desktop doesn't have this project open. Open it on your computer to see its tabs.`;
     case "browser_pane_not_opened":
       // The project IS open on the desktop; only the Browser pane is unused, so
       // the instruction is one click, not "open the project".
       return "Open the Browser tool on the desktop to see tabs here.";
     default:
-      return `The browser runs in ${BRAND.NAME} Desktop. Open ${BRAND.NAME} on your Mac to see its tabs.`;
+      return `The browser runs in ${BRAND.NAME} Desktop. Open ${BRAND.NAME} on your computer to see its tabs.`;
   }
 }
 

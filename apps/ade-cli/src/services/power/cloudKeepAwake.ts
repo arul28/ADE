@@ -225,7 +225,8 @@ export function cloudRemoteUseKind(domain: string | null | undefined, action: st
   // a steer, an answer or its terminal is work; its reads and the agent's own reports are not.
   if (domain === "personalChats") return PERSONAL_CHAT_WORK.has(action) ? "work" : null;
   // A person watching a tool (Linux Desktop, a preview) keeps an awake computer awake.
-  if (domain === "work_tools" && action === "noteWatching") return "work";
+  // `workTools` is the same call from the phone or DAEX on the web.
+  if ((domain === "work_tools" || domain === "workTools") && action === "noteWatching") return "work";
   // A draft's keystrokes (`prewarmDraft`), or a keystroke in an open chat
   // (`warmupModel` with `sdkOnly`, which a composer repeats while the person
   // types). Any other warmup (Cursor's, when its tile is only viewed) is not use.

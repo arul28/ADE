@@ -3704,6 +3704,7 @@ export type SyncRemoteCommandAction =
   | "workTools.sendBrowserTabInput"
   | "workTools.listDevServers"
   | "workTools.openBrowserTab"
+  | "workTools.noteWatching"
   // Proof records for the hosted web client's citations and scene stills. Read-only;
   // the desktop reads the same list through its own IPC.
   | "computerUse.listArtifacts"

@@ -246,6 +246,7 @@ struct AndroidDeviceViewer: View {
       .onChange(of: model.notice) { _, notice in
         if let notice { stageTouch.flashHint(notice, haptic: .warning) }
       }
+      .notesLaneWatching(laneId: laneId, using: syncService)
       .onDisappear {
         tracker.cancelTasks()
         model.stop()

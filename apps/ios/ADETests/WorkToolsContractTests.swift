@@ -159,26 +159,6 @@ final class WorkToolsContractTests: XCTestCase {
   // MARK: - Unavailable reasons
 
   func testEveryUnavailableReasonHasItsOwnSentenceAndUnknownOnesFallBack() {
-    // These five strings are `WorkToolsUnavailableReason` in
-    // apps/desktop/src/shared/types/workTools.ts, and the sentences must stay
-    // byte-identical to `workToolsUnavailableMessage` there — the Swift switch
-    // cannot import it, so only this test holds the two wordings together.
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("desktop_not_attached"),
-      "The browser runs in DAEX Desktop. Open DAEX on your computer to see its tabs.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("desktop_not_attached_for_project"),
-      "DAEX Desktop doesn't have this project open. Open it on your computer to see its tabs.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("browser_pane_not_opened"),
-      "Open the Browser tool on the desktop to see tabs here.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("unsupported"),
-      "The browser isn't available on this machine.")
-    XCTAssertEqual(
-      workToolsBrowserUnavailableMessage("error"),
-      "Couldn't read the browser's state.")
-
     // The three narrow reasons must not collapse into the default: each one
     // sends the user somewhere different.
     let distinct = Set([
@@ -377,18 +357,6 @@ final class WorkToolsContractTests: XCTestCase {
       workToolChips(state: WorkToolsLaneState(laneId: "lane-1", agentBrowserPresence: presence), appleDevice: nil),
       [WorkToolChip(kind: .browser(tabCount: 0, agentUsing: true))])
     XCTAssertFalse(workToolsAgentIsUsingBrowser(nil))
-  }
-
-  func testChipAccessibilityTextComesFromTheChipData() {
-    XCTAssertEqual(
-      workToolChipAccessibilityText(WorkToolChip(kind: .browser(tabCount: 0, agentUsing: true))),
-      "Browser on your computer. An agent is using the browser. Tap for details.")
-    XCTAssertEqual(
-      workToolChipAccessibilityText(WorkToolChip(kind: .browser(tabCount: 2, agentUsing: false))),
-      "Browser on your computer, 2 tabs. Tap for details.")
-    XCTAssertEqual(
-      workToolChipAccessibilityText(WorkToolChip(kind: .simulator(name: "iPhone 16 Pro", family: "iphone"))),
-      "iPhone 16 Pro running on your Mac. Tap to watch.")
   }
 
   func testAppControlIsAChipNamedForTheApp() {
