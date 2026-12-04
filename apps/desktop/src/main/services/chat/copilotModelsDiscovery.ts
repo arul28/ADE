@@ -185,7 +185,7 @@ export async function refreshCopilotModelCatalog(args: {
       return writeCopilotModelCatalogCache(descriptors, login);
     } catch (error) {
       args.logger?.warn("agent_chat.copilot_model_cache_write_failed", { error: error instanceof Error ? error.message : String(error) });
-      return { savedAt: Date.now(), descriptors, login };
+      return rememberCopilotModelCatalogCache({ savedAt: nextCopilotCacheSavedAt(), descriptors, login });
     }
   } finally {
     releaseCopilotSdkConnection(connection.poolKey, connection.generation);
@@ -204,6 +204,45 @@ const COPILOT_MODELS_CACHE_FILE = "copilot-model-catalog-cache.json";
 /** `login` is Copilot's own current login when the list was read (`host:login`), or null when it had none (the GitHub CLI's). */
 export type CopilotModelCatalogCache = { savedAt: number; descriptors: ModelDescriptor[]; login: string | null };
 
+// Shared across aiIntegrationService and agentChatService in the same process,
+// keyed by cache path so tests with separate ADE_HOME dirs stay isolated.
+let memoryCopilotModelsCache: { filePath: string; cache: CopilotModelCatalogCache } | null = null;
+let copilotCatalogGenerationCounter = 0;
+let copilotCacheInvalidatedAt = 0;
+
+/** Moves whenever this process saves a Copilot model list, so `agentChatService`'s cached catalog knows to rebuild. */
+export function copilotModelCatalogGeneration(): number {
+  return copilotCatalogGenerationCounter;
+}
+
+/** Timestamp of the last explicit Copilot sign-in/model invalidation in this process. */
+export function copilotModelCatalogInvalidatedAt(): number {
+  return copilotCacheInvalidatedAt;
+}
+
+function nextCopilotCacheSavedAt(): number {
+  // Strictly after the last invalidation, even when a sign-in and its refresh
+  // land in the same millisecond.
+  return Math.max(Date.now(), copilotCacheInvalidatedAt + 1);
+}
+
+/**
+ * Drop the in-memory Copilot model list after a sign-in change so neither
+ * `aiIntegrationService` nor `agentChatService` serves the previous login's list.
+ */
+export function invalidateCopilotModelCatalogCache(): void {
+  memoryCopilotModelsCache = null;
+  copilotCacheInvalidatedAt = Date.now();
+  copilotCatalogGenerationCounter += 1;
+}
+
+function rememberCopilotModelCatalogCache(cache: CopilotModelCatalogCache): CopilotModelCatalogCache {
+  const filePath = resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE);
+  memoryCopilotModelsCache = { filePath, cache };
+  copilotCatalogGenerationCounter += 1;
+  return cache;
+}
+
 /**
  * Copilot's own current login on this machine (`copilot login`, kept in its
  * config.json), as `host:login`, or null when it has none and signs in with
@@ -215,10 +254,9 @@ export async function copilotLoginKey(env: NodeJS.ProcessEnv = process.env): Pro
   return current ? `${current.host}:${current.login}` : null;
 }
 
-/** The last model list Copilot gave this machine, or null when there is none. */
-export function readCopilotModelCatalogCache(): CopilotModelCatalogCache | null {
+function readCopilotModelCatalogDiskCache(filePath: string): CopilotModelCatalogCache | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE), "utf8")) as Record<string, unknown>;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
     if (parsed.version !== COPILOT_MODELS_CACHE_VERSION || typeof parsed.savedAt !== "number" || !Array.isArray(parsed.descriptors)) return null;
     const login = typeof parsed.login === "string" ? parsed.login : null;
     const descriptors = parsed.descriptors.filter((entry): entry is ModelDescriptor => Boolean(
@@ -231,6 +269,15 @@ export function readCopilotModelCatalogCache(): CopilotModelCatalogCache | null 
   }
 }
 
+/** The last model list Copilot gave this machine, or null when there is none. */
+export function readCopilotModelCatalogCache(): CopilotModelCatalogCache | null {
+  const filePath = resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE);
+  const disk = readCopilotModelCatalogDiskCache(filePath);
+  const memory = memoryCopilotModelsCache?.filePath === filePath ? memoryCopilotModelsCache.cache : null;
+  if (disk && memory) return disk.savedAt >= memory.savedAt ? disk : memory;
+  return disk ?? memory;
+}
+
 /** The saved model list when it is the current Copilot login's, else null (a terminal `copilot login` to someone else). */
 export async function readCopilotModelCatalogCacheForLogin(env: NodeJS.ProcessEnv = process.env): Promise<CopilotModelCatalogCache | null> {
   const cache = readCopilotModelCatalogCache();
@@ -239,7 +286,7 @@ export async function readCopilotModelCatalogCacheForLogin(env: NodeJS.ProcessEn
 
 /** Save a live model list so the next read (and the next launch) serves it without a Copilot runtime. */
 export function writeCopilotModelCatalogCache(descriptors: ModelDescriptor[], login: string | null): CopilotModelCatalogCache {
-  const next = { savedAt: Date.now(), descriptors, login };
+  const next = { savedAt: nextCopilotCacheSavedAt(), descriptors, login };
   writeTextAtomic(resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE), JSON.stringify({ version: COPILOT_MODELS_CACHE_VERSION, ...next }));
-  return next;
+  return rememberCopilotModelCatalogCache(next);
 }

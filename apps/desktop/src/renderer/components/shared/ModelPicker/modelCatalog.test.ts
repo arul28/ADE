@@ -958,4 +958,51 @@ describe("ensureRuntimeCatalogDescriptors", () => {
     const second = descriptorsFromAgentChatModelCatalog(catalog, undefined, "machine-a");
     expect(second.models.find((model) => model.id === id)?.contextWindow).toBe(424242);
   });
+
+  it("keeps Copilot stale when a refresh returns no Copilot models or the host marks the catalog stale", () => {
+    resetModelPickerRuntimeCatalogForTests();
+    rememberRuntimeCatalog({
+      fetchedAt: "2026-05-18T00:00:00.000Z",
+      stale: false,
+      groups: [],
+    } as unknown as AgentChatModelCatalog, { mode: "force", refreshProvider: "copilot" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(false);
+
+    const copilotCatalog = (stale: boolean) => ({
+      fetchedAt: "2026-05-18T00:00:01.000Z",
+      stale,
+      groups: [{
+        key: "copilot",
+        displayName: "GitHub Copilot",
+        providers: [{
+          key: "github-copilot",
+          displayName: "GitHub Copilot",
+          badgeColor: "#8250df",
+          modelCount: 1,
+          subsections: [{
+            key: "default",
+            label: "GitHub Copilot",
+            models: [{
+              id: "github-copilot/auto",
+              runtimeModelId: "auto",
+              provider: "copilot",
+              providerKey: "github-copilot",
+              groupKey: "copilot",
+              displayName: "Auto",
+              isDefault: true,
+              isAvailable: true,
+            }],
+          }],
+        }],
+      }],
+    } as unknown as AgentChatModelCatalog);
+
+    rememberRuntimeCatalog(copilotCatalog(false), { mode: "force", refreshProvider: "copilot" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(true);
+
+    // When a later cached read reports host-side staleness (e.g. background
+    // Copilot model discovery landed), the provider is no longer fresh.
+    rememberRuntimeCatalog(copilotCatalog(true), { mode: "cached" });
+    expect(runtimeCatalogProviderIsFresh("copilot")).toBe(false);
+  });
 });

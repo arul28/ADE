@@ -355,7 +355,7 @@ function shouldMarkRefreshProviderFresh(
   provider: AgentChatModelCatalogRefreshProvider,
   cursorFlavor?: "sdk" | "cli",
 ): boolean {
-  if (provider !== "cursor") return true;
+  if (provider !== "cursor" && provider !== "copilot") return true;
   return catalogContainsRefreshProvider(catalog, provider, cursorFlavor);
 }
 
@@ -388,7 +388,7 @@ export function runtimeCatalogProviderIsFresh(
   scopeKey: string = DEFAULT_RUNTIME_CATALOG_SCOPE,
 ): boolean {
   const scope = peekRuntimeCatalogScope(scopeKey);
-  if (!scope) return false;
+  if (!scope || scope.invalidated || scope.catalog?.stale === true) return false;
   if (provider === "cursor") {
     if (!scope.catalog || !catalogContainsRefreshProvider(scope.catalog, provider, cursorFlavor)) {
       return false;
@@ -399,6 +399,9 @@ export function runtimeCatalogProviderIsFresh(
       const at = scope.cursorSourceRefreshedAt.get(source);
       return Boolean(at && Date.now() - at <= ttl);
     });
+  }
+  if (provider === "copilot" && (!scope.catalog || !catalogContainsRefreshProvider(scope.catalog, "copilot"))) {
+    return false;
   }
   const refreshedAt = scope.providerRefreshedAt.get(provider);
   return Boolean(refreshedAt && Date.now() - refreshedAt <= runtimeCatalogRefreshTtlMs(provider));

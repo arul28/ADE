@@ -14,6 +14,7 @@
  * again on the next status read, and for some providers that starts one.
  */
 import { ACP_PROVIDER_IDS, type AcpProviderId } from "../../../shared/acpProviderMetadata";
+import { invalidateCopilotModelCatalogCache } from "../chat/copilotModelsDiscovery";
 import { clearDroidCliModelsCache } from "../chat/droidModelsDiscovery";
 import { invalidateCliAuthStatusCache } from "./authDetector";
 import { resetAcpAuthProbeCache } from "./acpAuthProbe";
@@ -70,8 +71,9 @@ export function noteProviderModelsChanged(provider: string): void {
       .then((discovery) => discovery.markAcpModelCatalogStale(id))
       .catch(() => undefined);
   }
-  // Droid's list is kept on disk across restarts; a new login must not read the old one.
+  // Droid's and Copilot's lists are kept on disk/memory across reads; a new login must not read the old one.
   if (id === "droid") clearDroidCliModelsCache();
+  if (id === "copilot") invalidateCopilotModelCatalogCache();
   generation += 1;
   modelsGeneration += 1;
   providerGenerations.set(id, (providerGenerations.get(id) ?? 0) + 1);

@@ -1897,7 +1897,14 @@ import { copilotPersonAnswer } from "./copilotSdkProtocol";
 import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
 import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, copilotTurnOwnPaths, isCopilotFusionPassEvent, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
 import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel, copilotShellRequestReadsOnly } from "./copilotSdkPermissions";
-import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, readCopilotModelCatalogCacheForLogin, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
+import {
+  copilotModelCatalogGeneration,
+  copilotModelCatalogInvalidatedAt,
+  copilotSdkModelDescriptors,
+  readCopilotModelCatalogCache,
+  readCopilotModelCatalogCacheForLogin,
+  refreshCopilotModelCatalog,
+} from "./copilotModelsDiscovery";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
 import { pinnedToolDownload, pinnedToolInstallGeneration } from "../../../../../ade-cli/src/services/tools/onDemand";
 import { holdToolInstallsWhileRunning } from "../../../../../ade-cli/src/services/tools/inUse";
@@ -87526,6 +87533,7 @@ export function createAgentChatService(args: {
   const modelCatalogInputsKey = (modelsGeneration: number, effectiveConfig: EffectiveProjectConfig): string => [
     modelsGeneration,
     openCodeInventoryGeneration(projectRoot),
+    copilotModelCatalogGeneration(),
     openCodeInstalledForCatalog() ? "oc" : "-",
     [...(effectiveConfig.ai?.disabledProviders ?? [])].sort().join(","),
   ].join("|");
@@ -87619,6 +87627,7 @@ export function createAgentChatService(args: {
       });
     }
     if (refreshProvider) {
+      if (refreshProvider === "copilot" && !modelCatalogContainsRefreshProvider(modelCatalogCache, "copilot")) return true;
       const refreshedAt = modelCatalogProviderRefreshedAt.get(refreshProvider);
       return !refreshedAt || Date.now() - refreshedAt > modelCatalogRefreshTtlMs(refreshProvider);
     }
@@ -87634,12 +87643,20 @@ export function createAgentChatService(args: {
     stale,
   });
 
+  // Moves when an active Copilot model read gets a live-backed list (either a
+  // fresh SDK probe or a recent cache from the same login after any sign-in).
+  let copilotActiveRefreshSuccessGen = 0;
+
   const shouldMarkModelCatalogProviderFresh = (
     catalog: AgentChatModelCatalog,
     refreshProvider: AgentChatModelCatalogRefreshProvider | undefined,
     cursorSource?: AgentChatCursorModelSource,
+    options?: { copilotProbedLive?: boolean },
   ): boolean => {
     if (!refreshProvider) return true;
+    if (refreshProvider === "copilot") {
+      return options?.copilotProbedLive === true && modelCatalogContainsRefreshProvider(catalog, "copilot");
+    }
     if (refreshProvider !== "cursor") return true;
     return modelCatalogContainsRefreshProvider(catalog, refreshProvider, cursorSource);
   };
@@ -87850,17 +87867,34 @@ export function createAgentChatService(args: {
 
     if (provider === "copilot") {
       try {
+        const baseEnv = userProcessEnv();
         const descriptors = args.activateRuntime
           ? await (async () => {
-              const baseEnv = userProcessEnv();
+              // Reuse a recent live-discovered list for the current login on
+              // automatic stale refreshes (e.g. after aiIntegrationService
+              // finished discovery), while an explicit user Refresh always
+              // queries Copilot live.
+              if (!args.recheckAuth) {
+                const fresh = await readCopilotModelCatalogCacheForLogin(baseEnv);
+                if (
+                  fresh
+                  && fresh.savedAt > copilotModelCatalogInvalidatedAt()
+                  && Date.now() - fresh.savedAt < MODEL_CATALOG_REFRESH_TTL_MS
+                ) {
+                  copilotActiveRefreshSuccessGen += 1;
+                  return fresh.descriptors;
+                }
+              }
               const runtime = resolveCopilotSdkRuntime({ env: baseEnv });
               // A list read never starts the runtime's download.
               if (runtime.source === "fallback-command") return (await readCopilotModelCatalogCacheForLogin(baseEnv))?.descriptors ?? copilotSdkModelDescriptors([]);
               try {
-                return (await refreshCopilotModelCatalog({
+                const refreshed = await refreshCopilotModelCatalog({
                   cliPath: runtime.path,
                   baseDirectory: copilotConfigHome({ env: baseEnv }), baseEnv, logger,
-                })).descriptors;
+                });
+                copilotActiveRefreshSuccessGen += 1;
+                return refreshed.descriptors;
               } catch (error) {
                 // A failed read keeps this login's last list.
                 const saved = await readCopilotModelCatalogCacheForLogin(baseEnv);
@@ -87871,7 +87905,7 @@ export function createAgentChatService(args: {
             })()
           // Without a probe, serve the account's last real list: a paid plan's
           // models (and their context tiers) must not collapse to Auto.
-          : (await readCopilotModelCatalogCacheForLogin(userProcessEnv()))?.descriptors ?? copilotSdkModelDescriptors([]);
+          : (await readCopilotModelCatalogCacheForLogin(baseEnv))?.descriptors ?? copilotSdkModelDescriptors([]);
         // The catalog builds rows from the registry, so the live list must be in it.
         replaceDynamicCopilotModelDescriptors(descriptors);
         return descriptors.map((d, index) => ({
@@ -88240,6 +88274,7 @@ export function createAgentChatService(args: {
       "devin",
       "antigravity",
     ] as ModelProviderGroup[]).filter((provider) => !providerIsDisabled(provider));
+    const copilotActiveRefreshBefore = copilotActiveRefreshSuccessGen;
     const readModelsByProvider = await Promise.all(
       catalogProviders.map(async (provider) => {
         const read = await (async () => {
@@ -88256,7 +88291,7 @@ export function createAgentChatService(args: {
               // Only a person's Refresh for this provider checks a cached
               // sign-in verdict again and skips the backoff; a `force` read
               // the host or the picker schedules for a stale catalog does not.
-              ...(isAcpChatProvider(provider) && mode === "force" && refreshProvider === provider
+              ...((isAcpChatProvider(provider) || provider === "copilot") && mode === "force" && refreshProvider === provider
                 && catalogArgs?.userRefresh === true
                 ? { recheckAuth: true }
                 : {}),
@@ -88273,6 +88308,7 @@ export function createAgentChatService(args: {
         return { provider, models: read };
       }),
     );
+    const copilotProbedLive = copilotActiveRefreshSuccessGen !== copilotActiveRefreshBefore;
 
     const effectiveConfig = projectConfigService.get().effective;
     const opencodeInventory = await (async () => {
@@ -88590,8 +88626,21 @@ export function createAgentChatService(args: {
     modelCatalogBuiltInputsKey = inputsKeyAtBuild;
     modelCatalogInputsChangedMemo = null;
     if (modelManifestGeneration === manifestGenerationAtStart) modelCatalogManifestStale = false;
-    if (mode !== "cached" && shouldMarkModelCatalogProviderFresh(catalog, refreshProvider, catalogArgs?.cursorSource)) {
-      markModelCatalogProviderFresh(refreshProvider, Date.now(), catalogArgs?.cursorSource);
+    // Only mark providers fresh when this build actually probed them: a passive
+    // `mode: "refresh-stale"` build with no `refreshProvider` never activates
+    // dynamic providers (`activateAllDynamic` is false), so marking them fresh
+    // would silence later provider-rail refreshes for the full TTL.
+    if (refreshProvider) {
+      if (mode !== "cached" && shouldMarkModelCatalogProviderFresh(catalog, refreshProvider, catalogArgs?.cursorSource, { copilotProbedLive })) {
+        markModelCatalogProviderFresh(refreshProvider, Date.now(), catalogArgs?.cursorSource);
+      }
+    } else if (activateAllDynamic) {
+      const refreshedAt = Date.now();
+      for (const provider of MODEL_CATALOG_REFRESH_PROVIDERS) {
+        if (shouldMarkModelCatalogProviderFresh(catalog, provider, catalogArgs?.cursorSource, { copilotProbedLive })) {
+          markModelCatalogProviderFresh(provider, refreshedAt, catalogArgs?.cursorSource);
+        }
+      }
     }
     return catalog;
   };

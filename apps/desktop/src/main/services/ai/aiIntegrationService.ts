@@ -1009,6 +1009,8 @@ const COPILOT_MODELS_FAILURE_BACKOFF_MS = 15 * 60_000;
 let copilotModelsLoginGeneration = 0;
 /** Copilot's own login at the last model read (`copilotLoginKey`); undefined before the first. */
 let copilotModelsLogin: string | null | undefined;
+/** When Copilot's login last changed here; older saved caches cannot replace the invalidated list. */
+let copilotModelsInvalidatedAt = 0;
 
 type AiStatusPhaseTiming = {
   name: string;
@@ -1254,9 +1256,20 @@ export function createAiIntegrationService(args: {
     if (copilotModelsLoginGeneration !== providerLoginGeneration("copilot") || (copilotModelsLogin !== undefined && copilotModelsLogin !== copilotLogin)) {
       copilotModelsLoginGeneration = providerLoginGeneration("copilot");
       copilotModelsFailedAt = 0;
+      copilotModelsInvalidatedAt = Date.now();
       if (copilotModelsCache) copilotModelsCache = { ...copilotModelsCache, savedAt: 0 };
     }
     copilotModelsLogin = copilotLogin;
+    // Pick up a fresher list that chat.modelCatalog discovered in the same process.
+    const latestCopilotCache = readCopilotModelCatalogCache();
+    if (
+      latestCopilotCache
+      && latestCopilotCache.login === copilotLogin
+      && latestCopilotCache.savedAt > copilotModelsInvalidatedAt
+      && (!copilotModelsCache || latestCopilotCache.savedAt > copilotModelsCache.savedAt)
+    ) {
+      copilotModelsCache = latestCopilotCache;
+    }
     // A list read under another login is that account's: never serve it, not
     // even while the new read runs or after it fails.
     if (copilotModelsCache && copilotModelsCache.login !== copilotLogin) {
@@ -1270,13 +1283,15 @@ export function createAiIntegrationService(args: {
         if (!copilotModelsRequest && Date.now() - copilotModelsFailedAt >= COPILOT_MODELS_FAILURE_BACKOFF_MS) {
           copilotModelsRequest = (async () => {
             const baseEnv = { ...process.env };
-            copilotModelsCache = await refreshCopilotModelCatalog({
+            const refreshed = await refreshCopilotModelCatalog({
               cliPath: copilotExecutable.path,
               baseDirectory: copilotConfigHome({ env: baseEnv }),
               baseEnv,
               logger,
             });
-            return copilotModelsCache.descriptors;
+            copilotModelsCache = refreshed;
+            replaceDynamicCopilotModelDescriptors(refreshed.descriptors);
+            return refreshed.descriptors;
           })().finally(() => { copilotModelsRequest = null; });
           void copilotModelsRequest.catch((error) => {
             copilotModelsFailedAt = Date.now();
