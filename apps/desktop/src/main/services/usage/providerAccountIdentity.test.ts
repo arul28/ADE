@@ -319,5 +319,6 @@ describe("usageProviderAccountUrl", () => {
     expect(usageProviderAccountUrl("copilot")).toBe("https://github.com/settings/copilot");
     expect(usageProviderAccountUrl("grok")).toBe("https://grok.com");
     expect(usageProviderAccountUrl("opencode")).toBe("https://opencode.ai");
+    expect(usageProviderAccountUrl("antigravity")).toBe("https://one.google.com/ai/credits");
   });
 });

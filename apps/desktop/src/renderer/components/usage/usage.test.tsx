@@ -444,6 +444,7 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       const segment = await screen.findByRole("button", { name: /Weekly · dev@example.com: 37% left/ });
       fireEvent.click(segment);
 
@@ -487,6 +488,7 @@ describe("usage components", () => {
       vi.mocked(window.ade.usage.noteDemand).mockResolvedValue(snapshot);
 
       const { container } = render(<MountedBand />);
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       const meter = await screen.findByRole("button", { name: /Weekly · dev@example.com: 37% left/ });
       fireEvent.focus(meter);
 
@@ -549,6 +551,7 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       // An account is its email, never the nickname a machine gave it: two
       // machines can name one login differently.
       expect(await screen.findByText("personal@example.com")).toBeTruthy();
@@ -569,15 +572,15 @@ describe("usage components", () => {
     });
 
     /**
-     * The bars stay neutral while a window has room and only turn amber at 20%
-     * left and red at 5% — one rule for every provider, the same as the kit
-     * meters and the header ring.
+     * Bars wear the provider's brand colour while a window has room and shift
+     * to amber at 20% left and red at 5% — one rule for every provider, matching
+     * the top-bar rings and bento deck gauges.
      */
     it.each([
-      { percentUsed: 63, left: 37, fill: "var(--kit-fill)" },
+      { percentUsed: 63, left: 37, fill: providerColor("codex", "dark") },
       { percentUsed: 85, left: 15, fill: "var(--kit-warn)" },
       { percentUsed: 97, left: 3, fill: "var(--kit-crit)" },
-    ])("colours a bar with $left% left by headroom, not by provider", async ({ percentUsed, left, fill }) => {
+    ])("colours a bar with $left% left by provider brand and headroom thresholds", async ({ percentUsed, left, fill }) => {
       const snapshot = makeQuotaPanelSnapshot();
       snapshot.windows = snapshot.windows.map((window) =>
         window.provider === "codex" ? { ...window, percentUsed } : window,
@@ -586,13 +589,22 @@ describe("usage components", () => {
       vi.mocked(window.ade.usage.noteDemand).mockResolvedValue(snapshot);
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Claude details/ }));
       const claude = await screen.findByRole("button", {
         name: /Weekly · this machine: 80% left/,
       });
-      expect(claude.style.getPropertyValue("--usage-fill")).toBe("var(--kit-fill)");
+      expect(claude.style.getPropertyValue("--usage-fill")).toBe(providerColor("claude", "dark"));
+      expect(claude.querySelector<HTMLElement>(".kit-meter > span")?.style.background).toBeTruthy();
 
-      const codex = screen.getByRole("button", { name: new RegExp(`Weekly · this machine: ${left}% left`) });
+      fireEvent.click(screen.getByRole("button", { name: /Expand Codex details/ }));
+      const codex = await screen.findByRole("button", { name: new RegExp(`Weekly · this machine: ${left}% left`) });
       expect(codex.style.getPropertyValue("--usage-fill")).toBe(fill);
+      const codexMeter = codex.querySelector<HTMLElement>(".kit-meter");
+      if (left > 20) {
+        expect(codexMeter?.querySelector<HTMLElement>("span")?.style.background).toBeTruthy();
+      } else {
+        expect(codexMeter?.dataset.level).toBe(left <= 5 ? "crit" : "warn");
+      }
     });
 
     /**
@@ -633,6 +645,7 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Claude details/ }));
       // Only the account holding resets has the row; it counts what can be
       // used now apart from what waits.
       const rows = await screen.findAllByRole("button", { name: /Resets/, expanded: false });
@@ -687,6 +700,7 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       // An older host sends only the count: the reset still shows and spends.
       fireEvent.click(await screen.findByRole("button", { name: /Resets/ }));
       fireEvent.click(screen.getByRole("button", { name: "Use one" }));
@@ -723,6 +737,7 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       const segment = await screen.findByRole("button", { name: /Weekly · dev@example.com: 37% left/ });
       fireEvent.focus(segment);
       const popover = screen.getByRole("dialog", { name: "Weekly details" });
@@ -755,14 +770,25 @@ describe("usage components", () => {
           url: "https://chatgpt.com/codex/cloud/settings/analytics#usage",
         },
       ];
-      snapshot.windows = snapshot.windows.map((window) =>
-        window.provider === "codex" ? { ...window, accountId: "codex:dev@example.com" } : window,
-      );
+      snapshot.windows = [
+        ...snapshot.windows.map((window) =>
+          window.provider === "codex" ? { ...window, accountId: "codex:dev@example.com" } : window,
+        ),
+        {
+          provider: "codex",
+          windowType: "five_hour",
+          accountId: "codex:dev@example.com",
+          percentUsed: 25,
+          resetsAt: "2099-05-08T12:00:00.000Z",
+          resetsInMs: 3 * 3_600_000,
+        },
+      ];
       vi.mocked(window.ade.usage.getSnapshot).mockResolvedValue(snapshot);
       vi.mocked(window.ade.usage.noteDemand).mockResolvedValue(snapshot);
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       const meter = await screen.findByRole("button", { name: /Weekly · dev@example.com: 37% left/ });
       fireEvent.mouseEnter(meter.parentElement!);
       // Opens on a resting pointer, not the instant a bar is crossed.
@@ -775,7 +801,7 @@ describe("usage components", () => {
 
       // On the way to the panel the pointer can cross another bar. Passing over
       // it must not swap the panel out (that is what made it unreachable).
-      const other = screen.getByRole("button", { name: /Weekly · this machine/ });
+      const other = screen.getByRole("button", { name: /5-hour · dev@example.com/ });
       fireEvent.mouseEnter(other.parentElement!);
       fireEvent.mouseLeave(other.parentElement!, { relatedTarget: popover });
       fireEvent.mouseEnter(popover);
@@ -808,6 +834,7 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       // Each window is its own meter, named on its accessible name.
       expect(
         await screen.findByRole("button", { name: /Weekly · this machine: 37% left/ }),
@@ -864,6 +891,7 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Expand Codex details/ }));
       // One meter per window, each naming the account it belongs to.
       const fiveHour = await screen.findByRole("button", { name: /5-hour .*: 52% left/ });
       const weekly = screen.getByRole("button", { name: /Weekly .*: 37% left/ });
@@ -959,6 +987,82 @@ describe("usage components", () => {
       expect(await screen.findByText(/Claude sign-in required/)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
       expect(screen.queryByText("80%")).toBeNull();
+      // Does not print a redundant empty "This machine" fallback row in either the tile or its tray.
+      const claudeSection = document.querySelector<HTMLElement>('[data-provider-limits="claude"]');
+      const claudeTray = document.querySelector<HTMLElement>('[data-provider-tray="claude"]');
+      expect(claudeSection).toBeTruthy();
+      expect(claudeTray).toBeTruthy();
+      expect(within(claudeSection!).queryByText("This machine")).toBeNull();
+      expect(within(claudeTray!).queryByText("This machine")).toBeNull();
+    });
+
+    it("opens provider settings from the card settings cog and from unauthed Reconnect", async () => {
+      const snapshot = makeQuotaPanelSnapshot();
+      snapshot.windows = snapshot.windows.filter((window) => window.provider !== "claude");
+      snapshot.providerStatus = {
+        ...snapshot.providerStatus,
+        claude: {
+          state: "unauthed",
+          source: "oauth",
+          lastSuccessAt: null,
+          updatedAt: null,
+          message: "Claude sign-in required — reconnect to refresh",
+        },
+      };
+      vi.mocked(window.ade.usage.getSnapshot).mockResolvedValue(snapshot);
+      vi.mocked(window.ade.usage.noteDemand).mockResolvedValue(snapshot);
+      vi.mocked(window.ade.ai.getStatus).mockResolvedValue(
+        makeAiStatus({
+          claude: makeProviderConnection("claude", { runtimeDetected: true, authAvailable: false }),
+        }),
+      );
+
+      const navigated: Array<unknown> = [];
+      const onNavigateEvent = (event: Event) => {
+        navigated.push((event as CustomEvent).detail?.target);
+      };
+      window.addEventListener("ade:navigate-target", onNavigateEvent);
+      try {
+        render(<MountedBand />);
+
+        await screen.findByText(/Claude sign-in required/);
+        const reconnectBtn = screen.getByRole("button", { name: "Reconnect" });
+        fireEvent.click(reconnectBtn);
+        expect(navigated[0]).toEqual({
+          kind: "settings",
+          entryId: "agents.provider.claude",
+          tab: "agents",
+          anchor: "ai-provider-claude",
+        });
+
+        const codexCog = screen.getByRole("button", { name: "Open Codex settings" });
+        fireEvent.click(codexCog);
+        expect(navigated[1]).toEqual({
+          kind: "settings",
+          entryId: "agents.provider.codex",
+          tab: "agents",
+          anchor: "ai-provider-codex",
+        });
+      } finally {
+        window.removeEventListener("ade:navigate-target", onNavigateEvent);
+      }
+    });
+
+    it("auto-expands Codex on spendControlReached and collapses cleanly on tile click", async () => {
+      const snapshot = makeQuotaPanelSnapshot();
+      snapshot.spendControlReached = true;
+      vi.mocked(window.ade.usage.getSnapshot).mockResolvedValue(snapshot);
+      vi.mocked(window.ade.usage.noteDemand).mockResolvedValue(snapshot);
+
+      render(<MountedBand />);
+
+      expect(await screen.findByText("Spending cap reached")).toBeTruthy();
+      const codexToggle = screen.getByRole("button", { name: /Collapse Codex details/ });
+      expect(codexToggle.getAttribute("aria-expanded")).toBe("true");
+
+      fireEvent.click(codexToggle);
+      expect(screen.queryByText("Spending cap reached")).toBeNull();
+      expect(screen.getByRole("button", { name: /Expand Codex details/ }).getAttribute("aria-expanded")).toBe("false");
     });
 
     // `Intl` throws a RangeError on a currency that is not a well-formed ISO

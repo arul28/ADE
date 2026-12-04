@@ -31,6 +31,7 @@ export const PROVIDER_COLOR_TABLE = {
     grok: { light: "#3F3F46", dark: "#B4B4BD" },
     devin: { light: "#1F1F1F", dark: "#A1A1AA" },
     muse: { light: "#0866FF", dark: "#4A9BFF" },
+    antigravity: { light: "#2563EB", dark: "#4F8EF7" },
   },
   usageFallback: [
     { light: "#2563EB", dark: "#60A5FA" },
