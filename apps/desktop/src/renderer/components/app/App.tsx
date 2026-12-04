@@ -64,6 +64,7 @@ import {
   readOnboardingProgress,
   subscribeOnboardingProgress,
 } from "../../onboarding/onboardingProgress";
+import { useOnboardingSync } from "../../onboarding/onboardingSync";
 const SpotlightHost = React.lazy(() => import("../onboarding/spotlight/SpotlightHost").then((module) => ({ default: module.SpotlightHost })));
 const FoundFeatureToastHost = React.lazy(() => import("../onboarding/tips/FoundFeatureToasts").then((module) => ({ default: module.FoundFeatureToastHost })));
 import { LaunchGate } from "../onboarding/LaunchGate";
@@ -2183,13 +2184,26 @@ function BrowserHashRouteBridge() {
 }
 
 function OnboardingGuidedHelpHosts() {
+  // Keep account-wide onboarding/tips/budget sync mounted even while the lazy
+  // tour and hint overlays are unloaded or after the tour finishes.
+  useOnboardingSync();
   const progress = React.useSyncExternalStore(subscribeOnboardingProgress, readOnboardingProgress);
   const tourOpen = isTourOpen(progress);
   const hintOpen = ONBOARDING_HINT_IDS.some((id) => isHintOpen(id, progress));
+  // Latch once activated in this session so a host never unmounts mid-animation
+  // (e.g. when a hint's 3rd appearance marks it shown while its cursor is open).
+  const [tourMounted, setTourMounted] = React.useState(tourOpen);
+  const [hintMounted, setHintMounted] = React.useState(hintOpen);
+  React.useEffect(() => {
+    if (tourOpen) setTourMounted(true);
+  }, [tourOpen]);
+  React.useEffect(() => {
+    if (hintOpen) setHintMounted(true);
+  }, [hintOpen]);
   return (
     <React.Suspense fallback={null}>
-      {tourOpen ? <OnboardingTourHost /> : null}
-      {hintOpen ? <OnboardingHintHost /> : null}
+      {tourMounted || tourOpen ? <OnboardingTourHost /> : null}
+      {hintMounted || hintOpen ? <OnboardingHintHost /> : null}
     </React.Suspense>
   );
 }
