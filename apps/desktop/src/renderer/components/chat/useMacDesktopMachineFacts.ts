@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { useAppStore } from "../../state/appStore";
+import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
 
 /**
  * Who is on the other end of a pinned Mac Desktop call.
@@ -35,9 +36,11 @@ export function useMacDesktopMachineFacts(
 ): MacDesktopMachineFacts {
   // eslint-disable-next-line no-restricted-syntax -- with no pin, the screen's machine IS the tab's.
   const bound = useAppStore((state) => state.projectBinding);
-  const machineName = useMachineLabelForBinding(pin ?? bound);
+  const binding = pin ?? bound;
+  const label = useMachineLabelForBinding(binding);
+  const machineName = useMachineEntryForBinding(binding)?.machineName?.trim() || label;
   const [machineVersion, setMachineVersion] = useState<string | null>(null);
-  const targetId = pin?.kind === "remote" ? pin.targetId : null;
+  const targetId = binding?.kind === "remote" ? binding.targetId : null;
 
   useEffect(() => {
     if (!targetId) {
