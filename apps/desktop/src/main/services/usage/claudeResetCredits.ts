@@ -117,7 +117,6 @@ type ClaudeResetGrant = {
   useRequiresLimit: boolean;
   clears: string[];
   blocking: string[];
-  percentUsed: Record<string, number>;
   type: "session" | "weekly" | "full" | null;
   givesBackWeekly: boolean;
   unavailableReason: string | null;
@@ -127,15 +126,6 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string").slice(0, 16)
     : [];
-}
-
-function percentMap(value: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
-  if (!isRecord(value)) return out;
-  for (const [key, raw] of Object.entries(value)) {
-    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 100) out[key] = raw;
-  }
-  return out;
 }
 
 function parseGrant(value: unknown): ClaudeResetGrant | null {
@@ -157,7 +147,6 @@ function parseGrant(value: unknown): ClaudeResetGrant | null {
     useRequiresLimit: value.use_requires_limit !== false,
     clears: stringList(value.clears),
     blocking: stringList(value.blocking),
-    percentUsed: percentMap(value.percent_used),
     type,
     givesBackWeekly: value.gives_back_weekly === true,
     unavailableReason: typeof value.unavailable_reason === "string" ? value.unavailable_reason : null,

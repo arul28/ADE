@@ -2337,13 +2337,44 @@ const claudeResetCreditConsumeInFlight = new Map<string, {
  * retry for that kind repeats its exact grant and request id, while confirming
  * a different kind never sends another kind's held grant.
  */
-const claudeResetCreditRequestIds = new Map<string, { requestId: string; grantId: string }>();
+const claudeResetCreditRequestIds = new Map<string, {
+  requestId: string;
+  grantId: string;
+  kind?: UsageResetCreditKind;
+  /** True when an older client without `kind` started this unconfirmed claim. */
+  fromOmittedKind?: boolean;
+}>();
 
 function claudeResetRequestKey(
   configHomeKey: string,
   kind: UsageResetCreditKind | undefined,
 ): string {
   return `${configHomeKey}::${kind ?? ""}`;
+}
+
+/** Find an unconfirmed claim started without `kind` for this config home. */
+function findHeldOmittedClaudeResetClaim(configHomeKey: string): {
+  requestKey: string;
+  claim: { requestId: string; grantId: string; kind?: UsageResetCreditKind; fromOmittedKind?: boolean };
+} | null {
+  const prefix = `${configHomeKey}::`;
+  for (const [requestKey, claim] of claudeResetCreditRequestIds.entries()) {
+    if (requestKey.startsWith(prefix) && claim.fromOmittedKind) {
+      return { requestKey, claim };
+    }
+  }
+  return null;
+}
+
+/** Resolve the kind of `nextCreditId` from a cached Claude reset snapshot. */
+function cachedNextClaudeResetKind(cached: ClaudeResetCredits | null): UsageResetCreditKind | undefined {
+  const fromGroup = cached?.groups?.find((group) => group.next)?.kind;
+  if (fromGroup) return fromGroup;
+  if (!cached?.nextCreditId || !cached.creditIdsByKind) return undefined;
+  for (const [kind, id] of Object.entries(cached.creditIdsByKind)) {
+    if (id === cached.nextCreditId) return kind as UsageResetCreditKind;
+  }
+  return undefined;
 }
 
 /**
@@ -2367,9 +2398,14 @@ async function spendClaudeResetCredit(args: {
   expectedKind?: UsageResetCreditKind;
 }): Promise<UsageResetCreditResult> {
   const key = claudeResetCreditCacheKey(args.configHome);
+  const heldOmitted = args.expectedKind === undefined ? findHeldOmittedClaudeResetClaim(key) : null;
+  const cachedForInFlight = args.expectedKind === undefined && !heldOmitted
+    ? readCachedClaudeResetCredits(args.configHome)
+    : null;
+  const resolvedKind = args.expectedKind ?? heldOmitted?.claim.kind ?? cachedNextClaudeResetKind(cachedForInFlight);
   const inFlight = claudeResetCreditConsumeInFlight.get(key);
   if (inFlight) {
-    if (inFlight.kind === args.expectedKind) return inFlight.promise;
+    if (inFlight.kind === resolvedKind) return inFlight.promise;
     return {
       ok: false,
       status: "failure",
@@ -2381,11 +2417,11 @@ async function spendClaudeResetCredit(args: {
   // the finished attempt and hand its answer to every later spend.
   const attempt = Promise.resolve().then(async (): Promise<UsageResetCreditResult> => {
     try {
-      const requestKey = claudeResetRequestKey(key, args.expectedKind);
-      const held = claudeResetCreditRequestIds.get(requestKey);
+      const requestKey = heldOmitted?.requestKey ?? claudeResetRequestKey(key, resolvedKind);
+      const held = heldOmitted?.claim ?? claudeResetCreditRequestIds.get(requestKey);
       // A held claim is retried exactly, even when a newer probe selected a
       // different grant; only a fresh claim reads the cache.
-      const cached = held ? null : readCachedClaudeResetCredits(args.configHome);
+      const cached = held ? null : (cachedForInFlight ?? readCachedClaudeResetCredits(args.configHome));
       const grantId = held?.grantId ?? (args.expectedKind
         ? cached?.creditIdsByKind?.[args.expectedKind]
         : cached?.nextCreditId);
@@ -2406,8 +2442,18 @@ async function spendClaudeResetCredit(args: {
         };
       }
       const requestId = held?.requestId ?? randomUUID();
-      claudeResetCreditRequestIds.set(requestKey, { requestId, grantId });
+      const spentKind = held?.kind ?? resolvedKind;
       const accessToken = await readClaudeCredentialAccessToken(args.logger, args.configHome, { allowKeychain: true });
+      // Hold the pending claim right before sending so a local credential read
+      // failure does not pin an unsent grant across later attempts. Stored
+      // under the resolved kind so an older client's omitted-kind claim and a
+      // newer client's explicit-kind retry share the same idempotency entry.
+      claudeResetCreditRequestIds.set(requestKey, {
+        requestId,
+        grantId,
+        ...(spentKind ? { kind: spentKind } : {}),
+        ...(held?.fromOmittedKind || args.expectedKind === undefined ? { fromOmittedKind: true } : {}),
+      });
       const { result, retrySameClaim } = await consumeClaudeResetCredit({
         ...(args.configHome ? { configHome: args.configHome } : {}),
         ...(accessToken ? { accessToken } : {}),
@@ -2434,7 +2480,7 @@ async function spendClaudeResetCredit(args: {
       claudeResetCreditConsumeInFlight.delete(key);
     }
   });
-  claudeResetCreditConsumeInFlight.set(key, { promise: attempt, kind: args.expectedKind });
+  claudeResetCreditConsumeInFlight.set(key, { promise: attempt, kind: resolvedKind });
   return attempt;
 }
 
@@ -6328,14 +6374,15 @@ export function createUsageTrackingService({
    * user-visible fact — "reset" is only believable once the meter says so, and
    * the poll is what makes the popup stop showing the old numbers.
    */
-  async function consumeResetCredit(
-    args: { accountId: string; kind?: UsageResetCreditKind },
-  ): Promise<UsageResetCreditResult> {
-    // Reached straight off the action domain, so the argument is whatever the
-    // caller sent — a missing one must answer like every other bad account id
-    // rather than throwing a TypeError out of the RPC.
-    const accountId = typeof args?.accountId === "string" ? args.accountId.trim() : "";
-    const rawKind = args?.kind;
+  /**
+   * Validate a wire-supplied reset kind once so `consumeResetCredit` and
+   * `consumeOwnResetCredit` refuse unknown values with the same message and
+   * telemetry without spending another kind.
+   */
+  function parseRequestedResetKind(
+    rawKind: unknown,
+    provider: "claude" | "codex" | undefined,
+  ): { ok: true; kind: UsageResetCreditKind | undefined } | { ok: false; failure: UsageResetCreditResult } {
     const kind = resetKindOf(rawKind);
     if (rawKind !== undefined && rawKind !== null && !kind) {
       const failure: UsageResetCreditResult = {
@@ -6343,9 +6390,22 @@ export function createUsageTrackingService({
         status: "failure",
         message: `Nothing was used. This computer does not support that kind of reset yet. Update ${BRAND.NAME} here, then try again.`,
       };
-      captureResetCreditOutcome(failure, resetCreditProviderForAccountId(accountId) ?? undefined);
-      return failure;
+      captureResetCreditOutcome(failure, provider);
+      return { ok: false, failure };
     }
+    return { ok: true, kind };
+  }
+
+  async function consumeResetCredit(
+    args: { accountId: string; kind?: UsageResetCreditKind },
+  ): Promise<UsageResetCreditResult> {
+    // Reached straight off the action domain, so the argument is whatever the
+    // caller sent — a missing one must answer like every other bad account id
+    // rather than throwing a TypeError out of the RPC.
+    const accountId = typeof args?.accountId === "string" ? args.accountId.trim() : "";
+    const parsedKind = parseRequestedResetKind(args?.kind, resetCreditProviderForAccountId(accountId) ?? undefined);
+    if (!parsedKind.ok) return parsedKind.failure;
+    const { kind } = parsedKind;
     // A login whose banked resets only another machine can read: that machine
     // holds the working login, so the claim has to run there.
     const shown = accountId
@@ -6437,17 +6497,9 @@ export function createUsageTrackingService({
       captureResetCreditOutcome(failure, provider);
       return failure;
     }
-    const rawKind = args?.kind;
-    const kind = resetKindOf(rawKind);
-    if (rawKind !== undefined && rawKind !== null && !kind) {
-      const failure: UsageResetCreditResult = {
-        ok: false,
-        status: "failure",
-        message: `Nothing was used. This computer does not support that kind of reset yet. Update ${BRAND.NAME} here, then try again.`,
-      };
-      captureResetCreditOutcome(failure, provider);
-      return failure;
-    }
+    const parsedKind = parseRequestedResetKind(args?.kind, provider);
+    if (!parsedKind.ok) return parsedKind.failure;
+    const { kind } = parsedKind;
     if (provider === "codex" && kind && kind !== "full") {
       const failure: UsageResetCreditResult = {
         ok: false,
@@ -6458,6 +6510,12 @@ export function createUsageTrackingService({
       return failure;
     }
     const configHome = scopedConfigHome(provider, instance);
+    const claudeKey = provider === "claude" ? claudeResetCreditCacheKey(configHome) : "";
+    const claudeKindBeforeSpend = provider === "claude"
+      ? (kind
+        ?? findHeldOmittedClaudeResetClaim(claudeKey)?.claim.kind
+        ?? cachedNextClaudeResetKind(readCachedClaudeResetCredits(configHome)))
+      : undefined;
     const result = provider === "codex"
       ? await consumeCodexResetCredit({
         logger,
@@ -6468,9 +6526,11 @@ export function createUsageTrackingService({
         ...(configHome ? { configHome } : {}),
         ...(kind ? { expectedKind: kind } : {}),
       });
-    // A spent reset ends the five-hour window now; start the next one rather
-    // than waiting for a poll to notice.
-    if (result.status === "reset") autoStartScheduler.onWindowReset(accountId);
+    // Only a reset that clears the five-hour window (Codex, session, or full)
+    // ends it; Fable and weekly resets leave the five-hour window untouched.
+    const clearsFiveHour = provider === "codex"
+      || (claudeKindBeforeSpend !== "fable" && claudeKindBeforeSpend !== "weekly");
+    if (result.status === "reset" && clearsFiveHour) autoStartScheduler.onWindowReset(accountId);
     // Re-read regardless of outcome: `nothingToReset` and `alreadyRedeemed`
     // both mean the displayed numbers may be stale too.
     if (provider === "codex") {

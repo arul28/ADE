@@ -73,7 +73,8 @@ function codexResetAt(value: unknown): string {
   if (typeof value === "string" && value.trim()) return value;
   const seconds = finiteNumberOrNull(value);
   if (seconds == null) return "";
-  return new Date(seconds > 1_000_000_000_000 ? seconds : seconds * 1_000).toISOString();
+  const date = new Date(seconds > 1_000_000_000_000 ? seconds : seconds * 1_000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : "";
 }
 
 /** The first of `keys` holding a non-blank string, trimmed. */

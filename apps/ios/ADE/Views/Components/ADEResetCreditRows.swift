@@ -177,14 +177,15 @@ func resetCreditGroups(_ credits: MobileUsageResetCredits?) -> [ADEResetCreditGr
 /// nothing. A reset that cannot be spent now still shows, dimmed, with its
 /// reason. A macOS host withholds Claude's control because its OAuth token
 /// lives in the Keychain, which ADE will not read unattended. A login signed in
-/// only on another machine is never offered: the host cannot spend it.
+/// only on another machine is offered only when the host names `resetCreditsOn`
+/// so it can forward the spend to that peer.
 func resetCreditAccounts(
   in snapshot: MobileUsageQuotaSnapshot,
   provider: String
 ) -> [MobileUsageAccount] {
   (snapshot.accounts ?? []).filter {
     $0.provider == provider
-      && $0.notSignedInHere != true
+      && ($0.notSignedInHere != true || $0.resetCreditsOn != nil)
       && !resetCreditGroups($0.resetCredits).isEmpty
   }
 }
@@ -240,7 +241,9 @@ struct ADEResetCreditRows: View {
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
-  @State private var spendingAccountIds: Set<String> = []
+  /// Active spend per account, holding the group id being spent so all rows on
+  /// that account stay disabled while only the chosen row shows "Using…".
+  @State private var spendingKindByAccountId: [String: String] = [:]
   @State private var resetOutcomes: [String: String] = [:]
   @State private var pending: PendingSpend?
   @State private var expandedIds: Set<String> = []
@@ -340,9 +343,10 @@ struct ADEResetCreditRows: View {
     }
   }
 
-  /// Green only when a reset can be spent now and the account is at a limit:
-  /// any of its limits, a model limit included (desktop `UsageAccountRow`).
+  /// Green only when a reset can be spent now from here and the account is at a
+  /// limit: any of its limits, a model limit included (desktop `UsageAccountRow`).
   private func isReadyToRescue(account: MobileUsageAccount, groups: [ADEResetCreditGroupView]) -> Bool {
+    guard canSpend else { return false }
     let now = Date()
     let atLimit = windows.contains { $0.accountId == account.id && adeUsageDisplayPercentUsed($0, now: now) >= 100 }
     return atLimit && groups.contains { $0.blocked == nil }
@@ -471,7 +475,12 @@ struct ADEResetCreditRows: View {
     let expiry = ResetCreditKindText.expiry(group.expiresAt)
     let usable = reason == nil
     let waitingNote = usable && group.waiting > 0 ? "\(group.waiting) waiting" : nil
-    let usableMeta = [waitingNote, expiry].compactMap { $0 }.joined(separator: " · ")
+    let onMachineLabel = account.resetCreditsOn?.label.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let onMachineNote = usable && !onMachineLabel.isEmpty ? "On \(onMachineLabel)" : nil
+    let usableMeta = [waitingNote, onMachineNote, expiry].compactMap { $0 }.joined(separator: " · ")
+    let activeSpendGroupId = spendingKindByAccountId[account.id]
+    let isAccountSpending = activeSpendGroupId != nil
+    let isGroupSpending = activeSpendGroupId == group.id
 
     return VStack(alignment: .leading, spacing: 5) {
       HStack(alignment: .center, spacing: 8) {
@@ -505,7 +514,7 @@ struct ADEResetCreditRows: View {
                 )
               )
             } label: {
-              Text(spendingAccountIds.contains(account.id) ? "Using…" : "Use one")
+              Text(isGroupSpending ? "Using…" : "Use one")
                 .font(.system(size: 12.5 * usageScale, weight: .semibold))
                 .foregroundStyle(ADEColor.textPrimary)
                 .padding(.horizontal, 12)
@@ -513,12 +522,12 @@ struct ADEResetCreditRows: View {
                 .adeKitPill()
             }
             .buttonStyle(.plain)
-            .disabled(spendingAccountIds.contains(account.id))
-            .opacity(spendingAccountIds.contains(account.id) ? 0.45 : 1)
+            .disabled(isAccountSpending)
+            .opacity(isAccountSpending ? 0.45 : 1)
             .accessibilityLabel("Use one \(name)")
             .accessibilityHint(ResetCreditKindText.effect(group.kind))
           } else {
-            ADEKitTag(text: canSpend ? "Waiting" : "On computer", tone: .neutral)
+            ADEKitTag(text: group.blocked != nil ? "Waiting" : "On computer", tone: .neutral)
               .accessibilityLabel(reason ?? "Unavailable")
           }
         }
@@ -563,9 +572,9 @@ struct ADEResetCreditRows: View {
     let groups = resetCreditGroups(accounts.first { $0.id == accountId }?.resetCredits)
     guard let group = groups.first(where: { $0.kind == kind }),
           blockReason(for: group) == nil else { return }
-    spendingAccountIds.insert(accountId)
+    spendingKindByAccountId[accountId] = group.id
     resetOutcomes[accountId] = nil
-    defer { spendingAccountIds.remove(accountId) }
+    defer { spendingKindByAccountId.removeValue(forKey: accountId) }
     do {
       let result = try await syncService.consumeUsageResetCredit(accountId: accountId, kind: kind)
       resetOutcomes[accountId] = workResetCreditOutcomeText(result, kind: kind)

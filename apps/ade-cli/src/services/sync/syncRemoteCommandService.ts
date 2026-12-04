@@ -9375,8 +9375,8 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     }
     return await service.consumeResetCredit({
       accountId: requireString(payload.accountId, "usage.consumeResetCredit requires accountId."),
-      // The kind the person confirmed; the service checks it and drops junk.
-      ...(typeof payload.kind === "string" ? { kind: payload.kind as UsageResetCreditKind } : {}),
+      // The kind the person confirmed; the service checks it and refuses unknown values.
+      ...(payload.kind !== undefined && payload.kind !== null ? { kind: payload.kind as UsageResetCreditKind } : {}),
     });
   }, "runtime");
 
