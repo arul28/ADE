@@ -167,6 +167,23 @@ describe("buildTimelineEvents fold", () => {
     const rail = buildCommitRailCommits([forcePush], []);
     const railFp = rail.find((c) => c.forcePushed);
     expect(railFp?.sha).toBe(fp && fp.type === "commit_push" ? fp.sha : "MISMATCH");
+    expect(fp && fp.type === "commit_push" ? fp.shortSha : null).toBe("2222222");
+
+    // When GitHub omits SHAs on a force-push event, keep the internal id for
+    // scroll-matching but emit an empty `shortSha` (never truncate "force-push-…"
+    // into a bogus "force-p" chip).
+    const shaLessForcePush: PrActivityEvent = {
+      ...forcePush,
+      id: "force-push-HRFPE_14",
+      metadata: { beforeSha: "", afterSha: "" },
+    };
+    const shaLessEvents = buildTimelineEvents(foldArgs({ activity: [shaLessForcePush] }));
+    const shaLessFp = shaLessEvents.find((e) => e.type === "commit_push" && e.forcePushed);
+    const shaLessRailFp = buildCommitRailCommits([shaLessForcePush], []).find((c) => c.forcePushed);
+    expect(shaLessFp && shaLessFp.type === "commit_push" ? shaLessFp.sha : null).toBe("force-push-HRFPE_14");
+    expect(shaLessFp && shaLessFp.type === "commit_push" ? shaLessFp.shortSha : null).toBe("");
+    expect(shaLessRailFp?.sha).toBe("force-push-HRFPE_14");
+    expect(shaLessRailFp?.shortSha).toBe("");
   });
 
   it("pins the PR description to the top even when its createdAt is newer than later events", () => {

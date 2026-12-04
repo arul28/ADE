@@ -398,6 +398,174 @@ final class PrDetailRedesignTests: XCTestCase {
     XCTAssertEqual(service.pendingOperationCount, 0)
   }
 
+  // MARK: - Description state, partial snapshots & sha-less force-pushes
+
+  func testDescriptionStateNeverReportsEmptyWhenDetailDidNotArrive() {
+    XCTAssertEqual(
+      prResolveDescriptionState(hasDetail: false, cleanedDescription: "", isLoading: true, isLive: true, unavailableParts: [], errorMessage: nil),
+      .loading
+    )
+    XCTAssertEqual(
+      prResolveDescriptionState(hasDetail: false, cleanedDescription: "", isLoading: false, isLive: false, unavailableParts: [], errorMessage: nil),
+      .unavailable("Connect to your computer to load the description.")
+    )
+    XCTAssertEqual(
+      prResolveDescriptionState(hasDetail: false, cleanedDescription: "", isLoading: false, isLive: true, unavailableParts: ["detail"], errorMessage: nil),
+      .unavailable("Couldn't load the description from GitHub.")
+    )
+    XCTAssertEqual(
+      prResolveDescriptionState(hasDetail: false, cleanedDescription: "", isLoading: false, isLive: true, unavailableParts: [], errorMessage: "rate limited"),
+      .unavailable("Couldn't load the description.")
+    )
+    XCTAssertEqual(
+      prResolveDescriptionState(hasDetail: true, cleanedDescription: "", isLoading: false, isLive: true, unavailableParts: [], errorMessage: nil),
+      .loaded("")
+    )
+    XCTAssertEqual(
+      prResolveDescriptionState(hasDetail: true, cleanedDescription: "Real body", isLoading: false, isLive: true, unavailableParts: [], errorMessage: nil),
+      .loaded("Real body")
+    )
+  }
+
+  func testForcePushWithoutCommitShaEmitsEmptyShortShaNeverForceP() {
+    let pr = PullRequestListItem(
+      id: "pr-14",
+      laneId: "lane-14",
+      laneName: "s12",
+      projectId: "proj-1",
+      repoOwner: "acme",
+      repoName: "engine",
+      githubPrNumber: 14,
+      githubUrl: "https://github.com/acme/engine/pull/14",
+      title: "Adapt loop",
+      state: "open",
+      baseBranch: "main",
+      headBranch: "daex/s12",
+      checksStatus: "pending",
+      reviewStatus: "none",
+      additions: 10,
+      deletions: 2,
+      lastSyncedAt: nil,
+      createdAt: "2026-12-04T00:00:00Z",
+      updatedAt: "2026-12-04T01:00:00Z",
+      linkedGroupCount: 0
+    )
+    let activity = [
+      PrActivityEvent(
+        id: "force-push-HRFPE_14",
+        type: "force_push",
+        author: "ada",
+        avatarUrl: nil,
+        body: "Force-pushed branch",
+        timestamp: "2026-12-04T00:30:00Z",
+        metadata: ["beforeSha": .string(""), "afterSha": .string("")]
+      ),
+      PrActivityEvent(
+        id: "force-push-HRFPE_15",
+        type: "force_push",
+        author: "ada",
+        avatarUrl: nil,
+        body: "Force-pushed branch",
+        timestamp: "2026-12-04T00:40:00Z",
+        metadata: ["afterSha": .string("abcdef1234567")]
+      ),
+    ]
+    let inputs = prDigestInputs(pr: pr, snapshot: nil, reviewThreads: [], activity: activity, bodySections: [])
+    XCTAssertEqual(inputs.commits.count, 2)
+    XCTAssertEqual(inputs.commits[0].shortSha, "")
+    XCTAssertEqual(inputs.commits[0].sha, "force-push-HRFPE_14")
+    XCTAssertEqual(inputs.commits[1].shortSha, "abcdef1")
+    XCTAssertEqual(inputs.commits[1].sha, "abcdef1234567")
+  }
+
+  func testSnapshotMergersPreserveExistingDetailOverPartialSnapshot() {
+    let detail = PrDetail(
+      prId: "pr-14",
+      body: "Full description",
+      assignees: [],
+      author: PrUser(login: "ada", avatarUrl: nil),
+      isDraft: false,
+      labels: [],
+      requestedReviewers: [],
+      milestone: nil,
+      linkedIssues: [],
+      nodeId: nil,
+      reactions: []
+    )
+    let full = PullRequestSnapshot(
+      detail: detail,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [
+        PrComment(
+          id: "c-901",
+          author: "ada",
+          body: "Old comment",
+          source: "issue",
+          url: nil,
+          path: nil,
+          line: nil,
+          createdAt: "2026-12-04T18:00:00Z",
+          updatedAt: nil
+        ),
+      ],
+      files: [
+        PrFile(filename: "a.swift", status: "modified", additions: 1, deletions: 0, patch: nil, previousFilename: nil),
+      ],
+      commits: nil,
+      populatedArrayParts: ["checks", "reviews", "comments", "files"]
+    )
+    let partial = PullRequestSnapshot(
+      detail: nil,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [],
+      files: [],
+      commits: nil,
+      populatedArrayParts: ["checks"]
+    )
+
+    let mergedMobile = prMergeMobileGithubSnapshot(incoming: partial, previous: full, unavailableParts: ["detail", "files"])
+    XCTAssertEqual(mergedMobile.detail?.body, "Full description")
+    XCTAssertEqual(mergedMobile.files.map(\.filename), ["a.swift"])
+
+    let mergedLocal = prMergeLocalPullRequestSnapshot(local: partial, current: full)
+    XCTAssertEqual(mergedLocal?.detail?.body, "Full description")
+    XCTAssertEqual(mergedLocal?.files.map(\.filename), ["a.swift"])
+    XCTAssertEqual(mergedLocal?.comments.map(\.id), ["c-901"])
+
+    let detailOnlyLocal = PullRequestSnapshot(
+      detail: detail,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [],
+      files: [],
+      commits: nil,
+      populatedArrayParts: []
+    )
+    let mergedDetailOnly = prMergeLocalPullRequestSnapshot(local: detailOnlyLocal, current: full)
+    XCTAssertEqual(mergedDetailOnly?.files.map(\.filename), ["a.swift"])
+    XCTAssertEqual(mergedDetailOnly?.comments.map(\.id), ["c-901"])
+
+    // Authoritative empty array from a complete local snapshot clears deleted comments.
+    let commentsClearedLocal = PullRequestSnapshot(
+      detail: detail,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [],
+      files: full.files,
+      commits: nil,
+      populatedArrayParts: ["checks", "reviews", "comments", "files"]
+    )
+    let mergedCleared = prMergeLocalPullRequestSnapshot(local: commentsClearedLocal, current: full)
+    XCTAssertTrue(mergedCleared?.comments.isEmpty == true)
+    XCTAssertEqual(mergedCleared?.files.map(\.filename), ["a.swift"])
+  }
+
   private static func descriptor(_ action: String) -> [String: Any] {
     ["action": action, "policy": ["viewerAllowed": true, "queueable": true] as [String: Any]]
   }

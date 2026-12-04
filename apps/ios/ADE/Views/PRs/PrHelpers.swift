@@ -74,14 +74,53 @@ func prMergeMobileGithubSnapshot(
   unavailableParts: [String]
 ) -> PullRequestSnapshot {
   let unavailable = Set(unavailableParts)
+  var populated: Set<String> = []
+  for part in ["checks", "reviews", "comments", "files"] {
+    if !unavailable.contains(part) || previous?.hasPopulatedArrayPart(part) == true {
+      populated.insert(part)
+    }
+  }
   return PullRequestSnapshot(
-    detail: incoming.detail,
+    detail: incoming.detail ?? previous?.detail,
     status: unavailable.contains("status") ? previous?.status : incoming.status,
     checks: unavailable.contains("checks") ? (previous?.checks ?? []) : incoming.checks,
     reviews: unavailable.contains("reviews") ? (previous?.reviews ?? []) : incoming.reviews,
     comments: unavailable.contains("comments") ? (previous?.comments ?? []) : incoming.comments,
     files: unavailable.contains("files") ? (previous?.files ?? []) : incoming.files,
-    commits: unavailable.contains("commits") ? previous?.commits : incoming.commits
+    commits: unavailable.contains("commits") ? previous?.commits : incoming.commits,
+    populatedArrayParts: populated
+  )
+}
+
+/// Merges a local SQLite snapshot read into the in-memory snapshot before a
+/// live refresh lands. Populated local array columns (including authoritative
+/// empty `[]`, e.g. after deleting the last comment) replace in-memory arrays;
+/// unfetched/NULL columns preserve what is already loaded in memory.
+func prMergeLocalPullRequestSnapshot(
+  local: PullRequestSnapshot?,
+  current: PullRequestSnapshot?
+) -> PullRequestSnapshot? {
+  guard let local else { return current }
+  guard let current else { return local }
+  let useLocalChecks = local.hasPopulatedArrayPart("checks")
+  let useLocalReviews = local.hasPopulatedArrayPart("reviews")
+  let useLocalComments = local.hasPopulatedArrayPart("comments")
+  let useLocalFiles = local.hasPopulatedArrayPart("files")
+  var populated: Set<String> = []
+  for part in ["checks", "reviews", "comments", "files"] {
+    if local.hasPopulatedArrayPart(part) || current.hasPopulatedArrayPart(part) {
+      populated.insert(part)
+    }
+  }
+  return PullRequestSnapshot(
+    detail: local.detail ?? current.detail,
+    status: local.status ?? current.status,
+    checks: useLocalChecks ? local.checks : current.checks,
+    reviews: useLocalReviews ? local.reviews : current.reviews,
+    comments: useLocalComments ? local.comments : current.comments,
+    files: useLocalFiles ? local.files : current.files,
+    commits: local.commits ?? current.commits,
+    populatedArrayParts: populated
   )
 }
 

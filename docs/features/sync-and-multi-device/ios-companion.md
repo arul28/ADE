@@ -295,7 +295,8 @@ external links infer an owner, never a cold-launch restore.
 (`/github/app/sign-in`, back on `daex://github/connected`) and gets short tokens
 from `/github/app/token` (keychain, this device only). `GitHubDirectClient`
 uses ETags and pauses under 10% rate limit. The PRs tab and Add project read
-GitHub directly when the project's computer is not connected.
+GitHub directly when the project's computer is not connected, including PR
+descriptions, changed files and diffs, checks, reviews, and comments.
 
 <a id="ade-cloud-on-the-phone"></a>
 
@@ -388,7 +389,11 @@ affected projection revision bumps.
 5. **Hydrate.** Lanes and Work in parallel gate the first screen; PRs alongside.
    Every request is scoped to its connection and project and re-checks before it
    writes. PR hydration uses `prs.list`, then bounded `prs.refresh` batches of 25
-   for open PRs and live lanes.
+   for open PRs and live lanes. Opening a PR detail fetches the full payload via
+   `prs.getMobileGithubDetail` (falling back to row-based endpoints on legacy
+   hosts) and caches the merged snapshot locally without emitting CRR changes,
+   showing explicit loading or unavailable states instead of "No description."
+   when detail has not arrived.
 6. **Steady state.** Inbound decoding and apply run off the main actor, in order.
    Phone changesets are one durable pending batch; the cursor moves only on ack;
    retries shrink windows (64 rows / 64 KB down to 1 row / 4 KB).

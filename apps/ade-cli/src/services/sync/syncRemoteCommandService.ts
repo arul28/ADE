@@ -8739,7 +8739,7 @@ export async function refreshPullRequestsForSync(
       .map((pr) => pr.id);
   }
   const wantedPrIds = snapshotPrIds === null ? null : new Set(snapshotPrIds);
-  const candidates = (snapshotPrIds === null
+  const readCandidates = () => (snapshotPrIds === null
     ? args.prService.listSnapshots()
     : snapshotPrIds.length === 0
       ? []
@@ -8748,6 +8748,35 @@ export async function refreshPullRequestsForSync(
         : args.prService.listSnapshots({ prIds: snapshotPrIds }))
     // The service narrows in SQL; this keeps the reply exact regardless.
     .filter((snapshot) => wantedPrIds === null || wantedPrIds.has(snapshot.prId));
+
+  let candidates = readCandidates();
+  // `prService.refresh({ prId })` updates only the summary row in `pull_requests`,
+  // never `pull_request_snapshots`. When a client explicitly asks for a single
+  // PR's snapshot (for example an older phone opening a PR whose detail was
+  // never opened on desktop, or whose snapshot only holds polled checks),
+  // hydrate the missing snapshot parts so it never receives a partial/empty row.
+  if (
+    prId
+    && snapshotScope !== "none"
+    && typeof args.prService.refreshSnapshots === "function"
+  ) {
+    const targetPr = prs.find((pr) => pr.id === prId);
+    if (targetPr) {
+      const existing = candidates.find((snapshot) => snapshot.prId === prId);
+      const missingFiles = (targetPr.additions > 0 || targetPr.deletions > 0) && (!existing || existing.files.length === 0);
+      if (!existing || existing.detail == null || existing.status == null || existing.commits == null || missingFiles) {
+        try {
+          await args.prService.refreshSnapshots({ prId });
+          candidates = readCandidates();
+        } catch (error) {
+          args.logger.warn("sync.prs_refresh.snapshot_hydrate_failed", {
+            prId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+  }
 
   // Open PRs first, so a budget cut drops history rather than live work.
   const stateByPrId = new Map(allPrs.map((pr) => [pr.id, pr.state] as const));
@@ -8856,6 +8885,7 @@ function registerPrAndDeeplinkRemoteCommands({ args, register }: RemoteCommandRe
   register("prs.getReviews", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getReviews(requirePrId(payload, "prs.getReviews")));
   register("prs.getComments", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getComments(requirePrId(payload, "prs.getComments")));
   register("prs.getFiles", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getFiles(requirePrId(payload, "prs.getFiles")));
+  register("prs.getCommits", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getCommits(requirePrId(payload, "prs.getCommits")));
   register("prs.getGitHubSnapshot", { viewerAllowed: true, observesAbort: true, budgetMs: PR_GITHUB_READ_COMMAND_BUDGET_MS }, async (payload) =>
     args.prService.getGithubSnapshot({
       force: payload.force === true,

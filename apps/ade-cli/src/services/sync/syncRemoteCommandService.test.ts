@@ -4079,6 +4079,49 @@ describe("remote command reply bounds", () => {
     expect(result.prs.map((entry) => entry.id)).toEqual(["merged-1"]);
     expect(result.snapshots.map((entry) => entry.prId)).toEqual(["merged-1"]);
   });
+
+  it("prs.refresh with a prId hydrates a missing or partial snapshot and prs.getCommits routes over sync", async () => {
+    let hydrated = false;
+    const listSnapshots = vi.fn(() => [
+      hydrated
+        ? {
+            ...snapshot("open-1"),
+            detail: { prId: "open-1", body: "Full description", author: { login: "ada", avatarUrl: null }, isDraft: false, labels: [], assignees: [], requestedReviewers: [] },
+            status: { prId: "open-1", state: "open", checksStatus: "pending", reviewStatus: "none" },
+          }
+        : {
+            ...snapshot("open-1"),
+            detail: null,
+            status: null,
+          },
+    ]);
+    const refreshSnapshots = vi.fn(async () => {
+      hydrated = true;
+    });
+    const getCommits = vi.fn().mockResolvedValue([
+      { sha: "a1f2c3d9001", shortSha: "a1f2c3d", message: "feat: adapt", author: { login: "ada", name: "Ada", email: null, avatarUrl: null }, committedDate: "2026-12-04T00:00:00Z" },
+    ]);
+    const { service } = createService({
+      laneService: { list: vi.fn().mockResolvedValue([]) },
+      prService: {
+        refresh: vi.fn().mockResolvedValue(undefined),
+        refreshSnapshots,
+        listAll: vi.fn().mockResolvedValue([pr("open-1", "open", "lane-1")]),
+        listSnapshots,
+        getCommits,
+      },
+    });
+
+    const refreshed = await service.execute(makePayload("prs.refresh", { prId: "open-1" })) as {
+      snapshots: Array<{ prId: string; detail: { body?: string } | null }>;
+    };
+    const commits = await service.execute(makePayload("prs.getCommits", { prId: "open-1" })) as Array<{ shortSha: string }>;
+
+    expect(refreshSnapshots).toHaveBeenCalledWith({ prId: "open-1" });
+    expect(refreshed.snapshots[0]?.detail?.body).toBe("Full description");
+    expect(getCommits).toHaveBeenCalledWith("open-1");
+    expect(commits.map((c) => c.shortSha)).toEqual(["a1f2c3d"]);
+  });
 });
 
 describe("workTools.readBrowserTabFrame", () => {

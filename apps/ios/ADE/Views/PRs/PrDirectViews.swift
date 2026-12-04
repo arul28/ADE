@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Pull requests read straight from GitHub with the ADE account's GitHub
 // sign-in, for a project with no computer online (spec 3.10). The machine
@@ -485,10 +486,13 @@ struct PrDirectDetailScreen: View {
   @State private var checks: GitHubDirectChecks?
   @State private var reviews: [GitHubDirectReview] = []
   @State private var comments: [GitHubDirectComment] = []
+  @State private var files: [PrFile] = []
+  @State private var filesTruncated = false
   @State private var error: GitHubDirectError?
   @State private var loading = false
-  /// A checks, reviews or comments read failed: that section is empty, not current.
+  /// A checks, reviews, comments or files read failed: that section is empty, not current.
   @State private var partial = false
+  @State private var toast: ADEToastMessage?
 
   var body: some View {
     ScrollView {
@@ -506,13 +510,60 @@ struct PrDirectDetailScreen: View {
               .fixedSize(horizontal: false, vertical: true)
           }
         }
-        if let body = detail?.body.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
+        if let detail {
+          // Strip only HTML comments here: unlike the synced overview, this
+          // direct screen has no separate bot-digest section, so bot summary
+          // blocks in the description stay visible.
+          let cleaned = prStripHtmlComments(detail.body).trimmingCharacters(in: .whitespacesAndNewlines)
           section("Description") {
-            Text(body)
-              .font(.system(size: 14))
-              .foregroundStyle(ADEColor.textPrimary)
-              .textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
+            if cleaned.isEmpty {
+              Text("No description.")
+                .font(.footnote)
+                .foregroundStyle(ADEColor.textMuted)
+            } else {
+              PrFlatDescription(text: cleaned)
+            }
+          }
+        } else if loading {
+          section("Description") {
+            PrDescriptionSkeleton()
+          }
+        }
+        if !files.isEmpty {
+          let fileHeading = filesTruncated
+            ? "Files (\(files.count)+)"
+            : "Files (\(files.count))"
+          section(fileHeading) {
+            ForEach(Array(files.enumerated()), id: \.element.filename) { index, file in
+              NavigationLink {
+                PrFileDiffPage(
+                  files: files,
+                  initialIndex: index,
+                  canOpenFiles: false,
+                  onOpenFile: { _ in },
+                  onCopyPath: {
+                    UIPasteboard.general.string = $0.filename
+                    ADEHaptics.success()
+                    toast = ADEToastMessage(text: "Path copied")
+                  }
+                )
+              } label: {
+                HStack(spacing: 8) {
+                  PrFileRow(file: file)
+                  Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ADEColor.textMuted)
+                }
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+            }
+            if filesTruncated {
+              Text("Showing the first \(files.count) files. Open on GitHub to view all changed files.")
+                .font(.system(size: 12))
+                .foregroundStyle(ADEColor.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
           }
         }
         if let checks, !(checks.runs.isEmpty && checks.statuses.isEmpty) {
@@ -537,9 +588,6 @@ struct PrDirectDetailScreen: View {
             }
           }
         }
-        if loading && detail == nil {
-          ProgressView().frame(maxWidth: .infinity).padding(.top, 12)
-        }
         if partial {
           Text("Some parts of this PR did not load. Pull down to try again.")
             .font(.system(size: 12))
@@ -555,6 +603,7 @@ struct PrDirectDetailScreen: View {
     .background(ADEColor.pageBackground.ignoresSafeArea())
     .navigationTitle(Text(verbatim: "#\(pull.number)"))
     .navigationBarTitleDisplayMode(.inline)
+    .adeToast($toast)
     .refreshable { await load() }
     .task(id: pull.number) { await load() }
   }
@@ -699,12 +748,9 @@ struct PrDirectDetailScreen: View {
         Spacer(minLength: 0)
         Text(prCompactRelativeTime(when)).font(.system(size: 12)).foregroundStyle(ADEColor.textMuted)
       }
-      if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        Text(text)
-          .font(.system(size: 13.5))
-          .foregroundStyle(ADEColor.textSecondary)
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
+      let cleaned = prStripHtmlComments(text).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !cleaned.isEmpty {
+        PrMarkdownRenderer(markdown: cleaned)
       }
     }
   }
@@ -726,6 +772,7 @@ struct PrDirectDetailScreen: View {
     async let checkAnswer = client.listChecks(repo, sha: sha)
     async let reviewAnswer = client.listReviews(repo, number: pull.number)
     async let commentAnswer = client.listComments(repo, number: pull.number)
+    async let fileAnswer = client.listPullFiles(repo, number: pull.number)
     var failed = false
     switch await checkAnswer {
     case .success(let value): checks = value
@@ -738,6 +785,15 @@ struct PrDirectDetailScreen: View {
     switch await commentAnswer {
     case .success(let value): comments = value
     case .failure: comments = []; failed = true
+    }
+    switch await fileAnswer {
+    case .success(let value):
+      files = value.files
+      filesTruncated = value.truncated
+    case .failure:
+      files = []
+      filesTruncated = false
+      failed = true
     }
     partial = failed
   }

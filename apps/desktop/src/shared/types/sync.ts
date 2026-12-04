@@ -3626,6 +3626,7 @@ export type SyncRemoteCommandAction =
   | "prs.getReviews"
   | "prs.getComments"
   | "prs.getFiles"
+  | "prs.getCommits"
   | "prs.getGitHubSnapshot"
   | "prs.listGitHubFilterOptions"
   | "prs.searchGitHubPrs"
