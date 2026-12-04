@@ -1435,6 +1435,7 @@ export const IPC = {
    * runtime keeps its local copy, it does not lose its theme.
    */
   accountSettingsList: "ade.accountSettings.list",
+  accountSettingsDeletedKeys: "ade.accountSettings.deletedKeys",
   accountSettingsGet: "ade.accountSettings.get",
   accountSettingsSet: "ade.accountSettings.set",
   accountSettingsRemove: "ade.accountSettings.remove",

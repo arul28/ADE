@@ -687,12 +687,105 @@ export function createGithubStackStore(args: {
     return row ? Number(row.github_stack_number) : null;
   };
 
+  const migrateRepo = (oldRepo: GitHubRepoRef, canonicalRepo: GitHubRepoRef): void => {
+    if (repoKey(oldRepo) === repoKey(canonicalRepo)) return;
+    const oldStacks = list(oldRepo);
+    if (oldStacks.length === 0) return;
+    db.run("begin immediate");
+    try {
+      const existingStacks = new Set(
+        db.all<{ github_stack_number: number }>(
+          `select github_stack_number
+             from github_pr_stacks
+            where project_id = ?
+              and lower(repo_owner) = lower(?)
+              and lower(repo_name) = lower(?)`,
+          [projectId, canonicalRepo.owner, canonicalRepo.name],
+        ).map((row) => Number(row.github_stack_number)),
+      );
+      const existingPrs = new Set(
+        db.all<{ github_pr_number: number }>(
+          `select github_pr_number
+             from github_pr_stack_entries
+            where project_id = ?
+              and lower(repo_owner) = lower(?)
+              and lower(repo_name) = lower(?)`,
+          [projectId, canonicalRepo.owner, canonicalRepo.name],
+        ).map((row) => Number(row.github_pr_number)),
+      );
+      for (const stack of oldStacks) {
+        if (!existingStacks.has(stack.number)) {
+          db.run(
+            `insert into github_pr_stacks(
+               project_id, repo_owner, repo_name, github_stack_number,
+               github_stack_id, github_node_id, base_branch, is_open,
+               created_at, synced_at, last_error
+             ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              projectId,
+              canonicalRepo.owner,
+              canonicalRepo.name,
+              stack.number,
+              stack.id,
+              stack.nodeId,
+              stack.baseBranch,
+              stack.open ? 1 : 0,
+              stack.createdAt,
+              stack.syncedAt,
+              stack.lastError,
+            ],
+          );
+          for (const entry of stack.entries) {
+            if (existingPrs.has(entry.githubPrNumber)) continue;
+            db.run(
+              `insert into github_pr_stack_entries(
+                 project_id, repo_owner, repo_name, github_stack_number,
+                 github_pr_number, position, state, is_draft, merged_at,
+                 head_branch, head_sha
+               ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                projectId,
+                canonicalRepo.owner,
+                canonicalRepo.name,
+                stack.number,
+                entry.githubPrNumber,
+                entry.position,
+                entry.state,
+                entry.isDraft ? 1 : 0,
+                entry.mergedAt,
+                entry.headBranch,
+                entry.headSha,
+              ],
+            );
+            existingPrs.add(entry.githubPrNumber);
+          }
+        }
+      }
+      db.run(
+        `delete from github_pr_stacks
+          where project_id = ?
+            and lower(repo_owner) = lower(?)
+            and lower(repo_name) = lower(?)`,
+        [projectId, oldRepo.owner, oldRepo.name],
+      );
+      db.run("commit");
+    } catch (error) {
+      try {
+        db.run("rollback");
+      } catch {
+        // Preserve the original migration error.
+      }
+      throw error;
+    }
+  };
+
   return {
     addPullRequests,
     create,
     knownStackNumberForPr,
     list,
     membershipsByPr,
+    migrateRepo,
     parseMembership,
     reconcile,
     reconcileRepository,

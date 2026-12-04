@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { handleAccountLanesRequest } from "../src/accountLanes/routes";
 import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/billing";
 import { enforcePhoneAllowance, handleNomacWebhook, runPhoneChecks } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
@@ -14543,6 +14544,23 @@ describe("a repository renamed on GitHub", () => {
     const overview = async (origin: string) => (await (await harness.send(OWNER, "GET", `/cloud/projects/overview?origin=${encodeURIComponent(origin)}`)).json()) as { lanes: Array<{ laneId: string }>; sessions: Array<{ sessionId: string }> };
     const renamed = await overview("https://github.com/acme/gadgets");
     expect([renamed.lanes.map((lane) => lane.laneId).sort(), renamed.sessions.map((row) => row.sessionId)]).toEqual([[LANE_OLD, LANE_KEPT].sort(), ["cli-1"]]);
+    // The account lane index also matches lanes published under the old address when queried by the new one.
+    harness.insert("machines", { user_id: OWNER, machine_key: "key-old", last_seen_at: NOW });
+    const sendAccountLanes = (method: string, path: string, body?: unknown) =>
+      handleAccountLanesRequest(new Request(`https://directory.test${path}`, {
+        method,
+        headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json" },
+        ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }),
+      }), harness.env);
+    expect((await sendAccountLanes("PUT", "/account/lanes", {
+      machineKey: "key-old",
+      hash: "hash-renamed-1",
+      lanes: [{ laneId: LANE_OLD, projectId: "proj-old", projectKey: "github.com/acme/widgets", name: "Old name", branch: "ade/old", prNumber: 77, isPrimary: false }],
+    })).status).toBe(200);
+    const indexedRenamed = (await (await sendAccountLanes("GET", "/account/lanes?project=github.com/acme/gadgets")).json()) as { lanes: Array<{ laneId: string }> };
+    expect(indexedRenamed.lanes.map((lane) => lane.laneId)).toEqual([LANE_OLD]);
+    const indexedOther = (await (await sendAccountLanes("GET", "/account/lanes?project=github.com/acme/widgets-tools")).json()) as { lanes: Array<{ laneId: string }> };
+    expect(indexedOther.lanes).toEqual([]);
     // The similar-named repository is its own project, both ways.
     expect((await overview("https://github.com/acme/widgets-tools")).lanes.map((lane) => lane.laneId)).toEqual([LANE_TOOLS]);
   });

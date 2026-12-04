@@ -40,6 +40,7 @@ function useRepositorySettings(scopes: readonly string[], attempt: number): Sett
   const [read, setRead] = useState<SettingsRead>({ status: "loading" });
   useEffect(() => {
     const list = window.ade?.accountSettings?.list;
+    const deletedKeys = window.ade?.accountSettings?.deletedKeys;
     const targets = scopesKey ? scopesKey.split("\n") : [];
     if (targets.length === 0 || typeof list !== "function") {
       setRead({ status: "unavailable" });
@@ -47,23 +48,38 @@ function useRepositorySettings(scopes: readonly string[], attempt: number): Sett
     }
     let cancelled = false;
     setRead({ status: "loading" });
-    Promise.all(targets.map((scope) => list({ scope }))).then(
-      (answers) => {
+    const higherScopes = targets.length > 1 && typeof deletedKeys === "function" ? targets.slice(0, -1) : [];
+    Promise.all([
+      Promise.all(targets.map((scope) => list({ scope }))),
+      Promise.all(higherScopes.map((scope) => deletedKeys!({ scope }))),
+    ]).then(
+      ([answers, deletedAnswers]) => {
         if (cancelled) return;
         const merged = new Map<string, AccountSettingRow>();
+        const shadowed = new Map<string, string>();
         let anyOk = false;
         let firstRefusal: string | null = null;
-        for (const answer of answers) {
+        for (let i = 0; i < answers.length; i += 1) {
+          const answer = answers[i]!;
           if (!answer.ok) {
             firstRefusal ??= answer.message;
             continue;
           }
           anyOk = true;
           for (const row of answer.value) {
+            const deletedAt = shadowed.get(row.key);
+            if (deletedAt !== undefined && (!row.updatedAt || row.updatedAt <= deletedAt)) continue;
             if (!merged.has(row.key)) merged.set(row.key, row);
           }
+          const deleted = deletedAnswers[i];
+          if (deleted?.ok) {
+            for (const entry of deleted.value) {
+              const prev = shadowed.get(entry.key);
+              if (prev === undefined || prev < entry.updatedAt) shadowed.set(entry.key, entry.updatedAt);
+            }
+          }
         }
-        if (anyOk) setRead({ status: "ready", rows: [...merged.values()] });
+        if (anyOk && answers[0]?.ok && (merged.size > 0 || !firstRefusal)) setRead({ status: "ready", rows: [...merged.values()] });
         else setRead({ status: "refused", message: firstRefusal ?? `${BRAND.NAME} couldn't read your account settings.` });
       },
       (error: unknown) => {

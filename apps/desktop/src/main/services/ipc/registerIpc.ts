@@ -13477,6 +13477,15 @@ export function registerIpc({
   );
 
   handle(
+    IPC.accountSettingsDeletedKeys,
+    async (
+      _event,
+      args: { scope: string },
+    ): Promise<AccountSettingsResult<Array<{ key: string; updatedAt: string }>>> =>
+      await accountSettingsSyncService.deletedKeys(args.scope),
+  );
+
+  handle(
     IPC.accountSettingsGet,
     async (
       _event,

@@ -63,6 +63,13 @@ function getSharedCache(accountClient?: BrowserAccountClient): SharedAccountSett
   return cache;
 }
 
+function deletedEntryOf(value: unknown): { key: string; updatedAt: string } | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  if (row.deleted !== true || typeof row.key !== "string" || typeof row.updatedAt !== "string") return null;
+  return { key: row.key, updatedAt: row.updatedAt };
+}
+
 function settingRowOf(value: unknown): AccountSettingRow | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
@@ -201,6 +208,23 @@ export function createAccountSettingsNamespace(
     }
   };
 
+  const listRawSettings = async (scope: string | null | undefined): Promise<unknown[] | null> => {
+    const raw: unknown[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < SETTINGS_MAX_PAGES; page += 1) {
+      const query = new URLSearchParams();
+      if (scope) query.set("scope", scope);
+      if (cursor) query.set("since", cursor);
+      const suffix = query.toString() ? `?${query.toString()}` : "";
+      const answer = await relay("GET", `/attention/account/settings${suffix}`) as RelaySettingsPage | null;
+      if (!answer || !Array.isArray(answer.settings)) return null;
+      raw.push(...answer.settings);
+      if (!answer.truncated || !answer.cursor || answer.cursor === cursor) break;
+      cursor = answer.cursor;
+    }
+    return raw;
+  };
+
   const listRows = async (scope: string | null | undefined): Promise<AccountSettingRow[] | null> => {
     if (!accountClient) return null;
     const lease = accountClient.captureSessionLease();
@@ -224,21 +248,12 @@ export function createAccountSettingsNamespace(
     const genAtStart = cache.generation;
     const startedDuringWrite = writesInFlight > 0;
     const request = (async (): Promise<AccountSettingRow[] | null> => {
+      const raw = await listRawSettings(scope);
+      if (!raw) return null;
       const rows: AccountSettingRow[] = [];
-      let cursor: string | null = null;
-      for (let page = 0; page < SETTINGS_MAX_PAGES; page += 1) {
-        const query = new URLSearchParams();
-        if (scope) query.set("scope", scope);
-        if (cursor) query.set("since", cursor);
-        const suffix = query.toString() ? `?${query.toString()}` : "";
-        const answer = await relay("GET", `/attention/account/settings${suffix}`) as RelaySettingsPage | null;
-        if (!answer || !Array.isArray(answer.settings)) return null;
-        for (const value of answer.settings) {
-          const row = settingRowOf(value);
-          if (row) rows.push(row);
-        }
-        if (!answer.truncated || !answer.cursor || answer.cursor === cursor) break;
-        cursor = answer.cursor;
+      for (const value of raw) {
+        const row = settingRowOf(value);
+        if (row) rows.push(row);
       }
       if (
         !startedDuringWrite
@@ -257,6 +272,17 @@ export function createAccountSettingsNamespace(
     } finally {
       if (inFlightLists.get(cacheKey) === entry) inFlightLists.delete(cacheKey);
     }
+  };
+
+  const listDeletedKeys = async (scope: string): Promise<Array<{ key: string; updatedAt: string }> | null> => {
+    const raw = await listRawSettings(scope);
+    if (!raw) return null;
+    const deleted: Array<{ key: string; updatedAt: string }> = [];
+    for (const value of raw) {
+      const entry = deletedEntryOf(value);
+      if (entry) deleted.push(entry);
+    }
+    return deleted;
   };
 
   const notify = () => {
@@ -371,6 +397,10 @@ export function createAccountSettingsNamespace(
     list: async (args) => {
       const rows = await listRows(args?.scope ?? null);
       return rows ? { ok: true as const, value: rows } : unavailable;
+    },
+    deletedKeys: async (args) => {
+      const deleted = await listDeletedKeys(args.scope);
+      return deleted ? { ok: true as const, value: deleted } : unavailable;
     },
     get: async (args) => {
       if (infra && isSeenKey(args) && brainServesSeen()) {

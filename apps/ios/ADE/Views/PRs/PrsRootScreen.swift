@@ -134,11 +134,15 @@ struct PRsTabView: View, Equatable {
     githubDerived.counts
   }
 
+  private var activeSameRepoIdentities: Set<String> {
+    syncService.accountProjectForActiveProject().map { Set(accountProjectGitHubIdentities($0)) } ?? []
+  }
+
   /// Recompute the memoized GitHub-list derivations. Called from `.onChange`
   /// of the snapshot + every filter/search input, so a `body` pass never pays
   /// the filter/sort/count cost.
   private func recomputeGitHubDerived() {
-    let sameRepoIdentities = sync.accountProjectForActiveProject().map { Set(accountProjectGitHubIdentities($0)) } ?? []
+    let sameRepoIdentities = activeSameRepoIdentities
     let next = prComputeGitHubDerivedList(
       // Rows the focused machine does not link take the lane another machine
       // holds for them.
@@ -281,7 +285,8 @@ struct PRsTabView: View, Equatable {
     return remotePrs.link(
       repoOwner: coordinates.repoOwner,
       repoName: coordinates.repoName,
-      githubPrNumber: coordinates.githubPrNumber
+      githubPrNumber: coordinates.githubPrNumber,
+      sameRepoIdentities: activeSameRepoIdentities
     )
   }
 

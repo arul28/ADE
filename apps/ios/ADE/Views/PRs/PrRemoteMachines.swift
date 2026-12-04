@@ -154,10 +154,25 @@ final class PrRemoteMachinesModel: ObservableObject {
 
   var links: [PrRemoteLaneLink] { machines.flatMap(\.links) }
 
-  func link(repoOwner: String, repoName: String, githubPrNumber: Int) -> PrRemoteLaneLink? {
+  func link(
+    repoOwner: String,
+    repoName: String,
+    githubPrNumber: Int,
+    sameRepoIdentities: Set<String> = []
+  ) -> PrRemoteLaneLink? {
     let key = prRemoteLinkKey(repoOwner: repoOwner, repoName: repoName, githubPrNumber: githubPrNumber)
-    return links.first {
+    if let exact = links.first(where: {
       prRemoteLinkKey(repoOwner: $0.repoOwner, repoName: $0.repoName, githubPrNumber: $0.githubPrNumber) == key
+    }) {
+      return exact
+    }
+    guard !sameRepoIdentities.isEmpty,
+          let targetIdentity = workRepoIdentity(owner: repoOwner, name: repoName),
+          sameRepoIdentities.contains(targetIdentity) else { return nil }
+    return links.first { link in
+      guard link.githubPrNumber == githubPrNumber,
+            let linkIdentity = workRepoIdentity(owner: link.repoOwner, name: link.repoName) else { return false }
+      return sameRepoIdentities.contains(linkIdentity)
     }
   }
 

@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openFreshKvDb } from "../../../test/freshKvDb";
 
 // ---------------------------------------------------------------------------
 // vi.hoisted mock state
@@ -1852,6 +1856,105 @@ describe("prService.getGithubSnapshot", () => {
     expect(snapshot.repoPullRequests.map((item) => [item.id, item.repoName, item.title])).toEqual([
       ["PR_node404", "renamed-repo", "Live under the new name"],
     ]);
+  });
+
+  it("settles merged PRs once and clears stale old-name rows after a GitHub repo rename (#2719)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "daex-pr-rename-"));
+    const db = await openFreshKvDb(path.join(tmpDir, "ade.db"), makeLogger() as never);
+    try {
+      const now = "2026-05-03T00:00:00Z";
+      db.run(
+        "insert into projects(id, root_path, display_name, default_base_ref, created_at, last_opened_at) values (?, ?, ?, 'main', ?, ?)",
+        ["proj-1", tmpDir, "widgets", now, now],
+      );
+      const seedProjection = (repoName: string, number: number, state: string, updatedAt: string) => {
+        db.run(
+          `insert into github_pr_projections(
+             project_id, repo_owner, repo_name, github_pr_number, github_node_id,
+             github_url, title, state, is_draft, base_branch, head_branch,
+             head_repo_owner, head_repo_name, head_sha, base_sha, author,
+             labels_json, is_bot, comment_count, created_at, updated_at,
+             synced_at, last_event_name, last_delivery_id
+           ) values (?, ?, ?, ?, ?, ?, ?, ?, 0, 'main', ?, ?, ?, 'abc', 'def', 'alice', '[]', 0, 0, ?, ?, ?, 'snapshot', null)`,
+          [
+            "proj-1", REPO.owner, repoName, number, `PR_node_${number}`,
+            `https://github.com/${REPO.owner}/${repoName}/pull/${number}`,
+            `PR #${number}`, state, `feat/${number}`, REPO.owner, repoName,
+            "2026-05-01T00:00:00Z", updatedAt, now,
+          ],
+        );
+      };
+      // #100 already has both an old open row and a settled canonical merged row.
+      seedProjection(REPO.name, 100, "open", "2026-05-01T00:00:00Z");
+      seedProjection("renamed-repo", 100, "merged", "2026-05-02T00:00:00Z");
+      // #101 was open before the rename and merged on GitHub since.
+      seedProjection(REPO.name, 101, "open", "2026-05-01T00:00:00Z");
+      // #102 was open before the rename and is still open under the new name.
+      seedProjection(REPO.name, 102, "open", "2026-05-01T00:00:00Z");
+
+      const apiRequest = vi.fn(async (req: { path: string }) => {
+        if (req.path === `/repos/${REPO.owner}/${REPO.name}/pulls`) {
+          return {
+            data: [makeGitHubPull({
+              number: 102,
+              node_id: "PR_node_102",
+              title: "Still open under new name",
+              state: "open",
+              updated_at: "2026-05-03T01:00:00Z",
+              base: { ref: "main", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+              head: { ref: "feat/102", sha: "abc", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+            })],
+          };
+        }
+        if (req.path === `/repos/${REPO.owner}/renamed-repo/pulls/101` || req.path === `/repos/${REPO.owner}/${REPO.name}/pulls/101`) {
+          return {
+            data: makeGitHubPull({
+              number: 101,
+              node_id: "PR_node_101",
+              title: "Merged after rename",
+              state: "closed",
+              merged_at: "2026-05-02T12:00:00Z",
+              updated_at: "2026-05-02T12:00:00Z",
+              base: { ref: "main", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+              head: { ref: "feat/101", sha: "abc", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+            }),
+          };
+        }
+        throw new Error(`Unexpected GitHub request: ${req.path}`);
+      });
+      const githubService = makeGithubService({
+        getStatus: vi.fn(async () => makeGithubStatus()),
+        apiRequest,
+      });
+      const { service } = buildService({ db: db as never, githubService, laneService: makeLaneService([]) });
+
+      const first = await service.getGithubSnapshot({ force: true });
+      expect(first.repo).toEqual({ owner: REPO.owner, name: "renamed-repo" });
+      expect(first.repoPullRequests.map((item) => [item.githubPrNumber, item.repoName, item.state])).toEqual([
+        [102, "renamed-repo", "open"],
+      ]);
+      expect(service.listOpenRepoPullRequests().map((item) => [item.number, item.repoName])).toEqual([
+        [102, "renamed-repo"],
+      ]);
+      expect(service.getRepoPullRequestState(101)).toBe("merged");
+      expect(service.getRepoPullRequestState(100)).toBe("merged");
+
+      const singlePullCallsAfterFirst = apiRequest.mock.calls
+        .map(([req]: [{ path: string }]) => req.path)
+        .filter((reqPath) => /\/pulls\/\d+$/.test(reqPath));
+      expect(singlePullCallsAfterFirst).toEqual([`/repos/${REPO.owner}/renamed-repo/pulls/101`]);
+
+      // Second complete open sweep must not re-read #100 or #101.
+      const second = await service.getGithubSnapshot({ force: true });
+      expect(second.repoPullRequests.map((item) => item.githubPrNumber)).toEqual([102]);
+      const singlePullCallsAfterSecond = apiRequest.mock.calls
+        .map(([req]: [{ path: string }]) => req.path)
+        .filter((reqPath) => /\/pulls\/\d+$/.test(reqPath));
+      expect(singlePullCallsAfterSecond).toEqual([`/repos/${REPO.owner}/renamed-repo/pulls/101`]);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("caps initial closed-history fetches and reports when more history may exist", async () => {

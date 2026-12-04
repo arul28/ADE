@@ -1645,7 +1645,8 @@ export function createPrService({
     logger,
     knownStackNumberForPr: (repo, prNumber) => {
       try {
-        return githubStackStore.knownStackNumberForPr(repo, prNumber);
+        return githubStackStore.knownStackNumberForPr(canonicalRepoFor(repo), prNumber)
+          ?? githubStackStore.knownStackNumberForPr(repo, prNumber);
       } catch {
         return null;
       }
@@ -1781,6 +1782,8 @@ export function createPrService({
     };
   };
 
+  let migrateRenamedStacks: ((oldRepo: GitHubRepoRef, canonicalRepo: GitHubRepoRef) => void) | null = null;
+
   const reconcileRenamedProjectionRows = (oldRepo: GitHubRepoRef, canonicalRepo: GitHubRepoRef): void => {
     const oldKey = repoRefKey(oldRepo);
     const canonicalKey = repoRefKey(canonicalRepo);
@@ -1804,6 +1807,7 @@ export function createPrService({
       `,
       [projectId, oldRepo.owner, oldRepo.name, projectId, canonicalRepo.owner, canonicalRepo.name],
     );
+    migrateRenamedStacks?.(oldRepo, canonicalRepo);
   };
 
   const rememberCanonicalRepo = (originRepo: GitHubRepoRef, observedRepo: GitHubRepoRef): void => {
@@ -4413,8 +4417,15 @@ export function createPrService({
       : 250;
     const canonical = canonicalRepoFor(repo);
     const variants = repoVariantsFor(repo);
+    if (variants.length > 1) {
+      for (const variant of variants) {
+        if (!sameRepoName(variant, canonical)) {
+          reconcileRenamedProjectionRows(variant, canonical);
+        }
+      }
+    }
     const filter = repoSqlFilterFor(variants);
-    const queryLimit = variants.length > 1 ? Math.min(GITHUB_PROJECTION_CLOSED_RETAIN_LIMIT, limit * 2) : limit;
+    const queryLimit = variants.length > 1 ? limit * variants.length : limit;
     const rows = db.all<GitHubPrProjectionRow>(
       `
         select project_id, repo_owner, repo_name, github_pr_number, github_node_id,
@@ -5141,12 +5152,20 @@ export function createPrService({
           wrote = true;
         }
       } else if (!sameRepoName(entry.repo, targetRepo)) {
-        // A newer webhook already wrote the canonical row; still clear the
-        // stale pre-rename row so the next sweep does not re-read it.
-        deleteSupersededProjectionRows(
-          { repo_owner: targetRepo.owner, repo_name: targetRepo.name, github_pr_number: prNumber },
-          entry.repo,
+        // Only clear the pre-rename row when a canonical row already exists
+        // (e.g. from a newer webhook); never delete the sole projection row.
+        const canonicalExists = db.get<{ present: number }>(
+          `select 1 as present from github_pr_projections
+            where project_id = ? and lower(repo_owner) = lower(?) and lower(repo_name) = lower(?) and github_pr_number = ?
+            limit 1`,
+          [projectId, targetRepo.owner, targetRepo.name, prNumber],
         );
+        if (canonicalExists) {
+          deleteSupersededProjectionRows(
+            { repo_owner: targetRepo.owner, repo_name: targetRepo.name, github_pr_number: prNumber },
+            entry.repo,
+          );
+        }
       }
     }
     if (wrote) pruneGithubPrProjectionsForRepo(canonicalRepo);
@@ -9262,7 +9281,8 @@ export function createPrService({
         error: userMsg
       };
     };
-    const githubStackNumber = githubStackStore.knownStackNumberForPr(repo, prNumber);
+    const githubStackNumber = githubStackStore.knownStackNumberForPr(canonicalRepoFor(repo), prNumber)
+      ?? githubStackStore.knownStackNumberForPr(repo, prNumber);
     if (githubStackNumber) {
       return await githubStackMerge.land(target, args, githubStackNumber, op.operationId);
     }
@@ -9958,15 +9978,21 @@ export function createPrService({
       }
     },
   });
+  migrateRenamedStacks = (oldRepo, canonicalRepo) => {
+    githubStackStore.migrateRepo(oldRepo, canonicalRepo);
+  };
   const withGithubStackMemberships = (summaries: PrSummary[]): PrSummary[] => {
     if (summaries.length === 0) return summaries;
     const memberships = githubStackStore.membershipsByPr();
-    return withChatSessionLinks(summaries).map((summary) => ({
-      ...summary,
-      stack: memberships.get(
-        repoPrKey(summary.repoOwner, summary.repoName, summary.githubPrNumber),
-      ) ?? null,
-    }));
+    return withChatSessionLinks(summaries).map((summary) => {
+      const direct = memberships.get(repoPrKey(summary.repoOwner, summary.repoName, summary.githubPrNumber));
+      if (direct) return { ...summary, stack: direct };
+      const canonical = canonicalRepoFor({ owner: summary.repoOwner, name: summary.repoName });
+      return {
+        ...summary,
+        stack: memberships.get(repoPrKey(canonical.owner, canonical.name, summary.githubPrNumber)) ?? null,
+      };
+    });
   };
 
   const getStackLinkOffer = (args: { sessionId: string; prId?: string | null }): StackLinkOffer | null => {
@@ -10005,14 +10031,14 @@ export function createPrService({
     requestedRepo?: GitHubRepoRef | null,
   ): Promise<GitHubRepoRef> => {
     if (requestedRepo?.owner.trim() && requestedRepo.name.trim()) {
-      return {
+      return canonicalRepoFor({
         owner: requestedRepo.owner.trim(),
         name: requestedRepo.name.trim(),
-      };
+      });
     }
     const status = await requireGithubSnapshotAuth();
     if (!status.repo) throw new Error("No GitHub repository is configured for this project.");
-    return status.repo;
+    return canonicalRepoFor(status.repo);
   };
 
   const gitHubItemFromProjection = (
@@ -10828,7 +10854,7 @@ export function createPrService({
         upsertGithubPrProjection(projection);
         pruneGithubPrProjectionsForRepo({ owner: projection.repo_owner, name: projection.repo_name });
         linkedPrIds = applyProjectionToLinkedPrRows(projection);
-        const repo = { owner: projection.repo_owner, name: projection.repo_name };
+        const repo = canonicalRepoFor({ owner: projection.repo_owner, name: projection.repo_name });
         const webhookMembership = githubStackStore.parseMembership(
           isRecord(rawPull?.stack) ? rawPull.stack : payload.stack,
         );
@@ -11343,8 +11369,16 @@ export function createPrService({
       // old remote must not fill the page.
       const clampedLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
       const repo = activeRepoSqlFilter();
+      const canonical = activeGithubRepo ? canonicalRepoFor(activeGithubRepo) : null;
       const variants = activeGithubRepo ? repoVariantsFor(activeGithubRepo) : [];
-      const queryLimit = variants.length > 1 ? Math.min(2000, clampedLimit * 2) : clampedLimit;
+      if (canonical && variants.length > 1) {
+        for (const variant of variants) {
+          if (!sameRepoName(variant, canonical)) {
+            reconcileRenamedProjectionRows(variant, canonical);
+          }
+        }
+      }
+      const queryLimit = variants.length > 1 ? clampedLimit * variants.length : clampedLimit;
       const rawRows = db.all<GitHubPrProjectionRow>(
         `
           select ${GITHUB_PROJECTION_COLUMNS}
@@ -11356,8 +11390,8 @@ export function createPrService({
         `,
         [projectId, ...repo.params, queryLimit],
       );
-      const rows = variants.length > 1 && activeGithubRepo
-        ? dedupeProjectionRowsPreferCanonical(rawRows, canonicalRepoFor(activeGithubRepo)).slice(0, clampedLimit)
+      const rows = variants.length > 1 && canonical
+        ? dedupeProjectionRowsPreferCanonical(rawRows, canonical).slice(0, clampedLimit)
         : rawRows;
       return rows.map((row) => ({
         repoOwner: row.repo_owner,
@@ -11993,11 +12027,11 @@ export function createPrService({
     getStackLinkOffer,
 
     async reconcileGithubStack(repo: GitHubRepoRef, stackNumber: number): Promise<GitHubPrStack> {
-      return await githubStackStore.reconcile(repo, stackNumber);
+      return await githubStackStore.reconcile(canonicalRepoFor(repo), stackNumber);
     },
 
     async reconcileGithubStacks(repo: GitHubRepoRef): Promise<GitHubPrStack[]> {
-      return await githubStackStore.reconcileRepository(repo);
+      return await githubStackStore.reconcileRepository(canonicalRepoFor(repo));
     },
 
     async syncGithubStacks(args: ListGitHubPrStacksArgs = {}): Promise<GitHubPrStack[]> {
@@ -12661,7 +12695,10 @@ export function createPrService({
 
     async setAutoMerge(args: SetPrAutoMergeArgs): Promise<void> {
       const target = resolvePrTarget(args.prId);
-      const stackNumber = args.enabled ? githubStackStore.knownStackNumberForPr(target.repo, target.prNumber) : null;
+      const stackNumber = args.enabled
+        ? (githubStackStore.knownStackNumberForPr(canonicalRepoFor(target.repo), target.prNumber)
+          ?? githubStackStore.knownStackNumberForPr(target.repo, target.prNumber))
+        : null;
       if (stackNumber) {
         throw new Error(`GitHub does not support auto-merge for stacked PRs. Merge Stack #${stackNumber} instead.`);
       }

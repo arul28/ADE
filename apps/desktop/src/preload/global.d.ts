@@ -5740,6 +5740,7 @@ declare global {
        */
       accountSettings?: {
         list: (args?: { scope?: string | null }) => Promise<AccountSettingsResult<AccountSettingRow[]>>;
+        deletedKeys?: (args: { scope: string }) => Promise<AccountSettingsResult<Array<{ key: string; updatedAt: string }>>>;
         get: (args: { scope: string; key: string }) => Promise<AccountSettingsResult<unknown>>;
         set: (
           args: { scope: string; key: string; value: unknown } & AccountSettingsWriteOptions,

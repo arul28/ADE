@@ -14,7 +14,7 @@ done
 SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$SOURCE")" && pwd)
 CLI_JS=${ADE_CLI_JS:-"$SCRIPT_DIR/../cli.cjs"}
 CLI_NAME=$(basename -- "$SOURCE")
-CHANNEL=${ADE_PACKAGE_CHANNEL:-}
+CHANNEL=${DAEX_PACKAGE_CHANNEL:-${ADE_PACKAGE_CHANNEL:-}}
 if [ -z "$CHANNEL" ] && [ -f "$SCRIPT_DIR/../channel" ]; then
   CHANNEL=$(tr -d '[:space:]' < "$SCRIPT_DIR/../channel")
 fi

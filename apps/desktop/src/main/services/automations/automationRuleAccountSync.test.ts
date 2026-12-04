@@ -322,4 +322,57 @@ describe("automation rules that follow the account", () => {
     expect(a.rules().nightly.prompt).toBe("offline edit");
     expect(a.rules().nightly.accountRunCount).toBe(1);
   });
+
+  it("reads, writes, and deletes account automation rules across proved repository rename aliases", async () => {
+    const OLD_SCOPE = "repo:github.com/acme/widgets";
+    const NEW_SCOPE = "repo:github.com/acme/gadgets";
+    const relay = createRelay();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-rule-alias-"));
+    roots.push(root);
+    const account = createAccountSettingsStore({
+      adeDir: path.join(root, "machine"),
+      relay: relay as never,
+      getAccountUserId: () => "user-1",
+      getDeviceId: () => "mac-gadgets",
+    });
+    let proofActive = true;
+    const store = createAutomationRuleAccountStore({
+      backend: account,
+      readOriginUrl: () => "https://github.com/acme/gadgets.git",
+      thisComputer: () => ({ deviceId: "mac-gadgets", name: "Mac Gadgets" }),
+      projectRoot: root,
+      accountUserId: () => "user-1",
+      statePath: path.join(root, "rules.state.json"),
+      repositoryKeys: () => ({
+        own: NEW_SCOPE,
+        write: NEW_SCOPE,
+        read: proofActive ? [NEW_SCOPE, OLD_SCOPE] : [NEW_SCOPE],
+        unproven: proofActive ? [] : [OLD_SCOPE],
+        aliasesKnown: proofActive,
+      }),
+    });
+
+    // Rule saved on an older checkout under the pre-rename address is visible here
+    // and copied onto the canonical write scope so it survives once old-address proof expires.
+    account.set(OLD_SCOPE, "automations.rule.nightly", rule("nightly", "from-old"));
+    account.set(OLD_SCOPE, "automations.home.nightly", { deviceId: "mac-old", name: "Mac Old", chosenAt: "2026-11-09T10:00:00Z" });
+    await account.sync();
+    expect(store.read()?.rows.map((row) => (row.value as { prompt?: string }).prompt)).toEqual(["from-old"]);
+    expect(account.get(NEW_SCOPE, "automations.rule.nightly")).toBeTruthy();
+
+    // After the 24h old-address proof expires, the copied rule still lives under NEW_SCOPE.
+    proofActive = false;
+    expect(store.read()?.rows.map((row) => (row.value as { prompt?: string }).prompt)).toEqual(["from-old"]);
+    proofActive = true;
+
+    // Updating writes to the canonical address and takes precedence over the old one.
+    expect(store.writeRule(rule("nightly", "from-new"))).toBe(true);
+    expect(store.read()?.rows.map((row) => (row.value as { prompt?: string }).prompt)).toEqual(["from-new"]);
+
+    // Deleting clears both proved alias scopes so the old row does not reappear.
+    expect(store.remove("nightly")).toBe(true);
+    expect(store.read()?.rows).toEqual([]);
+    expect(account.get(OLD_SCOPE, "automations.rule.nightly")).toBeUndefined();
+    expect(account.get(NEW_SCOPE, "automations.rule.nightly")).toBeUndefined();
+  });
 });
