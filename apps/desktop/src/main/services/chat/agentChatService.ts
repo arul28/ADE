@@ -98287,6 +98287,7 @@ ${schedule.prompt}`
     replaceCtoRoutines,
     sessionIdentityKeyNow,
     sessionScoutOwnerNow,
+    scoutIdOfThread,
     approveToolUse: async (approveArgs: Parameters<typeof approveToolUse>[0]) => {
       const cli = agentCliActions.target(approveArgs?.sessionId, "answer");
       if (cli && await cliCardInputs.respond(approveArgs, { unattributed: true })) return;

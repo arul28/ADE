@@ -283,12 +283,8 @@
   cursor: default;
 }
 
-/* Anchored always-allow menu popover */
+/* Anchored always-allow menu popover (positioned via AnchoredMenu portal) */
 .ade-cla-menu {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
-  z-index: 60;
   min-width: 292px;
   max-width: min(380px, calc(100vw - 32px));
   padding: 6px;

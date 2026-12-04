@@ -14,7 +14,7 @@
  * no agent or parent chat can answer it or save an always-allow rule.
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import {
   CaretDown,
   ChatCircle,
@@ -48,6 +48,8 @@ import { CtoAvatar } from "../cto/avatar/CtoAvatar";
 import { useCtoLook } from "../cto/ctoLook";
 import { useChatPaneScope } from "./agentChatApi";
 import { CardError, CardReceipt } from "./composerCardParts";
+import { AnchoredMenu } from "../ui/AnchoredMenu";
+import { Z_LAYERS } from "../ui/zLayers";
 import "./cloudLaneApprovalCard.css";
 
 function AlwaysOptionIcon({
@@ -108,17 +110,6 @@ export function CloudLaneApprovalComposer({
   const [menuOpen, setMenuOpen] = useState(false);
   const splitRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (splitRef.current && !splitRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, [menuOpen]);
-
   const choose = (value: CloudLaneApprovalOptionValue) => {
     if (responding) return;
     setMenuOpen(false);
@@ -135,6 +126,7 @@ export function CloudLaneApprovalComposer({
     if (event.key === "Escape") {
       event.preventDefault();
       if (menuOpen) {
+        event.stopPropagation();
         setMenuOpen(false);
       } else if (!responding) {
         onDecline();
@@ -255,50 +247,58 @@ export function CloudLaneApprovalComposer({
                 </button>
               ) : null}
 
-              {menuOpen && hasAlwaysOptions ? (
-                <div
-                  className="ade-cla-menu"
-                  role="menu"
-                  aria-label={menuHeadingFor(card.os)}
-                  data-testid="cloud-lane-approval-always-menu"
-                >
-                  <div className="ade-cla-menu-heading">{menuHeadingFor(card.os)}</div>
-                  <div className="ade-cla-menu-items">
-                    {card.alwaysAllowOptions.map((option) => (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="menuitem"
-                        className="ade-cla-menu-item"
-                        disabled={responding}
-                        data-testid={`cloud-lane-approval-${option.value}`}
-                        onClick={() => choose(option.value)}
-                      >
-                        <span className="ade-cla-menu-icon" aria-hidden>
-                          <AlwaysOptionIcon value={option.value} isScout={Boolean(scoutName)} />
-                        </span>
-                        <span className="ade-cla-menu-text">
-                          <span className="ade-cla-menu-label">{option.label}</span>
-                          {option.hint ? <span className="ade-cla-menu-hint">{option.hint}</span> : null}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="ade-cla-menu-foot">
-                    {card.alwaysAllowNote ? (
-                      <div className="ade-cla-menu-note">{card.alwaysAllowNote}</div>
-                    ) : null}
+              <AnchoredMenu
+                open={menuOpen && hasAlwaysOptions}
+                anchorRef={splitRef}
+                onClose={() => setMenuOpen(false)}
+                placement="top-start"
+                offset={6}
+                zIndex={Z_LAYERS.composerMenu}
+                className="ade-cla-menu"
+                role="menu"
+                aria-label={menuHeadingFor(card.os)}
+                data-testid="cloud-lane-approval-always-menu"
+                remeasureKey={card.alwaysAllowOptions.length}
+              >
+                <div className="ade-cla-menu-heading">{menuHeadingFor(card.os)}</div>
+                <div className="ade-cla-menu-items">
+                  {card.alwaysAllowOptions.map((option) => (
                     <button
+                      key={option.value}
                       type="button"
-                      className="ade-cla-settings-link"
-                      data-testid="cloud-lane-approval-menu-settings-link"
-                      onClick={openLimitsSettings}
+                      role="menuitem"
+                      className="ade-cla-menu-item"
+                      disabled={responding}
+                      data-testid={`cloud-lane-approval-${option.value}`}
+                      onClick={() => choose(option.value)}
                     >
-                      What agents may do
+                      <span className="ade-cla-menu-icon" aria-hidden>
+                        <AlwaysOptionIcon
+                          value={option.value}
+                          isScout={Boolean(scoutName) || option.hint === "On all machines"}
+                        />
+                      </span>
+                      <span className="ade-cla-menu-text">
+                        <span className="ade-cla-menu-label">{option.label}</span>
+                        {option.hint ? <span className="ade-cla-menu-hint">{option.hint}</span> : null}
+                      </span>
                     </button>
-                  </div>
+                  ))}
                 </div>
-              ) : null}
+                <div className="ade-cla-menu-foot">
+                  {card.alwaysAllowNote ? (
+                    <div className="ade-cla-menu-note">{card.alwaysAllowNote}</div>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ade-cla-settings-link"
+                    data-testid="cloud-lane-approval-menu-settings-link"
+                    onClick={openLimitsSettings}
+                  >
+                    What agents may do
+                  </button>
+                </div>
+              </AnchoredMenu>
             </div>
 
             <button

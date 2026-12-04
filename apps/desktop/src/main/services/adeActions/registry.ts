@@ -326,7 +326,7 @@ import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { createDesktopProjectNames, projectNamesOnThisComputer } from "../projects/desktopProjectNames";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
-import { BOT_SETTING_SCOPE, parseBotRows } from "../../../shared/botRegistry";
+import { BOT_SETTING_SCOPE, ctoBotIdFor, ctoBotScopeFor, parseBotRows } from "../../../shared/botRegistry";
 import { isBotId, type BotRegistryChange, type BotRegistryParse } from "../../../shared/types/bots";
 import {
   assertProjectCtoScout,
@@ -5521,13 +5521,30 @@ function buildCloudDomainBundle(runtime: AccountDomainRuntime): { service: Opaqu
               runtime.logger.warn("cloud.caller_identity_summary_failed", { error: getErrorMessage(error) });
               return null;
             });
-            const rawBotId = summary?.identityKey === "cto" && typeof summary.botId === "string" ? summary.botId.trim() : "";
-            if (rawBotId && isBotId(rawBotId)) {
+            const explicitBotId = summary?.identityKey === "cto" && typeof summary.botId === "string"
+              ? summary.botId.trim()
+              : "";
+            const resolvedBotId = summary?.identityKey === "cto"
+              ? (
+                  (explicitBotId && isBotId(explicitBotId) ? explicitBotId : null)
+                  ?? holder.scoutIdOfThread?.(chatSessionId)
+                  ?? (holder === agentChatService && runtime.projectRoot
+                    ? (() => {
+                        const scope = ctoBotScopeFor({ origin: readGitOriginUrl(runtime.projectRoot) });
+                        return scope ? ctoBotIdFor(scope) : null;
+                      })()
+                    : null)
+                )
+              : null;
+            if (resolvedBotId && isBotId(resolvedBotId)) {
               const store = runtime.accountSettingsStore;
               const parsed = store ? parseBotRows(botRegistryRowsOf(store.list(BOT_SETTING_SCOPE))) : null;
-              const canonicalId = parsed?.merged?.[rawBotId] ?? rawBotId;
+              const canonicalId = parsed?.merged?.[resolvedBotId] ?? resolvedBotId;
               const bot = parsed?.bots.find((entry) => entry.id === canonicalId) ?? null;
-              return { kind: "scout", id: canonicalId, label: bot?.name?.trim() || summary?.title?.trim() || null };
+              const fallbackName = !explicitBotId && holder === agentChatService && runtime.projectRoot
+                ? `${path.basename(runtime.projectRoot)} CTO`
+                : null;
+              return { kind: "scout", id: canonicalId, label: bot?.name?.trim() || fallbackName };
             }
             return { kind: "chat", id: chatSessionId, label: summary?.title?.trim() || null };
           },
