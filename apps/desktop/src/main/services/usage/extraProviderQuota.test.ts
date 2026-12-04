@@ -23,6 +23,9 @@ import {
 
 const NOW = Date.parse("2026-09-21T16:00:00.000Z");
 
+/** No Copilot runtime on the machine: the meter reads a token instead. */
+const noCopilotRuntime = async (): Promise<unknown> => { throw new Error("no Copilot runtime"); };
+
 const kimiHomes: string[] = [];
 
 /** A real `$KIMI_CODE_HOME`: the login resolver reads `config.toml` and the slot from disk. */
@@ -173,6 +176,7 @@ describe("extra provider quota polls", () => {
       fetchImpl,
       readText: async () => null,
       readGhToken,
+      readCopilotRuntimeAuth: noCopilotRuntime,
     });
     expect(absent.disposition).toBe("not_signed_in");
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -186,6 +190,7 @@ describe("extra provider quota polls", () => {
       fetchImpl: fetchMock({ quotaSnapshots: { premiumInteractions: { percentRemaining: 80 } } }),
       readText: async () => null,
       readGhToken,
+      readCopilotRuntimeAuth: noCopilotRuntime,
     });
     expect(authed.windows[0]?.percentUsed).toBe(20);
   });
@@ -288,6 +293,7 @@ describe("extra provider quota polls", () => {
       platform: "darwin" as const,
       readText: async () => null,
       readGhToken: async () => null,
+      readCopilotRuntimeAuth: noCopilotRuntime,
       fetchImpl: vi.fn(async (url: string) => url.includes("copilot_internal")
         ? new Response(JSON.stringify({ quota_snapshots: { premium_interactions: { percent_remaining: 75 } } }))
         : new Response(JSON.stringify({ login: "ada", email: "ada@example.com" }), { status: userStatus })),
@@ -325,6 +331,7 @@ describe("extra provider quota polls", () => {
       platform: "darwin" as const,
       readText: async () => null,
       readGhToken: async () => null,
+      readCopilotRuntimeAuth: noCopilotRuntime,
       fetchImpl: vi.fn(async (url: string) => url.includes("copilot_internal")
         ? new Response(JSON.stringify({ quota_snapshots: { premium_interactions: { percent_remaining: 75 } } }))
         : new Response(JSON.stringify({ email: "first@example.com" }), { status: userStatus })),
@@ -378,6 +385,7 @@ describe("extra provider quota polls", () => {
       fetchImpl,
       readText: async () => null,
       readGhToken: async () => null,
+      readCopilotRuntimeAuth: noCopilotRuntime,
     });
     expect(result.accountEmail).toBe("ada@example.com");
     expect(result.windows[0]).toMatchObject({

@@ -5,6 +5,7 @@ import { resolveAdeCacheFile } from "../shared/adeCacheFile";
 import { writeTextAtomic } from "../shared/utils";
 import type { Logger } from "../logging/logger";
 import { acquireCopilotSdkConnection, releaseCopilotSdkConnection } from "./copilotSdkPool";
+import { readCopilotSavedLogins } from "../ai/authDetector";
 
 type CopilotModel = {
   id?: unknown;
@@ -122,15 +123,17 @@ export async function refreshCopilotModelCatalog(args: {
   baseEnv: NodeJS.ProcessEnv;
   logger?: Logger;
 }): Promise<CopilotModelCatalogCache> {
+  // Read before the list, so a login that lands during the read marks it old.
+  const login = await copilotLoginKey(args.baseEnv);
   const connection = await acquireCopilotSdkConnection(args);
   try {
     const answer = copilotModelsAnswer(await connection.pooled.request<unknown>("models"));
     const descriptors = copilotSdkModelDescriptors(answer.models, answer.auto);
     try {
-      return writeCopilotModelCatalogCache(descriptors);
+      return writeCopilotModelCatalogCache(descriptors, login);
     } catch (error) {
       args.logger?.warn("agent_chat.copilot_model_cache_write_failed", { error: error instanceof Error ? error.message : String(error) });
-      return { savedAt: Date.now(), descriptors };
+      return { savedAt: Date.now(), descriptors, login };
     }
   } finally {
     releaseCopilotSdkConnection(connection.poolKey, connection.generation);
@@ -141,29 +144,43 @@ export async function refreshCopilotModelCatalog(args: {
 export const COPILOT_MODELS_TTL_MS = 6 * 60 * 60_000;
 // 2: context tiers and windows read from `billing.tokenPrices`.
 // 3: the Auto row carries the account's Auto profiles (`copilotAutoTiers`).
-const COPILOT_MODELS_CACHE_VERSION = 3;
+// 4: names the Copilot login it was read under (`login`); a v3 list may be another account's.
+const COPILOT_MODELS_CACHE_VERSION = 4;
 const COPILOT_MODELS_CACHE_FILE = "copilot-model-catalog-cache.json";
 
-export type CopilotModelCatalogCache = { savedAt: number; descriptors: ModelDescriptor[] };
+/** `login` is Copilot's own current login when the list was read (`host:login`), or null when it had none (the GitHub CLI's). */
+export type CopilotModelCatalogCache = { savedAt: number; descriptors: ModelDescriptor[]; login: string | null };
+
+/**
+ * Copilot's own current login on this machine (`copilot login`, kept in its
+ * config.json), as `host:login`, or null when it has none and signs in with
+ * the GitHub CLI. A login made in a terminal changes it without DAEX knowing,
+ * so a saved model list read under another one is another account's list.
+ */
+export async function copilotLoginKey(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const current = (await readCopilotSavedLogins(env))[0];
+  return current ? `${current.host}:${current.login}` : null;
+}
 
 /** The last model list Copilot gave this machine, or null when there is none. */
 export function readCopilotModelCatalogCache(): CopilotModelCatalogCache | null {
   try {
     const parsed = JSON.parse(fs.readFileSync(resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE), "utf8")) as Record<string, unknown>;
     if (parsed.version !== COPILOT_MODELS_CACHE_VERSION || typeof parsed.savedAt !== "number" || !Array.isArray(parsed.descriptors)) return null;
+    const login = typeof parsed.login === "string" ? parsed.login : null;
     const descriptors = parsed.descriptors.filter((entry): entry is ModelDescriptor => Boolean(
       entry && typeof entry === "object" && (entry as ModelDescriptor).family === "github-copilot"
       && typeof (entry as ModelDescriptor).id === "string" && typeof (entry as ModelDescriptor).providerModelId === "string",
     ));
-    return descriptors.length ? { savedAt: parsed.savedAt, descriptors } : null;
+    return descriptors.length ? { savedAt: parsed.savedAt, descriptors, login } : null;
   } catch {
     return null;
   }
 }
 
 /** Save a live model list so the next read (and the next launch) serves it without a Copilot runtime. */
-export function writeCopilotModelCatalogCache(descriptors: ModelDescriptor[]): CopilotModelCatalogCache {
-  const next = { savedAt: Date.now(), descriptors };
+export function writeCopilotModelCatalogCache(descriptors: ModelDescriptor[], login: string | null): CopilotModelCatalogCache {
+  const next = { savedAt: Date.now(), descriptors, login };
   writeTextAtomic(resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE), JSON.stringify({ version: COPILOT_MODELS_CACHE_VERSION, ...next }));
   return next;
 }

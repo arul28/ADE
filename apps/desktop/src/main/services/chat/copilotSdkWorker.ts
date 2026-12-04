@@ -554,7 +554,9 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
     const list = await client.rpc.models.list({});
     return { models: list.models ?? [], auto: list.auto ?? null };
   }
-  if (req.type === "account_quota") return client.rpc.account.getQuota(req.payload?.gitHubToken ? { gitHubToken: req.payload.gitHubToken } : {});
+  // The account this runtime signs in with (an env token, Copilot's own login,
+  // else the GitHub CLI's), with its Copilot user record: plan and quota.
+  if (req.type === "current_auth") return client.rpc.account.getCurrentAuth();
   if (req.type === "account_logout") return client.rpc.account.logout({ authInfo: { type: "user", ...req.payload } });
   if (req.type === "create" || req.type === "resume") {
     const resume = req.type === "resume" && Boolean(req.payload.sessionId);

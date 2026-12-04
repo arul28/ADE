@@ -18,7 +18,7 @@ import type {
 } from "../../../shared/types";
 import { boundedAgentReason } from "../../../shared/chatErrorPresentation";
 import { getApiKey } from "../ai/apiKeyStore";
-import { readCopilotAccountQuota } from "../chat/copilotSdkPool";
+import { readCopilotCurrentAuth } from "../chat/copilotSdkPool";
 import { openReadOnlyDatabase } from "../projects/readOnlySqlite";
 import { resolveKimiCodeLogin } from "../shared/kimiCodeLogin";
 import { COPILOT_TOKEN_ENV_KEYS, copilotConfigHome, grokConfigHome, openCodeDataDirs } from "../shared/providerConfigHomes";
@@ -42,7 +42,7 @@ import type { UsageProviderPollContext, UsageProviderPollResult } from "./usageP
 const HTTP_TIMEOUT_MS = 4_000;
 const GH_TOKEN_TTL_MS = 15 * 60_000;
 const SDK_QUOTA_TTL_MS = 15 * 60_000;
-let copilotSdkQuotaCache: { at: number; quota: unknown } | null = null;
+let copilotRuntimeAuthCache: { at: number; auth: unknown; config: string | null } | null = null;
 
 const CURSOR_USAGE_URL = "https://cursor.com/api/usage-summary";
 const COPILOT_USAGE_URL = "https://api.github.com/copilot_internal/user";
@@ -77,6 +77,8 @@ export type ExtraQuotaIo = {
   readFactoryApiKey?: () => string | null;
   readCursorApiKey?: () => string | null;
   readOpenCodeConsoleAccount?: (dbPath: string, nowMs: number) => Promise<OpenCodeConsoleAccount | null>;
+  /** The Copilot runtime's `account.getCurrentAuth` answer; throws when the runtime cannot answer. */
+  readCopilotRuntimeAuth?: (env: NodeJS.ProcessEnv, baseDirectory: string) => Promise<unknown>;
 };
 
 type ResolvedIo = {
@@ -91,6 +93,7 @@ type ResolvedIo = {
   readFactoryApiKey: () => string | null;
   readOpenCodeConsoleAccount: (dbPath: string, nowMs: number) => Promise<OpenCodeConsoleAccount | null>;
   readCursorApiKey: () => string | null;
+  readCopilotRuntimeAuth: (env: NodeJS.ProcessEnv, baseDirectory: string) => Promise<unknown>;
 };
 
 function resolveIo(io: ExtraQuotaIo = {}): ResolvedIo {
@@ -106,6 +109,7 @@ function resolveIo(io: ExtraQuotaIo = {}): ResolvedIo {
     readFactoryApiKey: io.readFactoryApiKey ?? (() => readStoredApiKey("droid")),
     readCursorApiKey: io.readCursorApiKey ?? (() => readStoredApiKey("cursor")),
     readOpenCodeConsoleAccount: io.readOpenCodeConsoleAccount ?? readOpenCodeConsoleAccountFromDisk,
+    readCopilotRuntimeAuth: io.readCopilotRuntimeAuth ?? ((env, baseDirectory) => readCopilotCurrentAuth({ env, baseDirectory })),
   };
 }
 
@@ -157,6 +161,7 @@ async function quotaIdentity(
 /** Test seam: forget every remembered identity. */
 export function resetQuotaIdentityCacheForTests(): void {
   lastQuotaIdentity.clear();
+  copilotRuntimeAuthCache = null;
 }
 
 function expiryMs(value: unknown): number | null {
@@ -597,11 +602,52 @@ export async function pollKimiQuota(
   return freshResult("kimi", windows, { email: identity.email }, "usage response had no recognized windows");
 }
 
+/**
+ * Copilot's meter is the account its chats use, so it asks the pinned Copilot
+ * runtime first (`account.getCurrentAuth`): it signs in as Copilot does, with
+ * an env or carried token, else Copilot's own saved login, else the GitHub
+ * CLI's. Reading a token here instead names the wrong account whenever the
+ * GitHub CLI and `copilot login` are different people. The runtime's
+ * `copilotUser` is GitHub's Copilot user record (plan, quota, reset date).
+ * Asked at most once per SDK_QUOTA_TTL_MS unless the person refreshes. Only
+ * when the runtime cannot answer (not downloaded yet, failed) is a token read.
+ */
+async function pollCopilotQuotaFromRuntime(
+  context: UsageProviderPollContext,
+  resolved: ResolvedIo,
+): Promise<UsageProviderPollResult | null> {
+  const copilotHome = copilotConfigHome({ env: resolved.env, homeDir: resolved.homeDir });
+  // A `copilot login` or logout rewrites config.json; the saved answer is then another account's.
+  const config = await resolved.readText(path.join(copilotHome, "config.json"));
+  const cached = copilotRuntimeAuthCache;
+  let auth: unknown;
+  if (cached && cached.config === config && context.reason !== "user" && resolved.nowMs - cached.at < SDK_QUOTA_TTL_MS) {
+    auth = cached.auth;
+  } else {
+    try {
+      auth = await resolved.readCopilotRuntimeAuth(resolved.env, copilotHome);
+    } catch (error) {
+      console.warn("[usage] copilot runtime account read failed:", error instanceof Error ? error.message : String(error));
+      return null;
+    }
+    copilotRuntimeAuthCache = { at: resolved.nowMs, auth, config };
+  }
+  const authInfo = asRecord(asRecord(auth)?.authInfo);
+  // The runtime answered and nobody is signed in: Copilot's chats cannot run either.
+  if (!authInfo) return signedOut("copilot");
+  const user = asRecord(authInfo.copilotUser);
+  if (!user) return null;
+  const parsed = parseCopilotQuota(user, resolved.nowMs, null);
+  return freshResult("copilot", parsed.windows, { plan: parsed.plan }, "Copilot's account record had no premium quota");
+}
+
 export async function pollCopilotQuota(
   context: UsageProviderPollContext = { reason: "automatic" },
   io: ExtraQuotaIo = {},
 ): Promise<UsageProviderPollResult> {
   const resolved = resolveIo(io);
+  const fromRuntime = await pollCopilotQuotaFromRuntime(context, resolved);
+  if (fromRuntime) return fromRuntime;
   // On a cloud computer the account's Copilot token is in the launch helper, not in process.env.
   let token = envToken(withCopilotCarriedEnv(resolved.env), ...COPILOT_TOKEN_ENV_KEYS);
   if (!token) {
@@ -639,34 +685,7 @@ export async function pollCopilotQuota(
     parseCopilotIdentity,
   );
   const parsed = parseCopilotQuota(response.body, resolved.nowMs, identity.email);
-  // The SDK read starts a Copilot runtime, so it runs only when the GitHub
-  // endpoint lacks counts, and at most once per SDK_QUOTA_TTL_MS unless the
-  // user asked for a refresh.
-  let sdkParsed: ReturnType<typeof parseCopilotQuota> | null = null;
-  const hasCounts = parsed.windows.some((window) => window.entitlementCount != null || window.unlimited);
-  if (!hasCounts || !parsed.plan) {
-    const cached = copilotSdkQuotaCache;
-    if (cached && context.reason !== "user" && resolved.nowMs - cached.at < SDK_QUOTA_TTL_MS) {
-      sdkParsed = cached.quota == null ? null : parseCopilotQuota(cached.quota, resolved.nowMs, identity.email);
-    } else {
-      let quota: unknown = null;
-      try {
-        quota = await readCopilotAccountQuota({
-          env: resolved.env,
-          baseDirectory: copilotConfigHome({ env: resolved.env, homeDir: resolved.homeDir }),
-          ...(token ? { gitHubToken: token } : {}),
-        });
-      } catch (error) {
-        // Older Copilot CLI runtimes may not expose account.getQuota; the
-        // GitHub endpoint stays the fallback.
-        console.warn("[usage] copilot SDK quota read failed:", error instanceof Error ? error.message : String(error));
-      }
-      copilotSdkQuotaCache = { at: resolved.nowMs, quota };
-      sdkParsed = quota == null ? null : parseCopilotQuota(quota, resolved.nowMs, identity.email);
-    }
-  }
-  const windows = sdkParsed?.windows.length ? sdkParsed.windows : parsed.windows;
-  return freshResult("copilot", windows, { email: identity.email, plan: sdkParsed?.plan ?? parsed.plan }, "usage response had no premium quota");
+  return freshResult("copilot", parsed.windows, { email: identity.email, plan: parsed.plan }, "usage response had no premium quota");
 }
 
 export async function pollGrokQuota(

@@ -81,7 +81,7 @@ export type CopilotSdkPooled = {
   abort(chatId: string, options?: { stopBackground?: boolean; keepQueue?: boolean }): Promise<void>;
   disconnect(chatId: string): Promise<void>;
   utility(args: CopilotSdkUtilityRequest): Promise<unknown>;
-  accountQuota(gitHubToken?: string): Promise<unknown>;
+  currentAuth(): Promise<unknown>;
   dispose(): void;
 };
 
@@ -199,7 +199,7 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
     },
     disconnect: async (chatId) => { await pooled.request("disconnect", { chatId }); },
     utility: (args) => pooled.request("utility", args),
-    accountQuota: (gitHubToken) => pooled.request("account_quota", gitHubToken ? { gitHubToken } : {}),
+    currentAuth: () => pooled.request("current_auth"),
     dispose: () => {
       for (const waiter of waiters.values()) waiter.reject(new Error("Copilot SDK worker disposed."));
       waiters.clear();
@@ -290,9 +290,13 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
 
 type CopilotAccountCall = { env: NodeJS.ProcessEnv; baseDirectory: string; logger?: Logger };
 
-/** Read quota through the SDK's server-level account RPC, without opening a chat session. */
-export async function readCopilotAccountQuota({ gitHubToken, ...args }: CopilotAccountCall & { gitHubToken?: string }): Promise<unknown> {
-  return await withCopilotAccount(args, (pooled) => pooled.accountQuota(gitHubToken));
+/**
+ * The account Copilot signs in with here, the one its chats use, without
+ * opening a chat session: `account.getCurrentAuth`, whose `copilotUser` is
+ * GitHub's Copilot user record (plan, quota snapshots, reset date).
+ */
+export async function readCopilotCurrentAuth(args: CopilotAccountCall): Promise<unknown> {
+  return await withCopilotAccount(args, (pooled) => pooled.currentAuth());
 }
 
 /**

@@ -154,7 +154,7 @@ import { resolveCopilotSdkRuntime } from "./acpExecutables";
 import { ACP_PROVIDER_IDS } from "../../../shared/acpProviderMetadata";
 import { copilotConfigHome } from "../shared/providerConfigHomes";
 import { acquireCopilotSdkConnection, releaseCopilotSdkConnection } from "../chat/copilotSdkPool";
-import { COPILOT_MODELS_TTL_MS, readCopilotModelCatalogCache, refreshCopilotModelCatalog, type CopilotModelCatalogCache } from "../chat/copilotModelsDiscovery";
+import { COPILOT_MODELS_TTL_MS, copilotLoginKey, readCopilotModelCatalogCache, refreshCopilotModelCatalog, type CopilotModelCatalogCache } from "../chat/copilotModelsDiscovery";
 import { resolveAdeCacheFile } from "../shared/adeCacheFile";
 import { buildFreeModelsStatus } from "./freeModelsStatus";
 import { writeTextAtomic } from "../shared/utils";
@@ -1246,8 +1246,11 @@ export function createAiIntegrationService(args: {
     let available = getAvailableModels(auth);
     const copilotExecutable = resolveCopilotSdkRuntime({ auth, env: process.env });
     // A Copilot sign-in since the last list may be another account (or the
-    // first one): read the list again now, past any failure backoff.
-    if (copilotModelsLoginGeneration !== providerLoginGeneration("copilot")) {
+    // first one): read the list again now, past any failure backoff. A
+    // `copilot login` in a terminal moves no generation, so the list also
+    // names the login it was read under.
+    const copilotLogin = copilotModelsCache ? await copilotLoginKey(process.env) : null;
+    if (copilotModelsLoginGeneration !== providerLoginGeneration("copilot") || (copilotModelsCache && copilotModelsCache.savedAt > 0 && copilotModelsCache.login !== copilotLogin)) {
       copilotModelsLoginGeneration = providerLoginGeneration("copilot");
       copilotModelsFailedAt = 0;
       if (copilotModelsCache) copilotModelsCache = { ...copilotModelsCache, savedAt: 0 };
