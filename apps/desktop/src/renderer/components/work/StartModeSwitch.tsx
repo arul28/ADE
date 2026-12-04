@@ -21,11 +21,13 @@ export type StartMode = WorkDraftKind | "scout";
  */
 export function StartModeSwitch({
   mode,
+  visible,
   scoutState,
   onPickDraft,
   onPickScout,
 }: {
   mode: StartMode;
+  visible: boolean;
   /** What the scout is doing, on its own page: the face shows it. */
   scoutState?: CtoAvatarState;
   onPickDraft: (kind: WorkDraftKind) => void;
@@ -50,6 +52,7 @@ export function StartModeSwitch({
     return (
       <SmartTooltip
         key={kind}
+        forceEnabled={visible ? undefined : false}
         content={{ label, description, effect: active ? "This start mode is selected." : undefined }}
         // On a narrow page only the scout's name gives way.
         wrapperClassName={kind === "scout" ? "min-w-0" : "shrink-0"}

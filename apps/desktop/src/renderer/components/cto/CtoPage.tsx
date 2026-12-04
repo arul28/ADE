@@ -991,6 +991,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
         >
           <StartModeSwitch
             mode="scout"
+            visible={active}
             scoutState={avatarState}
             onPickScout={() => {}}
             onPickDraft={(kind) => {

@@ -1508,6 +1508,7 @@ export function WorkViewArea({
           <div data-draft-depart="rise">
             <StartModeSwitch
               mode={draftKind}
+              visible={pageActive}
               onPickDraft={onShowDraftKind}
               onPickScout={(route) => {
                 // Another main scout lives on the Scouts tab, which has no prompt box to glide to.
