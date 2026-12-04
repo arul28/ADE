@@ -239,6 +239,7 @@ enum WorkSettingsCatalog {
     "lanes-git.new-lane-branch-pattern": Setting(path: "Lanes › Branch names", locked: false),
     "lanes-git.lane-templates": Setting(path: "Lanes › Lane templates", locked: false),
     "lanes-git.pr-chat-transcripts": Setting(path: "Lanes › PR chat transcripts", locked: true),
+    "lanes-git.pr-deeplink-footer": Setting(path: "Lanes › Open in DAEX links on PRs", locked: false),
     "lanes-git.pr-check-interval": Setting(path: "Lanes › Check pull requests every", locked: false),
     "integrations.github-reminders": Setting(path: "Integrations › GitHub reminders", locked: false),
     "integrations.github": Setting(path: "Integrations › GitHub", locked: true),
