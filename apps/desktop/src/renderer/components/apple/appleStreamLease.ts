@@ -154,25 +154,6 @@ export function appleStreamViewerForLane(
 }
 
 /**
- * Drop every lease for a lane, without stopping anything.
- *
- * For a device that is being POWERED OFF: its stream is going away with it, so
- * the counts that described it are not facts about the world any more. Leaving
- * them behind would mean the next viewer of a freshly started device is not
- * seen as the first one, and a later unmount would aim a stop at a run that no
- * longer exists. Deliberately silent — the caller is already stopping the
- * stream and shutting the device down; this only forgets the bookkeeping.
- */
-export function forgetAppleStreamLeasesForLane(laneId: string | null | undefined): void {
-  const wanted = laneId?.trim() || null;
-  if (!wanted) return;
-  for (const [id, entry] of [...leases.entries()]) {
-    // The entry's own lane also catches a parked hold, which has no viewer.
-    if (entry.meta.key.laneId === wanted || entry.meta.viewer?.laneId === wanted) leases.forget(id);
-  }
-}
-
-/**
  * How many leases are held on the lane and machine of `key`, on any device.
  *
  * The stop the last viewer arms is lane-scoped, so a new device on the same

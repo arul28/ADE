@@ -28,7 +28,7 @@ struct MacDesktopCard: View {
   @State private var macDesktopStarting = false
   @State private var macDesktopStartError: String?
   @State private var stopping = false
-  @State private var confirmingStop = false
+  @State private var stopLoss: String?
   @State private var stopError: String?
   @State private var closingWindow: WorkToolsMacDesktopWindow?
   @State private var confirmingClose = false
@@ -134,54 +134,15 @@ struct MacDesktopCard: View {
             }
             HStack {
               macDesktopWatchButton
-              if macDesktop.linuxDesktop != nil && syncService.canManageLinuxDesktop("macDesktop.stopSeat", laneId: laneId) {
-                Button(stopping ? "Stopping…" : "Stop", role: .destructive) { confirmingStop = true }
-                  .disabled(stopping)
-                  .frame(minHeight: 44)
-                  .confirmationDialog("Stop the Linux screen?", isPresented: $confirmingStop, titleVisibility: .visible) {
-                    Button("Stop screen", role: .destructive) {
-                      Task {
-                        stopping = true
-                        stopError = nil
-                        defer { stopping = false }
-                        do {
-                          try await syncService.linuxDesktopStop(laneId: laneId)
-                          await refreshLane()
-                        } catch { stopError = macDesktopVisibleMessage(for: error) }
-                      }
-                    }
-                    Button("Keep running", role: .cancel) {}
-                  } message: { Text("This closes the lane's screen and its apps.") }
-              } else if let seat = windowsDesktopSeat(macDesktop.windowsDesktop, display: display),
-                 syncService.canStopWindowsDesktop(seat: seat, laneId: laneId) {
-                let copy = windowsDesktopStopCopy(seat: seat)
-                // Asks first, like every Stop on the desktop.
+              if let seat = laneScreenSeat(macDesktop), syncService.laneScreenStopCommand(seat: seat, laneId: laneId) != nil {
                 Button(stopping ? "Stopping…" : "Stop", role: .destructive) {
-                  confirmingStop = true
+                  stopLoss = laneScreenStopLoss(seat: seat, laneId: laneId, windows: macDesktop.windows)
+                  if stopLoss == nil { stopScreen(seat: seat) }
                 }
                 .disabled(stopping)
                 .frame(minHeight: 44)
-                .accessibilityLabel(copy.action)
-                .confirmationDialog(
-                  "\(copy.action)?",
-                  isPresented: $confirmingStop,
-                  titleVisibility: .visible
-                ) {
-                  Button(copy.action, role: .destructive) {
-                    Task {
-                      stopping = true
-                      stopError = nil
-                      defer { stopping = false }
-                      do {
-                        try await syncService.windowsDesktopStop(laneId: laneId, seat: seat)
-                        await refreshLane()
-                      } catch { stopError = macDesktopVisibleMessage(for: error, hostIsWindows: true) }
-                    }
-                  }
-                  Button("Keep running", role: .cancel) {}
-                } message: {
-                  Text(copy.consequence)
-                }
+                .accessibilityLabel(laneScreenStopLabel(seat: seat))
+                .laneScreenStopQuestion(seat: seat, loss: $stopLoss) { stopScreen(seat: seat) }
               }
             }
             macDesktopErrorLine(stopError)
@@ -191,6 +152,18 @@ struct MacDesktopCard: View {
           macDesktopOffRow
         }
       }
+    }
+  }
+
+  private func stopScreen(seat: String) {
+    Task {
+      stopping = true
+      stopError = nil
+      defer { stopping = false }
+      do {
+        try await syncService.stopLaneScreen(laneId: laneId, seat: seat)
+        await refreshLane()
+      } catch { stopError = macDesktopVisibleMessage(for: error, hostIsWindows: seat == "private" || seat == "shared") }
     }
   }
 

@@ -489,6 +489,7 @@ export function DeviceFlatView({
     <div
       ref={containerRef}
       data-device-flat-view=""
+      data-device-picture=""
       className={cn(
         "relative h-full w-full min-h-0 min-w-0 overflow-hidden outline-none",
         interactive && "focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent",

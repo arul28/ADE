@@ -531,7 +531,7 @@ final class MacDesktopPointerPump {
 
 /// The lease on the lane's screen this phone holds, if any.
 ///
-/// Owned by whoever offers Take control: the tools sheet's picture keeps its
+/// Owned by whoever offers Take over: the tools sheet's picture keeps its
 /// own, the full-screen viewer hands one in so its menu can take and return
 /// control while the picture carries the finger. Every call names the lane,
 /// so it goes to the machine that owns it.
@@ -615,7 +615,7 @@ struct MacDesktopControlPicture: View {
   /// turns it on. It is off while this picture holds control, because a finger
   /// then belongs to the Mac and the input mapping assumes an unzoomed picture.
   var zoomable: Bool = false
-  /// The lease, when the host view offers Take control itself (the viewer's
+  /// The lease, when the host view offers Take over itself (the viewer's
   /// menu). Nil: the picture keeps its own and draws its own controls.
   var lease: MacDesktopControlHolder?
   /// The picture's corners. The tools sheet's card rounds them; full screen
@@ -800,7 +800,7 @@ private struct MacDesktopControlPictureBody: View {
             .foregroundStyle(ADEColor.textMuted)
         }
       } else {
-        Button(lease.busy ? "Taking control…" : "Take control") {
+        Button(lease.busy ? "Taking over…" : "Take over") {
           Task { await lease.take(laneId: laneId, using: syncService) }
         }
         .font(.footnote)

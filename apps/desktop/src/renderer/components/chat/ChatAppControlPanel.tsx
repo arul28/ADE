@@ -67,7 +67,7 @@ import {
 } from "./AppControlToolbar";
 import { AppControlOffCard } from "./AppControlOffCard";
 import { AppControlStatusStrip, type AppControlStripMessage } from "./AppControlStatusStrip";
-import { AppControlStopConfirm, appControlStopQuitsApp } from "./AppControlStopConfirm";
+import { ScreenStopQuestion } from "./ScreenStopQuestion";
 import { MacDesktopStateCard, MAC_DESKTOP_SECONDARY_BUTTON } from "./MacDesktopStateCard";
 import { RecordingSavedRow } from "../shared/RecordingReceipt";
 import { formatRecordingElapsed } from "../shared/recordingFormat";
@@ -334,6 +334,14 @@ function statusInfo(session: AppControlSession | null, name: string): StatusInfo
 function remoteMachineLabel(pin: OpenProjectBinding | null | undefined): string | null {
   if (!pin || pin.kind !== "remote") return null;
   return pin.runtimeName || pin.hostname || pin.displayName || "remote machine";
+}
+
+/**
+ * Whether Stop quits the app (it launched the app) or only lets go of one that
+ * was already running.
+ */
+function appControlStopQuitsApp(session: Pick<AppControlSession, "command" | "terminalSessionId"> | null): boolean {
+  return Boolean(session?.command || session?.terminalSessionId);
 }
 
 export function ChatAppControlPanel({
@@ -1026,6 +1034,12 @@ export function ChatAppControlPanel({
     [controlsDisabled, controlsDisabledMessage, runBusy],
   );
 
+  /** Stop asks only when it quits the app. Letting go of one that was already running asks nothing. */
+  const askToStop = useCallback(() => {
+    if (appControlStopQuitsApp(activeSessionRef.current)) setConfirmStop((current) => !current);
+    else void stopSession();
+  }, [stopSession]);
+
   const focusWindow = useCallback(
     () =>
       runBusy("focus-window", async () => {
@@ -1605,7 +1619,7 @@ export function ChatAppControlPanel({
         disabledReason="No session to stop."
         onSelect={() => {
           closeCaption();
-          setConfirmStop(true);
+          askToStop();
           close();
         }}
       />
@@ -1631,7 +1645,7 @@ export function ChatAppControlPanel({
       )}
     </>
   ), [
-    activeDriver, activeSession, attachSelection, busy, canFloat, canSendToChat, canStop, closeCaption,
+    activeDriver, activeSession, askToStop, attachSelection, busy, canFloat, canSendToChat, canStop, closeCaption,
     controlsDisabled, drivers, focusWindow, hasActiveSession, minimizeWindow, observeMapOn, onAddAttachment, onAddContext,
     onShowTerminal, refreshSnapshot, runBusy, runObserve, screenshotToChat, selectedPoint, sessionConnected,
     showFloating, traceOpen,
@@ -1687,7 +1701,7 @@ export function ChatAppControlPanel({
         label={appControlStopQuitsApp(activeSession) ? "Stop app" : "Detach from app"}
         onClick={() => {
           closeCaption();
-          setConfirmStop((current) => !current);
+          askToStop();
         }}
         disabled={!canStop || busy === "stop"}
         active={confirmStop}
@@ -1735,7 +1749,7 @@ export function ChatAppControlPanel({
             title={`Starting ${appName ?? "the app"}…`}
             detail={sessionStatus.detail}
             actions={canStop ? (
-              <button type="button" className={MAC_DESKTOP_SECONDARY_BUTTON} onClick={() => setConfirmStop(true)}>
+              <button type="button" className={MAC_DESKTOP_SECONDARY_BUTTON} onClick={askToStop}>
                 <Power size={14} />
                 Stop
               </button>
@@ -1999,12 +2013,14 @@ export function ChatAppControlPanel({
       <AppControlStatusStrip message={stripMessage} />
 
       {confirmStop && hasActiveSession ? (
-        <AppControlStopConfirm
-          session={activeSession}
-          busy={busy === "stop"}
-          onKeep={() => setConfirmStop(false)}
-          onStop={() => void stopSession()}
-        />
+        <div className="mx-2 mt-1.5 shrink-0">
+          <ScreenStopQuestion
+            label={`Stop ${activeSession?.label?.trim() || "the app"}`}
+            loss="It quits, even with unsaved work."
+            onKeep={() => setConfirmStop(false)}
+            onStop={() => void stopSession()}
+          />
+        </div>
       ) : null}
 
       {hasActiveSession ? <AppControlCaptionForm capture={capture} /> : null}

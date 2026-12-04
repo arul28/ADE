@@ -215,6 +215,8 @@ export function WorkLiveCornerCard({
   active,
   laneId,
   activeTool,
+  closedTools,
+  onToolEnded,
   chatSessionId,
   sessionLaneId = null,
   runtimePin,
@@ -225,6 +227,10 @@ export function WorkLiveCornerCard({
   laneId: string | null;
   /** The tool currently filling the tools pane, or null when it is closed/on the picker. */
   activeTool: WorkSidebarTab | null;
+  /** Tools whose tab the person closed with ×: they float only when asked for. */
+  closedTools: readonly WorkSidebarTab[];
+  /** A screen tool's session ended while the chat was on screen. */
+  onToolEnded: (tool: WorkSidebarTab) => void;
   /** The chat on screen. The card only shows sessions owned by this chat. */
   chatSessionId: string | null;
   /**
@@ -557,21 +563,26 @@ export function WorkLiveCornerCard({
    * Otherwise the card kept a blank frame with the tool's name on it after
    * you closed the very thing it was previewing.
    */
-  const previousSessionKeysRef = useRef<Partial<Record<WorkLiveScreenTool, string | null>>>({});
+  const previousSessionKeysRef = useRef<{ of: string; keys: Partial<Record<WorkLiveScreenTool, string | null>> }>({ of: "", keys: {} });
   useEffect(() => {
-    const previous = previousSessionKeysRef.current;
+    // Another chat or lane has its own sessions: none of them ended.
+    const of = `${laneId ?? ""}|${chatSessionId ?? ""}|${runtimePin?.key ?? ""}`;
+    if (previousSessionKeysRef.current.of !== of) previousSessionKeysRef.current = { of, keys: {} };
+    const previous = previousSessionKeysRef.current.keys;
     for (const screenTool of WORK_LIVE_SCREEN_TOOLS) {
       const next = sources[screenTool].sessionKey;
       const before = previous[screenTool] ?? null;
       previous[screenTool] = next;
-      if (before == null || next != null || !floating.includes(screenTool)) continue;
+      if (before == null || next != null) continue;
+      onToolEnded(screenTool);
+      if (!floating.includes(screenTool)) continue;
       if (chatSessionId) {
         unfloatWorkLiveCardForChat(chatSessionId, screenTool);
       } else {
         setLocalFloating((current) => current.filter((entry) => entry !== screenTool));
       }
     }
-  }, [chatSessionId, floating, sources]);
+  }, [chatSessionId, floating, laneId, onToolEnded, runtimePin?.key, sources]);
 
   const activities = useMemo<WorkLiveActivity[]>(() => [
     {
@@ -611,8 +622,9 @@ export function WorkLiveCornerCard({
       activities,
       floatingTools: floating,
       closed,
+      closedTools,
     }),
-    [activeTool, activities, chatSessionId, closed, floating],
+    [activeTool, activities, chatSessionId, closed, closedTools, floating],
   );
 
   const storedCardWidth = normalizeWorkLiveCardWidth(storedWidth);
@@ -1374,6 +1386,8 @@ export function WorkLiveCornerCard({
       active={active}
       laneId={laneId}
       paneTool={activeTool}
+      tabClosed={closedTools.includes(desktopTool)}
+      onEnded={onToolEnded}
       chatSessionId={chatSessionId}
       sessionLaneId={sessionLaneId}
       runtimePin={runtimePin}
@@ -1388,6 +1402,7 @@ export function WorkLiveCornerCard({
       active={active}
       laneId={laneId}
       paneTool={activeTool}
+      tabClosed={closedTools.includes("app-control")}
       chatSessionId={chatSessionId}
       sessionLaneId={sessionLaneId}
       runtimePin={runtimePin}

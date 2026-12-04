@@ -51,7 +51,7 @@ Native helper: `apps/desktop/native/ADEDesktopDriver/` (SwiftPM). Below, `Core/`
 | `.../macDesktop/macDesktopActionDomain.ts` | The `mac_desktop` action domain and platform gate. |
 | `apps/desktop/src/main/services/native/nativeHelperPaths.ts` | `resolveMacDesktopDriverBinary` (`ADE_MAC_DESKTOP_DRIVER_PATH` override, executables only). |
 | `apps/ade-cli/src/cliMacDesktop.ts`, `cliMacDesktopFormat.ts` | `daex screen` / `daex mac-desktop` plans and text output. |
-| `apps/desktop/src/renderer/components/chat/ChatMacDesktopPanel.tsx`, `useMacDesktopPanelController.ts`, `MacDesktopPaneView.tsx`, `MacDesktopFullscreenView.tsx`, `MacDesktopStatusStrip.tsx`, `MacDesktopPermissionCard.tsx`, `MacDesktopStateCard.tsx`, `MacDesktopStopConfirm.tsx`, `macDesktopStatusStore.ts` | The pane. |
+| `apps/desktop/src/renderer/components/chat/ChatMacDesktopPanel.tsx`, `useMacDesktopPanelController.ts`, `MacDesktopPaneView.tsx`, `MacDesktopFullscreenView.tsx`, `MacDesktopStatusStrip.tsx`, `MacDesktopPermissionCard.tsx`, `MacDesktopStateCard.tsx`, `ScreenTakeOver.tsx`, `ScreenStopQuestion.tsx`, `macDesktopStopCopy.ts`, `useMacDesktopSurfaceInput.ts`, `macDesktopStatusStore.ts` | The pane. |
 | `.../chat/useMacDesktopLiveView.ts`, `macDesktopLiveViewLease.ts`, `apps/desktop/src/renderer/components/device/h264FrameGate.ts` | Live view, the ref-counted one-decoder-per-lane lease, the keyframe gate. |
 | `apps/desktop/src/renderer/components/work/MacDesktopMiniPlayer.tsx`, `shared/FloatingPlayer.tsx`, `shared/RecordingReceipt.tsx` | Floating player and the shell and receipts it shares with Apple. |
 | `apps/ios/ADE/Views/Work/MacDesktop*.swift` | Phone card, live mount, viewer, stream math. |
@@ -452,7 +452,7 @@ and only `https://nomac.app/mac/view/...` is framed (`isNoMacViewUrl`).
   waited for the menu bar clock's next minute.
 - **Take over** shows on hover (or on Tab) while watching. It asks for a
   controlling link and holds the lane's input lease so the agent waits;
-  **Watch only** gives both back. When the lease ends any other way, or someone
+  **Return to agent** or Escape gives both back. When the lease ends any other way, or someone
   else takes control of the Mac, the frame goes back to watching.
 - A link is asked for again a minute before it ends; a refresh that fails while
   the shown link still works keeps it and tries again in 15 s. An older account
@@ -461,12 +461,14 @@ and only `https://nomac.app/mac/view/...` is framed (`isNoMacViewUrl`).
 
 The phone's viewer uses the same links (`CloudMacScreenModel`,
 `NoMacViewerWebView`): watching, a tap opens the menu; the menu's Take over /
-Watch only switch the link. That is a new page, so the last picture stays over
+Return to agent switch the link. That is a new page, so the last picture stays over
 it until the new one draws.
 
 Pointer, wheel and key listeners are native DOM listeners on the surface, not
 React props: the decoder canvas is a React portal, and portal synthetic events
-bubble to the wrong owner. The first click takes control. Real pointer events go
+bubble to the wrong owner. Watching sends nothing: **Take over** (centred on
+hover, and in the toolbar) takes the input lease, and **Return to agent** or
+Escape gives it back. Real pointer events go
 through the HID tap (a `postToPid` mouse event carries window number 0 and is
 dropped); keys go by `postToPid` to the lane's frontmost process. "Full screen"
 inside the Work sidebar is the pane's own maximise (`workToolsMaximize`), so

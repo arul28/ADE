@@ -121,6 +121,7 @@ export function useWorkShowRequests({
   activeLaneId,
   workSidebarVisible,
   workSidebarTool,
+  closedWorkTools,
   setWorkSidebarTool,
   showWorkSidebarTool,
 }: {
@@ -136,6 +137,8 @@ export function useWorkShowRequests({
   activeLaneId: string | null;
   workSidebarVisible: boolean;
   workSidebarTool: WorkSidebarTab | null;
+  /** Tools whose tab the person closed with ×. */
+  closedWorkTools: readonly WorkSidebarTab[];
   /** A person's pick: activates the tool and reveals the pane. */
   setWorkSidebarTool: (tool: WorkSidebarTab) => void;
   /**
@@ -348,6 +351,12 @@ export function useWorkShowRequests({
       setWorkSidebarTool("browser");
       return showOutcomeWhenOnScreen(workSurfaceKey("browser", scopeKey, activeLaneId));
     }
+    // × on the tab: an agent that goes on with the tool does not bring it back.
+    // A request by name does.
+    if (request.auto) {
+      const shown = paneSurfaces[request.surface.replace(/^floating-/, "") as WorkToolShowSurface];
+      if (shown && closedWorkTools.includes(shown.tool)) return "declined";
+    }
     const pane = paneSurfaces[request.surface];
     if (pane) {
       const openPane = (reveal: boolean) => showPaneTool({
@@ -390,6 +399,7 @@ export function useWorkShowRequests({
   }, [
     activeLaneId,
     activeWorkSession,
+    closedWorkTools,
     floatsOnChatLane,
     paneSurfaces,
     scopeKey,

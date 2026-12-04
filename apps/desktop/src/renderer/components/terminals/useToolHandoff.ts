@@ -16,6 +16,9 @@ import { toolNoun } from "./WorkToolPanelBar";
 import type { CatalogCardView } from "./useWorkToolCatalog";
 import type { ToolMachine } from "./useToolMachines";
 
+/** A tap on a simulator takes it over; with no more taps for this long, it goes back to the agent. */
+const TOUCH_HOLD_MS = 60_000;
+
 /** A tool the person took over: which chat, which tool, that chat's machine, and whether the agent was told. */
 type HeldTool = { sessionId: string; tool: WorkSidebarTab; noun: string; pin: OpenProjectBinding | null; told: boolean };
 
@@ -153,8 +156,16 @@ export function useToolHandoff(args: {
     }
   }, [noteToAgent, sessionId]);
 
+  // Set while a tap, not the button, is what took the tool over.
+  const touchTimerRef = useRef<number | null>(null);
+  const endTouchHold = useCallback(() => {
+    if (touchTimerRef.current != null) window.clearTimeout(touchTimerRef.current);
+    touchTimerRef.current = null;
+  }, []);
+
   const takeOver = useCallback((tile: CatalogCardView) => {
     if (!sessionId) return;
+    endTouchHold();
     // One hold at a time: the tool held before is handed back first (with its
     // note), so the agent is never left waiting on a tool nobody holds.
     const previous = heldRef.current;
@@ -174,9 +185,21 @@ export function useToolHandoff(args: {
         ? { ...current, told: false }
         : current));
     });
-  }, [noteToAgent, sessionId]);
+  }, [endTouchHold, noteToAgent, sessionId]);
+
+  /**
+   * The person tapped the device's picture. While the agent uses it
+   * (`agentNow`) that takes it over, so the two never tap at once.
+   */
+  const touch = useCallback((tile: CatalogCardView, agentNow: boolean) => {
+    if (agentNow && heldRef.current?.tool !== tile.tool) takeOver(tile);
+    else if (touchTimerRef.current == null) return;
+    endTouchHold();
+    touchTimerRef.current = window.setTimeout(() => handBackRef.current(), TOUCH_HOLD_MS);
+  }, [endTouchHold, takeOver]);
 
   const handBack = useCallback(() => {
+    endTouchHold();
     const current = heldRef.current;
     if (!current) return;
     setHeld(null);
@@ -189,7 +212,7 @@ export function useToolHandoff(args: {
       `The person is done with the ${current.noun}; you can use it again.`,
       "inline",
     );
-  }, [noteToAgent]);
+  }, [endTouchHold, noteToAgent]);
 
   // Closing the tool's tab, the pane, or moving to another chat hands it back
   // (with its note). Looking at the tiles meanwhile keeps the hold.
@@ -212,6 +235,7 @@ export function useToolHandoff(args: {
     askMachine,
     askAgent,
     takeOver,
+    touch,
     handBack,
   };
 }

@@ -60,7 +60,7 @@ services are in [pty-and-sessions.md](./pty-and-sessions.md).
 | `WorkToolPicker.tsx`, `WorkToolPickerBackdrop.tsx` + `workToolPickerBackdrop*.ts`, `WorkToolHeader.tsx`, `workToolPanels.tsx`, `remoteWorkToolPanels.tsx`, `workToolChrome.tsx` | Picker, backdrop, tab strip, panels, shared chrome. |
 | `useWorkToolCatalog*.ts`, `useToolMachines.ts`, `useRemoteDeviceProbes.ts`, `chatDeviceSources.ts`, `remoteWorkCleanup.ts` | Where each device runs and how it is probed. |
 | `useWorkSidebarTool.ts`, `useWorkToolStatuses.ts`, `workToolRequests.ts`, `workToolErrors.ts`, `workSidebarSplitter.ts` | Open tools per lane, status lines, requests, error dots, splitter clamp. |
-| `useChatToolActivity.ts`, `useToolHandoff.ts`, `WorkToolPanelBar.tsx`, `workToolStartState.tsx` | Agent activity per tool, Take over / Hand back, start state. |
+| `useChatToolActivity.ts`, `useToolHandoff.ts`, `WorkToolPanelBar.tsx`, `workToolStartState.tsx` | Agent activity per tool, Take over / Return to agent, start state. |
 | `useWorkShowRequests.ts`, `renderer/lib/workToolShowRequests.ts` | Work's side of `daex ui show` ([chat](../chat/README.md#agents-open-panes-daex-ui-show)). |
 | `useNativeToolSessions.ts`, `NativeToolFeedsContext.tsx`, `agentBrowserPresence.ts` | Shared browser/App Control/simulator feeds; "Using the browser". |
 | `workTerminalShells.ts`, `useAttachedTerminalShells.ts` | Shell counts per session. |
@@ -294,7 +294,7 @@ is open once; the strip has one tab per open tool and the picker behind `+`.
 
 - **Availability** comes from capability flags (`workToolAvailability`), never `process.platform`. iOS needs `iosSimulator.getStatus().supported` on the session's machine. On the web client Browser and App Control are read-only. A tool that becomes unavailable falls back to the picker.
 - **Open tools are per lane** (`useWorkSidebarTool(laneId, runtimePin, chatSessionId)`, stored in `laneWorkViewByScope`), published as `work_tools.setActiveTool` to the chat's machine. Open state and width are per project.
-- **Mounting.** Only the active tab mounts; the picker stays mounted `inert` and paused. Closing a tab stops the tool on its pin (`closeWorkToolForReal`: browser tabs close, `appControl.stop`, `iosSimulator.shutdown`, `mac_desktop.stop`). Closing the pane stops nothing. `hideBuiltInBrowserView` parks the browser view on every switch.
+- **Mounting.** Only the active tab mounts; the picker stays mounted `inert` and paused. Closing a tab (X) stops nothing and asks nothing, and the tool gets no floating player until it is opened again (`workSidebarClosedTools`). Hiding the pane gives the floating player. Only the tool's own Stop ends it; it asks only when something is lost, and names it (`ScreenStopQuestion`). A shared Windows desktop left running shows a notice with Stop (`useSharedDesktopNotice`). `hideBuiltInBrowserView` parks the browser view on every switch.
 - **The picker backdrop** is WebGL at DPR 1, ≤ 600 k pixels, ≤ 30 fps, paused when unseen, with a CSS fallback. Every path that drops the context releases it.
 
 ### The pane follows the chat's machine

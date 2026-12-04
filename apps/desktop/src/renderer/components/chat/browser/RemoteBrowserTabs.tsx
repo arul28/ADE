@@ -12,7 +12,7 @@
  * that machine; stop polling and it stops capturing). Two buttons sit on the
  * picture:
  *
- * - **Take control**: your clicks, scrolls and typing go to that tab. The tab
+ * - **Take over**: your clicks, scrolls and typing go to that tab. The tab
  *   becomes yours, so ADE will not close it on its own.
  * - **Open here**: load the page in this computer's browser instead (a
  *   localhost page goes through a tunnel, as any remote localhost does).
@@ -310,7 +310,7 @@ const SPECIAL_KEYS: Record<string, string> = {
  * The live picture of one tab on another machine, over the stage.
  *
  * Polls one frame at a time (never two in flight), so a slow link lowers the
- * frame rate instead of queueing. Watching is passive; Take control turns the
+ * frame rate instead of queueing. Watching is passive; Take over turns the
  * picture into an input surface until Esc or the button again. Input goes only
  * to a picture that is fresh: with no frame for a few seconds the viewer says
  * the link is lost and stops control until frames come back. The caller keys
@@ -536,7 +536,7 @@ export function RemoteBrowserTabViewer({
           title={controlling ? "Stop controlling (Esc)" : `Click and type in this tab on ${machineName} from here. The tab becomes yours, so agents stop closing it.`}
         >
           {controlling ? <HandPointing size={12} weight="fill" /> : <CursorClick size={12} />}
-          {controlling ? "In control" : "Take control"}
+          {controlling ? "In control" : "Take over"}
         </button>
         <button
           type="button"

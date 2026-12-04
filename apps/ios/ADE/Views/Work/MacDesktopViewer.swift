@@ -8,16 +8,16 @@ import UIKit
 /// The picture is the whole surface: full screen on a phone (and the Duo's
 /// front screen), or the whole tools pane beside or above the chat on a large
 /// display. Nothing is drawn over it but one floating menu button, which the
-/// person can drag out of the way; every control is in its menu: Take control
-/// and Return to agent, Inspect, Turn, Stop (Windows), Placement,
+/// person can drag out of the way; every control is in its menu: Take over
+/// and Return to agent, Inspect, Turn, Stop, Placement,
 /// Reconnect, Close. Turn draws the picture a quarter turn round, so a wide
 /// screen can fill a tall page; it is remembered per place (`LiveStageTurns`).
 ///
 /// While watching, the picture zooms (pinch, pan, double-tap) and a single
-/// tap opens the menu. Take control hands the finger to the screen through
+/// tap opens the menu. Take over hands the finger to the screen through
 /// the same `MacDesktopControlPicture` the tools sheet uses, with this view's
 /// lease, so the menu can return it (or Esc on a hardware keyboard). On a
-/// phone shown full screen, Take control turns the phone to landscape and
+/// phone shown full screen, Take over turns the phone to landscape and
 /// holds it (unless the picture is already turned); Return puts back the
 /// orientation from before. Over a pane the phone never turns.
 ///
@@ -63,10 +63,10 @@ struct MacDesktopViewer: View {
   @State private var starting = false
   @State private var startError: String?
   @State private var stopping = false
-  @State private var confirmingStop = false
+  @State private var stopLoss: String?
   @State private var orientation = MacDesktopViewerOrientation()
   @ObservedObject private var turns = LiveStageTurns.shared
-  /// The Turn key from before Take control turned the phone; nil otherwise.
+  /// The Turn key from before Take over turned the phone; nil otherwise.
   @State private var controlTurnKey: String?
   @State private var menuOpen = false
   @State private var hint: String?
@@ -164,17 +164,7 @@ struct MacDesktopViewer: View {
         LiveInspectStage(model: inspect, onClose: exitInspect)
       }
     }
-    // Asks first, like every Stop on the desktop: the private screen signs out
-    // and closes the lane's apps; the main desktop is handed back.
-    .confirmationDialog(
-      stopSeat.map { "\(desktopStopCopy(seat: $0).action)?" } ?? "",
-      isPresented: $confirmingStop,
-      titleVisibility: .visible
-    ) {
-      if let seat = stopSeat { stopDialogActions(seat: seat) }
-    } message: {
-      if let seat = stopSeat { Text(desktopStopCopy(seat: seat).consequence) }
-    }
+    .laneScreenStopQuestion(seat: stopSeat, loss: $stopLoss) { stopScreen() }
   }
 
   /// The subscription's and the poll's lifetime.
@@ -232,10 +222,10 @@ struct MacDesktopViewer: View {
         if let notice { flashHint(notice, warning: true) }
       }
       .onChange(of: cloudMac.controls) { _, control in
-        if control { flashHint("You have control. The menu's Watch only hands it back.", warning: false) }
+        if control { flashHint("You have control. The menu returns it.", warning: false) }
         updateIdleTimer()
       }
-      // Control of the Mac ended (Watch only, a Take over that failed, the
+      // Control of the Mac ended (Return to agent, a Take over that failed, the
       // viewer went away): the lease Take over took goes back with it.
       .onChange(of: cloudMac.wantsControl) { _, wants in
         if !wants { lease.release(laneId: laneId, using: syncService) }
@@ -327,7 +317,7 @@ struct MacDesktopViewer: View {
 
   /// A DAEX Cloud Mac's screen in NoMac's viewer. Watching: a clear layer
   /// takes every touch (a tap opens the menu), so nothing reaches the Mac.
-  /// Controlling: touches go straight to the Mac; the menu's Watch only goes back.
+  /// Controlling: touches go straight to the Mac; the menu's Return to agent goes back.
   @ViewBuilder
   private func cloudMacStage(_ display: WorkToolsMacDesktopDisplay) -> some View {
     let ratio = display.width > 0 && display.height > 0 ? CGFloat(display.width) / CGFloat(display.height) : 16.0 / 10.0
@@ -486,13 +476,14 @@ struct MacDesktopViewer: View {
 
       if let seat = stopSeat {
         LiveStageMenuRow(
-          title: stopping ? "Stopping…" : desktopStopCopy(seat: seat).action,
+          title: stopping ? "Stopping…" : laneScreenStopLabel(seat: seat),
           systemImage: "stop.fill",
           tint: ADEColor.danger,
           disabled: stopping
         ) {
           menuOpen = false
-          confirmingStop = true
+          stopLoss = laneScreenStopLoss(seat: seat, laneId: laneId, windows: desktop?.windows)
+          if stopLoss == nil { stopScreen() }
         }
       }
       if stageClose != nil, stageContext.choices.count > 1 {
@@ -512,20 +503,20 @@ struct MacDesktopViewer: View {
       Divider()
         .overlay(Color.white.opacity(0.1))
         .padding(.vertical, 2)
-      LiveStageMenuRow(title: "Close", systemImage: "xmark", tint: ADEColor.danger) {
+      LiveStageMenuRow(title: "Close", systemImage: "xmark") {
         close()
       }
       .accessibilityIdentifier("MacDesktopViewer.Close")
     }
   }
 
-  /// Take control, or Return to agent while this phone holds the screen.
+  /// Take over, or Return to agent while this phone holds the screen.
   @ViewBuilder
   private var controlRows: some View {
     if cloudMac.inUse {
-      // NoMac's viewer: Take over asks for a controlling link, Watch only goes back.
+      // NoMac's viewer: Take over asks for a controlling link, Return to agent goes back.
       if cloudMac.link?.control == true {
-        LiveStageMenuRow(title: cloudMac.switching ? "Switching…" : "Watch only", systemImage: "eye", disabled: cloudMac.switching) {
+        LiveStageMenuRow(title: cloudMac.switching ? "Returning…" : "Return to agent", systemImage: "arrow.uturn.backward", disabled: cloudMac.switching) {
           menuOpen = false
           cloudMac.setControl(false)
         }
@@ -550,7 +541,7 @@ struct MacDesktopViewer: View {
       .accessibilityIdentifier("MacDesktopViewer.ReturnControl")
     } else if showsControl {
       LiveStageMenuRow(
-        title: lease.busy ? "Taking control…" : "Take control",
+        title: lease.busy ? "Taking over…" : "Take over",
         systemImage: "hand.point.up.left",
         tint: ADEColor.warning,
         disabled: controlBlocker != nil || lease.busy
@@ -573,7 +564,7 @@ struct MacDesktopViewer: View {
     isPreview || syncService.supportsMacDesktopControl(laneId: laneId)
   }
 
-  /// Why Take control is off right now, or nil when it is on.
+  /// Why Take over is off right now, or nil when it is on.
   private var controlBlocker: String? {
     if isPreview { return nil }
     guard desktop?.display != nil, session != nil else { return "Waiting for the picture." }
@@ -595,7 +586,7 @@ struct MacDesktopViewer: View {
       await lease.take(laneId: laneId, using: syncService)
       if lease.controlling {
         menuOpen = false
-        flashHint("You have control. The menu hands it back.", warning: false)
+        flashHint("You have control. The menu returns it.", warning: false)
       }
     }
   }
@@ -631,39 +622,25 @@ struct MacDesktopViewer: View {
       ?? (desktop?.windowsDesktop == nil ? "macOS" : "Windows")
   }
 
-  /// The Windows seat Stop acts on, when this host can stop it.
+  /// The seat Stop acts on, when this phone can stop it.
   private var stopSeat: String? {
-    if desktop?.linuxDesktop != nil, desktop?.display != nil,
-       syncService.canManageLinuxDesktop("macDesktop.stopSeat", laneId: laneId) { return "linux" }
-    guard let seat = windowsDesktopSeat(desktop?.windowsDesktop, display: desktop?.display),
-          syncService.canStopWindowsDesktop(seat: seat, laneId: laneId) else { return nil }
+    guard !isPreview, let seat = laneScreenSeat(desktop),
+          syncService.laneScreenStopCommand(seat: seat, laneId: laneId) != nil else { return nil }
     return seat
   }
 
-  private func desktopStopCopy(seat: String) -> (action: String, consequence: String) {
-    if seat == "linux" { return ("Stop screen", "This closes the lane's screen and its apps.") }
-    return windowsDesktopStopCopy(seat: seat)
-  }
-
-  @ViewBuilder
-  private func stopDialogActions(seat: String) -> some View {
-    Button(desktopStopCopy(seat: seat).action, role: .destructive) {
-      Task {
-        stopping = true
-        defer { stopping = false }
-        do {
-          if seat == "linux" {
-            try await syncService.linuxDesktopStop(laneId: laneId)
-          } else {
-            try await syncService.windowsDesktopStop(laneId: laneId, seat: seat)
-          }
-          await refresh()
-        } catch {
-          flashHint(macDesktopVisibleMessage(for: error, hostIsWindows: seat != "linux"), warning: true)
-        }
+  private func stopScreen() {
+    guard let seat = stopSeat else { return }
+    Task {
+      stopping = true
+      defer { stopping = false }
+      do {
+        try await syncService.stopLaneScreen(laneId: laneId, seat: seat)
+        await refresh()
+      } catch {
+        flashHint(macDesktopVisibleMessage(for: error, hostIsWindows: seat == "private" || seat == "shared"), warning: true)
       }
     }
-    Button("Keep running", role: .cancel) {}
   }
 
   private var canInspect: Bool {
@@ -748,8 +725,8 @@ struct MacDesktopViewer: View {
       && !duo.isWide
   }
 
-  /// Take control turns the phone to landscape and holds it there. Return
-  /// turns it back to the orientation from before Take control.
+  /// Take over turns the phone to landscape and holds it there. Return
+  /// turns it back to the orientation from before Take over.
   private func controlOrientationChanged(_ controlling: Bool) {
     guard UIDevice.current.userInterfaceIdiom == .phone else { return }
     if controlling {

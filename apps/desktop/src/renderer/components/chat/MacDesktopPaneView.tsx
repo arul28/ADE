@@ -18,7 +18,7 @@ import { macDesktopNotParkedSentence } from "./macDesktopActivityText";
 import type { MacDesktopWindow } from "../../../shared/types/macDesktop";
 import { desktopToolProductName } from "../terminals/workTools";
 import { isCloudMacBinding, macDesktopUnsupportedText } from "../terminals/useMacDesktopSupport";
-import { STOP_CONFIRM_COPY, stopConfirmCopyFor } from "./MacDesktopStopConfirm";
+import { SCREEN_STOP_LABELS, screenStopLoss } from "./macDesktopStopCopy";
 import { cn } from "../ui/cn";
 import { MakingDemoPill, RecordingPill, RecordingSavedRow } from "../shared/RecordingReceipt";
 import {
@@ -37,7 +37,7 @@ import { MacDesktopPermissionCard } from "./MacDesktopPermissionCard";
 import { MAC_DESKTOP_SECONDARY_BUTTON, MacDesktopStateCard } from "./MacDesktopStateCard";
 import { MAC_DESKTOP_NOT_ANSWERING } from "./macDesktopStatusStore";
 import { MacDesktopStatusStrip, type MacDesktopStripMessage } from "./MacDesktopStatusStrip";
-import { MacDesktopEmptyScreenHint, MacDesktopPictureCard, MacDesktopTakeoverHint } from "./MacDesktopPictureOverlays";
+import { MacDesktopEmptyScreenHint, MacDesktopPictureCard } from "./MacDesktopPictureOverlays";
 import { MacDesktopClaimPicker } from "./MacDesktopClaimPicker";
 import { LinuxDesktopOpenApp } from "./LinuxDesktopOpenApp";
 import {
@@ -61,7 +61,9 @@ import {
   type MacDesktopPanelController,
 } from "./useMacDesktopPanelController";
 import { MacDesktopFullscreenView } from "./MacDesktopFullscreenView";
-import { CloudMacEmbedChromeControls, CloudMacEmbedView } from "./CloudMacEmbedView";
+import { CloudMacEmbedView } from "./CloudMacEmbedView";
+import { ScreenStopQuestion } from "./ScreenStopQuestion";
+import { ScreenControlButton, ScreenTakeOverLayer } from "./ScreenTakeOver";
 import { WindowsDesktopStateCard } from "./WindowsDesktopStateCard";
 import { BRAND } from "../../../shared/brand";
 
@@ -185,7 +187,9 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
   // so "Add app" opens an app and a window card offers Close.
   const linuxSeat = seatKind === "linux";
   const windowsMovable = seatKind !== "windows-private" && !linuxSeat;
-  const { action: stopLabel, consequence: stopConsequence } = (scoutScreen ? stopConfirmCopyFor(ownerNoun) : STOP_CONFIRM_COPY)[seatKind];
+  const stopLabel = SCREEN_STOP_LABELS[seatKind];
+  const stopLoss = screenStopLoss({ seat: seatKind, laneId, windows, uncertain: unconfirmed || Boolean(readError) });
+  const askToStop = () => (stopLoss ? setConfirmStop(true) : stopNow());
   // A DAEX Cloud Mac sets its own permissions up at its next start, so it never shows the Allow card.
   const cloudMac = isCloudMacBinding(runtimePin);
   // Hidden entirely when the host cannot host a display. The tab is hidden too
@@ -517,24 +521,30 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
             </WorkToolChromeButton>
           ) : null}
 
-          {cloudMacEmbed.active ? (
-            <CloudMacEmbedChromeControls embed={cloudMacEmbed} suffix={suffix} />
-          ) : iHaveControl ? null : (
-            <WorkToolChromeButton
-              label={takeoverBlocked ? "Grant the permissions first" : "Take over"}
-              onClick={() => void takeControl()}
-              disabled={busy || takeoverBlocked}
-              testId={`mac-desktop-takeover${suffix}`}
-            >
-              <Cursor size={16} />
-            </WorkToolChromeButton>
+          {cloudMacEmbed.active ? (cloudMacEmbed.phase === "ready" ? (
+            <ScreenControlButton
+              driving={cloudMacEmbed.link?.control === true}
+              busy={cloudMacEmbed.switching}
+              onTakeOver={cloudMacEmbed.takeOver}
+              onReturn={cloudMacEmbed.watchOnly}
+              suffix={suffix}
+            />
+          ) : null) : (
+            <ScreenControlButton
+              driving={iHaveControl}
+              busy={busy}
+              blockedReason={takeoverBlocked ? "Grant the permissions first" : null}
+              onTakeOver={() => void takeControl()}
+              onReturn={() => void returnControl()}
+              suffix={suffix}
+            />
           )}
 
           {/* Always here while a display exists: the way out that does not
               depend on the picture, the lease or the video working. */}
           <WorkToolChromeButton
             label={stopLabel}
-            onClick={() => setConfirmStop(true)}
+            onClick={askToStop}
             disabled={stopping}
             active={confirmStop}
             testId={`mac-desktop-stop${suffix}`}
@@ -602,6 +612,9 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
           )}
         >
           <CloudMacEmbedView embed={cloudMacEmbed} suffix={scope === "pane" ? "" : "-fs"} active={active} />
+          {cloudMacEmbed.link?.control ? (
+            <span aria-hidden className="pointer-events-none absolute inset-0 z-[9] rounded-[10px] shadow-[inset_0_0_0_2px_rgb(251_191_36_/_0.8)]" />
+          ) : null}
         </div>
       );
     }
@@ -627,11 +640,8 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
         className={cn(
           "relative flex items-center justify-center overflow-hidden bg-surface-recessed",
           scope === "pane" ? "w-full max-h-full" : "rounded-[10px] shadow-float",
-          // While the user is driving, the pointer they see is the one drawn
-          // at the lane's Mac coordinates, not this machine's arrow.
           "cursor-default",
         )}
-        title={iHaveControl ? undefined : takeoverBlocked ? "Grant the permissions first" : "Click to take control"}
         /* Pointer, wheel and key handling are native listeners bound to this
            node while it is the active copy — see the effect on `surfaceNode`. */
       >
@@ -664,20 +674,9 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
           </p>
         ) : null}
 
-        {/*
-          What the pointer is doing, because a locked pointer is a mode and an
-          unexplained mode is a trap: the cursor vanishes, the mouse stops
-          reaching the rest of the screen, and nothing says how to get out.
-        */}
-        {active && iHaveControl && live.status === "playing" ? (
-          <span
-            className="pointer-events-none absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-black/60 px-2.5 py-1 text-[11px] text-white/85 backdrop-blur-sm"
-            data-testid={`mac-desktop-pointer-hint-${scope}`}
-          >
-            Driving this screen
-          </span>
-        ) : null}
-
+        {/* Marks on the picture are placed by measured pixels. The web client
+            zooms the page, so this box undoes its zoom. */}
+        <div className="absolute left-0 top-0" style={{ zoom: "calc(1 / var(--ade-web-zoom-factor, 1))" }}>
         {/*
           The frame, drawn on the picture rather than around the pane.
 
@@ -720,7 +719,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
 
         {/* Glides between action points and fades once the agent is idle. */}
         {active ? <MacDesktopAgentCursor point={cursorPoint} /> : null}
-
+        </div>
       </div>
     );
   };
@@ -748,7 +747,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
         detail: readError === MAC_DESKTOP_NOT_ANSWERING ? null : readError,
         actions: [
           { label: "Try again", onClick: () => void readAgain() },
-          { label: "Reset", onClick: () => setConfirmStop(true) },
+          { label: "Reset", onClick: askToStop },
         ],
         testId: "mac-desktop-unconfirmed",
       };
@@ -790,9 +789,8 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
         testId: "mac-desktop-capture-notice",
       };
     }
-    // A refused input is not a strip line: it is drawn on the picture, under
-    // the takeover hint's rules (`renderTakeoverHint`), so the picture keeps
-    // its place while the message comes and goes.
+    // A refused input is not a strip line: it is drawn over the top of the
+    // picture (`renderTakeOver`), so the picture keeps its place under a drag.
     // A missing grant is not a strip line: it is the permission card
     // under the top row, which names the grant, its path and its one button.
     // The video's own state is not a strip line either: it is drawn on the
@@ -809,8 +807,8 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
    * the picture, in the Apple pane's tone: one sentence, one Reconnect, and
    * Details as a quiet link that folds the raw reason open.
    *
-   * A sibling of the surface, never a child: the surface takes control on any
-   * pointer-down, and pressing Reconnect must not also grab the lease.
+   * A sibling of the surface, never a child: pressing Reconnect must not also
+   * click the lane's screen.
    */
   const renderVideoOverlay = (scope: MacDesktopChromeScope) => {
     // NoMac's viewer has its own wait and error card (`CloudMacEmbedView`).
@@ -858,7 +856,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
               <button
                 type="button"
                 className="text-[12px] text-muted-fg underline-offset-2 hover:text-fg hover:underline"
-                onClick={() => setConfirmStop(true)}
+                onClick={askToStop}
               >
                 Stop
               </button>
@@ -880,25 +878,33 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
    * mean an empty screen. Nothing shows while the list could be out of date.
    * In the pane only: the picker it opens covers the pane, not full screen.
    */
-  const renderEmptyScreenHint = (scope: MacDesktopChromeScope) => {
-    if (scope !== "pane" || expanded) return null;
-    if (!linuxSeat || !display || live.status !== "playing" || unconfirmed || readError) return null;
-    if (parkedWindows.length > 0 || pickerOpen) return null;
-    return <MacDesktopEmptyScreenHint onAddApp={() => setPickerOpen(true)} />;
-  };
+  const emptyScreenHint = linuxSeat && Boolean(display) && live.status === "playing" && !unconfirmed && !readError
+    && !expanded && parkedWindows.length === 0 && !pickerOpen;
 
-  /** The way out, on the picture, for the whole takeover (`MacDesktopTakeoverHint`). */
-  const renderTakeoverHint = (scope: MacDesktopChromeScope) => {
-    // In NoMac's viewer the chrome row's Watch only is the way out.
-    if (cloudMacEmbed.active || !iHaveControl || scope !== (expanded ? "fullscreen" : "pane")) return null;
-    return (
-      <MacDesktopTakeoverHint
-        suffix={scope === "pane" ? "" : "-fs"}
-        inputError={inputErrorText}
-        onDismissInputError={realInput.clearInputError}
-        onReturnControl={() => void returnControl()}
-      />
-    );
+  /** Take over while the person watches; a refused input while they drive. */
+  const renderTakeOver = (scope: MacDesktopChromeScope) => {
+    // NoMac's viewer has its own layer (`CloudMacEmbedView`).
+    if (cloudMacEmbed.active || scope !== (expanded ? "fullscreen" : "pane")) return null;
+    const suffix = scope === "pane" ? "" : "-fs";
+    if (iHaveControl) {
+      return inputErrorText ? (
+        <div className="absolute inset-x-0 top-0 z-[13]">
+          <MacDesktopStatusStrip
+            message={{
+              key: `input:${inputErrorText}`,
+              tone: "error",
+              sentence: inputErrorText,
+              onDismiss: realInput.clearInputError,
+              testId: "mac-desktop-input-error",
+            }}
+            suffix={suffix}
+          />
+        </div>
+      ) : null;
+    }
+    // A card in the middle of the picture (no video, nothing open) keeps its place.
+    const offer = live.status === "playing" && !takeoverBlocked && !emptyScreenHint;
+    return <ScreenTakeOverLayer testId={`mac-desktop-screen${suffix}`} busy={busy} onTakeOver={offer ? () => void takeControl() : null} />;
   };
 
   /** Missing grants while a display is live: the card, not a strip line. */
@@ -917,55 +923,19 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
     />
   ) : null);
 
-  /**
-   * Stop confirmation, asked in the pane like the Apple pane asks before it
-   * switches devices. Stop quits the apps the lane opened and sends the
-   * windows it borrowed back to the main screen.
-   */
-  const renderStopConfirm = () => (confirmStop ? (
-    <div
-      role="alertdialog"
-      aria-label={`${stopLabel}?`}
-      data-testid="mac-desktop-stop-confirm"
-      className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 rounded-[10px] border border-border bg-surface px-3 py-2 font-sans text-[12px] text-fg"
-    >
-      <span className="min-w-0 flex-1">
-        <span className="font-medium">{stopLabel}?</span>
-        <span className="text-muted-fg"> {stopConsequence}</span>
-      </span>
-      <button
-        type="button"
-        className={cn(MAC_DESKTOP_SECONDARY_BUTTON, "h-7")}
-        onClick={() => setConfirmStop(false)}
-      >
-        Keep running
-      </button>
-      <button
-        type="button"
-        data-testid="mac-desktop-stop-confirm-yes"
-        className={cn(
-          MAC_DESKTOP_SECONDARY_BUTTON,
-          "h-7 border-[color-mix(in_srgb,var(--color-error)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-error)_18%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-error)_26%,transparent)]",
-        )}
-        onClick={stopNow}
-      >
-        Stop
-      </button>
-    </div>
+  const renderStopConfirm = () => (confirmStop && stopLoss ? (
+    <ScreenStopQuestion label={stopLabel} loss={stopLoss} onKeep={() => setConfirmStop(false)} onStop={stopNow} />
   ) : null);
 
   /**
    * The recording pill and the "Saved to proof" receipt, over the picture.
    *
-   * Siblings of the surface, never children: the surface takes control on
-   * any pointer-down, and a Stop or an Open must not also grab the lease.
-   * Lifted clear of the "Driving this screen" hint while the person drives.
+   * Siblings of the surface, never children: a Stop or an Open must not also reach the lane.
    */
   const renderCaptureOverlay = (scope: MacDesktopChromeScope) => {
     if (scope !== (expanded ? "fullscreen" : "pane")) return null;
-    const driving = iHaveControl && live.status === "playing";
     const inset = scope === "fullscreen" ? MAC_DESKTOP_FULLSCREEN_MARGIN + 12 : 12;
-    const bottom = inset + (driving ? 32 : 0);
+    const bottom = inset;
     return (
       <>
         {recording?.running ? (
@@ -1056,7 +1026,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
           the left, icon buttons on the right, and nothing in between that can
           grow. `flex-nowrap` is the guarantee; `min-w-0` + `truncate` on the
           status pill is what it spends when the pane gets narrow. */}
-      <div className={cn(WORK_TOOL_CHROME_ROW, "relative flex-nowrap gap-1")}>
+      <div className={cn(WORK_TOOL_CHROME_ROW, "@container relative flex-nowrap gap-1")}>
         {renderChromeRow("pane")}
       </div>
       {/* Windows Mode B: the seat is the user's own desktop, so the pane keeps a
@@ -1071,8 +1041,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
             icon: <WindowsLogo size={16} aria-hidden="true" />,
             title: "Using your main Windows desktop",
             detail: `${BRAND.NAME} takes over the window you are using while it acts. Stop gives your desktop back.`,
-            // Same confirmation as the chrome-row Stop: it quits the lane's apps.
-            actions: [{ label: "Stop", onClick: () => setConfirmStop(true) }],
+            actions: [{ label: "Stop", onClick: askToStop }],
           }}
         />
       ) : null}
@@ -1102,8 +1071,8 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
           {renderPicture("pane")}
           {renderCaptureOverlay("pane")}
           {renderVideoOverlay("pane")}
-          {renderEmptyScreenHint("pane")}
-          {renderTakeoverHint("pane")}
+          {renderTakeOver("pane")}
+          {emptyScreenHint ? <MacDesktopEmptyScreenHint onAddApp={() => setPickerOpen(true)} /> : null}
         </div>
 
         {/* ── Apps ────────────────────────────────────────────────────────
@@ -1232,7 +1201,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
         renderPicture={renderPicture}
         renderCaptureOverlay={renderCaptureOverlay}
         renderVideoOverlay={renderVideoOverlay}
-        renderTakeoverHint={renderTakeoverHint}
+        renderTakeOver={renderTakeOver}
       />
     </div>
   );

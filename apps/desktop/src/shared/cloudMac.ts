@@ -297,7 +297,9 @@ export function isNoMacViewUrl(raw: unknown): boolean {
 export type CloudMacViewReport =
   | { kind: "state"; live: boolean; controlTaken: boolean }
   | { kind: "snapshot"; dataUrl: string; width: number; height: number }
-  | { kind: "pip"; on: boolean };
+  | { kind: "pip"; on: boolean }
+  /** Escape in the page while it has the keyboard: the person gives the Mac back. */
+  | { kind: "escape" };
 
 /** A message's report, checked: the page is another site's. */
 export function cloudMacViewReportOf(data: unknown): CloudMacViewReport | null {
@@ -305,6 +307,7 @@ export function cloudMacViewReportOf(data: unknown): CloudMacViewReport | null {
   if (!report || typeof report !== "object") return null;
   if (report.kind === "state") return { kind: "state", live: report.live === true, controlTaken: report.controlTaken === true };
   if (report.kind === "pip") return { kind: "pip", on: report.on === true };
+  if (report.kind === "escape") return { kind: "escape" };
   const { dataUrl, width, height } = report;
   if (report.kind !== "snapshot" || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/jpeg;base64,")) return null;
   if (typeof width !== "number" || typeof height !== "number" || !(width > 0) || !(height > 0)) return null;

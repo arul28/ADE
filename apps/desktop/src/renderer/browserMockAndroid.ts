@@ -67,6 +67,8 @@ type Scenario = "live" | "picker" | "setup" | "noaccel" | "starting" | "off" | "
 const MOCK_STREAM_PATH = "/android-mock-stream";
 /** The fake loopback stream; `?mockIosLive` points the iOS mock at it too. */
 export const MOCK_STREAM_URL = `http://127.0.0.1:9${MOCK_STREAM_PATH}`;
+/** The same stream with a Mac's desktop drawn in it (`?mockMacScreen`). */
+export const MOCK_MAC_STREAM_URL = `${MOCK_STREAM_URL}-mac`;
 /** The video is the lane AVD's 1080×2400 at the brain's 1280 px long side, rounded to even. */
 const VIDEO_WIDTH = 576;
 const VIDEO_HEIGHT = 1280;
@@ -594,8 +596,38 @@ function drawScreen(
   });
 }
 
+function drawMacScreen(context: OffscreenCanvasRenderingContext2D, width: number, height: number): void {
+  const sky = context.createLinearGradient(0, 0, width, height);
+  sky.addColorStop(0, "#31548f");
+  sky.addColorStop(1, "#b9739b");
+  context.fillStyle = sky;
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = "rgba(255,255,255,0.82)";
+  context.fillRect(0, 0, width, 30);
+  context.fillStyle = "#1c1c1e";
+  context.font = "600 17px system-ui";
+  context.fillText("TextEdit   File   Edit   Format   View   Window", 24, 21);
+  context.fillStyle = "#fdfdfd";
+  context.beginPath();
+  context.roundRect(250, 130, 940, 560, 14);
+  context.fill();
+  for (const [index, color] of ["#ff5f57", "#febc2e", "#28c840"].entries()) {
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(276 + index * 22, 156, 7, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.fillStyle = "#1c1c1e";
+  context.font = "400 26px system-ui";
+  context.fillText("Release notes", 290, 230);
+  context.font = "400 19px system-ui";
+  context.fillText("The agent types here.", 290, 275);
+}
+
 /** Encodes the drawn screen into the brain's video records, as a streaming body. */
-function mockStreamBody(signal: AbortSignal | null | undefined, touches: AndroidTouchEvent[]): ReadableStream<Uint8Array> {
+function mockStreamBody(signal: AbortSignal | null | undefined, touches: AndroidTouchEvent[], mac: boolean): ReadableStream<Uint8Array> {
+  const videoWidth = mac ? 1440 : VIDEO_WIDTH;
+  const videoHeight = mac ? 900 : VIDEO_HEIGHT;
   const scope = globalThis as unknown as WebCodecsEncoderScope;
   let timer: number | null = null;
   let encoder: InstanceType<NonNullable<WebCodecsEncoderScope["VideoEncoder"]>> | null = null;
@@ -614,11 +646,11 @@ function mockStreamBody(signal: AbortSignal | null | undefined, touches: Android
         controller.error(new Error("This browser cannot encode the mock emulator stream."));
         return;
       }
-      const codec = "avc1.42001f";
+      const codec = mac ? "avc1.420028" : "avc1.42001f";
       controller.enqueue(record(
         VIDEO_RECORD_TYPE_CONFIG,
         0,
-        new TextEncoder().encode(JSON.stringify({ codec, width: VIDEO_WIDTH, height: VIDEO_HEIGHT, annexB: true })),
+        new TextEncoder().encode(JSON.stringify({ codec, width: videoWidth, height: videoHeight, annexB: true })),
       ));
       encoder = new scope.VideoEncoder({
         output: (chunk) => {
@@ -642,15 +674,15 @@ function mockStreamBody(signal: AbortSignal | null | undefined, touches: Android
       const configure = (width: number, height: number) => {
         encoder!.configure({ codec, width, height, bitrate: 2_000_000, framerate: 30, avc: { format: "annexb" }, latencyMode: "realtime" });
       };
-      configure(VIDEO_WIDTH, VIDEO_HEIGHT);
+      configure(videoWidth, videoHeight);
       let shape = "portrait";
-      let canvas = new OffscreenCanvas(VIDEO_WIDTH, VIDEO_HEIGHT);
+      let canvas = new OffscreenCanvas(videoWidth, videoHeight);
       let context = canvas.getContext("2d")!;
       let switching = false;
       let tick = 0;
       timer = window.setInterval(() => {
         if (!encoder || encoder.state !== "configured" || switching) return;
-        if (shape !== mockOrientation) {
+        if (!mac && shape !== mockOrientation) {
           // A turn: the old size's frames out first, then a config record of
           // the new size, then a keyframe, the order the brain sends them in.
           switching = true;
@@ -671,7 +703,8 @@ function mockStreamBody(signal: AbortSignal | null | undefined, touches: Android
           }).catch(stop).finally(() => { switching = false; });
           return;
         }
-        drawScreen(context, tick, touches, canvas.width, canvas.height);
+        if (mac) drawMacScreen(context, canvas.width, canvas.height);
+        else drawScreen(context, tick, touches, canvas.width, canvas.height);
         const frame = new scope.VideoFrame!(canvas, { timestamp: tick * 33_333 });
         encoder.encode(frame, { keyFrame: tick % 60 === 0 });
         frame.close();
@@ -695,7 +728,7 @@ function installMockStreamFetch(touches: AndroidTouchEvent[]) {
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith(MOCK_STREAM_URL)) {
-      return Promise.resolve(new Response(mockStreamBody(init?.signal, touches), {
+      return Promise.resolve(new Response(mockStreamBody(init?.signal, touches, url.startsWith(MOCK_MAC_STREAM_URL)), {
         status: 200,
         headers: { "content-type": "application/octet-stream" },
       }));

@@ -23,6 +23,7 @@ import { isAdeAvailable } from "../../lib/adeAvailability";
 import { MAC_DESKTOP_LIVE_VIEW_CARD_PRIORITY } from "../chat/macDesktopLiveViewLease";
 import { macDesktopErrorText } from "../chat/macDesktopErrorText";
 import { closeWorkLiveCardForChat, useChatCompanionUiState } from "../chat/chatCompanionUiState";
+import { useSharedDesktopNotice } from "./useSharedDesktopNotice";
 import {
   noteFloatingWorkSurfaceShown,
   useWorkSurfaceElementMounted,
@@ -263,6 +264,8 @@ export function MacDesktopMiniPlayer({
   active,
   laneId,
   paneTool,
+  tabClosed,
+  onEnded,
   chatSessionId,
   sessionLaneId = null,
   runtimePin,
@@ -281,6 +284,10 @@ export function MacDesktopMiniPlayer({
   sessionLaneId?: string | null;
   /** The tool filling the tools pane, or null when the pane is closed. */
   paneTool: WorkSidebarTab | null;
+  /** The person closed the tool's tab with ×: the screen floats only when asked for. */
+  tabClosed: boolean;
+  /** The lane's display is gone, so that × is over. */
+  onEnded: (tool: WorkSidebarTab) => void;
   /** The chat on screen. Only a chat that may see the lane's desktop gets it. */
   chatSessionId: string | null;
   runtimePin: OpenProjectBinding | null;
@@ -345,7 +352,11 @@ export function MacDesktopMiniPlayer({
   // per-chat marker, so the two can never disagree.
   const companionUi = useChatCompanionUiState(chatSessionId);
   const floated = companionUi.workLiveCardFloating.includes("mac-desktop");
-  const dismissed = isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "mac-desktop") && !floated;
+  const dismissed = (tabClosed || isWorkLivePreviewDisabled(companionUi.workLiveCardClosedByTool, "mac-desktop")) && !floated;
+  useEffect(() => {
+    if (tabClosed && macScope.displayGone) onEnded(desktopTool);
+  }, [desktopTool, macScope.displayGone, onEnded, tabClosed]);
+  useSharedDesktopNotice({ laneId, runtimePin, tabClosed, displayGone: macScope.displayGone });
 
   /**
    * The lane's one decoder, held by this player while nobody shows the pane.

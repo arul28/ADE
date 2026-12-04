@@ -19996,17 +19996,17 @@ final class SyncService: ObservableObject {
     )
   }
 
-  /// A paired viewer may stop its lane's Windows screen. The host advertises
-  /// this separately from controller-only desktop actions: `stopSeat` stops
-  /// either seat (private, or the user's main desktop); an older host has only
-  /// `stopPrivate`, for the private screen. A Mac lane is never a viewer's to stop.
-  func canStopWindowsDesktop(seat: String?, laneId: String) -> Bool {
-    let stopSeat = laneAllowsViewer("macDesktop.stopSeat", laneId: laneId)
+  /// The command that stops the lane's screen on this seat (`laneScreenSeat`),
+  /// or nil when this host takes none from a phone. `stopSeat` is a Windows or
+  /// Linux screen's; an older host has only `stopPrivate`, for a private one.
+  func laneScreenStopCommand(seat: String, laneId: String) -> String? {
+    let commands: [String]
     switch seat {
-    case "shared": return stopSeat
-    case "private": return stopSeat || laneAllowsViewer("macDesktop.stopPrivate", laneId: laneId)
-    default: return false
+    case "mac": commands = ["macDesktop.stop"]
+    case "private": commands = ["macDesktop.stopSeat", "macDesktop.stopPrivate"]
+    default: commands = ["macDesktop.stopSeat"]
     }
+    return commands.first { laneAllowsViewer($0, laneId: laneId) }
   }
 
   /// Asked of the machine that owns the lane, which may not be the focused one.
@@ -20014,35 +20014,17 @@ final class SyncService: ObservableObject {
     laneCommandDescriptor(action, laneId: laneId)?.policy.allowsPhone == true
   }
 
-  func windowsDesktopStop(laneId: String, seat: String?) async throws {
-    guard canStopWindowsDesktop(seat: seat, laneId: laneId) else {
-      throw NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "This host cannot stop the Windows screen from here."])
+  func stopLaneScreen(laneId: String, seat: String) async throws {
+    guard let command = laneScreenStopCommand(seat: seat, laneId: laneId) else {
+      throw NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "This machine cannot stop its screen from here.", "ADEErrorCode": "unsupported_action"])
     }
-    let trimmed = laneId.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
-      throw NSError(domain: "ADE", code: 6, userInfo: [NSLocalizedDescriptionKey: "No lane was selected."])
-    }
-    _ = try await sendCommand(
-      action: laneAllowsViewer("macDesktop.stopSeat", laneId: trimmed) ? "macDesktop.stopSeat" : "macDesktop.stopPrivate",
-      args: ["laneId": trimmed],
-      disconnectOnTimeout: false,
-      timeoutNanoseconds: Self.workToolsRequestTimeoutNanoseconds,
-      attemptedLiveFailurePolicy: .preserveForManualRetry
-    )
-  }
-
-  /// Linux screen actions are negotiated with the lane's owning machine.
-  func canManageLinuxDesktop(_ action: String, laneId: String) -> Bool {
-    laneCommandDescriptor(action, laneId: laneId)?.policy.allowsPhone == true
-  }
-
-  func linuxDesktopStop(laneId: String) async throws {
-    guard canManageLinuxDesktop("macDesktop.stopSeat", laneId: laneId) else {
-      throw NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "This machine cannot stop the Linux screen from here.", "ADEErrorCode": "unsupported_action"])
-    }
-    _ = try await sendCommand(action: "macDesktop.stopSeat", args: ["laneId": laneId],
+    _ = try await sendCommand(action: command, args: ["laneId": laneId],
       disconnectOnTimeout: false, timeoutNanoseconds: Self.workToolsRequestTimeoutNanoseconds,
       attemptedLiveFailurePolicy: .preserveForManualRetry)
+  }
+
+  func canManageLinuxDesktop(_ action: String, laneId: String) -> Bool {
+    laneCommandDescriptor(action, laneId: laneId)?.policy.allowsPhone == true
   }
 
   func linuxDesktopCloseWindow(laneId: String, windowId: Int) async throws {

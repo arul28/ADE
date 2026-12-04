@@ -764,7 +764,7 @@ struct LiveStageTouch {
     guard travel < 12, !wasCancelled || model.controlBlocker != nil else { return }
     // Let go while the ring was filling: they meant to take control.
     if ringShown {
-      flashHint("Hold a little longer to take control", haptic: nil)
+      flashHint("Hold a little longer to take over", haptic: nil)
       return
     }
     // A tap: the menu, which also says why Control is unavailable.
@@ -803,7 +803,7 @@ struct LiveStageTouch {
     model.beginControl()
     if model.mode == .controlling {
       menuOpen = false
-      flashHint("Controlling. The orange button hands it back.", haptic: nil)
+      flashHint("You have control. The orange button returns it.", haptic: nil)
     }
   }
 

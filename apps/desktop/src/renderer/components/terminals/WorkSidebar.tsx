@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import type { LaneDiffMode } from "../../../shared/types";
@@ -714,7 +715,12 @@ export function WorkSidebar({
   let barMode: PanelBarMode = "free";
   if (openTile?.heldByPerson) barMode = "held";
   else if (openTile?.agentNow) barMode = "agent";
-  const { takeOver } = handoff;
+  const { takeOver, touch } = handoff;
+  // A simulator answers the first tap, and from then on the agent waits.
+  const onDeviceTouch = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!openTile?.kind || !panelChatSessionId) return;
+    if ((event.target as Element).closest?.("[data-device-picture]")) touch(openTile, barMode === "agent");
+  };
   const takeOverOpenTile = useCallback(() => { if (openTile) takeOver(openTile); }, [openTile, takeOver]);
   const panelBar = openTile ? (
     <WorkToolPanelBar
@@ -730,14 +736,15 @@ export function WorkSidebar({
       told={handoff.told}
       onChooseMachine={catalogState.chooseDeviceMachine}
       onAskMachine={handoff.askMachine}
-      onTakeOver={panelChatSessionId ? takeOverOpenTile : null}
+      // A desktop's Take over is on its own picture: it also holds the agent's input.
+      onTakeOver={panelChatSessionId && !isDesktopWorkTool(openTile.tool) ? takeOverOpenTile : null}
       onHandBack={handoff.handBack}
     />
   ) : null;
   const content = ToolPanel && effectiveTool ? (
     <div className="flex h-full min-h-0 flex-col">
       {panelBar}
-      <div className="min-h-0 flex-1">
+      <div className="min-h-0 flex-1" onPointerDownCapture={onDeviceTouch}>
         <CloudToolGate
           tool={effectiveTool}
           pin={runtimePin}

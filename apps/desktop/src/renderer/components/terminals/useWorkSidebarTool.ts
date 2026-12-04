@@ -9,12 +9,12 @@ import {
   type WorkProjectViewState,
   type WorkSidebarTab,
 } from "../../state/appStore";
-import { closeWorkToolForReal } from "./closeWorkToolForReal";
+import { isWorkLiveScreenTool } from "../../state/workLiveCardState";
+import { getAppleMiniPlayerTarget, retakeAppleMiniPlayer, suppressAppleMiniPlayerHandoff } from "../apple/appleMiniPlayerStore";
+import { retakeAndroidMiniPlayer, suppressAndroidMiniPlayerHandoff } from "../android/androidMiniPlayerStore";
+import { unfloatWorkLiveCardForChat } from "../chat/chatCompanionUiState";
 import { isDesktopWorkTool } from "./workTools";
 import { subscribeRemoteRuntimeIdentityChanges, subscribeRuntimeIdentityChanges } from "../../lib/runtimeIdentity";
-import { confirmAppleToolClose } from "../apple/AppleShutdownConfirm";
-import { confirmAndroidToolClose } from "../android/AndroidShutdownConfirm";
-import { confirmMacDesktopToolClose } from "../chat/MacDesktopStopConfirm";
 import { confirmSideChatToolClose } from "../chat/sideChatState";
 
 /**
@@ -119,13 +119,14 @@ export function useWorkSidebarTool(
   laneId: string | null,
   runtimePin: OpenProjectBinding | null = null,
   /**
-   * The chat the pane's tools are attached to, for the ownership-aware
-   * "close for real" calls a tab close makes. Null on a chatless surface.
+   * The chat the pane's tools are attached to. Null on a chatless surface.
    */
   chatSessionId: string | null = null,
 ): {
   tool: WorkSidebarTab | null;
   openTools: WorkSidebarTab[];
+  /** Tools the person closed with × that still run: they do not float on their own. */
+  closedTools: WorkSidebarTab[];
   setTool: (tool: WorkSidebarTab | null) => void;
   /**
    * Activates a tool for a surface SHOW request (an agent's `ade ui show`),
@@ -144,7 +145,10 @@ export function useWorkSidebarTool(
    * For a tool a chat starts using on its own (`useRemoteDeviceTabs`).
    */
   addTool: (tool: WorkSidebarTab) => void;
+  /** Takes the tab off the strip. The tool behind it keeps running: Stop is the tool's own. */
   closeTool: (tool: WorkSidebarTab) => void;
+  /** The tool ended, so its × ends with it: a new run may float again. */
+  noteToolEnded: (tool: WorkSidebarTab) => void;
 } {
   const projectStateKey = useAppStore(selectActiveProjectStateKey);
   const setLaneWorkViewState = useAppStore((state) => state.setLaneWorkViewState);
@@ -182,8 +186,9 @@ export function useWorkSidebarTool(
   // The setters are pointer-driven and must not close over a stale render's
   // strip: two clicks inside one commit would otherwise both write against the
   // strip as it was before the first.
-  const latestStrip = useRef({ tool, openTools });
-  latestStrip.current = { tool, openTools };
+  const closedTools = view?.workSidebarClosedTools ?? EMPTY_OPEN_TOOLS;
+  const latestStrip = useRef({ tool, openTools, closedTools });
+  latestStrip.current = { tool, openTools, closedTools };
 
   /**
    * Reveals the pane. Picking a tool has always done this — every entry point
@@ -197,7 +202,7 @@ export function useWorkSidebarTool(
 
   /** Writes the lane's strip, touching nothing else. */
   const write = useCallback(
-    (next: { workSidebarTool: WorkSidebarTab | null; workSidebarOpenTools: WorkSidebarTab[] }) => {
+    (next: Partial<Pick<WorkProjectViewState, "workSidebarTool" | "workSidebarOpenTools" | "workSidebarClosedTools">>) => {
       if (!toolStateKey) return;
       if (laneId) {
         setLaneWorkViewState(toolStateKey, laneId, next);
@@ -220,6 +225,7 @@ export function useWorkSidebarTool(
       workSidebarOpenTools: next
         ? openWorkToolTab(current.openTools, next)
         : [...current.openTools],
+      workSidebarClosedTools: current.closedTools.filter((entry) => entry !== next),
     });
   }, [write]);
 
@@ -247,18 +253,33 @@ export function useWorkSidebarTool(
       write({
         workSidebarTool: current.tool,
         workSidebarOpenTools: openWorkToolTab(current.openTools, next),
+        workSidebarClosedTools: current.closedTools.filter((entry) => entry !== next),
       });
     },
     [write],
   );
 
+  const noteToolEnded = useCallback((ended: WorkSidebarTab) => {
+    const { closedTools: closed } = latestStrip.current;
+    if (closed.includes(ended)) write({ workSidebarClosedTools: closed.filter((entry) => entry !== ended) });
+  }, [write]);
+
   const closeTool = useCallback(
     (target: WorkSidebarTab) => {
-      const drop = (stopTool = true, powerOff = false) => {
-        // A4: closing a tab closes the tool behind it. Dispatched before the
-        // strip write, and never awaited — the tab leaves the strip even if the
-        // runtime refuses or is unreachable (see `closeWorkToolForReal`).
-        if (stopTool) closeWorkToolForReal(target, { laneId, chatSessionId, runtimePin, powerOff });
+      const drop = () => {
+        // A close is not a minimize: nothing floats, and a player already
+        // floating goes with the tab. Before the strip write, which unmounts
+        // the pane, and that is also how a minimize looks.
+        if (target === "ios") {
+          suppressAppleMiniPlayerHandoff();
+          if (getAppleMiniPlayerTarget()?.laneId === laneId) retakeAppleMiniPlayer();
+        } else if (target === "android") {
+          suppressAndroidMiniPlayerHandoff({ laneId, runtimePin });
+          retakeAndroidMiniPlayer({ laneId, runtimePin });
+        }
+        // Both desktop tools share one preview marker (see `MacDesktopMiniPlayer`).
+        const previewTool = isDesktopWorkTool(target) ? "mac-desktop" : target;
+        if (chatSessionId && isWorkLiveScreenTool(previewTool)) unfloatWorkLiveCardForChat(chatSessionId, previewTool);
         const current = latestStrip.current;
         const next = closeWorkToolTab(current.openTools, current.tool, target);
         // No reveal: a tab is closed from the pane's own strip, so the pane is
@@ -266,63 +287,27 @@ export function useWorkSidebarTool(
         write({
           workSidebarTool: next.activeTool,
           workSidebarOpenTools: next.openTools,
+          ...(isWorkLiveScreenTool(previewTool)
+            ? { workSidebarClosedTools: openWorkToolTab(current.closedTools, target) }
+            : {}),
         });
       };
       // Closing the Side chat tab asks whether to hide it or end it. Either
       // way the tab goes; Hide keeps the chat for Tools to bring back.
       if (target === "side-chat") {
         void confirmSideChatToolClose({ mainSessionId: chatSessionId, runtimePin }).then((close) => {
-          if (close) drop(false);
+          if (close) drop();
         });
         return;
       }
-      /*
-       * Closing the Apple tab POWERS THE DEVICE OFF, so it asks
-       * first — but only when there is something to power off.
-       *
-       * The gate is here rather than inside `closeWorkToolForReal` because
-       * Cancel has to keep the TAB as well as the device: the strip write below
-       * is what removes the tab, and a confirmation that ran after it would be
-       * asking about a tab that had already gone. Every other tool closes on
-       * the spot, with no await and no dialog.
-       *
-       * Mac Desktop asks too, while a display runs, and has a third answer:
-       * "Keep running" closes the tab and leaves the display up.
-       */
-      if (isDesktopWorkTool(target)) {
-        void confirmMacDesktopToolClose({ laneId, chatSessionId, runtimePin }).then((answer) => {
-          if (answer === "stop") drop();
-          else if (answer === "keep") drop(false);
-        });
-        return;
-      }
-      /*
-       * Android asks like the Mac Desktop while its emulator runs: shut down,
-       * keep running (the brain's idle power-off stops an ADE-made emulator
-       * later), or cancel. Either close still runs the tool's close, which
-       * keeps the emulator from floating on its way down.
-       */
-      if (target === "android") {
-        void confirmAndroidToolClose({ laneId, runtimePin }).then((answer) => {
-          if (answer === "stop") drop(true, true);
-          else if (answer === "keep") drop(true, false);
-        });
-        return;
-      }
-      if (target !== "ios") {
-        drop();
-        return;
-      }
-      void confirmAppleToolClose({ laneId, runtimePin }).then((confirmed) => {
-        if (confirmed) drop();
-      });
+      drop();
     },
     [chatSessionId, laneId, runtimePin, write],
   );
 
   usePublishActiveWorkTool(laneId, tool, openTools, runtimePin);
 
-  return { tool, openTools, setTool, showTool, addTool, closeTool };
+  return { tool, openTools, closedTools, setTool, showTool, addTool, closeTool, noteToolEnded };
 }
 
 /**

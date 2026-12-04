@@ -799,7 +799,7 @@ function WorkAndroidDevice({
    * when the pane closes (or the tools pane switches tool) on a live
    * emulator, it floats over the chat. Not for another machine's work copy:
    * the player shows only over this chat's own lane. A tab close says first
-   * that it is not a minimize (`closeWorkToolForReal`).
+   * that it is not a minimize (`useWorkSidebarTool`).
    */
   const floats = !pinnedMachineName;
   useLayoutEffect(() => {

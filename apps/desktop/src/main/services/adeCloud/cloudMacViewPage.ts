@@ -5,7 +5,8 @@ import { isNoMacViewUrl } from "../../../shared/cloudMac";
  * NoMac's Mac viewer page is another site's: the renderer that frames it sees
  * a loaded page, not whether the Mac's picture is up. This puts a small
  * reporter in that page, which posts `CloudMacViewReport`s to the window that
- * frames it. It reads the page and never changes it.
+ * frames it. It changes nothing in the page, and keeps one key from it: Escape
+ * gives the Mac back to the agent, as on every other screen.
  *
  * The page draws into one canvas and says everything else ("Reconnecting…")
  * in its status line, which is gone while the picture is up. Frames a second
@@ -29,6 +30,12 @@ const REPORTER = `(() => {
   };
   new MutationObserver(read).observe(document.body, { childList: true, subtree: true, characterData: true, attributeFilter: ["data-fps"] });
   read();
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    tell({ kind: "escape" });
+  }, true);
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent || event.data?.daexMacView !== "snapshot") return;
     const canvas = document.querySelector("canvas");

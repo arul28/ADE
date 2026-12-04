@@ -90,31 +90,28 @@ let listeners = new Set<() => void>();
 let dismissed = new Set<string>();
 
 /**
- * Set while a tab close is stopping the tool for real.
+ * Set while the tool's TAB closes.
  *
- * Closing the Apple TAB and closing the tools PANE unmount the same panel, so
- * both reach the handoff below — but only one of them means "keep showing me
- * the device". Without this flag a tab close raced its own `shutdown`: the
- * handoff's `deviceList` read could still answer "Booted" and float a device
- * that was on its way down, leaving a player showing a frozen last frame.
+ * Closing the Apple tab and closing the tools PANE unmount the same panel, so
+ * both reach the handoff below, but only the second means "keep showing me
+ * the device".
  *
  * Cleared by the first handoff that sees it, and one task after the close in
  * any case (a closed tab that was not on screen has no unmount), so it can
  * never outlive the close that set it and suppress a later, legitimate minimize.
  */
-let closingForReal = false;
+let tabClosing = false;
 
-/** A tab close is stopping the tool: the next handoff is not a minimize. */
+/** The tool's tab is closing: the next handoff is not a minimize. */
 export function suppressAppleMiniPlayerHandoff(): void {
-  closingForReal = true;
+  tabClosing = true;
   // The unmount this close causes runs in the same task; a close of a tab that
   // was not on screen has no unmount, and must not suppress a later minimize.
   setTimeout(() => {
-    closingForReal = false;
+    tabClosing = false;
   }, 0);
-  // A close-for-real stops the stream itself; a hold left over from an earlier
-  // minimize would be a second, later stop aimed at a device already off.
-  releaseAppleMiniPlayerHandoverHold();
+  // A hold left over from an earlier minimize must not keep the picture running.
+  dropHandoverHold(true);
 }
 
 /** True when this chat (or, chatless, this device) wants no floating player. */
@@ -178,10 +175,10 @@ export function retakeAppleMiniPlayer(udid?: string): void {
    *
    * Holding a lease across the swap keeps the count above zero exactly as the
    * minimize direction does, so the player's release is not `last` and the
-   * picture is never interrupted. Skipped while the tool is closing for real,
+   * picture is never interrupted. Skipped while the tab is closing,
    * where the stream is SUPPOSED to stop.
    */
-  if (!closingForReal) {
+  if (!tabClosing) {
     const key = appleStreamLeaseKey({
       pin: current.runtimePin,
       bound: boundBinding(),
@@ -389,8 +386,8 @@ export function handoffAppleMiniPlayer(args: {
   chatSessionId: string | null;
   runtimePin: OpenProjectBinding | null;
 }): boolean {
-  if (closingForReal) {
-    closingForReal = false;
+  if (tabClosing) {
+    tabClosing = false;
     return false;
   }
   const { laneId } = args;
@@ -442,8 +439,8 @@ export async function handoffAppleMiniPlayerAsync(args: {
   // for several reasons and "the tool is closing" is the one that must also
   // stop the cold read below — a `deviceList` behind a shutdown is exactly the
   // race that used to float a device on its way down.
-  if (closingForReal) {
-    closingForReal = false;
+  if (tabClosing) {
+    tabClosing = false;
     return;
   }
   if (handoffAppleMiniPlayer(args)) return;
@@ -566,7 +563,7 @@ export function resetAppleMiniPlayerForTests(): void {
   current = null;
   listeners = new Set();
   dismissed = new Set();
-  closingForReal = false;
+  tabClosing = false;
   laneDevices.clear();
   posters.clear();
   if (handoverHold) {

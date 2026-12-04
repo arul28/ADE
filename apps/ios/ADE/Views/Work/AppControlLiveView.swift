@@ -760,7 +760,7 @@ struct AppControlViewer: View {
       Divider()
         .overlay(Color.white.opacity(0.1))
         .padding(.vertical, 2)
-      LiveStageMenuRow(title: "Close", systemImage: "xmark", tint: ADEColor.danger) {
+      LiveStageMenuRow(title: "Close", systemImage: "xmark") {
         close()
       }
       .accessibilityIdentifier("AppControlViewer.Close")

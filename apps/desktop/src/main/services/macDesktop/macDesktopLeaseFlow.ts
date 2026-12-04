@@ -207,7 +207,7 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
     // cursor state is a cosmetic fault, and failing the takeover over it would
     // be a real one.
     try {
-      await provider.setStreamCursorVisible({ laneId, visible: lease?.holder === "user" });
+      await provider.setStreamCursorVisible({ laneId, visible: lease?.holder === "user" && !lease.ownPointer });
     } catch (error) {
       deps.logger.debug("mac_desktop.cursor_visibility_push_failed", {
         laneId,
