@@ -870,6 +870,18 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
         }
       } catch (error) {
         logger.warn("cto.account_copy_transcript_import_failed", { error: error instanceof Error ? error.message : String(error) });
+        return null;
+      }
+      // If the old home had a conversation (recorded source chat or non-empty
+      // tail) yet nothing could be imported, leave the move un-taken so adopt
+      // retries once the old home or account copy becomes reachable.
+      const expectedConversation = Boolean(copy.sourceChat?.sessionId || fromHome?.sessionId || copy.tail.trim());
+      if (imported.outcome === "none" && expectedConversation) {
+        logger.warn("cto.account_copy_transcript_missing_retry", {
+          hasSourceChat: Boolean(copy.sourceChat?.sessionId || fromHome?.sessionId),
+          tailChars: copy.tail.length,
+        });
+        return null;
       }
     }
     writeJson(takenCopyPath, {
@@ -938,45 +950,51 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       // wait for it here (`moveInPendingFor`).
       logger.warn("cto.account_copy_adopt_unsynced", { status: synced ?? "timeout" });
       moveInPendingFor = currentHome?.chosenAt ?? null;
+      if (input.fromHome) pendingAdoptFromHome = input.fromHome;
       retryAdoptLater();
       args.onMoveLanded?.("failed");
       return { restored: false, fromName: null, savedAt: null };
     }
     moveInPendingFor = null;
+    const effectiveFromHome = input.fromHome ?? pendingAdoptFromHome;
+    pendingAdoptFromHome = null;
     const { copy } = readCopyRow();
     if (!copy || sameDevice(copy.ownerDeviceId, self)) {
       // Even when no vault copy from another machine exists yet (for example a
       // move right after the first cloud turn before the vault synced), pull
       // the conversation if the mover named a different previous home.
       let imported: CtoConversationImportResult | null = null;
-      const fromOtherDevice = input.fromHome && (
-        (input.fromHome.deviceId && !sameDevice(input.fromHome.deviceId, self))
-        || Boolean(input.fromHome.cloudInstanceId)
-        || Boolean(input.fromHome.machineKey)
+      const fromOtherDevice = effectiveFromHome && (
+        (effectiveFromHome.deviceId && !sameDevice(effectiveFromHome.deviceId, self))
+        || Boolean(effectiveFromHome.cloudInstanceId)
+        || Boolean(effectiveFromHome.machineKey)
       );
       if (fromOtherDevice && args.importConversation) {
-        const syntheticCopy: CtoAccountCopy = copy ?? {
+        // Never let a self-owned copy's `ownerDeviceId` or `sourceChat` shadow
+        // the mover's `fromHome` hint (otherwise the transfer would pull from
+        // this device instead of the scout's previous home).
+        const syntheticCopy: CtoAccountCopy = {
           v: 1,
-          ownerDeviceId: input.fromHome?.deviceId?.trim() || "unknown",
-          ownerName: input.fromHome?.cloudInstanceId ? BRAND.CLOUD_NAME : "another computer",
+          ownerDeviceId: effectiveFromHome?.deviceId?.trim() || "unknown",
+          ownerName: effectiveFromHome?.cloudInstanceId ? BRAND.CLOUD_NAME : "another computer",
           savedAt: new Date(now()).toISOString(),
-          identity: {},
-          projectNotes: "",
-          userNotes: "",
-          openWork: null,
-          routines: [],
+          identity: copy?.identity ?? {},
+          projectNotes: copy?.projectNotes ?? "",
+          userNotes: copy?.userNotes ?? "",
+          openWork: copy?.openWork ?? null,
+          routines: copy?.routines ?? [],
           tail: "",
-          sourceChat: input.fromHome?.sessionId
+          sourceChat: (effectiveFromHome?.sessionId || effectiveFromHome?.machineKey || effectiveFromHome?.cloudInstanceId)
             ? {
-              sessionId: input.fromHome.sessionId,
-              machineKey: input.fromHome.machineKey ?? null,
-              cloudInstanceId: input.fromHome.cloudInstanceId ?? null,
+              sessionId: effectiveFromHome?.sessionId ?? "",
+              machineKey: effectiveFromHome?.machineKey ?? null,
+              cloudInstanceId: effectiveFromHome?.cloudInstanceId ?? null,
             }
             : null,
         };
         try {
-          imported = await args.importConversation({ copy: syntheticCopy, home: currentHome, fromHome: input.fromHome });
-          if (imported.imported > 0) {
+          imported = await args.importConversation({ copy: syntheticCopy, home: currentHome, fromHome: effectiveFromHome });
+          if (imported.imported > 0 || imported.outcome === "full") {
             writeJson(takenCopyPath, {
               ownerDeviceId: syntheticCopy.ownerDeviceId,
               savedAt: syntheticCopy.savedAt,
@@ -994,16 +1012,17 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       args.onMoveLanded?.(imported && imported.imported > 0 ? "completed" : "kept");
       return {
         restored: Boolean(imported && imported.imported > 0),
-        fromName: imported && imported.imported > 0 ? (input.fromHome?.cloudInstanceId ? BRAND.CLOUD_NAME : "another computer") : null,
+        fromName: imported && imported.imported > 0 ? (effectiveFromHome?.cloudInstanceId ? BRAND.CLOUD_NAME : "another computer") : null,
         savedAt: copy?.savedAt ?? null,
         ...(imported ? { transcript: imported.outcome, importedEvents: imported.imported } : {}),
       };
     }
-    const imported = await restore(copy, currentHome, input.fromHome);
+    const imported = await restore(copy, currentHome, effectiveFromHome);
     if (!imported) {
       // Held like a move-in that couldn't read the account: turns wait, and
       // the restore is tried again.
       moveInPendingFor = currentHome?.chosenAt ?? null;
+      if (effectiveFromHome) pendingAdoptFromHome = effectiveFromHome;
       retryAdoptLater();
       args.onMoveLanded?.("failed");
       return { restored: false, fromName: null, savedAt: null };
@@ -1060,12 +1079,18 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
    * wait, so nothing done here is replaced by that older copy.
    */
   let moveInPendingFor: string | null = null;
+  let pendingAdoptFromHome: CtoAdoptFromHomeHint | null = null;
   const moveInLanded = (): boolean => moveInPendingFor == null;
 
-  /** Reads the account again; once it answers, the save takes the old home's copy. */
+  /** Reads the account again; once it answers, completes adoption (preserving `fromHome`) or takes the old home's copy. */
   const tryLandMoveIn = async (): Promise<boolean> => {
     if (disposed || moveInPendingFor == null) return true;
     if (!args.vault) return false;
+    if (pendingAdoptFromHome) {
+      const hint = pendingAdoptFromHome;
+      await adopt({ fromHome: hint });
+      return moveInLanded();
+    }
     const synced = await withTimeout(args.vault.sync(), SYNC_TIMEOUT_MS);
     if (synced !== "ready" || disposed) return false;
     await save("adopt_retry");
@@ -1074,6 +1099,7 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     // Landed, the move moved on (another home), or there is nothing left to take.
     if (!home || home.chosenAt !== moveInPendingFor || !copy || sameDevice(copy.ownerDeviceId, me()) || takenForMove(home)) {
       moveInPendingFor = null;
+      pendingAdoptFromHome = null;
     }
     return moveInLanded();
   };

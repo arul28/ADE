@@ -327,6 +327,7 @@ export class BotsScope implements BotsScopeHandle {
     fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
     const laneId = await this.laneId(runtime);
     this.assertNotDisposed();
+    const needsAdopt = Boolean(set.accountCopy && !set.accountCopy.isTakenForCurrentHome());
     const session = await chat.ensureIdentitySession({
       identityKey: "cto",
       botId,
@@ -334,13 +335,13 @@ export class BotsScope implements BotsScopeHandle {
       ...(bot.brain?.modelId ? { modelId: bot.brain.modelId } : {}),
       ...(bot.brain?.reasoningEffort ? { reasoningEffort: bot.brain.reasoningEffort } : {}),
       permissionMode: "full-auto",
-    });
+    }, needsAdopt ? { skipIntro: true } : undefined);
     this.assertNotDisposed();
     this.sessionBots.set(session.id, botId);
     // If this computer was offline when the scout moved here (so the mover's
     // `adoptAccountCopy` call didn't reach it), land its notes, routines and
     // conversation automatically as soon as this scope hosts it.
-    if (set.accountCopy && !set.accountCopy.isTakenForCurrentHome()) {
+    if (needsAdopt && set.accountCopy) {
       await set.accountCopy.adopt({}).catch((error: unknown) => {
         this.options.logger.warn("bots.scope_auto_adopt_failed", { botId, error: errorText(error) });
       });

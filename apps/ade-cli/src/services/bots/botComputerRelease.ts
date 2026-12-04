@@ -159,6 +159,20 @@ export function createBotComputerReleaser(deps: BotComputerReleaseDeps) {
             continue;
           }
         }
+        // Re-check the scout's home immediately before deleting in case the
+        // person moved it back onto this cloud computer while we verified safety.
+        const latestBot = deps.listBots().find((entry) => entry.id === botId) ?? null;
+        const machineKey = computer.metadata?.ade_machine_key ?? null;
+        if (
+          !latestBot
+          || latestBot.home?.kind !== "machine"
+          || (latestBot.home.chosenAt !== bot.home.chosenAt && latestBot.home.deviceId !== bot.home.deviceId)
+          || cloudHomesOfOthers(deps.listBots(), botId).has(computer.id)
+          || (machineKey && cloudHomesOfOthers(deps.listBots(), botId).has(machineKey))
+        ) {
+          deps.logger.info("bots.left_computer_release_skipped_home_changed", { botId, instanceId: computer.id });
+          continue;
+        }
         try {
           await api.deleteComputer(computer.id, {
             who: `${BRAND.NAME} (the ${BRAND.BOT_NOUN} ${bot.name} moved to ${bot.home.name})`,

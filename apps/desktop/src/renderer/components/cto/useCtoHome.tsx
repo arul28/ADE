@@ -216,7 +216,7 @@ export function useCtoHome(active: boolean): CtoHomeState {
     setStored({ key: storeKey, loaded: true, record, localOnly: !synced });
     return adopted;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ctoFolderPin, keys.accountScope, keys.localKey, storeKey, thisMachineDeviceName, binding?.key]);
+  }, [ctoFolderPin, keys.accountScope, keys.localKey, storeKey, stored.record, thisMachineDeviceName, binding?.key]);
 
   const state = useMemo<Omit<CtoHomeState, "choose">>(() => {
     const base = {

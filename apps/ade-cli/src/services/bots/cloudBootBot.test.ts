@@ -13,7 +13,7 @@ function makeBot(home: BotHome | null): BotSummary {
     id: BOT_ID,
     kind: "bot",
     name: "test cloud scout",
-    look: { animal: "fox", skin: "default" },
+    look: { animal: "fox", color: "amber", skin: "natural" },
     createdAt: "2026-12-04T00:00:00.000Z",
     createdBy: { kind: "person" },
     project: null,

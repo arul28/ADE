@@ -12,7 +12,7 @@ function makeBot(): BotSummary {
     id: BOT_ID,
     kind: "bot",
     name: "test scout",
-    look: { animal: "fox", skin: "default" },
+    look: { animal: "fox", color: "amber", skin: "natural" },
     createdAt: "2026-12-01T00:00:00.000Z",
     createdBy: { kind: "person" },
     project: null,
@@ -45,9 +45,9 @@ describe("botComputerRelease", () => {
       hostsHere: () => true,
       cloudApi: async () => ({
         listComputers: async () => [computer],
-        deleteComputer: deleteComputer as never,
-        savedChats: async () => ({ chats: [] }),
-        savedChat: async () => ({ events: [], hasMore: false, nextCursor: null }) as never,
+        deleteComputer: deleteComputer as unknown as import("../../../../desktop/src/shared/cloudApiClient").CloudApiClient["deleteComputer"],
+        savedChats: async () => ({ chats: [], nextCursor: null }),
+        savedChat: async () => null,
       }),
       proveConversationSafe: async () => (proved
         ? { safe: true, reason: "saved_chat_and_local_verified" }

@@ -54,7 +54,11 @@ export function parseCtoCopyTailEnvelopes(
   const parsedSavedAt = options.savedAt ? Date.parse(options.savedAt) : Number.NaN;
   const baseMs = Number.isFinite(parsedSavedAt) ? parsedSavedAt : Date.now();
   const startMs = Math.max(0, baseMs - (entries.length + 1) * 1_000);
-  const sourceSessionId = options.sourceSessionId || options.sessionId;
+  const rawSourceSessionId = options.sourceSessionId || options.sessionId;
+  // Give synthetic tail events their own stable identity scoped to this tail
+  // snapshot so they never collide with real session sequence numbers or skip
+  // newer messages from a subsequent tail snapshot of the same session.
+  const sourceSessionId = `${rawSourceSessionId}:tail:${options.savedAt?.trim() || "snapshot"}`;
   const envelopes: AgentChatEventEnvelope[] = [];
   let seq = 0;
   const push = (event: AgentChatEventEnvelope["event"], offsetIndex: number) => {

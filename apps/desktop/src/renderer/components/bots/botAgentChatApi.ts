@@ -348,8 +348,64 @@ const HELD_DELIVERED_SHOW_MS = 10 * 60_000;
  * merges them into one message instead of showing it twice.
  */
 const shownHeldStarts = new Map<BotId, Array<{ text: string; at: number; envelope: AgentChatEventEnvelope }>>();
-/** Hosted web client (no local computer): start messages held in memory while the scout's cloud computer boots. */
-const webPendingStarts = new Map<BotId, Array<{ text: string; at: string; clientSendId: string; envelope: AgentChatEventEnvelope }>>();
+/** Hosted web client (no local computer): start messages held in memory + tab-scoped sessionStorage while the scout's cloud computer boots. */
+type WebPendingStartEntry = { text: string; at: string; clientSendId: string; paneSessionId: string; envelope: AgentChatEventEnvelope };
+const webPendingStarts = new Map<BotId, WebPendingStartEntry[]>();
+const WEB_PENDING_STORAGE_KEY = "daex.webPendingBotStarts.v1";
+const WEB_PENDING_MAX_AGE_MS = 60 * 60_000;
+
+function persistWebPendingStarts(): void {
+  if (!isWebClientMode() || typeof window === "undefined") return;
+  try {
+    if (webPendingStarts.size === 0) {
+      window.sessionStorage.removeItem(WEB_PENDING_STORAGE_KEY);
+      return;
+    }
+    const payload: Record<string, Array<{ text: string; at: string; clientSendId: string; paneSessionId: string }>> = {};
+    for (const [botId, entries] of webPendingStarts.entries()) {
+      if (!entries.length) continue;
+      payload[botId] = entries.map(({ text, at, clientSendId, paneSessionId }) => ({ text, at, clientSendId, paneSessionId }));
+    }
+    window.sessionStorage.setItem(WEB_PENDING_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Private browsing or quota full: keep in-memory map cleanly.
+  }
+}
+
+function hydrateWebPendingStarts(): void {
+  if (!isWebClientMode() || typeof window === "undefined") return;
+  try {
+    const raw = window.sessionStorage.getItem(WEB_PENDING_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return;
+    const cutoff = Date.now() - WEB_PENDING_MAX_AGE_MS;
+    let hydratedAny = false;
+    for (const [botId, value] of Object.entries(parsed)) {
+      if (!Array.isArray(value)) continue;
+      const entries: WebPendingStartEntry[] = [];
+      for (const item of value) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const text = typeof rec.text === "string" ? rec.text : "";
+        const at = typeof rec.at === "string" ? rec.at : "";
+        const clientSendId = typeof rec.clientSendId === "string" ? rec.clientSendId : "";
+        const paneSessionId = typeof rec.paneSessionId === "string" ? rec.paneSessionId : `bot-resting:${botId}`;
+        const parsedAt = Date.parse(at);
+        if (!text || !clientSendId || !Number.isFinite(parsedAt) || parsedAt < cutoff) continue;
+        entries.push({ text, at, clientSendId, paneSessionId, envelope: heldEnvelope(paneSessionId, text, at, clientSendId) });
+      }
+      if (entries.length) {
+        webPendingStarts.set(botId as BotId, entries);
+        noteBotSendQueued(botId as BotId);
+        hydratedAny = true;
+      }
+    }
+    if (hydratedAny) ensureWebPendingFlushListener();
+  } catch {
+    // Ignore unreadable sessionStorage state.
+  }
+}
 /** Active cloud launch id per scout (both desktop & web) so the UI shows live stage progress. */
 const activeBotLaunches = new Map<BotId, string>();
 const launchListeners = new Set<(botId: BotId) => void>();
@@ -373,23 +429,41 @@ export function subscribeBotActiveLaunch(listener: (botId: BotId) => void): () =
   return () => { launchListeners.delete(listener); };
 }
 
-/** Drops in-memory pending start bubbles and active launch tracking for one scout (e.g. after Cancel). */
+let webPendingHydrated = false;
+function ensureWebPendingHydrated(): void {
+  if (webPendingHydrated) return;
+  webPendingHydrated = true;
+  hydrateWebPendingStarts();
+}
+
+/** Drops in-memory and sessionStorage pending start bubbles and active launch tracking for one scout (e.g. after Cancel). */
 export function clearBotPendingStarts(botId: BotId): void {
   shownHeldStarts.delete(botId);
   webPendingStarts.delete(botId);
+  persistWebPendingStarts();
   noteBotActiveLaunchId(botId, null);
+}
+
+/** Cancels both in-memory pending starts and any disk-persisted deferred starts on this computer's brain. */
+export async function cancelBotPendingStarts(botId: BotId): Promise<void> {
+  clearBotPendingStarts(botId);
+  if (!isWebClientMode() && window.ade?.bots?.call) {
+    await window.ade.bots.call({ botId, method: "chat.cancelStart" }, { machineId: THIS_MACHINE_ID }).catch(() => {});
+  }
 }
 
 let webFlushAttached = false;
 const webFlushingBots = new Set<BotId>();
 
 async function flushWebPendingStartsFor(botId: BotId): Promise<void> {
+  ensureWebPendingHydrated();
   if (webFlushingBots.has(botId)) return;
   const queued = webPendingStarts.get(botId);
   if (!queued?.length) return;
   const bot = botsSnapshot().byId.get(botId);
   if (!bot) {
     webPendingStarts.delete(botId);
+    persistWebPendingStarts();
     return;
   }
   const home = bot.home;
@@ -410,6 +484,7 @@ async function flushWebPendingStartsFor(botId: BotId): Promise<void> {
         const remaining = (webPendingStarts.get(botId) ?? []).filter((entry) => entry.clientSendId !== next.clientSendId);
         if (remaining.length) webPendingStarts.set(botId, remaining);
         else webPendingStarts.delete(botId);
+        persistWebPendingStarts();
       } catch {
         // Keep in queue and try again on the next bots registry update.
         break;
@@ -434,6 +509,7 @@ function ensureWebPendingFlushListener(): void {
 registerAccountOwnedCache("botShownHeldStarts", () => {
   shownHeldStarts.clear();
   webPendingStarts.clear();
+  persistWebPendingStarts();
   activeBotLaunches.clear();
 });
 /** A shown bubble whose message the brain no longer keeps is dropped after this (a read during its send sees nothing kept yet). */
@@ -541,6 +617,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
   const readHeld = async (sessionId: string): Promise<{ envelopes: AgentChatEventEnvelope[]; waiting: boolean }> => {
     if (!home.resting) return { envelopes: [], waiting: false };
     if (isWebClientMode()) {
+      ensureWebPendingHydrated();
       const webQueued = webPendingStarts.get(botId) ?? [];
       if (webQueued.length) {
         return { envelopes: webQueued.map((entry) => ({ ...entry.envelope, sessionId })), waiting: true };
@@ -654,25 +731,45 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
           throw new Error(`This window can't start ${BRAND.CLOUD_NAME} computers yet.`);
         }
         const bot = botsSnapshot().byId.get(botId);
-        const launchId = getBotActiveLaunchId(botId)
-          ?? (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        const makeLaunchId = () => (
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
             ? crypto.randomUUID()
-            : `${Date.now().toString(16)}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`);
-        const answer = await accountCall({
+            : `${Date.now().toString(16)}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`
+        );
+        const startOneLaunch = async (id: string) => await accountCall({
           call: "botLaunchStart",
-          launchId,
+          launchId: id,
           botId,
           name: bot?.name || BRAND.BOT_NOUN,
           projectOrigin: bot?.project?.origin ?? null,
         });
+        const cachedLaunchId = getBotActiveLaunchId(botId);
+        let launchId = cachedLaunchId ?? makeLaunchId();
+        let answer = await startOneLaunch(launchId);
+        // If a cached launch ID already failed or was cancelled, clear it and
+        // start a fresh launch instead of treating the terminal record as active.
+        if (answer.ok && (answer.result.state === "failed" || answer.result.state === "cancelled")) {
+          noteBotActiveLaunchId(botId, null);
+          if (cachedLaunchId) {
+            launchId = makeLaunchId();
+            answer = await startOneLaunch(launchId);
+          }
+        }
         if (!answer.ok) {
           if (!wasQueued) forgetBotSendQueued(botId);
           throw new Error(answer.message || `Couldn't start ${bot?.name || `this ${BRAND.BOT_NOUN}`}'s ${BRAND.CLOUD_NAME} computer.`);
         }
+        if (answer.result.state === "failed" || answer.result.state === "cancelled") {
+          noteBotActiveLaunchId(botId, null);
+          if (!wasQueued) forgetBotSendQueued(botId);
+          throw new Error(answer.result.error || `Couldn't start ${bot?.name || `this ${BRAND.BOT_NOUN}`}'s ${BRAND.CLOUD_NAME} computer.`);
+        }
         noteBotActiveLaunchId(botId, answer.result.launchId || launchId);
+        ensureWebPendingHydrated();
         ensureWebPendingFlushListener();
         const existing = webPendingStarts.get(botId) ?? [];
-        webPendingStarts.set(botId, [...existing, { text: trimmedText, at: new Date().toISOString(), clientSendId, envelope }]);
+        webPendingStarts.set(botId, [...existing, { text: trimmedText, at: new Date().toISOString(), clientSendId, paneSessionId, envelope }]);
+        persistWebPendingStarts();
         void flushWebPendingStartsFor(botId);
         queuedByAccount.add(paneSessionId);
         for (const listener of restingListeners) listener(envelope);

@@ -2423,32 +2423,51 @@ struct BotCopyTailTurn: Identifiable, Equatable {
   let text: String
 }
 
-/// Parses the account copy's `tail` (`User: …` / `Assistant: …` blocks) so a
-/// scout moved onto DAEX Cloud shows its carried conversation on iPhone even
-/// before its new cloud computer boots.
+/// Parses the account copy's `tail` (`User: …` / `Assistant: …` lines, matching
+/// the shared TypeScript `ctoTailParser`) so a scout moved onto DAEX Cloud
+/// shows its carried conversation on iPhone even before its new cloud computer boots.
 func parseBotCopyTailTurns(_ tail: String?) -> [BotCopyTailTurn] {
   guard let raw = tail?.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
         !raw.isEmpty
   else { return [] }
-  let blocks = raw.components(separatedBy: "\n\n")
   var turns: [BotCopyTailTurn] = []
-  for block in blocks {
-    let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty { continue }
-    let lower = trimmed.lowercased()
-    if lower.hasPrefix("user:") {
-      let body = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
-      if !body.isEmpty { turns.append(BotCopyTailTurn(id: turns.count, isUser: true, text: body)) }
-    } else if lower.hasPrefix("assistant:") {
-      let body = String(trimmed.dropFirst(10)).trimmingCharacters(in: .whitespacesAndNewlines)
-      if !body.isEmpty { turns.append(BotCopyTailTurn(id: turns.count, isUser: false, text: body)) }
-    } else if var last = turns.popLast() {
-      last = BotCopyTailTurn(id: last.id, isUser: last.isUser, text: "\(last.text)\n\n\(trimmed)")
-      turns.append(last)
-    } else {
-      turns.append(BotCopyTailTurn(id: turns.count, isUser: false, text: trimmed))
+  var currentIsUser: Bool?
+  var currentLines: [String] = []
+
+  func flush() {
+    guard let isUser = currentIsUser else { return }
+    let text = currentLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !text.isEmpty {
+      turns.append(BotCopyTailTurn(id: turns.count, isUser: isUser, text: text))
+    }
+    currentIsUser = nil
+    currentLines = []
+  }
+
+  for rawLine in raw.components(separatedBy: "\n") {
+    let trimmedLine = rawLine.trimmingCharacters(in: .whitespaces)
+    if trimmedLine.hasPrefix("Earlier, on "), trimmedLine.hasSuffix(":") {
+      continue
+    }
+    if rawLine.hasPrefix("User:") {
+      flush()
+      currentIsUser = true
+      let rest = String(rawLine.dropFirst(5))
+      currentLines = [rest.hasPrefix(" ") ? String(rest.dropFirst()) : rest]
+      continue
+    }
+    if rawLine.hasPrefix("Assistant:") {
+      flush()
+      currentIsUser = false
+      let rest = String(rawLine.dropFirst(10))
+      currentLines = [rest.hasPrefix(" ") ? String(rest.dropFirst()) : rest]
+      continue
+    }
+    if currentIsUser != nil {
+      currentLines.append(rawLine)
     }
   }
+  flush()
   return turns
 }
 

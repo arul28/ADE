@@ -58,6 +58,7 @@ export function startCloudBotHome(deps: {
   let stop: (() => void) | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryCount = 0;
+  let rerunPending = false;
   const MAX_BOOT_RETRIES = 30;
 
   const stopRetry = (): void => {
@@ -89,7 +90,11 @@ export function startCloudBotHome(deps: {
     && home.machineKey === deps.localMachineKey();
 
   const attempt = async (): Promise<void> => {
-    if (done || running) return;
+    if (done || disposed) return;
+    if (running) {
+      rerunPending = true;
+      return;
+    }
     if (!registry.available()) return;
     if (registry.isDeleted(botId)) {
       done = true;
@@ -149,12 +154,19 @@ export function startCloudBotHome(deps: {
         stopRetry();
         stop?.();
         stop = null;
+      } else {
+        scheduleRetry();
       }
       logger.info("bots.cloud_home_adopted", { botId, restored: adopted?.restored ?? false, adoptFailed });
     } catch (error) {
       logger.warn("bots.cloud_home_failed", { botId, error: errorText(error) });
+      scheduleRetry();
     } finally {
       running = false;
+      if (rerunPending && !done && !disposed) {
+        rerunPending = false;
+        void attempt();
+      }
     }
   };
 

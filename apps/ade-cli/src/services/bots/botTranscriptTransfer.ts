@@ -127,6 +127,7 @@ export async function readAccountSavedTranscript(
     const page = await api.savedChat({ machineKey, chatId, before, limit: SAVED_CHAT_PAGE_LIMIT });
     if (!page) {
       if (!chat) return null;
+      olderPartLeftOut = true;
       break;
     }
     chat ??= page.chat;
@@ -154,15 +155,14 @@ async function discoverSavedChatRow(
   const chats = listed.chats ?? [];
   if (!chats.length) return null;
   if (hints.sessionId) {
-    const exact = chats.find((row) => row.chatId === hints.sessionId);
-    if (exact) return exact;
+    // An explicit session id must match verbatim — never substitute a different
+    // chat on the same computer when the scout's own chat isn't saved yet.
+    return chats.find((row) => row.chatId === hints.sessionId) ?? null;
   }
-  // Prefer a top-level chat (not a child/subagent) on this computer.
+  // No session id was recorded (e.g. an older build's copy): only pick a saved
+  // chat when there is a single unambiguous top-level chat on this computer.
   const topLevel = chats.filter((row) => !row.parentChatId);
-  const pool = topLevel.length ? topLevel : chats;
-  if (pool.length === 1) return pool[0]!;
-  // Newest activity first (matches `listSavedChats` order).
-  return pool[0] ?? null;
+  return topLevel.length === 1 ? topLevel[0]! : null;
 }
 
 /**
@@ -178,10 +178,16 @@ async function pullLivePeerTranscript(
     fromMachineKey: string | null;
     sourceSessionId: string | null;
   },
-): Promise<{ sourceSessionId: string; envelopes: AgentChatEventEnvelope[] } | null> {
-  const bridge = await deps.machineBridge().catch(() => null);
+): Promise<{ sourceSessionId: string; envelopes: AgentChatEventEnvelope[]; complete: boolean } | null> {
+  const bridge = await deps.machineBridge().catch((error: unknown) => {
+    deps.logger.warn("bots.transcript_transfer_step_failed", { step: "machine_bridge", botId: args.botId, error: errorText(error) });
+    return null;
+  });
   if (!bridge) return null;
-  const machines = await bridge.listAccountMachines().catch(() => [] as AccountMachineLike[]);
+  const machines = await bridge.listAccountMachines().catch((error: unknown) => {
+    deps.logger.warn("bots.transcript_transfer_step_failed", { step: "list_account_machines", botId: args.botId, error: errorText(error) });
+    return [] as AccountMachineLike[];
+  });
   const localKey = deps.localMachineKey();
   const localDev = deps.localDeviceId();
   const target = machines.find((machine) =>
@@ -207,7 +213,10 @@ async function pullLivePeerTranscript(
     caller: { chatSessionId: null },
     wake: false,
     timeoutMs: PEER_HISTORY_TIMEOUT_MS,
-  }).catch(() => null);
+  }).catch((error: unknown) => {
+    deps.logger.warn("bots.transcript_transfer_step_failed", { step: "peer_history_head", botId: args.botId, error: errorText(error) });
+    return null;
+  });
   const snapshot = first?.result as AgentChatEventHistorySnapshot | null | undefined;
   if (!snapshot || !Array.isArray(snapshot.events) || snapshot.sessionFound === false) return null;
 
@@ -217,6 +226,7 @@ async function pullLivePeerTranscript(
   const pagesNewestFirst: AgentChatEventEnvelope[][] = [snapshot.events];
   let hasMore = Boolean(snapshot.hasOlderHistory && typeof snapshot.tailStartOffset === "number" && snapshot.tailStartOffset > 0);
   let beforeOffset = typeof snapshot.tailStartOffset === "number" ? snapshot.tailStartOffset : 0;
+  let complete = !hasMore;
 
   for (let pageIndex = 0; hasMore && beforeOffset > 0 && pageIndex < MAX_PEER_HISTORY_PAGES; pageIndex += 1) {
     const next = await bridge.call({
@@ -235,33 +245,52 @@ async function pullLivePeerTranscript(
       caller: { chatSessionId: null },
       wake: false,
       timeoutMs: PEER_HISTORY_TIMEOUT_MS,
-    }).catch(() => null);
+    }).catch((error: unknown) => {
+      deps.logger.warn("bots.transcript_transfer_step_failed", { step: "peer_history_page", botId: args.botId, pageIndex, error: errorText(error) });
+      return null;
+    });
     const page = next?.result as AgentChatEventHistoryPage | null | undefined;
-    if (!page || !Array.isArray(page.events) || page.events.length === 0) break;
+    if (!page || !Array.isArray(page.events) || page.events.length === 0) {
+      complete = false;
+      break;
+    }
     pagesNewestFirst.push(page.events);
     const nextOffset = typeof page.startOffset === "number" ? page.startOffset : 0;
-    if (!page.hasMore || nextOffset <= 0 || nextOffset >= beforeOffset) break;
+    if (!page.hasMore || nextOffset <= 0) {
+      hasMore = false;
+      complete = true;
+      break;
+    }
+    if (nextOffset >= beforeOffset) {
+      complete = false;
+      break;
+    }
     beforeOffset = nextOffset;
   }
 
+  if (hasMore && beforeOffset > 0) complete = false;
   const envelopes = pagesNewestFirst.reverse().flat();
   if (!envelopes.length) return null;
-  return { sourceSessionId: sessionId, envelopes };
+  return { sourceSessionId: sessionId, envelopes, complete };
 }
 
 /** Resolves a cloud computer's `machineKey` from copy/hint or the account's computer list (no wake). */
 async function resolveSourceCloudMachineKey(
   api: Pick<CloudApiClient, "listComputers">,
-  args: { botId: BotId; copy: CtoAccountCopy; fromHome?: CtoAdoptFromHomeHint | null },
+  args: { botId: BotId; copy: CtoAccountCopy; fromHome?: CtoAdoptFromHomeHint | null; logger: Logger },
 ): Promise<string | null> {
   const direct = args.copy.sourceChat?.machineKey?.trim() || args.fromHome?.machineKey?.trim() || "";
   if (direct) return direct;
   const instanceId = args.copy.sourceChat?.cloudInstanceId?.trim() || args.fromHome?.cloudInstanceId?.trim() || "";
-  const computers = await api.listComputers().catch(() => [] as CloudInstance[]);
-  const matched = computers.find((computer) =>
-    (instanceId && computer.id === instanceId)
-    || computer.botId === args.botId,
-  );
+  const computers = await api.listComputers().catch((error: unknown) => {
+    args.logger.warn("bots.transcript_transfer_step_failed", { step: "list_cloud_computers", botId: args.botId, error: errorText(error) });
+    return [] as CloudInstance[];
+  });
+  // Match the exact cloud instance first so a newer computer for the same
+  // scout never shadows the former instance's saved transcript.
+  const matched = instanceId
+    ? computers.find((computer) => computer.id === instanceId)
+    : computers.find((computer) => computer.botId === args.botId);
   return matched?.metadata?.ade_machine_key?.trim() || null;
 }
 
@@ -295,6 +324,7 @@ export async function transferMovedBotTranscript(
 
   // 1. Live peer pull (already-online old home only, `wake: false`).
   let fullEnvelopes: AgentChatEventEnvelope[] | null = null;
+  let partialEnvelopes: AgentChatEventEnvelope[] | null = null;
   let resolvedSourceSessionId: string | null = sourceSessionIdHint;
   const peer = await pullLivePeerTranscript(deps, {
     botId: args.botId,
@@ -306,33 +336,56 @@ export async function transferMovedBotTranscript(
     return null;
   });
   if (peer && peer.envelopes.length > 0) {
-    fullEnvelopes = peer.envelopes;
-    resolvedSourceSessionId = peer.sourceSessionId;
+    if (peer.complete) {
+      fullEnvelopes = peer.envelopes;
+      resolvedSourceSessionId = peer.sourceSessionId;
+    } else {
+      partialEnvelopes = peer.envelopes;
+      resolvedSourceSessionId = peer.sourceSessionId;
+    }
   }
 
   // 2. Account saved chat (DAEX Cloud source — asleep or awake; never wakes).
   if (!fullEnvelopes) {
-    const api = await deps.cloudApi().catch(() => null);
+    const api = await deps.cloudApi().catch((error: unknown) => {
+      deps.logger.warn("bots.transcript_transfer_step_failed", { step: "cloud_api", botId: args.botId, error: errorText(error) });
+      return null;
+    });
     if (api) {
       const cloudMachineKey = await resolveSourceCloudMachineKey(api, {
         botId: args.botId,
         copy: args.copy,
         fromHome: args.fromHome,
+        logger: deps.logger,
       });
       if (cloudMachineKey) {
         let saved: { chat: CloudChatRow; envelopes: AgentChatEventEnvelope[]; olderPartLeftOut: boolean } | null = null;
         if (sourceSessionIdHint) {
-          saved = await readAccountSavedTranscript(api, cloudMachineKey, sourceSessionIdHint).catch(() => null);
+          saved = await readAccountSavedTranscript(api, cloudMachineKey, sourceSessionIdHint).catch((error: unknown) => {
+            deps.logger.warn("bots.transcript_transfer_step_failed", { step: "saved_chat_by_id", botId: args.botId, error: errorText(error) });
+            return null;
+          });
         }
         if (!saved) {
-          const discovered = await discoverSavedChatRow(api, cloudMachineKey, { sessionId: sourceSessionIdHint }).catch(() => null);
+          const discovered = await discoverSavedChatRow(api, cloudMachineKey, { sessionId: sourceSessionIdHint }).catch((error: unknown) => {
+            deps.logger.warn("bots.transcript_transfer_step_failed", { step: "discover_saved_chat", botId: args.botId, error: errorText(error) });
+            return null;
+          });
           if (discovered) {
-            saved = await readAccountSavedTranscript(api, cloudMachineKey, discovered.chatId).catch(() => null);
+            saved = await readAccountSavedTranscript(api, cloudMachineKey, discovered.chatId).catch((error: unknown) => {
+              deps.logger.warn("bots.transcript_transfer_step_failed", { step: "saved_chat_discovered", botId: args.botId, error: errorText(error) });
+              return null;
+            });
           }
         }
         if (saved && saved.envelopes.length > 0) {
-          fullEnvelopes = saved.envelopes;
-          resolvedSourceSessionId = saved.chat.chatId;
+          if (!saved.olderPartLeftOut) {
+            fullEnvelopes = saved.envelopes;
+            resolvedSourceSessionId = saved.chat.chatId;
+          } else if (!partialEnvelopes || saved.envelopes.length > partialEnvelopes.length) {
+            partialEnvelopes = saved.envelopes;
+            resolvedSourceSessionId = saved.chat.chatId;
+          }
         }
       }
     }
@@ -358,6 +411,24 @@ export async function transferMovedBotTranscript(
     });
     return {
       outcome: "full",
+      imported: result.imported,
+      totalEvents: result.totalEvents,
+    };
+  }
+
+  if (partialEnvelopes && partialEnvelopes.length > 0) {
+    const sourceSessionId = resolvedSourceSessionId || `${args.botId}:partial`;
+    const result = await args.importIntoChat({
+      botId: args.chatBotId,
+      sourceSessionId,
+      handoffId: `${handoffBase}:partial`,
+      envelopes: partialEnvelopes,
+      full: false,
+      laneId: args.laneId,
+      modelId,
+    });
+    return {
+      outcome: "tail",
       imported: result.imported,
       totalEvents: result.totalEvents,
     };
@@ -407,26 +478,39 @@ export async function proveCloudBotConversationSafe(args: {
     machineKey: string;
     cloudInstanceId: string;
     sessionId: string | null;
-  }) => Promise<{ adopted: boolean; localEventCount: number }>;
+  }) => Promise<{ adopted: boolean; localEventCount: number; fullImported?: boolean }>;
   logger: Logger;
 }): Promise<{ safe: boolean; reason: string }> {
   const machineKey = args.computer.metadata?.ade_machine_key?.trim() || "";
   if (!machineKey) {
     return { safe: false, reason: "missing_machine_key" };
   }
-  let listed: { chats: CloudChatRow[] };
-  try {
-    listed = await args.api.savedChats({ machineKey, limit: 100 });
-  } catch (error) {
-    args.logger.warn("bots.release_saved_chats_read_failed", {
-      botId: args.bot.id,
-      instanceId: args.computer.id,
-      error: errorText(error),
-    });
-    return { safe: false, reason: "saved_chats_unreadable" };
+  const savedChats: CloudChatRow[] = [];
+  const MAX_SAVED_CHAT_LIST_PAGES = 20;
+  let cursor: string | null = null;
+  for (let listPage = 0; listPage < MAX_SAVED_CHAT_LIST_PAGES; listPage += 1) {
+    let listed: { chats: CloudChatRow[]; nextCursor?: string | null };
+    try {
+      listed = await args.api.savedChats({ machineKey, limit: 100, ...(cursor ? { cursor } : {}) });
+    } catch (error) {
+      args.logger.warn("bots.release_saved_chats_read_failed", {
+        botId: args.bot.id,
+        instanceId: args.computer.id,
+        error: errorText(error),
+      });
+      return { safe: false, reason: "saved_chats_unreadable" };
+    }
+    savedChats.push(...(listed.chats ?? []));
+    if (!listed.nextCursor) {
+      cursor = null;
+      break;
+    }
+    cursor = listed.nextCursor;
+  }
+  if (cursor) {
+    return { safe: false, reason: "saved_chats_list_truncated" };
   }
 
-  const savedChats = listed.chats ?? [];
   const primaryChat = (args.bot.status?.sessionId
     ? savedChats.find((row) => row.chatId === args.bot.status?.sessionId)
     : null)
@@ -434,15 +518,39 @@ export async function proveCloudBotConversationSafe(args: {
     ?? savedChats[0]
     ?? null;
 
-  // Prove every saved chat on this computer is actually readable from R2/D1.
+  // Prove every saved chat and every part on this computer is readable from R2/D1.
+  const MAX_SAVED_CHAT_PART_PAGES = 200;
   for (const row of savedChats) {
-    try {
-      const page = await args.api.savedChat({ machineKey, chatId: row.chatId, limit: 1 });
-      if (!page || (row.lastSeq > 0 && page.parts.length === 0)) {
-        return { safe: false, reason: "saved_chat_part_unreadable" };
+    let before: number | null = null;
+    let totalParts = 0;
+    let reachedStart = false;
+    for (let pageIdx = 0; pageIdx < MAX_SAVED_CHAT_PART_PAGES; pageIdx += 1) {
+      try {
+        const page = await args.api.savedChat({ machineKey, chatId: row.chatId, before, limit: SAVED_CHAT_PAGE_LIMIT });
+        if (!page) {
+          return { safe: false, reason: "saved_chat_part_unreadable" };
+        }
+        totalParts += page.parts.length;
+        if (!page.hasMore) {
+          reachedStart = true;
+          break;
+        }
+        if (page.nextBefore == null || (before != null && page.nextBefore >= before)) {
+          return { safe: false, reason: "saved_chat_cursor_stalled" };
+        }
+        before = page.nextBefore;
+      } catch (error: unknown) {
+        args.logger.warn("bots.release_saved_chat_read_failed", {
+          botId: args.bot.id,
+          instanceId: args.computer.id,
+          chatId: row.chatId,
+          error: errorText(error),
+        });
+        return { safe: false, reason: "saved_chat_read_failed" };
       }
-    } catch {
-      return { safe: false, reason: "saved_chat_read_failed" };
+    }
+    if (!reachedStart || (row.lastSeq > 0 && totalParts === 0)) {
+      return { safe: false, reason: "saved_chat_part_unreadable" };
     }
   }
 
@@ -464,10 +572,16 @@ export async function proveCloudBotConversationSafe(args: {
   }
 
   // If the cloud computer had a saved chat with real parts, or the scout status
-  // named a session, require the conversation to be present on the new home
-  // before freeing the old computer.
-  if (primaryChat && primaryChat.lastSeq > 0 && state.localEventCount === 0) {
-    return { safe: false, reason: "conversation_not_on_new_home" };
+  // named a session, require the full verbatim conversation (not merely a
+  // welcome turn or truncated tail) to be present on the new home before
+  // freeing the old computer.
+  if (primaryChat && primaryChat.lastSeq > 0) {
+    if (state.localEventCount === 0) {
+      return { safe: false, reason: "conversation_not_on_new_home" };
+    }
+    if (state.fullImported !== true) {
+      return { safe: false, reason: "full_transcript_not_imported" };
+    }
   }
   if (!primaryChat && args.bot.status?.sessionId && state.localEventCount === 0) {
     // Status claims a chat existed, yet neither the account nor the new home has

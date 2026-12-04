@@ -82829,7 +82829,7 @@ export function createAgentChatService(args: {
     // events from any home, preventing duplicates on retries and round-trips.
     const seenOrigins = new Set<string>();
     const seenClientSendIds = new Set<string>();
-    const seenTailFingerprints = new Set<string>();
+    const tailFingerprintCounts = new Map<string, number>();
     for (const entry of currentEnvelopes) {
       if (typeof entry.sequence === "number") {
         seenOrigins.add(`${managed.session.id}\u0000${entry.sequence}`);
@@ -82842,7 +82842,8 @@ export function createAgentChatService(args: {
       }
       if (entry.provenance?.providerOrigin === "cto_copy_tail") {
         const text = entry.event.type === "user_message" || entry.event.type === "text" ? entry.event.text : "";
-        seenTailFingerprints.add(`${entry.event.type}\u0000${text}`);
+        const fp = `${entry.event.type}\u0000${text}`;
+        tailFingerprintCounts.set(fp, (tailFingerprintCounts.get(fp) ?? 0) + 1);
       }
     }
 
@@ -82861,8 +82862,11 @@ export function createAgentChatService(args: {
       }
       if (!importArgs.full && (envelope.event.type === "user_message" || envelope.event.type === "text")) {
         const fp = `${envelope.event.type}\u0000${envelope.event.text}`;
-        if (seenTailFingerprints.has(fp)) continue;
-        seenTailFingerprints.add(fp);
+        const remaining = tailFingerprintCounts.get(fp) ?? 0;
+        if (remaining > 0) {
+          tailFingerprintCounts.set(fp, remaining - 1);
+          continue;
+        }
       }
       seenOrigins.add(originKey);
       toAppend.push({
@@ -85989,7 +85993,12 @@ export function createAgentChatService(args: {
         if (!onFallback) await applyCtoAccountChoice(managed, prefs?.instanceId);
       }
       if (args.identityKey === "cto" && !options?.skipIntro && ctoThreadNeedsIntro(managed)) {
-        void seedCtoIntroTurn(managed.session.id).catch(() => {});
+        void seedCtoIntroTurn(managed.session.id).catch((error: unknown) => {
+          logger.warn("agent_chat.cto_intro_seed_failed", {
+            sessionId: managed.session.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       }
       return ensureManagedSession(managed.session.id).session;
     }
@@ -86075,7 +86084,14 @@ export function createAgentChatService(args: {
     // a model round-trip, and a failed intro is logged, not fatal.
     if (args.identityKey === "cto") {
       adoptCtoFallbackChain(managed);
-      if (!options?.skipIntro) void seedCtoIntroTurn(managed.session.id).catch(() => {});
+      if (!options?.skipIntro) {
+        void seedCtoIntroTurn(managed.session.id).catch((error: unknown) => {
+          logger.warn("agent_chat.cto_intro_seed_failed", {
+            sessionId: managed.session.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
     }
     return managed.session;
   };

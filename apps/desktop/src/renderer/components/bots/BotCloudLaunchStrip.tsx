@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertCircle, Cloud, Loader2, X } from "lucide-react";
-import type { CloudLaunchRecord } from "../../../shared/adeCloud/contract";
+import { CircleNotch, Cloud, WarningCircle, X } from "@phosphor-icons/react";
+import type { CloudLaunchRecord } from "../../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../../../shared/brand";
 import type { BotId, BotSummary } from "../../../shared/types/bots";
 import { forgetBotSendQueued, useBotSendQueued } from "../../state/botsStore";
-import { clearBotPendingStarts, getBotActiveLaunchId, noteBotActiveLaunchId, subscribeBotActiveLaunch } from "./botAgentChatApi";
+import { cancelBotPendingStarts, clearBotPendingStarts, getBotActiveLaunchId, noteBotActiveLaunchId, subscribeBotActiveLaunch } from "./botAgentChatApi";
 import type { BotHomeView } from "./botHome";
 
 const LAUNCH_POLL_MS = 2_500;
@@ -24,8 +24,9 @@ function isTerminalState(state: string | null | undefined): boolean {
 function resolveProgressStep(
   record: CloudLaunchRecord | null,
   home: BotHomeView,
+  sessionId: string | null,
 ): { index: StepIndex; headline: string } {
-  if (home.machineKey && home.sessionId) {
+  if (home.machineKey && sessionId) {
     return {
       index: 3,
       headline: home.resting ? "Waking computer & delivering your message" : "Delivering your message",
@@ -69,6 +70,7 @@ export function BotCloudLaunchStrip({
   const [launchId, setLaunchId] = useState<string | null>(() => getBotActiveLaunchId(botId));
   const [record, setRecord] = useState<CloudLaunchRecord | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const startedAtRef = useRef<number | null>(null);
@@ -76,38 +78,53 @@ export function BotCloudLaunchStrip({
   // Follow launch starts made in this window (desktop or web).
   useEffect(() => {
     setLaunchId(getBotActiveLaunchId(botId));
+    setCancelError(null);
     return subscribeBotActiveLaunch((changedId) => {
       if (changedId === botId) {
         const next = getBotActiveLaunchId(botId);
         setLaunchId(next);
+        setCancelError(null);
         if (next) setDismissedError(false);
       }
     });
   }, [botId]);
 
+  const botSessionId = bot.status?.sessionId ?? null;
+
   // Reopening a page while a launch is already in flight: ask the account once.
   useEffect(() => {
-    if (home.kind !== "cloud" || home.live || launchId || (home.machineKey && home.sessionId)) return undefined;
+    if (home.kind !== "cloud" || home.live || launchId || (home.machineKey && botSessionId)) return undefined;
     const accountCall = window.ade?.adeCloud?.accountCall;
     if (!accountCall) return undefined;
     let cancelled = false;
-    void accountCall({ call: "activeLaunches" }).then((answer) => {
-      if (cancelled || !answer.ok || !answer.result?.launches) return;
-      const match = answer.result.launches.find(
-        (entry) => entry.kind === "bot" && entry.bot?.botId === botId && !isTerminalState(entry.state),
-      );
-      if (match) {
-        noteBotActiveLaunchId(botId, match.launchId);
-        setRecord(match);
+    void (async () => {
+      try {
+        const answer = await accountCall({ call: "activeLaunches" });
+        if (cancelled || !answer.ok || !answer.result?.launches) return;
+        const botLaunches = answer.result.launches.filter(
+          (entry) => entry.kind === "bot" && !isTerminalState(entry.state),
+        );
+        for (const summary of botLaunches) {
+          if (cancelled) return;
+          const detail = await accountCall({ call: "botLaunchStatus", launchId: summary.launchId });
+          if (cancelled) return;
+          if (detail.ok && detail.result?.bot?.botId === botId && !isTerminalState(detail.result.state)) {
+            noteBotActiveLaunchId(botId, detail.result.launchId);
+            setRecord(detail.result);
+            return;
+          }
+        }
+      } catch {
+        // Best-effort discovery on reopen; live status polling covers starts made here.
       }
-    }).catch(() => {});
+    })();
     return () => { cancelled = true; };
-  }, [botId, home.kind, home.live, home.machineKey, home.sessionId, launchId]);
+  }, [botId, botSessionId, home.kind, home.live, home.machineKey, launchId]);
 
   // Clear tracked launch once the scout is live OR its cloud computer finished
   // booting and wrote its home+session with no queued send left.
   const readyAndSettled = (home.live && !queued)
-    || (Boolean(home.machineKey && home.sessionId) && !queued);
+    || (Boolean(home.machineKey && botSessionId) && !queued);
   useEffect(() => {
     if (readyAndSettled) {
       if (launchId) noteBotActiveLaunchId(botId, null);
@@ -131,6 +148,7 @@ export function BotCloudLaunchStrip({
         if (answer.ok && answer.result) {
           setRecord(answer.result);
           if (answer.result.state === "failed" || answer.result.state === "cancelled") {
+            noteBotActiveLaunchId(botId, null);
             forgetBotSendQueued(botId);
             return;
           }
@@ -159,8 +177,10 @@ export function BotCloudLaunchStrip({
       setElapsedSec(0);
       return undefined;
     }
-    const base = record?.createdAt ? Date.parse(record.createdAt) : Date.now();
-    startedAtRef.current = Number.isFinite(base) ? base : Date.now();
+    const base = typeof record?.createdAt === "number" && Number.isFinite(record.createdAt)
+      ? record.createdAt
+      : Date.now();
+    startedAtRef.current = base;
     const update = () => {
       const start = startedAtRef.current ?? Date.now();
       setElapsedSec(Math.max(0, Math.floor((Date.now() - start) / 1000)));
@@ -175,13 +195,20 @@ export function BotCloudLaunchStrip({
   const cancelLaunch = async () => {
     if (cancelling) return;
     setCancelling(true);
+    setCancelError(null);
     try {
       if (launchId && window.ade?.adeCloud?.accountCall) {
-        await window.ade.adeCloud.accountCall({ call: "cancelLaunch", launchId }).catch(() => {});
+        const answer = await window.ade.adeCloud.accountCall({ call: "cancelLaunch", launchId });
+        if (!answer.ok) {
+          setCancelError(answer.message || "Couldn't cancel starting this computer.");
+          return;
+        }
       }
-      clearBotPendingStarts(botId);
+      await cancelBotPendingStarts(botId);
       forgetBotSendQueued(botId);
       setRecord(null);
+    } catch (error) {
+      setCancelError(error instanceof Error ? error.message : "Couldn't cancel starting this computer.");
     } finally {
       setCancelling(false);
     }
@@ -190,7 +217,7 @@ export function BotCloudLaunchStrip({
   if (failed) {
     return (
       <div className="ade-bot-launch-strip ade-bot-launch-strip--error" role="alert" data-testid="bot-cloud-launch-error">
-        <AlertCircle size={15} className="ade-bot-launch-icon" />
+        <WarningCircle size={15} weight="fill" className="ade-bot-launch-icon" />
         <div className="ade-bot-launch-copy">
           <div className="ade-bot-launch-headline">
             Couldn&apos;t start {bot.name} on {BRAND.CLOUD_NAME}
@@ -216,14 +243,14 @@ export function BotCloudLaunchStrip({
     );
   }
 
-  const { index, headline } = resolveProgressStep(record, home);
+  const { index, headline } = resolveProgressStep(record, home, botSessionId);
 
   return (
     <div className="ade-bot-launch-strip" role="status" aria-live="polite" data-testid="bot-cloud-launch-strip">
       <div className="ade-bot-launch-top">
         <div className="ade-bot-launch-lead">
           <span className="ade-bot-launch-badge" aria-hidden>
-            <Loader2 size={13} className="animate-spin" />
+            <CircleNotch size={13} weight="bold" className="animate-spin" />
           </span>
           <div className="ade-bot-launch-copy">
             <div className="ade-bot-launch-headline">
@@ -231,7 +258,7 @@ export function BotCloudLaunchStrip({
               {elapsedSec > 0 ? <span className="ade-bot-launch-timer">{formatElapsed(elapsedSec)}</span> : null}
             </div>
             <div className="ade-bot-launch-sub">
-              Keep typing below — your messages wait and go automatically.
+              {cancelError ? cancelError : "Keep typing below — your messages wait and go automatically."}
             </div>
           </div>
         </div>

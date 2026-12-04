@@ -36,16 +36,28 @@ function makeCopy(overrides: Partial<CtoAccountCopy> = {}): CtoAccountCopy {
 
 function makeBot(overrides: Partial<BotSummary> = {}): BotSummary {
   return {
+    v: 1,
     id: BOT_ID,
     kind: "bot",
     name: "Test Scout",
-    look: { animal: "fox", color: "amber" },
+    look: { animal: "fox", color: "amber", skin: "natural" },
     project: null,
     home: { kind: "machine", deviceId: "dev-new", name: "MacBook", hostname: "macbook", chosenAt: "2026-12-04T11:00:00.000Z" },
     brain: null,
-    mute: null,
-    status: { sessionId: "sess-old", working: false, needsYou: false, lastReplySeq: 2, lastReplyAt: "2026-12-04T10:00:00.000Z", activity: null },
-    read: null,
+    muted: false,
+    status: {
+      v: 1,
+      homeDeviceId: "dev-old",
+      sessionId: "sess-old",
+      working: false,
+      needsYou: false,
+      needsYouSince: null,
+      lastReplySeq: 2,
+      lastReplyAt: "2026-12-04T10:00:00.000Z",
+      activity: null,
+      updatedAt: "2026-12-04T10:00:00.000Z",
+    },
+    readSeq: 0,
     createdAt: "2026-12-01T00:00:00.000Z",
     createdBy: { kind: "person" },
     ...overrides,
@@ -212,12 +224,26 @@ describe("botTranscriptTransfer", () => {
         savedChats: async () => ({ chats: [row], nextCursor: null }),
         savedChat: async () => ({ chat: row, parts: [{ seq: 2, text: "{}\n" }], hasMore: false, nextBefore: null }),
       },
-      ensureAdoptedAndImported: async () => ({ adopted: true, localEventCount: 0 }),
+      ensureAdoptedAndImported: async () => ({ adopted: true, localEventCount: 0, fullImported: false }),
       logger: LOGGER,
     });
     expect(notOnNewHome.safe).toBe(false);
 
-    // 3. Saved chat readable AND adopted + imported on the new home -> safe.
+    // 2b. Saved chat readable, but new home only has a partial/intro transcript -> unsafe.
+    const onlyPartial = await proveCloudBotConversationSafe({
+      bot,
+      computer,
+      api: {
+        savedChats: async () => ({ chats: [row], nextCursor: null }),
+        savedChat: async () => ({ chat: row, parts: [{ seq: 2, text: "{}\n" }], hasMore: false, nextBefore: null }),
+      },
+      ensureAdoptedAndImported: async () => ({ adopted: true, localEventCount: 2, fullImported: false }),
+      logger: LOGGER,
+    });
+    expect(onlyPartial.safe).toBe(false);
+    expect(onlyPartial.reason).toBe("full_transcript_not_imported");
+
+    // 3. Saved chat readable AND adopted + full transcript imported on the new home -> safe.
     const safe = await proveCloudBotConversationSafe({
       bot,
       computer,
@@ -225,7 +251,7 @@ describe("botTranscriptTransfer", () => {
         savedChats: async () => ({ chats: [row], nextCursor: null }),
         savedChat: async () => ({ chat: row, parts: [{ seq: 2, text: "{}\n" }], hasMore: false, nextBefore: null }),
       },
-      ensureAdoptedAndImported: async () => ({ adopted: true, localEventCount: 6 }),
+      ensureAdoptedAndImported: async () => ({ adopted: true, localEventCount: 6, fullImported: true }),
       logger: LOGGER,
     });
     expect(safe.safe).toBe(true);

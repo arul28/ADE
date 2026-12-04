@@ -739,8 +739,9 @@ export const BOTS_CALL_PERSON_ONLY_METHODS = [
   "chat.approve", "chat.respondToInput", "chat.dismissPendingInput", "chat.archive", "chat.unarchive", "chat.delete",
   // A new scout's first message is the person's own words: no agent sends it as them.
   "chat.startScout",
-  // ...and while this brain still keeps it, only the person's own page reads it back (`chat.heldStart`).
+  // ...and while this brain still keeps it, only the person's own page reads or cancels it.
   "chat.heldStart",
+  "chat.cancelStart",
   // Which accounts and models a scout may fall back to, and spending another
   // account's limit now, are the person's choices. So is a reaction: it is shown as theirs.
   "chat.setFallbackChain", "chat.continueUsageLimitOnAlternate", "chat.resumeUsageLimitNow", "chat.reactToMessage",

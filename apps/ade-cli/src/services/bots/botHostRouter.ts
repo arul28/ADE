@@ -977,9 +977,9 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       if (!chat) return null;
       const requestedId = typeof args.sessionId === "string" && args.sessionId.trim() ? args.sessionId.trim() : null;
       const sessions = await chat.listBotSessions(lookupBotId);
-      const sessionId = (requestedId && sessions.some((row) => row.sessionId === requestedId) ? requestedId : null)
-        ?? sessions[0]?.sessionId
-        ?? null;
+      const sessionId = requestedId
+        ? (sessions.some((row) => row.sessionId === requestedId) ? requestedId : null)
+        : (sessions[0]?.sessionId ?? null);
       if (!sessionId) return null;
       if (method === "chat.getEventHistory") {
         return await chat.getChatEventHistory(sessionId, {
@@ -1042,6 +1042,12 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       // scout until its chat takes it (`queuePersonStart`): read from this
       // brain's own file, so a page opened again shows it. Wakes nothing.
       return { held: heldStarts(req.botId) };
+    }
+    if (req.method === "chat.cancelStart") {
+      const removed = deferred.removePersonStarts(req.botId);
+      launchesAsked.delete(req.botId);
+      if (deferred.read().length === 0) stopDeferredFastSync();
+      return { cancelled: true, removed };
     }
     const resolution = resolve(req.botId);
     if (resolution.kind === "cloud" && req.method === "chat.startScout") {
@@ -1352,6 +1358,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   };
 
   const launchesAsked = new Map<BotId, { at: number; launchId: string }>();
+  const launchesInFlight = new Map<BotId, Promise<string>>();
   const relaunchAndDefer = async (
     kept: BotAskArgs | DeferredAsk,
     bot: BotSummary,
@@ -1363,28 +1370,37 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     if (!stored.result.accepted) return stored;
     const last = launchesAsked.get(bot.id) ?? null;
     let activeLaunchId: string | null = last && now() - last.at <= 5 * 60_000 ? last.launchId : null;
-    // One launch request per scout per few minutes: the server answers a
-    // second start with the live launch anyway.
+    // One launch request per scout per few minutes: concurrent sends share the
+    // in-flight startLaunch promise so neither reports success before confirmation
+    // and both receive the same error if starting fails.
     if (!activeLaunchId) {
-      const api = await deps.cloudApi();
-      if (!api) {
-        if (options?.surfaceLaunchError && !inQueue) {
-          deferred.remove(entry.ask.botId, entry.ask.requestId);
-          throw new BotCallError(`Sign in to ${BRAND.NAME} to start ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
+      let pending = launchesInFlight.get(bot.id);
+      if (!pending) {
+        const api = await deps.cloudApi();
+        if (!api) {
+          if (options?.surfaceLaunchError && !inQueue) {
+            deferred.remove(entry.ask.botId, entry.ask.requestId);
+            throw new BotCallError(`Sign in to ${BRAND.NAME} to start ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
+          }
+          return stored;
         }
-        return stored;
-      }
-      const launchId = randomUUID();
-      launchesAsked.set(bot.id, { at: now(), launchId });
-      try {
-        const started = await api.startLaunch({
+        const launchId = randomUUID();
+        pending = api.startLaunch({
           launchId,
           kind: "bot",
           bot: { botId: bot.id, name: bot.name, projectOrigin: bot.project?.origin ?? null },
+        }).then((started) => {
+          const resolvedId = (started && typeof started.launchId === "string" && started.launchId) || launchId;
+          launchesAsked.set(bot.id, { at: now(), launchId: resolvedId });
+          logger.info("bots.cloud_home_relaunched", { botId: bot.id, launchId: resolvedId });
+          return resolvedId;
+        }).finally(() => {
+          if (launchesInFlight.get(bot.id) === pending) launchesInFlight.delete(bot.id);
         });
-        activeLaunchId = (started && typeof started.launchId === "string" && started.launchId) || launchId;
-        launchesAsked.set(bot.id, { at: now(), launchId: activeLaunchId });
-        logger.info("bots.cloud_home_relaunched", { botId: bot.id, launchId: activeLaunchId });
+        launchesInFlight.set(bot.id, pending);
+      }
+      try {
+        activeLaunchId = await pending;
       } catch (error) {
         launchesAsked.delete(bot.id);
         logger.warn("bots.cloud_home_relaunch_failed", { botId: bot.id, error: errorText(error) });
@@ -1471,9 +1487,10 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const bot = resolution.bot;
     const sessionId = bot.status?.sessionId ?? null;
     const machineKey = resolution.home.machineKey;
+    const trimmedText = text.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS);
     const requestId = clientSendId
       ? `personstart-${botId}-${clientSendId}`
-      : `personstart-${botId}-${randomUUID().slice(0, 12)}`;
+      : `personstart-${botId}-${createHash("sha256").update(trimmedText).digest("hex").slice(0, 16)}`;
     const entry: DeferredAsk = { ask: { ...agentStartAsk(botId, text), requestId }, at: now(), personStart: true };
     if (!machineKey || !sessionId) {
       const stored = await relaunchAndDefer(entry, bot, false, { surfaceLaunchError: true });
@@ -1805,7 +1822,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         logger,
         ensureAdoptedAndImported: async (hint) => {
           const resolution = resolve(bot.id);
-          if (resolution.kind !== "local") return { adopted: false, localEventCount: 0 };
+          if (resolution.kind !== "local") return { adopted: false, localEventCount: 0, fullImported: false };
           const host = await localHost(bot.id, resolution);
           const copyService = host.set.accountCopy;
           const chatBotId = host.host === "project" ? null : bot.id;
@@ -1815,11 +1832,19 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
             const history = await host.chat.getChatEventHistory(session.sessionId, { maxEvents: 5 }).catch(() => null);
             return history?.events?.length ?? 0;
           };
+          const hasFullImportRecord = (): boolean => {
+            if (!copyService) return true;
+            const taken = copyService.takenRecord();
+            if (!taken) return false;
+            if (bot.home?.chosenAt && taken.forChosenAt !== bot.home.chosenAt) return false;
+            return taken.transcript === "full";
+          };
           let adopted = !copyService || copyService.isTakenForCurrentHome();
           let localEventCount = await countLocalEvents();
-          if (!adopted || (hint.sessionId && localEventCount === 0)) {
+          let fullImported = hasFullImportRecord();
+          if (!adopted || (hint.sessionId && (localEventCount === 0 || !fullImported))) {
             if (copyService) {
-              await copyService.adopt({
+              const adoptRes = await copyService.adopt({
                 home: bot.home,
                 fromHome: {
                   machineKey: hint.machineKey,
@@ -1828,10 +1853,11 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
                 },
               });
               adopted = copyService.isTakenForCurrentHome();
+              fullImported = hasFullImportRecord() || adoptRes.transcript === "full";
             }
             localEventCount = await countLocalEvents();
           }
-          return { adopted, localEventCount };
+          return { adopted, localEventCount, fullImported };
         },
       });
     },
@@ -1850,6 +1876,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   });
   // A move made while this brain was off: checked once at boot as well.
   leftComputers.noteRegistry();
+  // Pre-existing deferred cloud asks on disk also get bounded fast-sync on boot.
+  if (deferred.read().length > 0) ensureDeferredFastSync();
 
   /* ── A call into another project on this machine (`callInProject`) ── */
 

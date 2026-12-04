@@ -151,6 +151,7 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
     if (!where) return;
     setBusy(true);
     setError(null);
+    const isRetry = Boolean(pendingIdRef.current);
     const id = pendingIdRef.current ?? newBotId();
     pendingIdRef.current = id;
     const createdAt = new Date().toISOString();
@@ -162,17 +163,24 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
       if (!api) throw new Error(`This build can't make ${BRAND.BOTS_NOUN} yet.`);
       // Write sub-rows (home, project, brain) BEFORE the `bot` row so a dropped
       // connection mid-setup never leaves a half-created "No home yet" scout in
-      // the list (`parseBotRows` ignores sub-rows until `bot` exists).
+      // the list (`parseBotRows` ignores sub-rows until `bot` exists). On retry,
+      // also write explicit clears when an optional field was removed.
       const homeWrite = await api.registryWrite({ part: "home", botId: id, value: home });
       if (!homeWrite.ok) throw new Error(homeWrite.message ?? `Couldn't save where the ${BRAND.BOT_NOUN} lives.`);
-      if (note) {
-        const projectWrite = await api.registryWrite({ part: "project", botId: id, value: note });
+      if (note || isRetry) {
+        const projectWrite = await api.registryWrite({ part: "project", botId: id, value: note ?? null });
         if (!projectWrite.ok) throw new Error(projectWrite.message ?? "Couldn't save its project.");
       }
       // Before its first message: the home starts its chat on this model (a
       // DAEX Cloud computer reads the row when it boots).
-      if (brain) {
-        const brainWrite = await api.registryWrite({ part: "brain", botId: id, value: { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } });
+      if (brain || isRetry) {
+        const brainWrite = await api.registryWrite({
+          part: "brain",
+          botId: id,
+          value: brain
+            ? { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort }
+            : { modelId: null, reasoningEffort: null },
+        });
         if (!brainWrite.ok) throw new Error(brainWrite.message ?? "Couldn't save its model.");
       }
       const wrote = await api.registryWrite({ part: "bot", botId: id, value: record });

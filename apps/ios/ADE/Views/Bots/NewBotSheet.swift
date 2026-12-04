@@ -453,6 +453,7 @@ struct NewBotSheet: View {
     busy = true
     errorText = nil
     defer { busy = false }
+    let isRetry = pendingId != nil
     let id = pendingId ?? BotRegistry.newBotId()
     pendingId = id
     let record = BotRecord(
@@ -468,16 +469,21 @@ struct NewBotSheet: View {
     do {
       // Write home/project/brain before the `bot` row so a dropped connection
       // mid-setup never leaves a half-created "No home yet" scout in the list.
+      // On retry, also write explicit clears if an optional choice was removed.
       try await store.write(BotRegistryWrite(part: .home, botId: id, value: home.json))
       if let project = projects.first(where: { $0.id == projectId }) {
         var note = BotProjectNote(origin: project.origin, name: project.name, localDeviceId: nil)
         if isMain { note.mainAt = .some(record.createdAt) }
         try await store.write(BotRegistryWrite(part: .project, botId: id, value: note.json))
+      } else if isRetry {
+        try await store.write(BotRegistryWrite(part: .project, botId: id, value: NSNull()))
       }
       // Before its first message: its home starts the chat on this model (a
       // new DAEX Cloud computer reads the row when it boots).
       if let brain {
         try await store.write(BotRegistryWrite(part: .brain, botId: id, value: BotBrain(modelId: brain.modelId, reasoningEffort: brain.reasoningEffort).json))
+      } else if isRetry {
+        try await store.write(BotRegistryWrite(part: .brain, botId: id, value: BotBrain(modelId: nil, reasoningEffort: nil).json))
       }
       try await store.write(BotRegistryWrite(part: .bot, botId: id, value: record.json))
       pendingId = nil
