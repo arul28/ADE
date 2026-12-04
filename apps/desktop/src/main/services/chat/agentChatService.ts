@@ -26673,6 +26673,8 @@ export function createAgentChatService(args: {
     if (managed.ctoTurn) {
       managed.ctoTurn.reactTarget = null;
       managed.ctoTurn.reviewPending = false;
+      managed.ctoTurn.silentWake = false;
+      managed.ctoTurn.silentWakePending = false;
     }
     if (managed.session.identityKey === "cto") {
       const learned = emitCtoLearnedRow(managed);
