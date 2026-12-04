@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AppWindow, ArrowsLeftRight, Monitor } from "@phosphor-icons/react";
+import { AppWindow, ArrowRight, ArrowsLeftRight, CheckCircle, Monitor, WarningCircle } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { BRAND } from "../../../shared/brand";
 import { cloudAccountComputers } from "../../../shared/cloudComputerLimit";
@@ -30,6 +30,9 @@ import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { BotScreenWebView } from "./BotScreenWebView";
 import { BotReadFailed } from "./BotReadFailed";
+import { BotAvatar } from "./avatar/BotAvatar";
+import { botAnimalLabel } from "./avatar/BotLookPicker";
+import { botLookTintVar } from "./botTheme";
 import { RemoteOrLaneTool } from "../terminals/remoteWorkToolPanels";
 
 /** What `bots.call({ method: "computerView" })` answers (`screen` from homes that know it). */
@@ -532,11 +535,13 @@ async function moveBotHome(
   return { adopted: false };
 }
 
-function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }) {
+export function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }) {
   const navigate = useNavigate();
   const { options, localDeviceId } = useBotWhereOptions();
   const resolve = useBotHomeResolver();
   const currentId = botWhereIdOf(bot.home, localDeviceId);
+  const currentOption = options.find((option) => option.id === currentId) ?? null;
+  const currentLabel = currentOption?.label ?? (bot.home?.kind === "cloud" ? BRAND.CLOUD_NAME : bot.home?.name ?? "No computer");
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -556,6 +561,7 @@ function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }
         : cloudReadFailed ? "failed" : "reading";
   const cloudFull = cloudLine?.full ?? false;
   const moveDisabled = !picked || busy || cloudFull || cloudState !== "known";
+  const tint = botLookTintVar(bot.look);
 
   const move = async () => {
     if (moveDisabled || !picked) return;
@@ -584,82 +590,125 @@ function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }
       open
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       title={`Move ${bot.name}`}
-      description="Notes, routines and conversation come along. Child chats already running on the old computer stay there."
-      width={440}
+      width={472}
       dismissible={!busy}
       testId="bot-move-sheet"
       actions={note
         ? [{ label: "Done", onClick: onClose, variant: "solid" }]
         : [
-            { label: busy ? "Moving…" : picked ? `Move to ${picked.label}` : "Pick a place", onClick: () => void move(), disabled: moveDisabled, variant: "solid" },
+            { label: busy ? "Moving…" : picked ? `Move to ${picked.label}` : "Pick a destination", onClick: () => void move(), disabled: moveDisabled, variant: "solid" },
             { label: "Cancel", onClick: onClose, disabled: busy, variant: "secondary" },
           ]}
     >
-      {note ? <p className="text-[12.5px] text-[var(--kit-text-2)]" role="status">{note}</p> : (
-        <div className="flex flex-col gap-2">
-          {bot.status?.working ? (
-            <p className="rounded-md border border-[var(--kit-warn)]/30 bg-[var(--kit-warn)]/8 px-2.5 py-2 text-[11.5px] text-[var(--kit-warn)]" role="status" data-testid="bot-move-working-warning">
-              {bot.name} is working right now. Moving stops its current turn on the old computer and carries its saved history over.
-            </p>
-          ) : null}
-          <div className="flex flex-col gap-1" role="radiogroup" aria-label="Where it lives">
-            {options.map((option) => {
-              const current = option.id === currentId;
-              const selected = option.id === (pickedId ?? currentId);
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={current}
-                  onClick={() => setPickedId(option.id)}
-                  className={cn("ade-bot-where", selected && "is-selected")}
-                >
-                  <span className="ade-bot-where-icon">{option.icon}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-medium text-fg">
-                      {option.label}
-                      {current ? <span className="ml-1.5 text-[11px] font-normal text-[var(--kit-text-3)]">Now</span> : null}
-                    </span>
-                    {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
-                  </span>
-                  <span className="ade-bot-where-dot" aria-hidden />
-                </button>
-              );
-            })}
+      <div className="ade-bot-move" style={{ "--scout-tint": tint } as React.CSSProperties}>
+        <div className="ade-bot-move-hero">
+          <div className="ade-bot-move-avatar">
+            <span className="ade-bot-move-halo" aria-hidden />
+            <BotAvatar
+              look={bot.look}
+              size={54}
+              state={busy ? "thinking" : picked ? "signature" : "still"}
+              playKey={picked?.id}
+              title={`${bot.name}, ${botAnimalLabel(bot.look.animal)}`}
+            />
           </div>
-          {cloudState === "reading" ? (
-            <div className="px-0.5 text-[11.5px] text-[var(--kit-text-3)]" role="status">
-              {`Reading your ${BRAND.CLOUD_NAME} plan…`}
-            </div>
-          ) : cloudState === "failed" || cloudState === "off" ? (
-            <div className="flex items-center gap-2 px-0.5 text-[11.5px] text-[var(--kit-crit)]" role="status">
-              <span className="min-w-0 flex-1">
-                {cloudState === "off" ? `${BRAND.CLOUD_NAME} isn't available in this window.` : `Couldn't read your ${BRAND.CLOUD_NAME} plan.`}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[14px] font-semibold text-fg">{bot.name}</div>
+            <div className="ade-bot-move-route" aria-label="Move route">
+              <span className="ade-bot-route-chip">{currentLabel}</span>
+              <ArrowRight size={12} weight="bold" className="ade-bot-route-arrow" aria-hidden />
+              <span className={cn("ade-bot-route-chip", picked ? "ade-bot-route-chip--target" : "ade-bot-route-chip--empty")}>
+                {picked ? picked.label : "Choose destination"}
               </span>
-              {cloudState === "failed" ? (
-                <button type="button" className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15" onClick={retryCloudAccountRead}>Retry</button>
-              ) : null}
             </div>
-          ) : null}
-          {cloudLine ? (
-            <div className={cn("flex items-center gap-2 px-0.5 text-[11.5px]", cloudFull ? "text-[var(--kit-warn)]" : "text-[var(--kit-text-3)]")}>
-              <span className="min-w-0 flex-1">{cloudLine.text}</span>
-              {cloudFull ? (
-                <button
-                  type="button"
-                  className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15"
-                  onClick={() => { onClose(); navigate(adeCloudSettingsRoute(ADE_CLOUD_PLAN_ANCHOR)); }}
-                >
-                  Upgrade
-                </button>
-              ) : null}
-            </div>
-          ) : null}
+          </div>
         </div>
-      )}
-      {error ? <p className="mt-2 text-[11.5px] text-[var(--kit-crit)]" role="alert">{error}</p> : null}
+
+        {note ? (
+          <div className="ade-bot-move-note" role="status">
+            <CheckCircle size={16} weight="fill" className="shrink-0 text-[var(--color-success,#30a46c)]" />
+            <span>{note}</span>
+          </div>
+        ) : (
+          <>
+            {bot.status?.working ? (
+              <div className="ade-bot-cloud-note ade-bot-cloud-note--warn" role="status" data-testid="bot-move-working-warning">
+                <WarningCircle size={14} weight="fill" className="shrink-0" />
+                <span>{bot.name} is working now. Moving stops its current turn and carries its saved history over.</span>
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Where it lives">
+              {options.map((option) => {
+                const current = option.id === currentId;
+                const selected = option.id === (pickedId ?? currentId);
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={current || busy}
+                    onClick={() => setPickedId(option.id)}
+                    className={cn("ade-bot-where", selected && "is-selected", current && "is-current")}
+                  >
+                    <span className="ade-bot-where-icon">{option.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-medium text-fg">{option.label}</span>
+                        {current ? <span className="ade-bot-pill">Current</span> : null}
+                        {!current && option.id === "cloud" ? <span className="ade-bot-pill">Always on</span> : null}
+                      </span>
+                      {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
+                    </span>
+                    <span className="ade-bot-where-dot" aria-hidden />
+                  </button>
+                );
+              })}
+            </div>
+
+            {cloudState === "reading" ? (
+              <div className="ade-bot-cloud-note" role="status">
+                {`Reading your ${BRAND.CLOUD_NAME} plan…`}
+              </div>
+            ) : cloudState === "failed" || cloudState === "off" ? (
+              <div className="ade-bot-cloud-note ade-bot-cloud-note--crit" role="status">
+                <span className="min-w-0 flex-1">
+                  {cloudState === "off" ? `${BRAND.CLOUD_NAME} isn't available in this window.` : `Couldn't read your ${BRAND.CLOUD_NAME} plan.`}
+                </span>
+                {cloudState === "failed" ? (
+                  <button type="button" className="ade-bot-inline-btn" onClick={retryCloudAccountRead}>Retry</button>
+                ) : null}
+              </div>
+            ) : null}
+            {cloudLine ? (
+              <div className={cn("ade-bot-cloud-note", cloudFull && "ade-bot-cloud-note--warn")}>
+                <span className="min-w-0 flex-1">{cloudLine.text}</span>
+                {cloudFull ? (
+                  <button
+                    type="button"
+                    className="ade-bot-inline-btn"
+                    onClick={() => { onClose(); navigate(adeCloudSettingsRoute(ADE_CLOUD_PLAN_ANCHOR)); }}
+                  >
+                    Upgrade
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="ade-bot-move-carry">
+              <div className="ade-bot-move-carry-row">
+                <CheckCircle size={13} weight="fill" className="ade-bot-move-carry-check" aria-hidden />
+                <span>Full conversation, notes, rules and routines move with it.</span>
+              </div>
+              <div className="ade-bot-move-carry-row ade-bot-move-carry-row--muted">
+                <span>Child chats already running on the old computer stay there.</span>
+              </div>
+            </div>
+          </>
+        )}
+        {error ? <p className="ade-bot-cloud-note ade-bot-cloud-note--crit" role="alert">{error}</p> : null}
+      </div>
     </Dialog>
   );
 }

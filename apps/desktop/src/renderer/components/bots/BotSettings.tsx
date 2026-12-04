@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, FolderSimple, Trash } from "@phosphor-icons/react";
+import { ArrowsLeftRight, Bell, Cloud, Desktop, FolderSimple, Trash } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { isSameProject } from "../../../shared/botRegistry";
 import type { AgentChatSessionSummary, CtoIdentity, CtoSnapshot } from "../../../shared/types";
@@ -23,6 +23,8 @@ import { botPath } from "./BotsPage";
 import { useBotProjectOptions } from "./botProjectOptions";
 import { useLocalDeviceId } from "./botHome";
 import { BotReadFailed } from "./BotReadFailed";
+import { BotMoveSheet } from "./BotComputerPanel";
+import { botLookTintVar } from "./botTheme";
 
 /**
  * A scout's settings: the CTO's (Look, Brain, Memory, Routines,
@@ -174,6 +176,12 @@ export function BotSettings({
   }, [availableModelIds, bot, bridge, catalogScopeKey, currentEffort, currentModelId, home.label, home.offline, home.resting, home.target, loadingModels, onModelChange, switchingModel, wake, wakeError, waking]);
 
   const extraSections = useMemo<CtoSettingsExtraSection[]>(() => [
+    {
+      id: "computer",
+      label: "Computer",
+      icon: home.kind === "cloud" ? <Cloud size={15} /> : <Desktop size={15} />,
+      render: () => <ComputerSection bot={bot} home={home} />,
+    },
     { id: "project", label: "Project", icon: <FolderSimple size={15} />, render: () => <ProjectSection bot={bot} /> },
     { id: "notifications", label: "Notifications", icon: <Bell size={15} />, render: () => <NotificationsSection bot={bot} /> },
     {
@@ -183,11 +191,20 @@ export function BotSettings({
       danger: true,
       render: () => <DeleteSection bot={bot} onDeleted={() => navigate("/bots")} />,
     },
-  ], [bot, navigate]);
+  ], [bot, home, navigate]);
+
+  const homeBadge = home.offline
+    ? { label: `${home.label} · Offline`, tone: "warn" as const }
+    : home.kind === "cloud"
+      ? { label: home.resting ? `${BRAND.CLOUD_NAME} · Resting` : BRAND.CLOUD_NAME, tone: "cloud" as const }
+      : home.kind === "none"
+        ? { label: "No computer yet", tone: "warn" as const }
+        : { label: home.label, tone: "live" as const };
 
   return (
     <CtoSettingsPage
       bot={bot}
+      botHomeBadge={homeBadge}
       name={bot.name}
       pin={null}
       identity={identity}
@@ -312,6 +329,60 @@ function RestingPane({
       )}
       {action}
     </div>
+  );
+}
+
+function ComputerSection({ bot, home }: { bot: BotSummary; home: BotHomeView }) {
+  const [moving, setMoving] = useState(false);
+  const tint = botLookTintVar(bot.look);
+  const statusLine = home.kind === "none"
+    ? "Choose a computer so it can start working."
+    : home.offline
+      ? `${home.label} is offline. Move it elsewhere or wait until it comes back.`
+      : home.kind === "cloud"
+        ? (home.resting
+            ? `Resting on ${BRAND.CLOUD_NAME}. Reading stays free; a message wakes it automatically.`
+            : `Running on its own ${BRAND.CLOUD_NAME} computer.`)
+        : `Running locally on ${home.label}.`;
+
+  return (
+    <ModernSection
+      group={CTO_SETTINGS_GROUP}
+      anchor="bot.computer"
+      title="Computer"
+      hint={`Where ${bot.name} runs its chat, tools and routines`}
+    >
+      <div className="ade-bot-computer-card" style={{ "--scout-tint": tint } as React.CSSProperties}>
+        <div className="ade-bot-computer-card-icon" aria-hidden>
+          {home.kind === "cloud" ? <Cloud size={18} weight="duotone" /> : <Desktop size={18} weight="duotone" />}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-[13.5px] font-semibold text-fg">
+              {home.kind === "none" ? "No computer yet" : home.label}
+            </span>
+            <span className="ade-bot-pill">
+              {home.offline ? "Offline" : home.kind === "cloud" ? (home.resting ? "Resting" : "Live") : home.kind === "none" ? "Unassigned" : "Connected"}
+            </span>
+          </div>
+          <p className="mt-0.5 text-[12px] text-[var(--kit-text-2)]">{statusLine}</p>
+        </div>
+        <button
+          type="button"
+          className="kit-btn"
+          data-size="sm"
+          onClick={() => setMoving(true)}
+          data-testid="bot-settings-move-button"
+        >
+          <ArrowsLeftRight size={13} weight="bold" />
+          Move…
+        </button>
+      </div>
+      <p className="mt-2.5 text-[11.5px] text-[var(--kit-text-3)]">
+        Moving carries the full conversation, notes, instructions and routines over automatically.
+      </p>
+      {moving ? <BotMoveSheet bot={bot} onClose={() => setMoving(false)} /> : null}
+    </ModernSection>
   );
 }
 

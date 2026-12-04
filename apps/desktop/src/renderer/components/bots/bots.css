@@ -409,3 +409,328 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ── Redesigned Scout Setup, Move Flow & Scout Settings (Part 5) ──
+   Calm, tactile surfaces subtly warmed by each scout's own colour (`--scout-tint`)
+   so light & dark, wide & narrow stay clear without decoration for its own sake. */
+
+.ade-bot-setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.ade-bot-setup-grid--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ade-bot-setup-stage {
+  padding: 16px 14px 18px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--scout-tint, var(--color-accent)) 22%, var(--kit-panel-edge));
+  background:
+    radial-gradient(ellipse 85% 58% at 50% 18%, color-mix(in srgb, var(--scout-tint, var(--color-accent)) 14%, transparent), transparent 72%),
+    var(--kit-panel-bg);
+}
+.ade-bot-setup-options {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.ade-bot-field-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--kit-text-2);
+  letter-spacing: 0.01em;
+}
+.ade-bot-field-opt {
+  font-weight: 400;
+  color: var(--kit-text-3);
+  margin-left: 3px;
+}
+.ade-bot-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--kit-text-2);
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  white-space: nowrap;
+}
+.ade-bot-where.is-selected {
+  border-color: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 48%, transparent);
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 9%, var(--kit-panel-bg));
+}
+.ade-bot-where.is-selected .ade-bot-where-icon {
+  color: var(--scout-tint, var(--color-accent));
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 14%, transparent);
+}
+.ade-bot-where.is-selected .ade-bot-where-dot {
+  border-color: var(--scout-tint, var(--color-accent));
+  box-shadow: inset 0 0 0 3px var(--color-bg), inset 0 0 0 7px var(--scout-tint, var(--color-accent));
+}
+.ade-bot-where.is-current {
+  opacity: 0.72;
+  cursor: default;
+}
+.ade-bot-cloud-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--kit-text-2);
+  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
+}
+.ade-bot-cloud-note--warn {
+  color: var(--kit-warn);
+  background: color-mix(in srgb, var(--kit-warn) 10%, transparent);
+}
+.ade-bot-cloud-note--crit {
+  color: var(--kit-crit);
+  background: color-mix(in srgb, var(--kit-crit) 10%, transparent);
+}
+.ade-bot-inline-btn {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--scout-tint, var(--color-accent)) 35%, transparent);
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 12%, transparent);
+  color: var(--color-fg);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ade-bot-inline-btn:hover {
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 20%, transparent);
+}
+.ade-bot-main-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--kit-panel-edge);
+  background: var(--kit-panel-bg);
+}
+.ade-bot-setup-hint {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--scout-tint, var(--color-accent)) 28%, var(--kit-panel-edge));
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 4%, transparent);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--kit-text-2);
+}
+
+/* Move dialog */
+.ade-bot-move {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ade-bot-move-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--scout-tint, var(--color-accent)) 24%, var(--kit-panel-edge));
+  background:
+    radial-gradient(circle at 38px 50%, color-mix(in srgb, var(--scout-tint, var(--color-accent)) 18%, transparent), transparent 62%),
+    var(--kit-panel-bg);
+}
+.ade-bot-move-avatar {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ade-bot-move-halo {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--scout-tint, var(--color-accent)) 22%, transparent), transparent);
+  pointer-events: none;
+}
+.ade-bot-move-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+.ade-bot-route-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--kit-text-2);
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+}
+.ade-bot-route-chip--target {
+  color: var(--color-fg);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scout-tint, var(--color-accent)) 35%, transparent);
+}
+.ade-bot-route-chip--empty {
+  color: var(--kit-text-3);
+  border: 1px dashed color-mix(in srgb, var(--color-fg) 16%, transparent);
+  background: transparent;
+}
+.ade-bot-route-arrow {
+  color: var(--kit-text-3);
+  flex: none;
+}
+.ade-bot-move-carry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-fg) 3.5%, transparent);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--kit-text-2);
+}
+.ade-bot-move-carry-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ade-bot-move-carry-row--muted {
+  color: var(--kit-text-3);
+  padding-left: 19px;
+}
+.ade-bot-move-carry-check {
+  color: var(--color-success, #30a46c);
+  flex: none;
+}
+.ade-bot-move-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-success, #30a46c) 28%, var(--kit-panel-edge));
+  background: color-mix(in srgb, var(--color-success, #30a46c) 7%, var(--kit-panel-bg));
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-fg);
+}
+
+/* Scout Settings identity card, Computer card, and responsive narrow rail */
+.ade-bot-settings-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 10px 10px;
+  padding: 10px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--scout-tint, var(--color-accent)) 22%, var(--kit-panel-edge));
+  background:
+    radial-gradient(circle at 28px 50%, color-mix(in srgb, var(--scout-tint, var(--color-accent)) 18%, transparent), transparent 65%),
+    var(--kit-panel-bg);
+}
+.ade-bot-settings-card-av {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ade-bot-settings-card-halo {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--scout-tint, var(--color-accent)) 20%, transparent), transparent);
+  pointer-events: none;
+}
+.ade-bot-settings-home-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--kit-text-2);
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+}
+.ade-bot-settings-home-pill[data-tone="cloud"] {
+  color: var(--scout-tint, var(--color-accent));
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 14%, transparent);
+}
+.ade-bot-settings-home-pill[data-tone="warn"] {
+  color: var(--kit-warn);
+  background: color-mix(in srgb, var(--kit-warn) 14%, transparent);
+}
+.ade-bot-settings-item.is-selected {
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 12%, var(--kit-active));
+}
+.ade-bot-computer-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--scout-tint, var(--color-accent)) 24%, var(--kit-panel-edge));
+  background:
+    radial-gradient(ellipse 50% 90% at 8% 50%, color-mix(in srgb, var(--scout-tint, var(--color-accent)) 11%, transparent), transparent 72%),
+    var(--kit-panel-bg);
+}
+.ade-bot-computer-card-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--scout-tint, var(--color-accent));
+  background: color-mix(in srgb, var(--scout-tint, var(--color-accent)) 14%, transparent);
+}
+
+@media (max-width: 680px) {
+  .ade-bot-setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .ade-bot-settings-shell--scout {
+    flex-direction: column;
+  }
+  .ade-bot-settings-rail {
+    width: 100% !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid var(--kit-rule);
+  }
+  .ade-bot-settings-nav {
+    overflow: visible;
+  }
+  .ade-bot-settings-items {
+    flex-direction: row !important;
+    overflow-x: auto;
+    padding-bottom: 10px !important;
+    gap: 4px !important;
+  }
+  .ade-bot-settings-item {
+    flex: none;
+    white-space: nowrap;
+  }
+  .ade-bot-settings-body {
+    padding: 18px 16px !important;
+  }
+}
