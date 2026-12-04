@@ -165,6 +165,101 @@ describe("botTranscriptTransfer", () => {
     expect(bridgeCall).toHaveBeenCalledTimes(1);
   });
 
+  it("falls back to complete saved chat when peer pagination fails, and never substitutes an unrelated saved chat", async () => {
+    const savedLine1 = JSON.stringify({ sessionId: "sess-old", timestamp: "2026-12-04T09:50:00.000Z", sequence: 1, event: { type: "user_message", text: "older turn" } });
+    const savedLine2 = JSON.stringify({ sessionId: "sess-old", timestamp: "2026-12-04T09:51:00.000Z", sequence: 2, event: { type: "user_message", text: "newer turn" } });
+    const bridgeCall = vi.fn(async (input: { params?: Record<string, unknown> }) => {
+      if (input.params?.method === "chat.getEventHistory") {
+        return {
+          result: {
+            sessionId: "sess-old",
+            events: [
+              { sessionId: "sess-old", timestamp: "2026-12-04T09:51:00.000Z", sequence: 2, event: { type: "user_message", text: "newer turn" } },
+            ],
+            hasOlderHistory: true,
+            tailStartOffset: 100,
+            sessionFound: true,
+          },
+        };
+      }
+      throw new Error("peer timed out on older page");
+    });
+    const importIntoChat = vi.fn(async (args: { envelopes: AgentChatEventEnvelope[]; full: boolean }) => ({
+      sessionId: "sess-new",
+      imported: args.envelopes.length,
+      totalEvents: args.envelopes.length,
+    }));
+
+    // 1. Peer page 2 fails -> incomplete peer result must fall back to complete account saved chat.
+    const recovered = await transferMovedBotTranscript(
+      {
+        cloudApi: async () => ({
+          listComputers: async () => [],
+          savedChats: async () => ({ chats: [], nextCursor: null }),
+          savedChat: async () => ({
+            chat: { machineKey: "mk-cloud-old", chatId: "sess-old", lastSeq: 2 } as CloudChatRow,
+            parts: [{ seq: 1, text: `${savedLine1}\n${savedLine2}\n` }],
+            hasMore: false,
+            nextBefore: null,
+          }),
+        }),
+        machineBridge: async () => ({
+          call: bridgeCall,
+          listAccountMachines: async () => [{ machineKey: "mk-cloud-old", deviceId: "dev-old", name: "Cloud", online: true }],
+        }),
+        localDeviceId: () => "dev-new",
+        localMachineKey: () => "mk-new",
+        logger: LOGGER,
+      },
+      {
+        botId: BOT_ID,
+        chatBotId: BOT_ID,
+        copy: makeCopy(),
+        importIntoChat,
+      },
+    );
+    expect(recovered).toEqual({ outcome: "full", imported: 2, totalEvents: 2 });
+    expect(importIntoChat).toHaveBeenLastCalledWith(expect.objectContaining({ full: true, sourceSessionId: "sess-old" }));
+
+    // 2. Explicit sessionId missing from savedChats -> must NOT substitute another chat on that computer.
+    const unrelatedImport = vi.fn(async (args: { envelopes: AgentChatEventEnvelope[]; full: boolean }) => ({
+      sessionId: "sess-new",
+      imported: args.envelopes.length,
+      totalEvents: args.envelopes.length,
+    }));
+    const noWrongSub = await transferMovedBotTranscript(
+      {
+        cloudApi: async () => ({
+          listComputers: async () => [],
+          savedChats: async () => ({
+            chats: [{ machineKey: "mk-cloud-old", chatId: "sess-someone-else", lastSeq: 5 } as CloudChatRow],
+            nextCursor: null,
+          }),
+          savedChat: async ({ chatId }) => (chatId === "sess-someone-else"
+            ? {
+              chat: { machineKey: "mk-cloud-old", chatId: "sess-someone-else", lastSeq: 5 } as CloudChatRow,
+              parts: [{ seq: 1, text: `${savedLine1}\n` }],
+              hasMore: false,
+              nextBefore: null,
+            }
+            : null),
+        }),
+        machineBridge: async () => null,
+        localDeviceId: () => "dev-new",
+        localMachineKey: () => "mk-new",
+        logger: LOGGER,
+      },
+      {
+        botId: BOT_ID,
+        chatBotId: BOT_ID,
+        copy: makeCopy({ sourceChat: { sessionId: "sess-missing", machineKey: "mk-cloud-old", cloudInstanceId: "inst-old" } }),
+        importIntoChat: unrelatedImport,
+      },
+    );
+    expect(noWrongSub.outcome).toBe("tail");
+    expect(unrelatedImport).toHaveBeenCalledWith(expect.objectContaining({ full: false, sourceSessionId: "sess-missing" }));
+  });
+
   it("falls back to structured tail envelopes when the old home is offline and has no saved cloud chat", async () => {
     const importIntoChat = vi.fn(async (args: { envelopes: AgentChatEventEnvelope[]; full: boolean }) => ({
       sessionId: "sess-new",
