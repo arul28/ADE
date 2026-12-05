@@ -20,6 +20,7 @@
  */
 
 import { gunzipSync } from "node:zlib";
+import { runWithConcurrency } from "../../../../desktop/src/shared/concurrency";
 import type { CloudCapsuleManifest, CloudChatRow } from "../../../../account-directory/src/cloud/contract";
 import { CLOUD_CAPSULE_MAX_BYTES } from "../../../../account-directory/src/cloud/contract";
 import type { CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
@@ -202,14 +203,19 @@ async function readCapsule(
   if (!manifest || manifest.sessionKind !== kind) return null;
   if (manifest.bytes <= 0 || manifest.bytes > CLOUD_CAPSULE_MAX_BYTES || manifest.parts <= 0) return null;
   try {
-    const parts: Buffer[] = [];
+    const partNums = Array.from({ length: manifest.parts }, (_, i) => i + 1);
+    const parts = new Array<Buffer>(manifest.parts);
     let total = 0;
-    for (let part = 1; part <= manifest.parts; part += 1) {
+    let overLimit = false;
+    await runWithConcurrency(partNums, 4, async (part, index) => {
       const bytes = Buffer.from(await api.readCapsulePart(machineKey, chatId, part));
       total += bytes.byteLength;
-      if (total > manifest.bytes) throw new Error("The capsule is longer than its manifest says.");
-      parts.push(bytes);
-    }
+      if (total > manifest.bytes) {
+        overLimit = true;
+        throw new Error("The capsule is longer than its manifest says.");
+      }
+      parts[index] = bytes;
+    }, () => overLimit);
     if (total !== manifest.bytes) throw new Error("The capsule is shorter than its manifest says.");
     const json = gunzipSync(Buffer.concat(parts), { maxOutputLength: MAX_CAPSULE_JSON_BYTES }).toString("utf8");
     const parsed = JSON.parse(json) as { v?: unknown; capsule?: AgentChatCrossMachineHandoffCapsule; transcriptEnd?: unknown };
@@ -248,8 +254,11 @@ async function restoreCloudCli(deps: CloudChatRestoreDeps, args: CloudChatRestor
   if (!deps.restoreCli) return null;
   const keys = args.fromMachineKey === machineKey ? [machineKey] : [args.fromMachineKey, machineKey];
   for (const key of keys) {
-    const copy = await api.savedSession(key, args.chatId).catch(() => null);
-    const capsule = (await readCapsule(api, key, args.chatId, logger, "cli"))?.capsule ?? null;
+    const [copy, foundCapsule] = await Promise.all([
+      api.savedSession(key, args.chatId).catch(() => null),
+      readCapsule(api, key, args.chatId, logger, "cli"),
+    ]);
+    const capsule = foundCapsule?.capsule ?? null;
     const toolType = (copy?.session.kind === "cli" ? copy.session.toolType : null) ?? capsule?.cli?.toolType ?? null;
     if (!toolType) continue;
     const restored = await deps.restoreCli({
@@ -290,13 +299,17 @@ export async function restoreCloudChat(
     throw new Error(`${BRAND.NAME} couldn't find this CLI's saved copy, so it can't continue it here.`);
   }
   // A restore that ran before moved the copy here already: read it from here.
+  // Start reading the capsule from `from` concurrently with the transcript on the happy path.
   let from = args.fromMachineKey;
+  const initialCapsulePromise = readCapsule(api, from, args.chatId, logger);
   let saved = await readSavedTranscript(api, from, args.chatId);
   if (!saved && from !== machineKey) {
     saved = await readSavedTranscript(api, machineKey, args.chatId);
     if (saved) from = machineKey;
   }
   if (!saved) {
+    // Avoid unhandled rejection if the speculative capsule read errored (readCapsule already catches).
+    void initialCapsulePromise;
     const cli = await restoreCloudCli(deps, args);
     if (cli) return cli;
     throw new Error(`${BRAND.NAME} couldn't find this chat's saved copy, so it can't continue it here.`);
@@ -305,9 +318,13 @@ export async function restoreCloudChat(
   // key the copy moved from: the move kept it there (`keepCapsule`) until a restore succeeds.
   const forkedFrom = saved.chat.forkedFrom?.chatId === args.chatId ? saved.chat.forkedFrom.machineKey : null;
   let capsuleKey: string | null = from;
-  let found = await readCapsule(api, from, args.chatId, logger);
+  let found = from === args.fromMachineKey
+    ? await initialCapsulePromise
+    : await readCapsule(api, from, args.chatId, logger);
   if (!found && forkedFrom && forkedFrom !== from) {
-    found = await readCapsule(api, forkedFrom, args.chatId, logger);
+    found = forkedFrom === args.fromMachineKey
+      ? await initialCapsulePromise
+      : await readCapsule(api, forkedFrom, args.chatId, logger);
     capsuleKey = forkedFrom;
   }
   if (!found) capsuleKey = null;
@@ -407,7 +424,7 @@ export async function restoreLaneChats(
     .slice(0, LANE_CHATS_MAX);
   const { restoreCli: _cliRestore, ...chatOnly } = deps;
   let restored = 0;
-  for (const row of lost) {
+  await runWithConcurrency(lost, 3, async (row) => {
     try {
       await restoreCloudChat(chatOnly, {
         fromMachineKey: row.machineKey,
@@ -422,6 +439,6 @@ export async function restoreLaneChats(
     } catch (error) {
       logger.warn("cloud.lane_chat_restore_failed", { chatId: row.chatId, error: errorText(error) });
     }
-  }
+  });
   return restored;
 }

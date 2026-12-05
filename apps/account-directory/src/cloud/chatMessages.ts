@@ -1,4 +1,5 @@
 import { noteOutsideAgentWork } from "./adPrice";
+import { runWithConcurrency } from "./concurrency";
 import type { GravityEnv } from "./gravity";
 import {
   CLOUD_CHAT_MESSAGE_MAX_CHARS,
@@ -616,8 +617,10 @@ async function attachmentsUploaded(env: CloudEnv, userId: string, attachments: C
   if (!attachments.length) return null;
   const bucket = env.CLOUD_CHATS;
   if (!bucket) return "DAEX Cloud can't keep files right now. Send without them.";
-  for (const file of attachments) {
-    const head = await bucket.head(`launches/${userId}/${file.launchId}/${file.fileId}`);
+  const heads = await Promise.all(attachments.map((file) => bucket.head(`launches/${userId}/${file.launchId}/${file.fileId}`)));
+  for (let index = 0; index < attachments.length; index += 1) {
+    const file = attachments[index]!;
+    const head = heads[index];
     if (!head || head.size !== file.sizeBytes) return `Upload "${file.name}" first, then send the message.`;
   }
   return null;
@@ -648,14 +651,21 @@ async function copyFilesToLaunch(env: CloudEnv, userId: string, attachments: Clo
   if (!bucket) return badRequest("DAEX Cloud can't keep files right now. Send without them.");
   // The copies count against the account's drafts like an upload: a refused start leaves them until the draft expires.
   if (!await insertDraft(env, userId, launchId, attachments.reduce((total, file) => total + file.sizeBytes, 0), now)) return draftsFull(userId);
-  for (const file of attachments) {
-    const object = await bucket.get(r2KeyOf(userId, file.launchId, file.fileId));
-    // The draft holds the sizes the message named: a file replaced since is not copied.
-    if (!object || object.size !== file.sizeBytes) return badRequest(`Upload "${file.name}" first, then send the message.`);
+  const fetched = await Promise.all(attachments.map(async (file) => ({
+    file,
+    object: await bucket.get(r2KeyOf(userId, file.launchId, file.fileId)),
+  })));
+  const missing = fetched.find(({ file, object }) => !object || object.size !== file.sizeBytes);
+  if (missing) {
+    await Promise.all(fetched.map(({ object }) => object?.body?.cancel?.().catch(() => undefined)));
+    return badRequest(`Upload "${missing.file.name}" first, then send the message.`);
+  }
+  await runWithConcurrency(fetched, 2, async ({ file, object }) => {
+    if (!object) return;
     await bucket.put(r2KeyOf(userId, launchId, file.fileId), await object.arrayBuffer(), {
       httpMetadata: { contentType: object.httpMetadata?.contentType ?? "application/octet-stream" },
     });
-  }
+  });
   return null;
 }
 
@@ -803,11 +813,13 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
   if (chat.kind !== "cli" && !cloudChatMessageRequiredControlsKept(body.settings, settings)) {
     return fail("update_needed", CONTROLS_NOT_CARRIED_MESSAGE, 409);
   }
-  const keys = await userKeys(env, userId, now);
+  const [keys, repeat] = await Promise.all([
+    userKeys(env, userId, now),
+    readRow(env, userId, chat.machine_key, chat.chat_id, messageId),
+  ]);
   if (!keys) return unavailable();
 
   // The same id again is the same message: its answer, with no second wake.
-  const repeat = await readRow(env, userId, chat.machine_key, chat.chat_id, messageId);
   if (repeat) {
     const routed = repeat.via_launch ? null : await queueComputerOf(env, userId, chat);
     const wake: CloudWakeOutcome = repeat.via_launch
@@ -938,8 +950,10 @@ async function sendThroughLaunch(env: CloudEnv, keys: UserKeys, userId: string, 
     return await addToLaunch(env, keys, userId, chat, input, running, now);
   }
 
-  const lane = await laneFactsForChat(env, userId, chat);
-  const facts = await chat.facts(keys);
+  const [lane, facts] = await Promise.all([
+    laneFactsForChat(env, userId, chat),
+    chat.facts(keys),
+  ]);
   const provider = input.provider ?? facts.provider;
   // A CLI needs no model: the computer restores it from its capsule with its own settings, or starts it fresh.
   const modelId = input.modelId ?? facts.model ?? (chat.kind === "cli" ? "" : null);

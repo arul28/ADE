@@ -13,6 +13,7 @@ import {
   type CloudLaneBackup,
   type CloudLaneBackupFacts,
 } from "./contract";
+import { runWithConcurrency } from "./concurrency";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { openBytes, openJson, sealBytes, sealJson, userKeys, type UserKeys } from "./seal";
 import { callingComputer, segmentsAfter } from "./sessionCopies";
@@ -208,16 +209,19 @@ async function handleStart(request: Request, env: CloudEnv, userId: string, mach
     logCloud("cloud.backup_too_large", { userId, instanceId: computer.instance_id, bytes: total });
     return tooLarge();
   }
-  if ((await accountBytes(env, userId, { machineKey, laneId })) + total > CLOUD_BACKUP_MAX_ACCOUNT_BYTES) {
+  const bucket = bucketOf(env);
+  if (!bucket) return unavailable();
+  const [usedBytes, keys, before] = await Promise.all([
+    accountBytes(env, userId, { machineKey, laneId }),
+    userKeys(env, userId, now),
+    readRow(env, userId, machineKey, laneId),
+  ]);
+  if (usedBytes + total > CLOUD_BACKUP_MAX_ACCOUNT_BYTES) {
     logCloud("cloud.backup_account_full", { userId, limitBytes: CLOUD_BACKUP_MAX_ACCOUNT_BYTES });
     return accountFull();
   }
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
-  const bucket = bucketOf(env);
-  if (!bucket) return unavailable();
   // An upload this lane left unfinished goes first: it holds bytes nobody reads.
-  const before = await readRow(env, userId, machineKey, laneId);
   if (before?.pending_upload_id && before.pending_upload_id !== before.upload_id
     && await claimPendingUpload(env, userId, machineKey, laneId, before.pending_upload_id, null)) {
     await deleteUnder(bucket, uploadPrefix(userId, machineKey, laneId, before.pending_upload_id));
@@ -239,9 +243,12 @@ async function handleStart(request: Request, env: CloudEnv, userId: string, mach
 async function handlePutPart(request: Request, env: CloudEnv, userId: string, machineKey: string, laneId: string, uploadId: string, kind: CloudBackupKind, part: number, now: number): Promise<Response> {
   const declared = Number(request.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > CLOUD_BACKUP_MAX_PART_BYTES) return tooLarge();
-  const computer = await writingComputer(env, request, userId, machineKey, null);
+  const [computer, row, keys] = await Promise.all([
+    writingComputer(env, request, userId, machineKey, null),
+    readRow(env, userId, machineKey, laneId),
+    userKeys(env, userId, now),
+  ]);
   if (!computer) return noComputer();
-  const row = await readRow(env, userId, machineKey, laneId);
   if (!row || row.pending_upload_id !== uploadId || row.pending_at == null || now - row.pending_at > UPLOAD_STALE_MS) {
     return fail("backup_upload_gone", "This upload of the lane's work ended. Start it again.", 409);
   }
@@ -252,7 +259,6 @@ async function handlePutPart(request: Request, env: CloudEnv, userId: string, ma
   // Each part fits inside the size the upload declared for its kind: a computer can't store more than it said.
   const declaredKind = (kind === "bundle" ? row.pending_bundle_bytes : row.pending_patch_bytes) ?? 0;
   if (plain.byteLength > Math.min(CLOUD_BACKUP_MAX_PART_BYTES, declaredKind - (part - 1) * CLOUD_BACKUP_MAX_PART_BYTES)) return tooLarge();
-  const keys = await userKeys(env, userId, now);
   const bucket = bucketOf(env);
   if (!keys || !bucket) return unavailable();
   const prefix = uploadPrefix(userId, machineKey, laneId, uploadId);
@@ -262,48 +268,60 @@ async function handlePutPart(request: Request, env: CloudEnv, userId: string, ma
 
 /** The sizes in R2 of parts 1..n of one kind; null when one is missing. */
 async function storedBytes(bucket: R2Bucket, prefix: string, kind: CloudBackupKind, parts: number): Promise<number | null> {
+  if (parts <= 0) return 0;
+  const partNums = Array.from({ length: parts }, (_, i) => i + 1);
   let total = 0;
-  for (let part = 1; part <= parts; part += 1) {
+  let missing = false;
+  await runWithConcurrency(partNums, 6, async (part) => {
     const head = await bucket.head(partKey(prefix, kind, part));
-    if (!head) return null;
+    if (!head) {
+      missing = true;
+      return;
+    }
     total += Math.max(0, head.size - SEAL_OVERHEAD);
-  }
-  return total;
+  }, () => missing);
+  return missing ? null : total;
 }
 
 async function handleCommit(request: Request, env: CloudEnv, userId: string, machineKey: string, laneId: string, uploadId: string, now: number): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("bad_request", UNREADABLE_REQUEST_MESSAGE, 400);
-  const computer = await writingComputer(env, request, userId, machineKey, body.instanceId);
+  const [computer, row] = await Promise.all([
+    writingComputer(env, request, userId, machineKey, body.instanceId),
+    readRow(env, userId, machineKey, laneId),
+  ]);
   if (!computer) return noComputer();
   const maxParts = Math.ceil(CLOUD_BACKUP_MAX_BYTES / CLOUD_BACKUP_MAX_PART_BYTES) + 1;
   const bundleParts = count(body.bundleParts, maxParts);
   const patchParts = count(body.patchParts, maxParts);
   if (!bundleParts || patchParts == null) return fail("bad_request", UNREADABLE_REQUEST_MESSAGE, 400);
-  const row = await readRow(env, userId, machineKey, laneId);
   if (!row || row.pending_upload_id !== uploadId) return fail("backup_upload_gone", "This upload of the lane's work ended. Start it again.", 409);
   const bucket = bucketOf(env);
   if (!bucket) return unavailable();
   const prefix = uploadPrefix(userId, machineKey, laneId, uploadId);
-  // The sizes in R2 are the truth, not the counts the computer sent.
-  const bundleBytes = await storedBytes(bucket, prefix, "bundle", bundleParts);
-  const patchBytes = await storedBytes(bucket, prefix, "patch", patchParts);
+  // The sizes in R2 are the truth, not the counts the computer sent. Read bundle/patch sizes,
+  // account byte total, and prefix listing concurrently.
+  const [bundleBytes, patchBytes, usedBytes, listed] = await Promise.all([
+    storedBytes(bucket, prefix, "bundle", bundleParts),
+    storedBytes(bucket, prefix, "patch", patchParts),
+    accountBytes(env, userId, { machineKey, laneId }),
+    bucket.list({ prefix, limit: 1000 }),
+  ]);
   // All of what the upload declared, not a part of it: a short backup could not be restored.
   if (bundleBytes == null || patchBytes == null || bundleBytes === 0
     || bundleBytes !== row.pending_bundle_bytes || patchBytes !== (row.pending_patch_bytes ?? 0)) {
     return fail("backup_incomplete", "Some parts of this lane's saved work are missing. Upload it again.", 409);
   }
   if (bundleBytes + patchBytes > CLOUD_BACKUP_MAX_BYTES) return tooLarge();
-  if ((await accountBytes(env, userId, { machineKey, laneId })) + bundleBytes + patchBytes > CLOUD_BACKUP_MAX_ACCOUNT_BYTES) return accountFull();
+  if (usedBytes + bundleBytes + patchBytes > CLOUD_BACKUP_MAX_ACCOUNT_BYTES) return accountFull();
   // Parts past the counts (a retry that sent fewer) are not part of the backup.
-  const listed = await bucket.list({ prefix, limit: 1000 });
   const extra = listed.objects.map((object) => object.key).filter((key) => {
     const [kind, part] = key.slice(prefix.length).split("/");
     const n = Number(part);
     return !(kind === "bundle" && n >= 1 && n <= bundleParts) && !(kind === "patch" && n >= 1 && n <= patchParts);
   });
   if (extra.length) await bucket.delete(extra);
-  const committed = await env.DB.prepare(`
+  const committedRow = await env.DB.prepare(`
     update cloud_lane_backups set
       instance_id = ?, upload_id = pending_upload_id, r2_prefix = ?, fingerprint = pending_fingerprint, facts_sealed = pending_facts_sealed,
       bundle_bytes = ?, patch_bytes = ?, bundle_parts = ?, patch_parts = ?, saved_at = ?,
@@ -312,28 +330,36 @@ async function handleCommit(request: Request, env: CloudEnv, userId: string, mac
       pending_fingerprint = null, pending_facts_sealed = null, pending_at = null,
       updated_at = ?
     where user_id = ? and machine_key = ? and lane_id = ? and pending_upload_id = ?
-  `).bind(computer.instance_id, prefix, bundleBytes, patchBytes, bundleParts, patchParts, now, now, userId, machineKey, laneId, uploadId).run();
-  if ((committed.meta?.changes ?? 0) !== 1) return fail("backup_upload_gone", "This upload of the lane's work ended. Start it again.", 409);
-  // The backup it replaces goes only now that the new one is whole.
-  if (row.upload_id && row.upload_id !== uploadId) await deleteUnder(bucket, uploadPrefix(userId, machineKey, laneId, row.upload_id));
-  // A backup of this lane from another machine that this computer applied is in the new one now.
-  const replaced = (await env.DB.prepare("select user_id, machine_key, lane_id, upload_id, pending_upload_id from cloud_lane_backups where user_id = ? and lane_id = ? and machine_key <> ? and restored_by_machine_key = ?")
-    .bind(userId, laneId, machineKey, machineKey).all<BackupRow>()).results ?? [];
+    returning *
+  `).bind(computer.instance_id, prefix, bundleBytes, patchBytes, bundleParts, patchParts, now, now, userId, machineKey, laneId, uploadId).first<BackupRow>();
+  if (!committedRow) return fail("backup_upload_gone", "This upload of the lane's work ended. Start it again.", 409);
+  // The backup it replaces goes only now that the new one is whole; overlap its deletion with
+  // checking replaced backups from other machines and loading keys for the manifest answer.
+  const [, replacedResult, keys] = await Promise.all([
+    row.upload_id && row.upload_id !== uploadId
+      ? deleteUnder(bucket, uploadPrefix(userId, machineKey, laneId, row.upload_id))
+      : Promise.resolve(),
+    env.DB.prepare("select user_id, machine_key, lane_id, upload_id, pending_upload_id from cloud_lane_backups where user_id = ? and lane_id = ? and machine_key <> ? and restored_by_machine_key = ?")
+      .bind(userId, laneId, machineKey, machineKey).all<BackupRow>(),
+    userKeys(env, userId, now),
+  ]);
+  const replaced = replacedResult.results ?? [];
   for (const old of replaced) await deleteRestoredBackup(env, old, machineKey);
   logCloud("cloud.backup_saved", { userId, instanceId: computer.instance_id, bytes: bundleBytes + patchBytes, bundleParts, patchParts });
-  const keys = await userKeys(env, userId, now);
-  const manifest = await manifestOf(keys, (await readRow(env, userId, machineKey, laneId))!);
+  const manifest = await manifestOf(keys, committedRow);
   return manifest ? json(manifest) : unavailable();
 }
 
 async function handleReadPart(request: Request, env: CloudEnv, userId: string, machineKey: string, laneId: string, kind: CloudBackupKind, part: number, now: number): Promise<Response> {
   // The bundle is the exact restore, for a computer or the desktop; a browser downloads the patch.
   if (kind === "bundle" && fromBrowser(request)) return notFound();
-  const row = await readRow(env, userId, machineKey, laneId);
+  const [row, keys] = await Promise.all([
+    readRow(env, userId, machineKey, laneId),
+    userKeys(env, userId, now),
+  ]);
   const parts = kind === "bundle" ? row?.bundle_parts ?? 0 : row?.patch_parts ?? 0;
   if (!row || !row.upload_id || !row.r2_prefix || part > parts) return notFound();
   const bucket = bucketOf(env);
-  const keys = await userKeys(env, userId, now);
   if (!bucket || !keys) return unavailable();
   const object = await bucket.get(partKey(row.r2_prefix, kind, part));
   const opened = object ? await openBytes(keys.aes, backupPartAad(userId, machineKey, laneId, row.upload_id, kind, part), new Uint8Array(await object.arrayBuffer())) : null;

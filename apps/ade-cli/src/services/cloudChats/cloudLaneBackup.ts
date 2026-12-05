@@ -38,6 +38,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
+import { runWithConcurrency } from "../../../../desktop/src/shared/concurrency";
 import path from "node:path";
 import {
   CLOUD_BACKUP_GITHUB_UNREACHABLE_SENTENCE,
@@ -260,9 +261,15 @@ export async function packLaneBackup(lane: BackupLane, read: LaneWorkRead): Prom
     const bundlePath = path.join(tempDir, "lane.bundle");
     const patchPath = path.join(tempDir, "lane.patch");
     // Leaving out what the prerequisites reach is leaving out all GitHub has: every path from the lane's work into it passes one of them.
-    await git(cwd, ["bundle", "create", "--quiet", bundlePath, ref, ...(prerequisites.length ? ["--not", ...prerequisites] : [])]);
-    // To a file: a text file that isn't UTF-8 must keep its bytes.
-    await git(cwd, ["-c", "core.quotePath=false", "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", `--output=${patchPath}`, baseSha, head]);
+    // Both `bundle create` and `diff --binary` are read-only against the same committed ref and base, so run them concurrently.
+    // Settle both before `finally` deletes the temp ref and directory so a failure in one never races the other's cleanup.
+    const settled = await Promise.allSettled([
+      git(cwd, ["bundle", "create", "--quiet", bundlePath, ref, ...(prerequisites.length ? ["--not", ...prerequisites] : [])]),
+      // To a file: a text file that isn't UTF-8 must keep its bytes.
+      git(cwd, ["-c", "core.quotePath=false", "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", `--output=${patchPath}`, baseSha, head]),
+    ]);
+    const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
+    if (failed) throw failed.reason;
     const bundleBytes = fs.statSync(bundlePath).size;
     const patchBytes = fs.existsSync(patchPath) ? fs.statSync(patchPath).size : 0;
     if (bundleBytes + patchBytes > CLOUD_BACKUP_MAX_BYTES) throw new LaneBackupRefused(CLOUD_BACKUP_TOO_LARGE_SENTENCE, "too_large");
@@ -292,6 +299,24 @@ function partsOf(bytes: Buffer, partBytes: number): Buffer[] {
   return parts;
 }
 
+const BACKUP_PART_CONCURRENCY = 4;
+
+/** Downloads numbered backup bundle parts with bounded concurrency, preserving part order. */
+async function readBackupBundleParts(
+  api: Pick<CloudApiClient, "readLaneBackupPart">,
+  machineKey: string,
+  laneId: string,
+  bundleParts: number,
+): Promise<Buffer> {
+  if (bundleParts <= 0) return Buffer.alloc(0);
+  const partNums = Array.from({ length: bundleParts }, (_, i) => i + 1);
+  const chunks = new Array<Buffer>(bundleParts);
+  await runWithConcurrency(partNums, BACKUP_PART_CONCURRENCY, async (part, index) => {
+    chunks[index] = Buffer.from(await api.readLaneBackupPart(machineKey, laneId, "bundle", part));
+  });
+  return Buffer.concat(chunks);
+}
+
 /** Uploads one lane's backup; the server replaces the old one only at the commit. */
 export async function uploadLaneBackup(api: CloudApiClient, args: { machineKey: string; instanceId: string; laneId: string; fingerprint: string; pack: LaneBackupPack }): Promise<CloudLaneBackup> {
   const { machineKey, instanceId, laneId, pack } = args;
@@ -304,11 +329,13 @@ export async function uploadLaneBackup(api: CloudApiClient, args: { machineKey: 
   });
   const bundleParts = partsOf(pack.bundle, started.partBytes);
   const patchParts = partsOf(pack.patch, started.partBytes);
-  for (const [kind, parts] of [["bundle", bundleParts], ["patch", patchParts]] as const) {
-    for (let index = 0; index < parts.length; index += 1) {
-      await api.putLaneBackupPart(machineKey, laneId, started.uploadId, kind, index + 1, instanceId, parts[index]!);
-    }
-  }
+  const tasks: Array<{ kind: "bundle" | "patch"; part: number; bytes: Buffer }> = [
+    ...bundleParts.map((bytes, index) => ({ kind: "bundle" as const, part: index + 1, bytes })),
+    ...patchParts.map((bytes, index) => ({ kind: "patch" as const, part: index + 1, bytes })),
+  ];
+  await runWithConcurrency(tasks, BACKUP_PART_CONCURRENCY, async (task) => {
+    await api.putLaneBackupPart(machineKey, laneId, started.uploadId, task.kind, task.part, instanceId, task.bytes);
+  });
   return await api.commitLaneBackup(machineKey, laneId, started.uploadId, { instanceId, bundleParts: bundleParts.length, patchParts: patchParts.length });
 }
 
@@ -489,9 +516,7 @@ export async function restoreLaneBackupIfNeeded(args: {
     return "kept_branch_differs";
   }
   // Every part, checked against the size the server committed.
-  const chunks: Buffer[] = [];
-  for (let part = 1; part <= backup.bundleParts; part += 1) chunks.push(Buffer.from(await api.readLaneBackupPart(backup.machineKey, laneId, "bundle", part)));
-  const content = Buffer.concat(chunks);
+  const content = await readBackupBundleParts(api, backup.machineKey, laneId, backup.bundleParts);
   if (content.byteLength !== backup.bundleBytes) throw new Error("This lane's saved work arrived damaged.");
   const current = await resolveCommit(cwd, "HEAD");
   if (!current) return "failed";
@@ -675,9 +700,7 @@ export async function prepareLaneBranchFromBackup(args: {
   }
   // A retry: an earlier attempt made the branch from this backup, so it is still not published.
   if (local) return local === backup.headSha ? { created: true, branch } : { created: false };
-  const chunks: Buffer[] = [];
-  for (let part = 1; part <= backup.bundleParts; part += 1) chunks.push(Buffer.from(await args.api.readLaneBackupPart(backup.machineKey, args.laneId, "bundle", part)));
-  const content = Buffer.concat(chunks);
+  const content = await readBackupBundleParts(args.api, backup.machineKey, args.laneId, backup.bundleParts);
   if (content.byteLength !== backup.bundleBytes) throw new Error("This lane's saved work arrived damaged.");
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-restore-"));
   const tempRef = `refs/ade-restore/${refKey(args.laneId)}/branch`;

@@ -7,6 +7,7 @@ import {
   type CloudCapsuleManifest,
   type CloudCapsulePartResult,
 } from "./contract";
+import { runWithConcurrency } from "./concurrency";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { openBytes, sealBytes, userKeys } from "./seal";
 import { callingComputer, segmentsAfter } from "./sessionCopies";
@@ -189,11 +190,14 @@ async function handlePutPart(request: Request, env: CloudEnv, bucket: R2Bucket, 
   const isNew = part > upload.parts;
   const bytesAfter = upload.bytes + (isNew ? plain.byteLength : 0);
   if (bytesAfter > CLOUD_CAPSULE_MAX_BYTES) return tooLarge();
-  if ((await accountBytes(env, userId, { machineKey, chatId })) + bytesAfter > CLOUD_CAPSULE_MAX_ACCOUNT_BYTES) {
+  const [usedBytes, keys] = await Promise.all([
+    accountBytes(env, userId, { machineKey, chatId }),
+    userKeys(env, userId, now),
+  ]);
+  if (usedBytes + bytesAfter > CLOUD_CAPSULE_MAX_ACCOUNT_BYTES) {
     logCloud("cloud.capsule_account_full", { userId, limitBytes: CLOUD_CAPSULE_MAX_ACCOUNT_BYTES });
     return accountFull();
   }
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
   const key = partKey(upload.prefix, part);
   await bucket.put(key, await sealBytes(keys.aes, partAad(userId, machineKey, chatId, part), plain));
@@ -239,15 +243,28 @@ async function handleCommit(request: Request, env: CloudEnv, bucket: R2Bucket, u
   }
   const pending = row.pending_r2_key!;
   if (parts !== row.pending_parts) return fail("capsule_incomplete", "Some parts of this saved session copy are missing. Upload it again from part 1.", 409);
-  // The sizes in R2 are the truth, not the count the computer sent.
-  let total = 0;
-  for (let part = 1; part <= parts; part += 1) {
-    const head = await bucket.head(partKey(pending, part));
-    if (!head) return fail("capsule_incomplete", "Some parts of this saved session copy are missing. Upload it again from part 1.", 409);
-    total += Math.max(0, head.size - SEAL_OVERHEAD);
+  // The sizes in R2 are the truth, not the count the computer sent. Check parts in bounded parallel
+  // while reading the account's current byte total.
+  const partNums = Array.from({ length: parts }, (_, i) => i + 1);
+  const headSizes = new Array<number | null>(parts).fill(null);
+  let missingPart = false;
+  const [usedBytes] = await Promise.all([
+    accountBytes(env, userId, { machineKey, chatId }),
+    runWithConcurrency(partNums, 6, async (part) => {
+      const head = await bucket.head(partKey(pending, part));
+      if (!head) {
+        missingPart = true;
+        return;
+      }
+      headSizes[part - 1] = Math.max(0, head.size - SEAL_OVERHEAD);
+    }, () => missingPart),
+  ]);
+  if (missingPart || headSizes.some((size) => size == null)) {
+    return fail("capsule_incomplete", "Some parts of this saved session copy are missing. Upload it again from part 1.", 409);
   }
+  const total = headSizes.reduce<number>((sum, size) => sum + (size ?? 0), 0);
   if (total > CLOUD_CAPSULE_MAX_BYTES) return tooLarge();
-  if ((await accountBytes(env, userId, { machineKey, chatId })) + total > CLOUD_CAPSULE_MAX_ACCOUNT_BYTES) return accountFull();
+  if (usedBytes + total > CLOUD_CAPSULE_MAX_ACCOUNT_BYTES) return accountFull();
   // One write switches the capsule to the new parts, and records the capsule it replaced to sweep;
   // the older capsule read until here.
   const replacedParts = row.r2_key !== pending ? partsOf(row.r2_key) : null;
@@ -264,20 +281,40 @@ async function handleCommit(request: Request, env: CloudEnv, bucket: R2Bucket, u
   ]);
   if ((results[results.length - 1]?.meta?.changes ?? 0) !== 1) return fail("capsule_incomplete", "This saved session copy changed while it was committed. Upload it again from part 1.", 409);
   // The capsule it replaced: its parts go only now. Parts past the count are from an older, longer upload.
-  if (replacedParts) await sweep(env, [replacedParts]);
-  const listed = await bucket.list({ prefix: `${pending}part/`, limit: 1000 });
+  const [listed] = await Promise.all([
+    bucket.list({ prefix: `${pending}part/`, limit: 1000 }),
+    replacedParts ? sweep(env, [replacedParts]) : Promise.resolve(),
+  ]);
   const stale = listed.objects.map((object) => object.key).filter((key) => Number(key.slice(key.lastIndexOf("/") + 1)) > parts);
   if (stale.length) await bucket.delete(stale);
   logCloud("cloud.capsule_committed", { userId, instanceId: computer.instance_id, parts, bytes: total, transportKind });
-  return json(manifestOf((await readRow(env, userId, machineKey, chatId))!));
+  return json(manifestOf({
+    ...row,
+    instance_id: row.pending_instance_id ?? row.instance_id,
+    lane_id: laneId,
+    provider,
+    transport_kind: transportKind,
+    session_kind: sessionKind,
+    r2_key: pending,
+    parts,
+    bytes: total,
+    committed_at: now,
+    updated_at: now,
+    pending_r2_key: null,
+    pending_parts: 0,
+    pending_bytes: 0,
+    pending_instance_id: null,
+  }));
 }
 
 async function handleReadPart(env: CloudEnv, bucket: R2Bucket, userId: string, machineKey: string, chatId: string, part: number, now: number): Promise<Response> {
-  const row = await readRow(env, userId, machineKey, chatId);
+  const [row, keys] = await Promise.all([
+    readRow(env, userId, machineKey, chatId),
+    userKeys(env, userId, now),
+  ]);
   if (!row || row.committed_at == null || part > row.parts) return notFound();
-  const object = await bucket.get(partKey(row.r2_key, part));
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
+  const object = await bucket.get(partKey(row.r2_key, part));
   const opened = object ? await openBytes(keys.aes, partAad(userId, machineKey, chatId, part), new Uint8Array(await object.arrayBuffer())) : null;
   if (!opened) {
     logCloud("cloud.capsule_part_unreadable", { userId, machineKey, part });

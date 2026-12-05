@@ -119,12 +119,14 @@ export async function listGitSummaries(
 async function handlePut(request: Request, env: CloudEnv, userId: string, machineKey: string, laneId: string, now: number): Promise<Response> {
   const body = await readCappedJson(request, CLOUD_GIT_SUMMARY_MAX_BYTES + BODY_OVERHEAD_BYTES);
   if (!body.ok) return body.tooLarge ? fail("summary_too_large", "That Git summary is too large to save.", 413) : unreadable();
-  const computer = await callingComputer(env, request, userId, body.value.instanceId);
+  const [computer, keys] = await Promise.all([
+    callingComputer(env, request, userId, body.value.instanceId),
+    userKeys(env, userId, now),
+  ]);
   if (!computer) return fail("not_found", "DAEX Cloud has no such computer.", 404);
   const summary = readSummaryInput(body.value.summary);
   if (!summary) return unreadable();
   const projectKey = text(body.value.projectKey, 300);
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
   const sealed = await sealJson(keys, summaryAad(userId, machineKey, laneId), summary);
   // An older read never replaces a newer one.
@@ -166,10 +168,12 @@ export async function routeGitSummaries(request: Request, url: URL, path: string
   if (segments.length !== 2 || !machineKey || !laneId || !ROW_ID.test(machineKey) || !ROW_ID.test(laneId)) return notFound();
   if (request.method === "PUT") return handlePut(request, env, userId, machineKey, laneId, now);
   if (request.method !== "GET") return notFound();
-  const row = await env.DB.prepare("select * from cloud_git_summaries where user_id = ? and machine_key = ? and lane_id = ?")
-    .bind(userId, machineKey, laneId).first<GitRow>();
+  const [row, keys] = await Promise.all([
+    env.DB.prepare("select * from cloud_git_summaries where user_id = ? and machine_key = ? and lane_id = ?")
+      .bind(userId, machineKey, laneId).first<GitRow>(),
+    userKeys(env, userId, now),
+  ]);
   if (!row) return notFound();
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
   const summary = await summaryOf(keys, row);
   return summary ? json(summary) : fail("summary_unreadable", "This Git summary can't be read right now.", 503);

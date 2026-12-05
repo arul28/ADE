@@ -283,7 +283,12 @@ const definitelyRefused = (answer: Response): boolean => answer.status !== 502 &
  * the reply. `reason` is `failover` when the phone started past the route's
  * first provider.
  */
-export async function startOnRoute(env: CloudEnv, route: PhoneRoute, userId: string, input: StartInput): Promise<
+export async function startOnRoute(
+  env: CloudEnv,
+  route: PhoneRoute,
+  userId: string,
+  input: StartInput,
+): Promise<
   { started: { session: PhoneSession; reused: boolean }; provider: CloudPhoneProvider; reason: PhoneRoute["reason"] | "failover" } | Response
 > {
   const answer = await startAlongRoute(env, route, userId, input);
@@ -295,7 +300,12 @@ export async function startOnRoute(env: CloudEnv, route: PhoneRoute, userId: str
   return answer;
 }
 
-async function startAlongRoute(env: CloudEnv, route: PhoneRoute, userId: string, input: StartInput): Promise<
+async function startAlongRoute(
+  env: CloudEnv,
+  route: PhoneRoute,
+  userId: string,
+  input: StartInput,
+): Promise<
   { started: { session: PhoneSession; reused: boolean }; provider: CloudPhoneProvider; reason: PhoneRoute["reason"] | "failover" } | Response
 > {
   let refused: Response | null = null;

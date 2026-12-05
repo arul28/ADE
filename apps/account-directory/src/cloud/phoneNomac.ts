@@ -13,6 +13,7 @@ import { CLOUD_PHONE_IDLE_SECONDS } from "../../../desktop/src/shared/cloudPhone
 import type { CloudEnv } from "./store";
 import { withoutPhoneProviderNames } from "./contract";
 import { fail } from "./http";
+import { cachedHmacSha256Key } from "./seal";
 import { reportCloudFailure } from "./store";
 import {
   LIVE_STATES,
@@ -142,18 +143,19 @@ const base64url = (bytes: Uint8Array): string => {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 };
 
+const nomacEncoder = new TextEncoder();
+
 /**
  * NoMac's visitor signature (HS256 over `{ sub, sid, iat, exp }` with the
  * `nme_` embed secret), for a view link's `#visitor=` (`nomacViewLink`). It
  * lives `VISITOR_SECONDS`.
  */
 async function signNomacVisitor(secret: string, sessionId: string, visitor: string, now: number): Promise<string> {
-  const encoder = new TextEncoder();
   const issued = Math.floor(now / 1000);
-  const header = base64url(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
-  const payload = base64url(encoder.encode(JSON.stringify({ sub: visitor, sid: sessionId, iat: issued, exp: issued + VISITOR_SECONDS })));
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${header}.${payload}`)));
+  const header = base64url(nomacEncoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const payload = base64url(nomacEncoder.encode(JSON.stringify({ sub: visitor, sid: sessionId, iat: issued, exp: issued + VISITOR_SECONDS })));
+  const key = await cachedHmacSha256Key(secret);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, nomacEncoder.encode(`${header}.${payload}`)));
   return `${header}.${payload}.${base64url(mac)}`;
 }
 
@@ -255,8 +257,8 @@ export async function nomacSignatureValid(secret: string, header: string | null,
   const t = Number(parts.get("t"));
   const given = parts.get("v1") ?? "";
   if (!Number.isFinite(t) || Math.abs(now / 1000 - t) > WEBHOOK_TOLERANCE_SECONDS || !/^[0-9a-f]{64}$/i.test(given)) return false;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const expected = hexOf(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${parts.get("t")}.${raw}`)));
+  const key = await cachedHmacSha256Key(secret);
+  const expected = hexOf(await crypto.subtle.sign("HMAC", key, nomacEncoder.encode(`${parts.get("t")}.${raw}`)));
   let diff = 0;
   for (let index = 0; index < expected.length; index += 1) diff |= expected.charCodeAt(index) ^ given.toLowerCase().charCodeAt(index);
   return diff === 0;

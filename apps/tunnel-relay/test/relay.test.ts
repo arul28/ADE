@@ -36,14 +36,23 @@ const CONTROL_EPOCH = "e".repeat(32);
 class FakeStorage {
   private map = new Map<string, unknown>();
   private alarm: number | null = null;
+  getAlarmCalls = 0;
   setAlarmCalls = 0;
-  async get<T>(key: string): Promise<T | undefined> {
+  async get<T>(key: string | string[]): Promise<T | Map<string, T> | undefined> {
+    if (Array.isArray(key)) {
+      const result = new Map<string, T>();
+      for (const item of key) {
+        if (this.map.has(item)) result.set(item, this.map.get(item) as T);
+      }
+      return result;
+    }
     return this.map.get(key) as T | undefined;
   }
   async put(key: string, value: unknown): Promise<void> {
     this.map.set(key, value);
   }
   async getAlarm(): Promise<number | null> {
+    this.getAlarmCalls += 1;
     return this.alarm;
   }
   async setAlarm(time: number): Promise<void> {
@@ -71,6 +80,9 @@ class FakeSocket {
       legacyBuffered?: true;
       legacyStateUnknown?: true;
       correlationId?: string;
+      waitingHostUntil?: number;
+      pipeKind?: string;
+      pipePath?: string;
       ts: number;
     },
   ) {}
@@ -109,10 +121,18 @@ class FakeState {
       established?: boolean;
       legacyBuffered?: boolean;
       correlationId?: string;
+      waitingHostUntil?: number;
+      pipeKind?: string;
+      pipePath?: string;
     } = {},
   ): FakeSocket {
     const epoch = options.epoch ?? CONTROL_EPOCH;
-    const tags = [role, ...(id ? [`conn:${id}`] : []), ...(options.omitEpoch ? [] : [`epoch:${epoch}`])];
+    const tags = [
+      role,
+      ...(id ? [`conn:${id}`] : []),
+      ...(options.omitEpoch ? [] : [`epoch:${epoch}`]),
+      ...(options.waitingHostUntil != null ? ["waiting_host"] : []),
+    ];
     const socket = new FakeSocket(tags, {
       role,
       id,
@@ -121,6 +141,9 @@ class FakeState {
       ...(options.established ? { established: true } : {}),
       ...(options.legacyBuffered ? { legacyBuffered: true as const } : {}),
       ...(options.correlationId ? { correlationId: options.correlationId } : {}),
+      ...(options.waitingHostUntil != null ? { waitingHostUntil: options.waitingHostUntil } : {}),
+      ...(options.pipeKind ? { pipeKind: options.pipeKind } : {}),
+      ...(options.pipePath ? { pipePath: options.pipePath } : {}),
       ts,
     });
     this.sockets.push(socket);
@@ -155,6 +178,9 @@ function installAcceptSocketStub(durable: TunnelDurableObject, state: FakeState)
         epoch?: string;
         readyVersion?: typeof RELAY_READY_VERSION;
         correlationId?: string;
+        waitingHostUntil?: number;
+        pipeKind?: string;
+        pipePath?: string;
       },
       afterAccept?: (socket: WebSocket) => void,
     ) => Promise<Response>;
@@ -164,6 +190,9 @@ function installAcceptSocketStub(durable: TunnelDurableObject, state: FakeState)
       epoch: attachment.epoch,
       readyVersion: attachment.readyVersion,
       correlationId: attachment.correlationId,
+      waitingHostUntil: attachment.waitingHostUntil,
+      pipeKind: attachment.pipeKind,
+      pipePath: attachment.pipePath,
     });
     afterAccept?.(socket as unknown as WebSocket);
     return new Response(null, { status: 200 });
@@ -1225,5 +1254,91 @@ describe("durable socket lifecycle", () => {
     expect(response.status).toBe(200);
     expect(client?.closes).toEqual([{ code: CLOSE_HOST_OFFLINE, reason: "host offline" }]);
     expect(storage.setAlarmCalls).toBe(0);
+  });
+
+  it("holds a ready-v2 waitMs client while host is offline and pairs it immediately when host connects", async () => {
+    const { durable, state, storage } = makeDoHarness();
+    await storage.put("secret", SECRET);
+    installAcceptSocketStub(durable, state);
+
+    const connectRes = await durable.fetch(
+      new Request(`https://relay.test/connect/${MACHINE_KEY}?ready=2&waitMs=15000`, {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    expect(connectRes.status).toBe(200);
+    const client = state.sockets.find((socket) => socket.tags.includes("client"))!;
+    expect(client.closes).toEqual([]);
+    expect(client.sent).toEqual([JSON.stringify({ t: "accepted", v: RELAY_READY_VERSION })]);
+    expect(storage.setAlarmCalls).toBe(1);
+
+    // Host comes online: the waiting client is paired immediately with an open frame.
+    const ts = String(Math.floor(Date.now() / 1_000));
+    const sig = await hmacSha256Hex(SECRET, buildHostSignatureBase(MACHINE_KEY, CONTROL_EPOCH, ts));
+    const hostRes = await durable.fetch(
+      new Request(`https://relay.test/host/${MACHINE_KEY}?epoch=${CONTROL_EPOCH}&ts=${ts}&sig=${sig}`, {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    expect(hostRes.status).toBe(200);
+    const control = state.sockets.find((socket) => socket.tags.includes("control"))!;
+    expect(control.sent).toHaveLength(1);
+    const open = JSON.parse(control.sent[0] as string) as { t: string; id: string; epoch: string; readyVersion: number };
+    expect(open).toMatchObject({ t: "open", epoch: CONTROL_EPOCH, readyVersion: RELAY_READY_VERSION });
+
+    // Waiting client's attachment is now bound to the host's epoch and cleared of waitingHostUntil.
+    const clientAtt = client.deserializeAttachment() as Record<string, unknown>;
+    expect(clientAtt.epoch).toBe(CONTROL_EPOCH);
+    expect(clientAtt.waitingHostUntil).toBeUndefined();
+    expect(clientAtt.id).toBe(open.id);
+  });
+
+  it("closes an expired waitMs client with 4501 on alarm and enforces maxTunnels while waiting", async () => {
+    const { durable, state, storage } = makeDoHarness({ MAX_TUNNELS_PER_MACHINE: "1" } as TunnelRelayEnv);
+    installAcceptSocketStub(durable, state);
+
+    await durable.fetch(
+      new Request(`https://relay.test/connect/${MACHINE_KEY}?ready=2&waitMs=5000`, {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    // Second waiting client exceeds MAX_TUNNELS_PER_MACHINE=1.
+    await durable.fetch(
+      new Request(`https://relay.test/connect/${MACHINE_KEY}?ready=2&waitMs=5000`, {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    const [first, second] = state.sockets.filter((socket) => socket.tags.includes("client"));
+    expect(first?.closes).toEqual([]);
+    expect(second?.closes).toEqual([{ code: 4503, reason: "too many tunnels" }]);
+
+    // Expire the first client's wait deadline (as after hibernation) and run alarm.
+    first!.serializeAttachment({
+      ...(first!.deserializeAttachment() as Record<string, unknown>),
+      waitingHostUntil: Date.now() - 1,
+    });
+    const afterWake = new TunnelDurableObject(
+      state as unknown as DurableObjectState,
+      { MAX_TUNNELS_PER_MACHINE: "1" } as TunnelRelayEnv,
+    );
+    await afterWake.alarm();
+    expect(first?.closes).toEqual([{ code: CLOSE_HOST_OFFLINE, reason: "host offline" }]);
+    expect(storage.setAlarmCalls).toBe(1);
+  });
+
+  it("caches the scheduled alarm across warm connects to avoid redundant storage.getAlarm reads", async () => {
+    const { durable, state, storage } = makeDoHarness();
+    state.addSocket("control");
+    installAcceptSocketStub(durable, state);
+
+    for (let i = 0; i < 5; i += 1) {
+      await durable.fetch(
+        new Request(`https://relay.test/connect/${MACHINE_KEY}?ready=2`, {
+          headers: { Upgrade: "websocket" },
+        }),
+      );
+    }
+    expect(storage.setAlarmCalls).toBe(1);
+    expect(storage.getAlarmCalls).toBe(1);
   });
 });

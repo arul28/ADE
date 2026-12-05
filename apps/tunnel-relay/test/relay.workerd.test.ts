@@ -736,4 +736,42 @@ describe("TunnelDurableObject in workerd", () => {
       }
     }
   });
+
+  it("pairs a hibernated ready-v2 waitMs client immediately when the waking host registers", async () => {
+    const key = "9b".repeat(24);
+    const stub = stubFor(key);
+    await claim(stub, key);
+
+    try {
+      // Client connects BEFORE host is registered, asking to wait up to 10s.
+      const client = await upgrade(stub, `https://relay.test/connect/${key}?ready=${RELAY_READY_VERSION}&waitMs=10000`);
+      expect(await nextMessage(client)).toBe(JSON.stringify({ t: "accepted", v: RELAY_READY_VERSION }));
+
+      // Force DO eviction to prove waiting state survives hibernation cleanly.
+      await evictDurableObject(stub);
+
+      // Waking host connects its control socket: DO wakes and sends `open` immediately.
+      const control = await openControl({ stub, key, epoch: CONTROL_EPOCH });
+      const open = JSON.parse(String(await nextMessage(control))) as { t: string; id: string; epoch: string; readyVersion: number };
+      expect(open).toMatchObject({ t: "open", epoch: CONTROL_EPOCH, readyVersion: RELAY_READY_VERSION });
+
+      const pipe = await openPipe({ stub, key, id: open.id, epoch: CONTROL_EPOCH });
+      const readyPromise = nextMessage(client);
+      control.send(JSON.stringify({ t: "ready", id: open.id, epoch: CONTROL_EPOCH }));
+      expect(await readyPromise).toBe(JSON.stringify({ t: "ready", v: RELAY_READY_VERSION }));
+
+      // Full bidirectional data forwarding works right away.
+      const fromClient = nextMessage(pipe);
+      client.send("hello-after-wake");
+      expect(await fromClient).toBe("hello-after-wake");
+
+      const fromHost = nextMessage(client);
+      pipe.send("welcome-back");
+      expect(await fromHost).toBe("welcome-back");
+    } finally {
+      await runInDurableObject<TunnelDurableObject, void>(stub, (_instance, state) => {
+        for (const socket of state.getWebSockets()) socket.close(1000, "test complete");
+      });
+    }
+  });
 });

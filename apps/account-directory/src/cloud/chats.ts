@@ -250,12 +250,14 @@ async function handlePutPart(request: Request, env: CloudEnv, userId: string, ma
     return fail("part_too_large", "That part of the chat is too large to save.", 413);
   }
   // Called from the computer: only its owner's computers save here.
-  if (!await ownedComputer(env, userId, instanceId)) return fail("not_found", "DAEX Cloud has no such computer.", 404);
-
-  const keys = await userKeys(env, userId, now);
+  const [computer, keys, existing] = await Promise.all([
+    ownedComputer(env, userId, instanceId),
+    userKeys(env, userId, now),
+    copyRow(env, userId, machineKey, chatId),
+  ]);
+  if (!computer) return fail("not_found", "DAEX Cloud has no such computer.", 404);
   if (!keys) return unavailable();
 
-  const existing = await copyRow(env, userId, machineKey, chatId);
   if (!existing && await movedRow(env, userId, machineKey, chatId)) {
     // The chat lives on under the other computer's key: a new copy here would list it twice.
     return fail("chat_moved", "This chat moved to another computer. Save it from there.", 409);
@@ -418,10 +420,12 @@ async function handlePutProof(request: Request, env: CloudEnv, userId: string, m
     return fail("proof_unsupported", "Only WebP, PNG, JPEG and GIF pictures are saved as proof.", 415);
   }
   const source: CloudChatProofSource = request.headers.get(CLOUD_CHAT_PROOF_SOURCE_HEADER)?.trim() === "video" ? "video" : "image";
-  const row = await copyRow(env, userId, machineKey, chatId);
+  const [row, keys] = await Promise.all([
+    copyRow(env, userId, machineKey, chatId),
+    userKeys(env, userId, now),
+  ]);
   // Its own code: the computer stops sending this chat's proof until it saves a new copy.
   if (!row) return fail("copy_not_found", "This chat has no saved copy to keep proof with.", 404);
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
   const prefix = row.r2_key;
   const key = proofKey(prefix, artifactId);
@@ -837,10 +841,13 @@ async function handleGetChat(url: URL, env: CloudEnv, userId: string, machineKey
   const maxReads = limit * PAGE_READS_PER_PART;
   const sealKey = sealKeyOf(row);
   const summaryPromise = openSummary(keys, row);
-  // Fetch & decrypt up to 6 parts concurrently (bounded by `limit - parts.length`
-  // so single-part phone reads still issue exactly 1 R2 GET).
+  // Fetch & decrypt parts in parallel, bounded by how many average-sized parts
+  // fit in the remaining page budget so small-part chats run 6-wide while
+  // multi-MiB chats neither spike Worker RAM nor discard extra R2 Class B GETs.
+  const avgPartBytes = row.last_seq > 0 && row.bytes > 0 ? row.bytes / row.last_seq : 0;
   while (seq >= 1 && parts.length < limit && bytes < PAGE_TARGET_BYTES && reads < maxReads) {
-    const batchCount = Math.min(6, limit - parts.length, maxReads - reads, seq);
+    const estFits = avgPartBytes > 0 ? Math.max(1, Math.ceil((PAGE_TARGET_BYTES - bytes) / avgPartBytes)) : 6;
+    const batchCount = Math.min(6, estFits, limit - parts.length, maxReads - reads, seq);
     const batchSeqs: number[] = [];
     for (let i = 0; i < batchCount; i += 1) batchSeqs.push(seq - i);
     const batchResults = await Promise.all(

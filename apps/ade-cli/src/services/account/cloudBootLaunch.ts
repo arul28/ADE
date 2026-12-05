@@ -600,13 +600,17 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       const joined = await join(deps, sleep);
       if (!joined) return;
     }
-    await deps.afterJoin?.().catch((error: unknown) => {
+    // Start afterJoin (identify + sleep setup + machine-key recording) so it
+    // overlaps with `launchStatus` and `git clone` for chat/lane launches,
+    // while `machine`/`bot` launches await it before reporting `done`.
+    const afterJoinDone = (deps.afterJoin?.() ?? Promise.resolve()).catch((error: unknown) => {
       logger.warn("cloud_boot_launch.after_join_failed", { launchId, error: errorText(error) });
     });
 
     const api = deps.api();
     if (!api) {
       logger.warn("cloud_boot_launch.no_account_server", { launchId });
+      await afterJoinDone;
       return;
     }
     const record = await api.launchStatus(launchId);
@@ -616,6 +620,7 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       // from the account copy): signed in and named on the computer above, it
       // is done. The server takes it from here; a launch left joining would be
       // failed and its computer deleted by the minute cron.
+      await afterJoinDone;
       if (record.state === "cancelled" || record.state === "done" || record.state === "failed") {
         writeState(deps.stateFile, { launchId, phase: "ended" });
         return;
@@ -627,6 +632,7 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       return;
     }
     if (record.state === "cancelled" || record.state === "done" || !record.request) {
+      await afterJoinDone;
       writeState(deps.stateFile, { launchId, phase: "ended" });
       return;
     }
@@ -754,6 +760,7 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       ...(laneChatsOwed ? { laneChatsOwed } : {}),
     });
     logger.info("cloud_boot_launch.handed_off", { launchId, projectId: project.projectId });
+    await afterJoinDone;
   });
 
   const after = readState(deps.stateFile, logger);
@@ -886,7 +893,7 @@ async function join(deps: CloudBootLaunchDeps, sleep: (ms: number) => Promise<vo
         })
       : "closed";
     logger.info("cloud_boot_launch.headless_approval", { launchId, result: opened });
-    if (opened === "signed_in" && await waitSignedIn(deps, login, joinEnds, sleep)) return true;
+    if (opened === "signed_in" && await waitSignedIn(deps, login, joinEnds, sleep, true)) return true;
     // A person has to confirm: one tap in their own browser, a fresh code each 10 minutes, inside the join window.
     // The join's own sign-in link claimed the first code, and an approval page refuses a claimed code ("Sign-in
     // already started"), so the person gets a fresh one from the first round on.
@@ -927,11 +934,14 @@ async function waitSignedIn(
   login: { sessionId: string; intervalSec: number; expiresAt: string },
   joinEnds: number,
   sleep: (ms: number) => Promise<void>,
+  immediate = false,
 ): Promise<boolean> {
   let interval = Math.max(2, login.intervalSec);
   const until = Math.min(Date.parse(login.expiresAt) || Date.now() + 10 * 60_000, joinEnds);
+  let skipNextSleep = immediate;
   while (Date.now() < until) {
-    await sleep(interval * 1_000);
+    if (skipNextSleep) skipNextSleep = false;
+    else await sleep(interval * 1_000);
     let polled: Awaited<ReturnType<CloudBootLaunchDeps["account"]["pollDeviceLogin"]>>;
     try {
       polled = await deps.account.pollDeviceLogin(login.sessionId);
@@ -1382,13 +1392,14 @@ export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: st
         if (status.signedIn) host.onAccountSignedIn?.(status);
         const client = await host.cloudClient();
         if (!client) return;
-        await enableCloudSleep(client, cloudInstanceId, { logger });
-        // Written once the signed-in brain registers, so it is read for up to a minute,
-        // off the launch's path: the clone and the agent don't wait on it.
-        void (async () => {
+        const sleepSetup = enableCloudSleep(client, cloudInstanceId, { logger }).catch((error: unknown) => {
+          logger.warn("cloud_boot_launch.sleep_enable_failed", { error: errorText(error) });
+        });
+        const recordKey = (async () => {
           let machineKey = readRelayMachineKey(host.secretsDir, logger);
-          for (let tries = 0; !machineKey && tries < 20; tries += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 3_000));
+          const delays = [200, 400, 800, 1_500];
+          for (let tries = 0; !machineKey && tries < 24; tries += 1) {
+            await new Promise((resolve) => setTimeout(resolve, delays[tries] ?? 3_000));
             machineKey = readRelayMachineKey(host.secretsDir, logger);
           }
           if (machineKey) await recordCloudMachineKey(client, cloudInstanceId, machineKey, logger);
@@ -1396,6 +1407,7 @@ export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: st
         })().catch((error: unknown) => {
           logger.warn("cloud_boot_launch.machine_key_record_failed", { error: errorText(error) });
         });
+        await Promise.all([sleepSetup, recordKey]);
       },
       hold: host.holdCloudWork ? (run) => host.holdCloudWork!("lane_launch", 30 * 60_000, run) : undefined,
       holdFor: host.holdCloudWork ?? undefined,

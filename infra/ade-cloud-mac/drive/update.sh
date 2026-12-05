@@ -103,7 +103,9 @@ daex_install_bounded() {
 
 daex_update_at_start() {
   local log="$1" newest target result
-  daex_pick
+  if [ -z "${daex_bin:-}" ] || [ -z "${daex_running_version:-}" ]; then
+    daex_pick
+  fi
   newest=$(daex_channel_newest "$daex_running_version")
   [ -n "$newest" ] || echo "$(date -u +%FT%TZ) could not read the channel's newest build" >> "$log"
   target=$newest

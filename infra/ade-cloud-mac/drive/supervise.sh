@@ -4,10 +4,8 @@
 # is the brain's supervisor), the Mac counterpart of
 # infra/ade-cloud/template/ade-entrypoint.sh.
 set -u
-. "$HOME/drive/.daex/env.sh"
 state="$HOME/.daex-boot"
-log="$ADE_HOME/logs/brain-entrypoint.log"
-say() { echo "$(date -u +%FT%TZ) $*" >> "$log"; }
+mkdir -p "$state"
 echo $$ > "$state/supervise.pid"
 
 # The boot's env, kept in this process only: a brain restarted mid-sign-in may
@@ -18,6 +16,8 @@ if [ -f "$state/boot.env" ]; then
   rm -f "$state/boot.env"
 fi
 . "$HOME/drive/.daex/env.sh"
+log="$ADE_HOME/logs/brain-entrypoint.log"
+say() { echo "$(date -u +%FT%TZ) $*" >> "$log"; }
 
 # The login keychain: NoMac makes a new one each session, with this session's
 # password. Unlocked with no timeout, so git, agents and Xcode never wait on a
@@ -47,16 +47,21 @@ fi
 
 base_path=$PATH
 delay=2
+need_pick=0
 while true; do
   # A move holds the brain while its files are copied; a pause older than two
   # hours is one whose desktop quit mid-move.
   while [ -f "$ADE_HOME/brain.paused" ]; do
+    need_pick=1
     find "$ADE_HOME/brain.paused" -mmin +120 -delete 2>/dev/null
     sleep 5
   done
   start=$(date +%s)
   mkdir -p "$ADE_HOME/logs"
-  daex_pick
+  if [ "$need_pick" = 1 ]; then
+    daex_pick
+  fi
+  need_pick=1
   daex_grant_screen "$log"
   say "starting the brain: $daex_bin ($daex_running_version)"
   PATH="${daex_bin%/ade}:$base_path" ADE_RUNTIME_ROOT="$daex_runtime" \

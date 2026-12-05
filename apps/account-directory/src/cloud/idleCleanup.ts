@@ -502,14 +502,17 @@ export async function keepIdleComputer(env: CloudEnv, waitUntil: CloudWaitUntil,
 export async function recordIdleUse(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "idle_claimed_at">, now: number): Promise<"ok" | "deleting" | "unrecorded"> {
   const instanceId = computer.instance_id;
   try {
-    const marked = await env.DB.prepare(`update cloud_computers set last_awake_at = ? where instance_id = ? and deleted_at is null and idle_claimed_at is not null and ${NOT_DELETING_SQL}`)
-      .bind(now, instanceId, now - CLAIM_STALE_MS).run();
-    if ((marked.meta?.changes ?? 0) > 0) {
+    const [marked, checked] = await env.DB.batch([
+      env.DB.prepare(`update cloud_computers set last_awake_at = ? where instance_id = ? and deleted_at is null and idle_claimed_at is not null and ${NOT_DELETING_SQL}`)
+        .bind(now, instanceId, now - CLAIM_STALE_MS),
+      env.DB.prepare("select idle_claimed_at, idle_deleting_at from cloud_computers where instance_id = ? and deleted_at is null")
+        .bind(instanceId),
+    ]);
+    if ((marked?.meta?.changes ?? 0) > 0) {
       logCloud("cloud.idle_cleanup_used_during_save", { instanceId });
       return "ok";
     }
-    const row = await env.DB.prepare("select idle_claimed_at, idle_deleting_at from cloud_computers where instance_id = ? and deleted_at is null")
-      .bind(instanceId).first<Pick<ComputerRow, "idle_claimed_at" | "idle_deleting_at">>();
+    const row = (checked?.results?.[0] as Pick<ComputerRow, "idle_claimed_at" | "idle_deleting_at"> | undefined) ?? null;
     return row?.idle_deleting_at != null && row.idle_deleting_at >= now - CLAIM_STALE_MS ? "deleting" : "ok";
   } catch (error) {
     reportCloudFailure("cloud.idle_cleanup_use_mark_failed", { instanceId, message: error instanceof Error ? error.message : "unknown" });

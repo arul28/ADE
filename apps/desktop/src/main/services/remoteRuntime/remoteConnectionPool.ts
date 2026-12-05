@@ -184,6 +184,8 @@ type RemoteConnectionPoolConnectOptions = {
    * machine's brain (`remoteBrainStart.ts`).
    */
   initiatedBy: RemoteConnectInitiator;
+  /** Optional wait budget (ms) for a waking host on a Relay `/connect/` URL. */
+  relayWaitForHostMs?: number;
 };
 
 function assertRequiredActionRoute(
@@ -708,6 +710,7 @@ export class RemoteConnectionPool {
     ConnectFailureBackoff
   >();
   private readonly disconnectGenerationByTargetId = new Map<string, number>();
+  private readonly pendingDialAbortByTargetId = new Map<string, AbortController>();
   private readonly relayAccountOwnerByTargetId = new Map<string, string>();
   /**
    * Whether each target's host answered connection probes at its last
@@ -884,9 +887,16 @@ export class RemoteConnectionPool {
     } else {
       this.assertConnectNotBackingOff(target.id);
     }
+    const dialAbort = options.relayWaitForHostMs ? new AbortController() : undefined;
+    if (dialAbort) {
+      this.pendingDialAbortByTargetId.set(target.id, dialAbort);
+    }
     const pending = this.bootstrapTarget(target, {
       initiatedBy: options.initiatedBy,
       isAbandoned: this.dialAbandonedCheck(target.id),
+    }, {
+      relayWaitForHostMs: options.relayWaitForHostMs,
+      signal: dialAbort?.signal,
     });
     let entryPromise: Promise<PoolEntry>;
     entryPromise = pending.then(async (entry) => {
@@ -944,20 +954,28 @@ export class RemoteConnectionPool {
     try {
       return await entryPromise;
     } catch (error) {
-      this.entries.delete(target.id);
-      this.pendingDisconnects.delete(target.id);
+      if (this.entries.get(target.id) === entryPromise) {
+        this.entries.delete(target.id);
+        this.pendingDisconnects.delete(target.id);
+        this.relayAccountOwnerByTargetId.delete(target.id);
+      }
       this.resolvedEntryPromises.delete(entryPromise);
-      this.relayAccountOwnerByTargetId.delete(target.id);
-      this.noteConnectFailure(target.id, error, isUserActionConnectFailure(target, error));
-      for (const listener of [...this.dialFailedListeners]) {
-        try {
-          listener(target.id, error);
-        } catch (listenerError) {
-          // Reporting a failed dial must not replace the failure the caller gets.
-          captureError(listenerError, { fingerprint: ["remote-connection-pool", "dial-failed-listener"] });
+      if (!dialAbort?.signal.aborted) {
+        this.noteConnectFailure(target.id, error, isUserActionConnectFailure(target, error));
+        for (const listener of [...this.dialFailedListeners]) {
+          try {
+            listener(target.id, error);
+          } catch (listenerError) {
+            // Reporting a failed dial must not replace the failure the caller gets.
+            captureError(listenerError, { fingerprint: ["remote-connection-pool", "dial-failed-listener"] });
+          }
         }
       }
       throw error;
+    } finally {
+      if (dialAbort && this.pendingDialAbortByTargetId.get(target.id) === dialAbort) {
+        this.pendingDialAbortByTargetId.delete(target.id);
+      }
     }
   }
 
@@ -975,6 +993,7 @@ export class RemoteConnectionPool {
   private async bootstrapTarget(
     target: RemoteRuntimeTarget,
     connect: RemoteConnectIntent,
+    dialOptions?: { relayWaitForHostMs?: number; signal?: AbortSignal },
   ): Promise<PoolEntry> {
     let sshTarget = target;
     let pairedDiagnostic: PairedRuntimeRouteDiagnostic | undefined;
@@ -987,6 +1006,8 @@ export class RemoteConnectionPool {
           appVersion: this.appVersion,
           options: {
             getAccountRelayProof: this.options.getAccountRelayProof,
+            relayWaitForHostMs: dialOptions?.relayWaitForHostMs,
+            signal: dialOptions?.signal,
           },
         });
         if (paired.relayAccountOwnerUserId) {
@@ -1009,6 +1030,9 @@ export class RemoteConnectionPool {
           result: paired.result,
         };
       } catch (error) {
+        if (dialOptions?.signal?.aborted) {
+          throw error;
+        }
         // Paired transport and compatibility failures fall through only when
         // discovery or the user supplied an explicit non-relay SSH route.
         const fallbackTarget = pairedSshFallbackTarget(target, this.pairedStore);
@@ -1832,6 +1856,7 @@ export class RemoteConnectionPool {
   }
 
   async disconnect(targetId: string): Promise<void> {
+    const abortedWaitDial = this.pendingDialAbortByTargetId.has(targetId);
     this.bumpDisconnectGeneration(targetId);
     this.relayAccountOwnerByTargetId.delete(targetId);
     const forwardsClosed = this.closeLocalPortForwardsForTarget(targetId);
@@ -1840,7 +1865,7 @@ export class RemoteConnectionPool {
       await forwardsClosed;
       return;
     }
-    if (this.resolvedEntryPromises.has(existing)) {
+    if (this.resolvedEntryPromises.has(existing) || abortedWaitDial) {
       this.entries.delete(targetId);
       this.resolvedEntryPromises.delete(existing);
       void existing
@@ -2318,6 +2343,11 @@ export class RemoteConnectionPool {
       targetId,
       (this.disconnectGenerationByTargetId.get(targetId) ?? 0) + 1,
     );
+    const dialAbort = this.pendingDialAbortByTargetId.get(targetId);
+    if (dialAbort) {
+      this.pendingDialAbortByTargetId.delete(targetId);
+      dialAbort.abort();
+    }
   }
 }
 

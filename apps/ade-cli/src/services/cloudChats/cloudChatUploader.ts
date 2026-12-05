@@ -13,6 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { runWithConcurrency } from "../../../../desktop/src/shared/concurrency";
 
 import {
   cloudSavedChatLaneUrl,
@@ -761,15 +762,19 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
    * again, so a client shows the chat's own settings while this computer
    * rests. A copy saved before rows carried settings gets them once here.
    */
-  async function markChangedSettings(): Promise<void> {
-    for (const [sessionId, entry] of Object.entries(state.chats)) {
-      if (disposed) return;
-      if (entry.dirty || entry.seq < 1 || running.has(sessionId) || restoringChats.has(sessionId)) continue;
+  async function markChangedSettings(): Promise<string[]> {
+    const candidates = Object.entries(state.chats).filter(
+      ([sessionId, entry]) => !entry.dirty && entry.seq >= 1 && !running.has(sessionId) && !restoringChats.has(sessionId),
+    );
+    if (!candidates.length) return [];
+    const marked: string[] = [];
+    await runWithConcurrency(candidates, 8, async ([sessionId, entry]) => {
+      if (entry.dirty || entry.seq < 1 || running.has(sessionId) || restoringChats.has(sessionId)) return;
       const row = await deps.readChatRow(sessionId).catch((error: unknown) => {
         log?.warn("cloud.chat_settings_row_read_failed", { sessionId, error: error instanceof Error ? error.name : "unknown" });
         return null;
       });
-      if (!row) continue;
+      if (!row) return;
       const key = settingsKey(row);
       // A lane color the copy doesn't have yet (recolored, or saved before rows carried it).
       // A color that went away is a lane list that could not be read, not a change.
@@ -780,12 +785,14 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       // No key recorded yet (a copy older than settings): sent once. Settings
       // that went away are a summary that could not be read, not a change:
       // sending that row would clear the saved model too.
-      if (!key && entry.settings) continue;
-      if (!colorChanged && !settleChanged && entry.settings !== undefined && key === entry.settings) continue;
+      if (!key && entry.settings) return;
+      if (!colorChanged && !settleChanged && entry.settings !== undefined && key === entry.settings) return;
       entry.rowStale = true;
       entry.dirty = true;
-    }
-    persist();
+      marked.push(sessionId);
+    }, () => disposed);
+    if (marked.length) persist();
+    return marked;
   }
 
   /**
@@ -796,14 +803,15 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
    * a streaming turn still uploads once.
    */
   async function markGrownTranscripts(): Promise<string[]> {
+    const sessionIds = Object.keys(state.chats);
+    if (!sessionIds.length) return [];
     const marked: string[] = [];
-    for (const sessionId of Object.keys(state.chats)) {
-      if (disposed) break;
-      if (restoringChats.has(sessionId)) continue;
+    await runWithConcurrency(sessionIds, 8, async (sessionId) => {
+      if (restoringChats.has(sessionId)) return;
       // An upload still running sets `dirty` from the text it read, not from the file now.
       await running.get(sessionId)?.catch(() => {});
       const entry = state.chats[sessionId];
-      if (!entry || entry.dirty) continue;
+      if (!entry || entry.dirty) return;
       // A line still queued in memory counts too.
       await deps.flushTranscript(sessionId).catch((error: unknown) => {
         log?.warn("cloud.chat_upload_flush_failed", { sessionId, error: error instanceof Error ? error.name : "unknown" });
@@ -813,12 +821,12 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
         // Only the live file: a `.jsonl.gz` is not written to.
         size = fs.statSync(path.join(deps.chatTranscriptsDir, `${sessionId}.jsonl`)).size;
       } catch {
-        continue;
+        return;
       }
-      if (size === entry.offset) continue;
+      if (size === entry.offset) return;
       entry.dirty = true;
       marked.push(sessionId);
-    }
+    }, () => disposed);
     if (marked.length) persist();
     return marked;
   }
@@ -920,16 +928,11 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       let pending: string[] = [];
       let uploaded = 0;
       const flush = async (ids: string[]) => {
-        let index = 0;
-        const worker = async () => {
-          while (index < ids.length) {
-            const sessionId = ids[index++]!;
-            await schedule(sessionId, "flush");
-            await (running.get(sessionId) ?? Promise.resolve());
-            if (!state.chats[sessionId]?.dirty) uploaded += 1;
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(4, ids.length || 1) }, worker));
+        await runWithConcurrency(ids, 4, async (sessionId) => {
+          await schedule(sessionId, "flush");
+          await (running.get(sessionId) ?? Promise.resolve());
+          if (!state.chats[sessionId]?.dirty) uploaded += 1;
+        });
       };
       const drain = (async () => {
         await runDeletes().catch(() => {});
@@ -937,11 +940,14 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
         pending = [...new Set([...Object.entries(state.chats).filter(([, entry]) => entry.dirty).map(([id]) => id), ...running.keys()])];
         await flush(pending);
         // Then lines written after a turn's end, and rows whose settings changed with no new text.
-        const grown = await markGrownTranscripts();
-        await markChangedSettings().catch((error: unknown) => {
-          log?.warn("cloud.chat_settings_check_failed", { error: error instanceof Error ? error.name : "unknown" });
-        });
-        const changed = [...new Set([...grown, ...Object.entries(state.chats).filter(([id, entry]) => entry.dirty && !pending.includes(id)).map(([id]) => id)])];
+        const [grown, settingsMarked] = await Promise.all([
+          markGrownTranscripts(),
+          markChangedSettings().catch((error: unknown) => {
+            log?.warn("cloud.chat_settings_check_failed", { error: error instanceof Error ? error.name : "unknown" });
+            return [] as string[];
+          }),
+        ]);
+        const changed = [...new Set([...grown, ...settingsMarked])];
         pending = [...new Set([...pending, ...changed])];
         await flush(changed);
       })();

@@ -1,3 +1,4 @@
+import { runWithConcurrency } from "./concurrency";
 import { logCloud, type CloudEnv } from "./store";
 
 /**
@@ -78,11 +79,11 @@ async function deleteTarget(bucket: R2Bucket, target: SweepTarget): Promise<void
 /** Deletes the recorded targets' objects, then their records. A failure leaves its record for the tick. */
 export async function sweep(env: Pick<CloudEnv, "DB" | "CLOUD_CHATS">, targets: SweepTarget[]): Promise<void> {
   const bucket = env.CLOUD_CHATS;
-  if (!bucket) return;
-  for (const target of targets) {
+  if (!bucket || !targets.length) return;
+  await runWithConcurrency(targets, 4, async (target) => {
     await deleteTarget(bucket, target);
     await env.DB.prepare("delete from cloud_storage_sweeps where r2_key = ?").bind(target.key).run();
-  }
+  });
 }
 
 /**
@@ -95,18 +96,19 @@ export async function sweepLeftovers(env: Pick<CloudEnv, "DB" | "CLOUD_CHATS">, 
   if (!env.CLOUD_CHATS) return 0;
   const rows = (await env.DB.prepare("select r2_key, exact, retry_at from cloud_storage_sweeps where retry_at <= ? order by retry_at limit ?")
     .bind(now, SWEEPS_PER_TICK).all<{ r2_key: string; exact: number; retry_at: number }>()).results ?? [];
+  if (!rows.length) return 0;
   let swept = 0;
-  for (const row of rows) {
+  await runWithConcurrency(rows, 4, async (row) => {
     try {
       const claimed = await env.DB.prepare("update cloud_storage_sweeps set claimed = 1, retry_at = ? where r2_key = ? and retry_at = ?")
         .bind(now + SWEEP_BACKOFF_MS, row.r2_key, row.retry_at).run();
       // Published, swept, or claimed by another tick since the read.
-      if ((claimed.meta?.changes ?? 0) !== 1) continue;
+      if ((claimed.meta?.changes ?? 0) !== 1) return;
       await sweep(env, [{ key: row.r2_key, exact: row.exact === 1 }]);
       swept += 1;
     } catch (error) {
       logCloud("cloud.storage_sweep_failed", { message: error instanceof Error ? error.message : "unknown" });
     }
-  }
+  });
   return swept;
 }

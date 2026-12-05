@@ -64,6 +64,8 @@ export type PairedRuntimeBootstrapResult = {
 type PairedRuntimeBootstrapOptions = {
   openTransport?: typeof openSyncRuntimeTransport;
   getAccountRelayProof?: () => Promise<AccountRelayProof | null>;
+  relayWaitForHostMs?: number;
+  signal?: AbortSignal;
 };
 
 function errorMessage(error: unknown): string {
@@ -184,6 +186,11 @@ export async function bootstrapPairedRuntime(args: {
     }
   };
   for (const [candidateIndex, candidate] of orderedCandidates.entries()) {
+    if (args.options?.signal?.aborted) {
+      throw args.options.signal.reason instanceof Error
+        ? args.options.signal.reason
+        : new Error("Sync connection cancelled.");
+    }
     const attemptStartedAt = Date.now();
     const hasFallback = candidateIndex < orderedCandidates.length - 1;
     const safeHost = pairedRuntimeRouteHost(candidate.endpoint);
@@ -221,10 +228,17 @@ export async function bootstrapPairedRuntime(args: {
         appVersion: args.appVersion,
         relayAccountToken,
         ...(candidate.kind === "relay" ? { correlationId } : {}),
+        ...(candidate.kind === "relay" && args.options?.relayWaitForHostMs
+          ? { relayWaitForHostMs: args.options.relayWaitForHostMs }
+          : {}),
+        ...(args.options?.signal ? { signal: args.options.signal } : {}),
         ...(directConnectTimeoutMs != null ? { connectTimeoutMs: directConnectTimeoutMs } : {}),
         onSocketOpen: () => { socketOpenAt = Date.now(); },
       });
     } catch (error) {
+      if (args.options?.signal?.aborted) {
+        throw error;
+      }
       if (error instanceof PairedRuntimeRelayAuthRequiredError) {
         relayAuthError = error;
         recordAttempt({

@@ -179,15 +179,24 @@ export async function unsettledPhoneMilli(env: Pick<CloudEnv, "DB">, account: Pi
  * count its time twice: once in `used_milli`, once as running or unsettled.
  * Null `liveUsedMilli` when the account row is gone.
  */
-export async function accountWithUnsettledPhones(env: Pick<CloudEnv, "DB">, userId: string, now: number): Promise<{ account: AccountRow | null; liveUsedMilli: number | null }> {
+export async function accountWithUnsettledPhones(
+  env: Pick<CloudEnv, "DB">,
+  userId: string,
+  now: number,
+): Promise<{ account: AccountRow | null; computers: ComputerRow[]; liveUsedMilli: number | null }> {
   const [accounts, computers, phones] = await env.DB.batch([
     env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(userId),
     env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null").bind(userId),
     liveCreditPhonesRead(env.DB, userId),
   ]);
   const account = (accounts?.results?.[0] as AccountRow | undefined) ?? null;
-  if (!account) return { account: null, liveUsedMilli: null };
-  return { account, liveUsedMilli: liveUsedMilli(account, (computers?.results ?? []) as ComputerRow[], now) + unsettledPhoneMilliOfRead(phones, account, now) };
+  const computerRows = (computers?.results ?? []) as ComputerRow[];
+  if (!account) return { account: null, computers: computerRows, liveUsedMilli: null };
+  return {
+    account,
+    computers: computerRows,
+    liveUsedMilli: liveUsedMilli(account, computerRows, now) + unsettledPhoneMilliOfRead(phones, account, now),
+  };
 }
 
 /** One account's running credits phones, as a statement for the caller's own batch (read with `unsettledPhoneMilliOfRead`). */

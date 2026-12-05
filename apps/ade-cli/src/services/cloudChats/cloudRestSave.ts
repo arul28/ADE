@@ -695,15 +695,14 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
         const isCli = isTrackedAgentCliToolType(row.toolType);
         const window = runtime.ptyService.getTranscriptWindow(row.id);
         let snapshotMark = "";
-        let snapshot: string | null = null;
+        let snapshotFile: string | null = null;
         if (isCli) {
           const file = runtime.ptyService.terminalSnapshotPath(row.id);
           try {
             snapshotMark = String(fs.statSync(file).mtimeMs);
-            const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { serialized?: unknown };
-            snapshot = typeof parsed.serialized === "string" && parsed.serialized ? parsed.serialized : null;
+            snapshotFile = file;
           } catch {
-            snapshot = null;
+            snapshotFile = null;
           }
         }
         // An unknown color keeps the one the copy was last saved with (the end of its mark): a lane list
@@ -716,6 +715,22 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
         // The lane's color is in the mark: a lane recolored (or a copy saved before rows carried it) is sent again.
         const mark = `${window?.endOffset ?? "none"}|${snapshotMark}|${row.status}${laneColor ? `|${laneColor}` : ""}`;
         if (state.sessions[row.id] === mark) return;
+        let snapshot: string | null = null;
+        let snapshotReadFailed = false;
+        if (snapshotFile) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(snapshotFile, "utf8")) as { serialized?: unknown };
+            snapshot = typeof parsed.serialized === "string" && parsed.serialized ? parsed.serialized : null;
+          } catch {
+            snapshot = null;
+            snapshotReadFailed = true;
+          }
+        }
+        // If reading the snapshot failed (e.g., mid-write torn JSON), omit its mtime from the
+        // stored mark so the next rest-save retries reading the snapshot once it settles.
+        const storedMark = snapshotReadFailed
+          ? `${window?.endOffset ?? "none"}||${row.status}${laneColor ? `|${laneColor}` : ""}`
+          : mark;
         let format: "text" | "xterm" = "text";
         let text: string;
         let lineCount: number;
@@ -729,7 +744,7 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
           ({ text, lineCount } = lastLines(redactSecrets(tail), CLOUD_SESSION_MAX_LINES, CLOUD_SESSION_MAX_BYTES));
         }
         if (!text.trim()) {
-          state.sessions[row.id] = mark;
+          state.sessions[row.id] = storedMark;
           return;
         }
         const rowInput: CloudSessionRowInput = {
@@ -746,7 +761,7 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
           laneColor,
         };
         await api.putSessionCopy(machineKey, row.id, { instanceId, row: rowInput, format, text, lineCount });
-        state.sessions[row.id] = mark;
+        state.sessions[row.id] = storedMark;
         report.sessions += 1;
       } catch (error) {
         logger.warn("cloud.rest_save_session_failed", { sessionId: row.id, error: errorText(error) });
