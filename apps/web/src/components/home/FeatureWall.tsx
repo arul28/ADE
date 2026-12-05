@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Clapperboard,
   Columns3,
-  Crown,
   FolderTree,
   GitBranch,
   GitCompareArrows,
@@ -24,10 +23,12 @@ import {
   ListTodo,
   MessageSquareQuote,
   Mic,
+  Monitor,
   Moon,
   Palette,
   PanelRight,
   Plug,
+  Radar,
   Repeat2,
   RotateCcw,
   Scale,
@@ -156,7 +157,7 @@ export function FeatureWall() {
           title="Pull requests"
           body="Checks, reviews and merge, no GitHub tab."
           src="/images/home/wall/prs.webp"
-          alt={`${BRAND.NAME}'s pull request view: PR #1820 with its description, branch and checks`}
+          alt={`${BRAND.NAME}'s pull request view: PR #1811 with 36 passing checks and branch status`}
           glow="rgba(16,185,129,0.22)"
         />
         <ScreenTile
@@ -221,24 +222,24 @@ export function FeatureWall() {
           <PhoneTile />
           <ScreenTile
             span="3x3"
-            icon={Import}
+            icon={Boxes}
             tint="text-violet-300"
-            title="Import your chats"
-            body="Bring in your Claude Code and Codex chats."
-            src="/images/home/wall/import.webp"
-            alt={`${BRAND.NAME}'s import window: past Claude, Codex and Cursor chats on this computer, with one open`}
+            title="Providers & accounts"
+            body="Every agent provider, synced across your machines."
+            src="/images/home/wall/providers.webp"
+            alt={`${BRAND.NAME}'s Providers settings showing Claude Code, Codex CLI, Cursor, Droid, GitHub Copilot, Muse Code, Pi, OpenCode, Qwen Code, Kimi, Grok and Devin synced across local machines and ${BRAND.CLOUD_NAME}`}
             glow="rgba(167,139,250,0.2)"
           />
 
           <ScreenTile
             span="3x3"
-            icon={LayoutDashboard}
+            icon={Plug}
             tint="text-sky-300"
-            title="Home screen"
-            body="Customize your home screen."
-            detail="Pick from widgets for projects, pull requests, usage limits, machine health, weather, a focus timer, clipboard history, contributions, music and more."
-            src="/images/home/wall/widgets.webp"
-            alt={`${BRAND.NAME}'s home page: projects, open pull requests, the weather and a 3D chart of a year of contributions, over a painted background`}
+            title="Integrations"
+            body="Connect GitHub, Linear, Slack, Gmail and more."
+            detail={`Sign in once — every chat, Scout and automation across your computers can read issues, calendars, docs and messages.`}
+            src="/images/home/wall/integrations.webp"
+            alt={`${BRAND.NAME}'s Integrations view with GitHub, Linear, Gmail, Google Calendar, Slack, Discord and more`}
             glow="rgba(125,211,252,0.18)"
           />
           <ScreenTile
@@ -248,7 +249,7 @@ export function FeatureWall() {
             title="Themes and backgrounds"
             body="26 themes, or your own."
             src="/images/home/wall/themes.webp"
-            alt={`${BRAND.NAME}'s appearance settings: 26 themes and a live preview over a painted background`}
+            alt={`${BRAND.NAME}'s appearance settings: themes and custom backgrounds over a live preview`}
             glow="rgba(240,171,252,0.16)"
           />
 
@@ -259,7 +260,7 @@ export function FeatureWall() {
             title="Proof"
             body="Screenshots and videos of the work."
             src="/images/home/wall/proof.webp"
-            alt="An agent's answer with the screenshot it filed as proof, and the chat's proof drawer"
+            alt={`An agent chat in ${BRAND.NAME} beside a live iPhone simulator verification run`}
             glow="rgba(139,92,246,0.2)"
           />
           <Small icon={Sparkles} title="Scenes" body="Live charts and views in the chat." tint="text-fuchsia-400" />
@@ -269,10 +270,10 @@ export function FeatureWall() {
             span="3x2"
             icon={LayoutGrid}
             tint="text-cyan-300"
-            title="Grid view"
-            body="Watch many chats work side by side."
+            title="Parallel work"
+            body="Watch many chats and subagents side by side."
             src="/images/home/wall/grid.webp"
-            alt={`Two agent chats side by side in ${BRAND.NAME}'s grid view, with the chat list on the left`}
+            alt={`${BRAND.NAME}'s Work view showing parallel subagents across multiple models beside active lanes`}
             glow="rgba(103,232,249,0.16)"
           />
           <ScreenTile
@@ -287,16 +288,16 @@ export function FeatureWall() {
           />
           <ScreenTile
             span="2x2"
-            icon={Crown}
+            icon={Radar}
             tint="text-teal-300"
-            title="CTO"
-            body="A manager for each project."
+            title="Scouts"
+            body="AI teammates that work 24/7."
             src="/images/home/wall/cto.webp"
-            alt={`${BRAND.NAME}'s CTO introducing itself: it runs point on the project and can drive ${BRAND.NAME}`}
+            alt={`${BRAND.NAME} Scouts running persistent background helpers across projects`}
             glow="rgba(94,234,212,0.16)"
           />
 
-          <Small span="2x1" icon={SquareTerminal} title="ade CLI" body="Agents and scripts drive every lane, chat and PR from the command line." tint="text-violet-300" />
+          <Small span="2x1" icon={SquareTerminal} title={`${BRAND.CLI} CLI`} body="Agents and scripts drive every lane, chat and PR from the command line." tint="text-violet-300" />
           <Small icon={Repeat2} title="Hand off" body="Move a chat to another model or machine." tint="text-pink-300" />
           <Small icon={ListTodo} title="Issues" body="Linear, Jira and GitHub. Start work from any." tint="text-indigo-300" />
 
@@ -345,15 +346,19 @@ export function FeatureWall() {
           <Small icon={Link2} title="Deep links" body="Link to any chat, file or PR." tint="text-violet-300" />
           <Small icon={BellRing} title="Notifications" body="Know when an agent needs you, on any device." tint="text-rose-300" />
 
+          <Small span="2x1" icon={Import} title="Import chats" body="Bring in your past Claude Code, Codex and Cursor sessions." tint="text-violet-300" />
+          <Small span="2x1" icon={LayoutDashboard} title="Home widgets" body="Projects, PRs, usage limits, machine health, weather and contributions." tint="text-sky-300" />
+          <Small span="2x1" icon={GitMerge} title="History graph" body="Every lane, branch and agent commit drawn on one timeline." tint="text-pink-300" />
+
           <ScreenTile
             span="3x2"
-            icon={GitMerge}
-            tint="text-pink-300"
-            title="History graph"
-            body="Every branch and commit, drawn."
-            src="/images/home/wall/history.webp"
-            alt={`${BRAND.NAME}'s history: the commit graph across lanes, with an agent's commit selected`}
-            glow="rgba(249,168,212,0.16)"
+            icon={Monitor}
+            tint="text-sky-300"
+            title="Across computers"
+            body="Run and test on Mac, Linux and Windows in one chat."
+            src="/images/home/wall/across.webp"
+            alt={`A chat in ${BRAND.NAME} running tests across a Studio Mac, a Linux build box and a Windows PC together`}
+            glow="rgba(56,189,248,0.16)"
           />
           <Tile span="3x2" className="flex items-center gap-6 p-6 sm:p-8">
             <div className="flex shrink-0 items-center gap-3">

@@ -18,6 +18,7 @@ import {
   Monitor,
   MousePointerClick,
   Network,
+  Radar,
   Smartphone,
   Sparkles,
 } from "lucide-react";
@@ -40,10 +41,17 @@ import { BRAND } from "../../../../desktop/src/shared/brand";
  * Clips play only while on screen; with reduced motion they show their poster.
  */
 
-type Tone = "amber" | "sky" | "teal" | "emerald" | "violet";
+type Tone = "amber" | "sky" | "teal" | "rose" | "emerald" | "violet";
 
 /** The accent each row's label, points and link use. */
-const ACCENTS: Record<Tone, string> = { amber: "#fdba74", sky: "#7dd3fc", teal: "#5eead4", emerald: "#6ee7b7", violet: "#c4b5fd" };
+const ACCENTS: Record<Tone, string> = {
+  amber: "#fdba74",
+  sky: "#7dd3fc",
+  teal: "#5eead4",
+  rose: "#fda4af",
+  emerald: "#6ee7b7",
+  violet: "#c4b5fd",
+};
 
 type Point = { icon: ReactNode; text: string };
 
@@ -102,17 +110,28 @@ export function ToolsSection() {
         visual={
           <>
             <Window className="absolute left-0 top-0 w-[80%]">
-              <Clip src="/film/devices-mac.mp4" poster="/film/devices-mac.jpg" label={`A chat in ${BRAND.NAME} starting its private Mac screen, then opening TextEdit there, with the Mac Desktop pane beside the chat`} />
+              <img
+                src="/images/home/tools/cloud-mac-daex.webp"
+                alt={`A chat in ${BRAND.NAME} driving a private Mac desktop on ${BRAND.CLOUD_NAME}`}
+                width={1600}
+                height={1120}
+                loading="lazy"
+                decoding="async"
+                className="block h-auto w-full"
+              />
             </Window>
             <OsLogos className="absolute bottom-[5%] left-0" />
-            <img
-              src="/images/home/tools/slide-windows.webp"
-              alt={`${BRAND.NAME} with an agent's private Windows desktop open in the Windows Desktop pane`}
-              width={2400}
-              height={1447}
-              decoding="async"
-              className="absolute bottom-0 right-[-3%] w-[57%] drop-shadow-[0_30px_50px_rgba(0,0,0,0.7)]"
-            />
+            <Window className="absolute bottom-0 right-[-2%] w-[52%] shadow-[0_30px_50px_rgba(0,0,0,0.75)]">
+              <img
+                src="/images/home/tools/slide-windows.webp"
+                alt={`${BRAND.NAME} with an agent's private Windows desktop open in the Windows Desktop pane`}
+                width={1240}
+                height={1254}
+                loading="lazy"
+                decoding="async"
+                className="block h-auto w-full"
+              />
+            </Window>
           </>
         }
       />
@@ -129,12 +148,45 @@ export function ToolsSection() {
         link={{ href: `${LINKS.docs}/concepts/subagents`, label: "How orchestration works" }}
         visual={
           <Window>
-            <Clip src="/film/compose.mp4" poster="/film/compose-done.jpg" label={`One chat in ${BRAND.NAME} splitting a job across three agents on three models, each reporting back`} />
+            <img
+              src="/images/home/tools/subagents-daex.webp"
+              alt={`One chat in ${BRAND.NAME} splitting a job across subagents on multiple models, each reporting back`}
+              width={1600}
+              height={1120}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full"
+            />
           </Window>
         }
       />
       <Row
         flip
+        tone="rose"
+        kicker={{ icons: [<Radar key="r" className={mark} />], label: "Scouts" }}
+        title="AI teammates that work 24/7."
+        body="Give each Scout a job. They take initiative and come back with finished work."
+        points={[
+          { icon: <Monitor className={icon} />, text: "Each Scout gets its own computer" },
+          { icon: <Cloud className={icon} />, text: `Free 24/7 on ${BRAND.CLOUD_NAME}` },
+          { icon: <MessageSquare className={icon} />, text: "Only pings you when it matters" },
+        ]}
+        link={{ href: `${LINKS.docs}/cto/overview`, label: "How Scouts work" }}
+        visual={
+          <Window>
+            <img
+              src="/images/home/tools/scouts-daex.webp"
+              alt={`${BRAND.NAME} Scouts running persistent background helpers across projects on local machines and ${BRAND.CLOUD_NAME}`}
+              width={1600}
+              height={1120}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full"
+            />
+          </Window>
+        }
+      />
+      <Row
         tone="emerald"
         kicker={{ icons: [<GithubMark key="g" className={mark} />, <LinearMark key="l" className="h-3 w-3" />], label: "Pull requests" }}
         title="Review, fix and merge from the chat."
@@ -146,39 +198,43 @@ export function ToolsSection() {
         ]}
         link={{ href: `${LINKS.docs}/tools/pull-requests`, label: "How pull requests work" }}
         visual={
-          <img
-            src="/images/home/tools/slide-work.webp"
-            alt={`A real pull request in ${BRAND.NAME} with its checks and merge panel, beside a GitHub issue`}
-            width={2400}
-            height={1447}
-            loading="lazy"
-            decoding="async"
-            className="block h-auto w-full"
-          />
+          <Window>
+            <img
+              src="/images/home/tools/slide-work.webp"
+              alt={`A pull request in ${BRAND.NAME} showing all 36 passing checks, reviews and branches side by side`}
+              width={2400}
+              height={1350}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full"
+            />
+          </Window>
         }
       />
       <Row
+        flip
         tone="violet"
-        kicker={{ icons: [<Globe key="b" className={mark} />], label: "Browser" }}
+        kicker={{ icons: [<Globe key="b" className={mark} />], label: "Browser & Passwords" }}
         title="A browser that's signed in as you."
-        body={`Agents open your site in ${BRAND.NAME}'s browser with your sign-ins, click through it and show you what they found.`}
+        body={`Agents open your site in ${BRAND.NAME}'s browser with your encrypted sign-ins, click through it and show you what they found.`}
         points={[
-          { icon: <KeyRound className={icon} />, text: "Your logins, without the agent ever seeing a password" },
-          { icon: <MousePointerClick className={icon} />, text: "Clicks, forms and page reads" },
+          { icon: <KeyRound className={icon} />, text: "Your logins, passkeys and 2FA codes — agents never see a password" },
+          { icon: <MousePointerClick className={icon} />, text: "Clicks, forms and page reads across every machine" },
           { icon: <Camera className={icon} />, text: "Screenshots and recordings as proof" },
         ]}
         link={{ href: `${LINKS.docs}/tools/browser`, label: "How the browser works" }}
         visual={
-          <img
-            src="/images/home/tools/slide-browser.webp"
-            alt={`An agent's steps in ${BRAND.NAME} beside ${BRAND.NAME}'s browser, showing the download dialog it opened on ade-app.dev`}
-            width={2400}
-            height={1447}
-            loading="lazy"
-            decoding="async"
-            className="block h-auto w-full"
-            style={{ filter: "brightness(1.35)" }}
-          />
+          <Window>
+            <img
+              src="/images/home/tools/slide-browser.webp"
+              alt={`${BRAND.NAME}'s Passwords and Secrets vault with synced logins and 2FA codes used by agents in ${BRAND.NAME}'s browser`}
+              width={1600}
+              height={974}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full"
+            />
+          </Window>
         }
       />
     </section>

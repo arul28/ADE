@@ -1,7 +1,9 @@
-import { ArrowRight, Clapperboard, Laptop, MousePointerClick, Smartphone } from "lucide-react";
-import { PHONE_CREDITS_PER_MINUTE, PRICING_SIZES, formatCount } from "../../lib/cloudPricing";
+import { Link } from "react-router-dom";
+import { ArrowRight, Clapperboard, Laptop, Smartphone, Zap } from "lucide-react";
+import { FREE_PLAN, PHONE_CREDITS_PER_MINUTE, PRICING_SIZES, formatCount } from "../../lib/cloudPricing";
 import { cn } from "../../lib/cn";
-import { adPriceOf, type Machine, type PricingView } from "../../lib/pricingView";
+import { MARKETING_FEATURES } from "../../lib/marketingAnalytics";
+import { adPriceOf, usePricingView, type Machine, type PricingView } from "../../lib/pricingView";
 import { AppleMark } from "../home/marks";
 import { LINKS } from "../../lib/links";
 import { BRAND } from "../../../../desktop/src/shared/brand";
@@ -124,40 +126,95 @@ function v3Tiles(view: PricingView): Tile[] {
   ];
 }
 
-/** Home page: the ADE Cloud iPhone's own band, a real capture beside a short pitch. */
-export function CloudIphoneBand() {
+/** Home page: the DAEX Cloud iPhone card, combined right inside the Cloud bento grid. */
+export function CloudIphoneBand({ className }: { className?: string }) {
+  const view = usePricingView();
+  const phone = view.machines.find((machine) => machine.kind === "iphone");
+  const freeMinutes = phone ? view.timeOn(FREE_PLAN.hours, phone) : Math.floor(FREE_PLAN.hours / PHONE_CREDITS_PER_MINUTE);
+
   return (
-    <div className="mt-16 overflow-hidden rounded-[28px] border border-white/[0.08] bg-[linear-gradient(150deg,rgba(253,186,116,0.10),rgba(18,15,46,0.55)_45%,rgba(12,10,26,0.9))]">
-      <div className="grid items-center gap-8 p-6 sm:p-10 md:grid-cols-[minmax(0,4fr)_minmax(0,6fr)] lg:gap-14">
-        <div className="mx-auto w-[min(100%,300px)] rounded-[44px] bg-[#1b1b22] p-[9px] shadow-[0_40px_80px_-20px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.14)]">
-          <img src="/images/home/mockup/crumb-phone.png" alt={`An app running on the ${BRAND.CLOUD_NAME} iPhone`} className="block h-auto w-full rounded-[36px]" />
-        </div>
+    <div
+      className={cn(
+        "relative overflow-hidden rounded-[22px] border border-white/[0.11]",
+        "bg-[linear-gradient(135deg,rgba(139,92,246,0.16)_0%,rgba(16,13,34,0.96)_48%,rgba(253,186,116,0.13)_100%)]",
+        "shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]",
+        className ?? "mt-3",
+      )}
+    >
+      <div
+        aria-hidden
+        className="pointer-events-none absolute -right-24 -top-24 h-[340px] w-[340px] rounded-full opacity-55 blur-3xl"
+        style={{ background: "radial-gradient(circle, rgba(253,186,116,0.22), rgba(139,92,246,0.12) 55%, transparent 72%)" }}
+      />
+      <div className="relative grid items-center gap-6 p-5 sm:p-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.18fr)] lg:gap-9">
         <div>
-          <p className="inline-flex items-center gap-2 text-[13px] font-semibold uppercase tracking-[0.08em]" style={{ color: AMBER }}>
-            <Smartphone className="h-3.5 w-3.5" /> {BRAND.CLOUD_NAME} iPhone
-          </p>
-          <h3 className="mt-3 text-[clamp(24px,2.3vw,32px)] font-medium leading-[1.2] tracking-[-0.02em] text-white">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: AMBER }}>
+              <Smartphone className="h-3.5 w-3.5" /> {BRAND.CLOUD_NAME} iPhone
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#fdba74]/25 bg-[#fdba74]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#fde1bd]">
+              <Zap className="h-3 w-3 text-[#fdba74]" />
+              On-demand · auto-stops after 5 min idle
+            </span>
+          </div>
+
+          <h3 className="mt-3 text-[clamp(22px,2.2vw,30px)] font-semibold leading-[1.15] tracking-[-0.025em] text-white">
             No Mac? Ship iPhone apps anyway.
           </h3>
-          <p className="mt-3 max-w-[32rem] text-[16px] leading-relaxed text-white/60">
-            Agents build your app and test it on an iPhone in the cloud.
+
+          <p className="mt-3 text-[15px] leading-[1.6] text-white/65">
+            Agents spin up a real cloud iOS simulator only while they build, tap, and verify—then shut it right down. You pay only while it runs, and it stops itself after five minutes without input, so even Free's{" "}
+            <span className="font-medium text-white">{formatCount(freeMinutes)} monthly minutes</span>{" "}
+            stretch across dozens of full verification runs.
           </p>
-          <ul className="mt-6 flex flex-col gap-3 text-[15px] text-white/75">
+
+          <ul className="mt-5 flex flex-col gap-2.5 text-[14px] text-white/78">
             {[
-              { icon: <Laptop className="h-4 w-4" />, text: "From Windows, Linux, the web or your phone" },
-              { icon: <MousePointerClick className="h-4 w-4" />, text: "Taps, types and scrolls through every screen" },
-              { icon: <Clapperboard className="h-4 w-4" />, text: "A recording of each run in the chat" },
+              { icon: <Zap className="h-4 w-4" />, text: "Billed only while the simulator runs—it stops itself after five idle minutes" },
+              { icon: <Laptop className="h-4 w-4" />, text: "Build & test iOS apps from Windows, Linux, web, or your phone" },
+              { icon: <Clapperboard className="h-4 w-4" />, text: "Live interactive stream beside the chat, with video proof of each run" },
             ].map((point) => (
-              <li key={point.text} className="flex items-start gap-3">
+              <li key={point.text} className="flex items-start gap-2.5">
                 <span className="mt-0.5 shrink-0" style={{ color: AMBER }}>{point.icon}</span>
-                {point.text}
+                <span>{point.text}</span>
               </li>
             ))}
           </ul>
-          <a href={`${LINKS.docs}/tools/ios-simulator`} target="_blank" rel="noreferrer" className="focus-ring group mt-6 inline-flex items-center gap-1.5 rounded-md text-[15px] font-medium" style={{ color: AMBER }}>
-            How the cloud iPhone works
-            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-          </a>
+
+          <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2">
+            <a
+              href={`${LINKS.docs}/tools/ios-simulator`}
+              target="_blank"
+              rel="noreferrer"
+              className="focus-ring group inline-flex items-center gap-1.5 rounded-md text-[14.5px] font-medium"
+              style={{ color: AMBER }}
+            >
+              How the cloud iPhone works
+              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+            </a>
+            <Link
+              to="/pricing"
+              data-ade-analytics-feature={MARKETING_FEATURES.VIEW_PRICING}
+              className="focus-ring inline-flex items-center gap-1 rounded-md text-[14px] text-white/60 transition-colors hover:text-white"
+            >
+              Included on Free ({formatCount(freeMinutes)} min/mo)
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        </div>
+
+        <div className="relative">
+          <div className="overflow-hidden rounded-[14px] border border-white/[0.12] bg-[#0b0b12] shadow-[0_24px_64px_-16px_rgba(0,0,0,0.85),0_0_48px_-12px_rgba(253,186,116,0.18)]">
+            <img
+              src="/images/home/cloud-iphone-live.webp"
+              alt={`An agent chat in ${BRAND.NAME} running and checking an app live on the ${BRAND.CLOUD_NAME} iPhone simulator beside it`}
+              width={1600}
+              height={1120}
+              loading="lazy"
+              decoding="async"
+              className="block h-auto w-full"
+            />
+          </div>
         </div>
       </div>
     </div>

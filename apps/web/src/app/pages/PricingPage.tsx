@@ -26,13 +26,13 @@ import {
   PAID_IDLE_DAYS,
   PRICING_PLANS,
   PRICING_SIZES,
-  SMALL_NO_ADS_RATE,
   SMALL_SIZE,
   UNIT,
   cloudComputersPhrase,
   formatCents,
   formatCount,
   formatUsd,
+  hoursOnSize,
   hoursOnSizesLine,
   listNames,
   type PricingPlan,
@@ -160,7 +160,9 @@ function PricingHero() {
           ))}
         </div>
 
-        <p className="mx-auto mt-8 max-w-[48rem] text-center text-[14px] leading-[1.6] text-white/45">
+        <SharedPoolBar view={view} />
+
+        <p className="mx-auto mt-5 max-w-[48rem] text-center text-[13.5px] leading-[1.6] text-white/45">
           {view.v3 ? (
             <>
               Prices in US dollars. {CLOUD_SMALL_FAIR_USE_SENTENCE}{view.ads ? ` ${adPriceRuleSentence(view.ads)}` : null}
@@ -173,6 +175,31 @@ function PricingHero() {
         </p>
       </div>
     </section>
+  );
+}
+
+/** One-line concrete mix-and-match example under the four cards so "shared credit pool" clicks immediately without adding bulk. */
+function SharedPoolBar({ view }: { view: PricingView }) {
+  const total = view.v3 ? view.credits(FREE_PLAN.hours) : FREE_PLAN.hours;
+  const apple = view.machines.find((machine) => machine.kind === "iphone") ?? view.machines.find((machine) => machine.kind === "mac");
+  const medium = view.machines.find((machine) => machine.id === "medium");
+  const mediumSize = HOURLY_SIZES.find((size) => size.id === "medium") ?? HOURLY_SIZES[0]!;
+  const appleRate = view.v3 ? (apple?.price.now ?? 5) : PHONE_CREDITS_PER_MINUTE;
+  // Split Free's monthly pool roughly 50/50 into a realistic Mac/iOS Sim + Medium Linux mix.
+  const appleMinutes = Math.floor((total * 0.5) / appleRate / 10) * 10;
+  const remaining = Math.max(0, total - appleMinutes * appleRate);
+  const mediumHours = view.v3 ? Math.floor(remaining / (medium?.price.now ?? 10)) : (hoursOnSize(remaining, mediumSize) ?? 0);
+  const smallIncluded = !view.v3 || view.freeSmallFree || view.withAds;
+  const appleLabel = view.mac ? "Mac / iOS Sim" : "iOS Sim";
+
+  return (
+    <p className="mx-auto mt-6 max-w-[54rem] rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-2.5 text-center text-[13.5px] leading-[1.55] text-white/65">
+      <span className="font-medium text-white">One shared pool — mix freely.</span>{" "}
+      For example, Free's {formatCount(total)} {UNIT.many} can cover{" "}
+      <span className="text-white/90">{formatCount(appleMinutes)} min of {appleLabel}</span> +{" "}
+      <span className="text-white/90">{formatCount(mediumHours)} h of Medium Linux</span>
+      {smallIncluded ? ", plus unlimited Small Linux." : "."}
+    </p>
   );
 }
 
@@ -191,21 +218,21 @@ function PlanCard({ plan, view }: { plan: PricingPlan; view: PricingView }) {
   const lit = free || cheapest;
   const tone = free ? "lamp" : cheapest ? "violet" : "quiet";
   return (
-    <div className={cn("relative flex flex-col rounded-[26px] border p-6", PLAN_CARD_TONES[tone])}>
+    <div className={cn("relative flex flex-col rounded-[24px] border p-5", PLAN_CARD_TONES[tone])}>
       <PlanTower floors={tower.floors} litShare={tower.lit} seed={tower.seed} className="absolute bottom-full right-7 opacity-95" />
-      <h2 className="text-[18px] font-semibold text-white">{plan.name}</h2>
-      <p className="mt-4 flex items-baseline gap-1.5">
+      <h2 className="text-[17px] font-semibold text-white">{plan.name}</h2>
+      <p className="mt-3 flex items-baseline gap-1.5">
         <span
           className={cn("font-display leading-none", lit ? "text-[color:var(--color-lamp)]" : "text-white")}
-          style={{ fontSize: "clamp(52px, 5vw, 64px)" }}
+          style={{ fontSize: "clamp(44px, 4.4vw, 56px)" }}
         >
           ${plan.priceUsd}
         </span>
-        <span className="text-[14px] text-white/45">a month</span>
+        <span className="text-[13.5px] text-white/45">a month</span>
       </p>
       <PlanAllowance plan={plan} free={free} view={view} />
-      <dl className="mt-5 flex flex-1 flex-col border-t border-white/[0.08] pt-2 text-[14px]">
-        <PlanRow label="Cloud computers" value={formatCount(plan.computerLimit)} />
+      <dl className="mt-4 flex flex-1 flex-col border-t border-white/[0.08] pt-2 text-[13.5px]">
+        <PlanRow label="Cloud computers at once" value={formatCount(plan.computerLimit)} />
         <PlanRow label={UNIT.extraTitle} value={plan.extraHourCents == null ? "None" : (view.extraPrice(plan) ?? `${formatCents(plan.extraHourCents)} each`)} muted={plan.extraHourCents == null} />
       </dl>
       <PlanButton
@@ -213,15 +240,15 @@ function PlanCard({ plan, view }: { plan: PricingPlan; view: PricingView }) {
         position={MARKETING_CTA_POSITIONS.PRICING_PAGE}
         plan={plan.id}
         tone={tone}
-        className="mt-6 w-full"
+        className="mt-4 w-full"
       >
         {PLAN_CTAS[plan.id].label}
       </PlanButton>
       {/* Every card keeps these lines' room, so the four cards end level. */}
-      <div aria-hidden={!free} className={cn("mt-3 text-center text-[13px] leading-[1.5]", !free && "invisible")}>
+      <div aria-hidden={!free} className={cn("mt-2.5 text-center text-[12px] leading-[1.45]", !free && "invisible")}>
         <p className="text-[color:var(--color-lamp)]">No credit card needed</p>
-        <p className="mx-auto mt-1.5 max-w-[17rem] text-white/50">
-          {view.v3 ? freeSmallNote(view) : <>Unlimited free {SMALL_SIZE.machine}es with ads on, in the US. Otherwise {formatCount(SMALL_NO_ADS_RATE)} {UNIT.many} an hour.</>}
+        <p className="mx-auto mt-0.5 text-white/50">
+          {view.v3 ? freeSmallNote(view) : <>Unlimited Small with ads in the US.</>}
         </p>
       </div>
     </div>
@@ -231,9 +258,9 @@ function PlanCard({ plan, view }: { plan: PricingPlan; view: PricingView }) {
 /** One row of a plan card: a label and its value on one line, divided from the next. */
 function PlanRow({ label, value, muted }: { label: string; value: string; muted?: boolean }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-white/[0.06] py-2.5 last:border-b-0">
+    <div className="flex items-baseline justify-between gap-2 border-b border-white/[0.06] py-2 last:border-b-0">
       <dt className="text-white/55">{label}</dt>
-      <dd className={cn("text-right font-semibold", muted ? "text-white/45" : "text-white")}>{value}</dd>
+      <dd className={cn("shrink-0 text-right font-semibold", muted ? "text-white/45" : "text-white")}>{value}</dd>
     </div>
   );
 }
@@ -310,7 +337,7 @@ function PlanFinder() {
         <div className="flex flex-col gap-8">
           <Slider
             id="finder-computers"
-            label="Cloud computers"
+            label="Cloud computers at once"
             value={computers}
             min={1}
             max={MOST_COMPUTERS}

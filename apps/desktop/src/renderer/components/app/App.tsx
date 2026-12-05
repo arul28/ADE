@@ -2383,7 +2383,7 @@ export function App() {
           </React.Suspense>
           <AppNavigationBridge />
           <CrossRepoPrBanner />
-          {!isWebClientMode() ? (
+          {!isWebClientMode() && import.meta.env.MODE !== "demo" ? (
             <React.Suspense fallback={null}>
               <ClipboardDeeplinkBanner />
             </React.Suspense>
@@ -2395,15 +2395,15 @@ export function App() {
           </Routes>
           {/* The one host for confirmDialog / promptDialog (ui/dialog). */}
           <DialogHost />
-          {/* "What's new" pages: once per computer, inside a project, after onboarding. */}
-          <AnnouncementsHostLoader />
+          {/* "What's new" pages: once per computer, inside a project, after onboarding. Suppressed in the public marketing demo. */}
+          {import.meta.env.MODE !== "demo" ? <AnnouncementsHostLoader /> : null}
           {/* Secondary overlays and desktop-only hosts: lazy so initial workspace mount stays small. */}
           <React.Suspense fallback={null}>
-            <AdeTipsDialogHost />
-            <FoundFeatureToastHost />
+            {import.meta.env.MODE !== "demo" ? <AdeTipsDialogHost /> : null}
+            {import.meta.env.MODE !== "demo" ? <FoundFeatureToastHost /> : null}
             <SpotlightHost />
             <LaneShareSheetHost />
-            <OnboardingGuidedHelpHosts />
+            {import.meta.env.MODE !== "demo" ? <OnboardingGuidedHelpHosts /> : null}
             {!isWebClientMode() ? (
               <>
                 <BrowserAgentAccessPromptHost />

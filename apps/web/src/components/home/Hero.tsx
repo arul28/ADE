@@ -1,10 +1,10 @@
 import { useRef } from "react";
 import { motion, useReducedMotion, useScroll, useTransform } from "framer-motion";
 import { Link } from "react-router-dom";
-import { ArrowRight, ArrowUpRight, BookOpen, Download, Github, Smartphone, Terminal } from "lucide-react";
+import { ArrowRight, ArrowUpRight, BookOpen, Download, Github, Smartphone } from "lucide-react";
 import { LINKS } from "../../lib/links";
 import { CLOUD_SIGNUP_ENTRY } from "../../lib/signupSource";
-import { MAC_INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND } from "../../lib/installTargets";
+import { LINUX_INSTALL_COMMAND, MAC_INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND } from "../../lib/installTargets";
 import {
   MARKETING_CTA_LABELS,
   MARKETING_CTA_POSITIONS,
@@ -12,8 +12,9 @@ import {
 } from "../../lib/marketingAnalytics";
 import { CopyButton } from "../CopyButton";
 import { cn } from "../../lib/cn";
+import { usePricingView } from "../../lib/pricingView";
 import { useInstallDialog } from "../install/InstallDialogProvider";
-import { AppleMark, WindowsMark } from "./marks";
+import { AppleMark, LinuxMark, WindowsMark } from "./marks";
 import { guessPhone, guessPlatform } from "./SiteNav";
 import { LiveDemo } from "./LiveDemo";
 import { CloudMark } from "../cloud/CloudMark";
@@ -24,7 +25,7 @@ const secondaryButton =
   "inline-flex h-11 items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-5 text-[14px] font-medium text-white/85 transition-all hover:-translate-y-px hover:border-white/35 hover:bg-white/[0.08] hover:text-white";
 
 const primaryButton =
-  "focus-ring inline-flex min-h-[52px] max-w-full items-center justify-center gap-2.5 rounded-full bg-white px-7 py-3 text-center text-[16px] font-semibold leading-[1.25] text-black shadow-[0_10px_48px_rgba(167,139,250,0.45)] transition-all hover:-translate-y-px hover:bg-white/90 sm:px-8 sm:text-[17px]";
+  "focus-ring inline-flex min-h-[52px] max-w-full items-center justify-center gap-2.5 rounded-full bg-white px-6 py-3 text-center text-[15px] font-semibold leading-[1.25] text-black shadow-[0_10px_48px_rgba(167,139,250,0.45)] transition-all hover:-translate-y-px hover:bg-white/90 sm:px-7 sm:text-[16px]";
 
 /** The web app, signed out: its sign-in card makes the account, and the free plan's cloud computer comes with it. */
 const CLOUD_SIGNUP_HREF = `${LINKS.webClient}/?daex_entry=${CLOUD_SIGNUP_ENTRY}`;
@@ -47,10 +48,8 @@ export function Hero() {
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.07] ring-1 ring-white/10">
               <CloudMark className="h-[17px]" />
             </span>
-            <span className="flex min-w-0 flex-wrap items-center justify-center gap-x-2.5 leading-[1.2]">
-              <span className="font-semibold text-[color:var(--color-lamp)]">Free, unlimited cloud computers</span>
-              <span className="hidden h-3.5 w-px bg-white/20 sm:block" aria-hidden />
-              <span className="hidden text-white/75 sm:inline">Pay only for stronger ones</span>
+            <span className="font-semibold leading-[1.2] text-[color:var(--color-lamp)]">
+              Free, unlimited cloud computers
             </span>
             <ArrowRight className="h-4 w-4 shrink-0 text-white/70 transition-transform group-hover:translate-x-0.5 group-hover:text-white" />
           </Link>
@@ -75,8 +74,8 @@ export function Hero() {
           className="ade-rise mt-4 max-w-[600px] text-[clamp(15px,1.2vw,17px)] leading-[1.55] text-white/65"
           style={{ animationDelay: "120ms" }}
         >
-          One agentic development environment, synced across every machine you own. Desktop, web,
-          and iPhone. Bring your own models.
+          One workspace across your machines and free cloud VMs. Desktop, web, and iPhone. Bring
+          your own models.
         </p>
 
         <InstallBlock position={MARKETING_CTA_POSITIONS.HERO} animated compact />
@@ -99,9 +98,12 @@ export function Hero() {
  */
 export function InstallBlock({ position, animated, compact }: { position: string; animated?: boolean; compact?: boolean }) {
   const { openInstall, openPhone } = useInstallDialog();
-  const windows = guessPlatform() === "windows";
+  const view = usePricingView();
+  const platform = guessPlatform();
+  const windows = platform === "windows";
+  const linux = platform === "linux";
   const phone = guessPhone();
-  const installCommand = windows ? WINDOWS_INSTALL_COMMAND : MAC_INSTALL_COMMAND;
+  const installCommand = windows ? WINDOWS_INSTALL_COMMAND : linux ? LINUX_INSTALL_COMMAND : MAC_INSTALL_COMMAND;
   return (
     <>
         <div
@@ -115,12 +117,12 @@ export function InstallBlock({ position, animated, compact }: { position: string
             className={primaryButton}
           >
             <CloudMark className="h-[18px] shrink-0" />
-            Get a free cloud computer for your agents
+            <span>{view.mac ? "Get free Mac VMs, Linux VMs, or iOS cloud simulators" : "Get free Linux VMs or iOS cloud simulators"}</span>
             <ArrowRight className="h-4 w-4 shrink-0" strokeWidth={2.4} />
           </a>
         </div>
         <div
-          className={cn(animated && "ade-rise", "mt-3 flex flex-wrap items-center justify-center gap-3")}
+          className={cn(animated && "ade-rise", "mt-3 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3")}
           style={animated ? { animationDelay: "200ms" } : undefined}
         >
           {phone ? (
@@ -154,6 +156,16 @@ export function InstallBlock({ position, animated, compact }: { position: string
           >
             <WindowsMark className="h-[14px] w-[14px]" /> Windows
           </button>
+          <button
+            type="button"
+            onClick={() => openInstall("linux")}
+            data-ade-analytics-cta={MARKETING_CTA_LABELS.DOWNLOAD_LINUX}
+            data-ade-analytics-position={position}
+            title="Linux desktop app (.deb and AppImage) and headless server."
+            className={secondaryButton}
+          >
+            <LinuxMark className="h-4 w-4" /> Linux
+          </button>
           <a
             href={LINKS.testflight}
             target="_blank"
@@ -180,7 +192,11 @@ export function InstallBlock({ position, animated, compact }: { position: string
             compact
             label="Copy the install command"
             analyticsFeature={
-              windows ? MARKETING_FEATURES.COPY_INSTALL_COMMAND_WINDOWS : MARKETING_FEATURES.COPY_INSTALL_COMMAND_MAC
+              windows
+                ? MARKETING_FEATURES.COPY_INSTALL_COMMAND_WINDOWS
+                : linux
+                  ? MARKETING_FEATURES.COPY_INSTALL_COMMAND_LINUX
+                  : MARKETING_FEATURES.COPY_INSTALL_COMMAND_MAC
             }
             className="h-7 w-7 justify-center rounded-full border-0 bg-transparent px-0 text-white/50 hover:bg-white/10 hover:text-white [&_svg]:h-3.5 [&_svg]:w-3.5"
           />
@@ -190,10 +206,6 @@ export function InstallBlock({ position, animated, compact }: { position: string
           className={cn(animated && "ade-rise", "mt-4 flex flex-wrap items-center justify-center gap-x-2.5 text-[13px] text-white/30")}
           style={animated ? { animationDelay: "260ms" } : undefined}
         >
-          <button type="button" onClick={() => openInstall("linux")} className={quietLink}>
-            <Terminal className="h-3.5 w-3.5" aria-hidden /> Linux
-          </button>
-          <span aria-hidden>·</span>
           <a
             href={LINKS.github}
             target="_blank"
@@ -252,11 +264,11 @@ function HeroDevices() {
           <div className="ade-float">
             <img
               src="/images/hero-v2/phone.webp"
-              alt={`The same chat in the ${BRAND.NAME} iPhone app`}
-              width={1206}
-              height={2622}
+              alt={`Your active lanes and chats in the ${BRAND.NAME} iPhone app`}
+              width={588}
+              height={1270}
               loading="eager"
-              className="block h-auto w-full rounded-[clamp(14px,2.4vw,38px)] shadow-[0_30px_80px_rgba(0,0,0,0.8)]"
+              className="block h-auto w-full rounded-[clamp(14px,2.4vw,38px)] border border-white/[0.12] shadow-[0_30px_80px_rgba(0,0,0,0.8)]"
             />
           </div>
         </motion.div>
