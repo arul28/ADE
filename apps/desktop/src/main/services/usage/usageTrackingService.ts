@@ -1730,7 +1730,7 @@ async function pollClaudeInstance(
         source: "oauth",
         extraUsage: null,
         errors: [`claude: API returned ${result.status}`],
-        errorKind: httpErrorKind,
+        errorKind: result.status === 401 && keychainFailed ? "unavailable" : httpErrorKind,
         ...(result.retryAfterMs != null ? { retryAfterMs: result.retryAfterMs } : {}),
       };
     }
@@ -4291,10 +4291,21 @@ function buildProviderWindows(
   }
 
   const name = USAGE_PROVIDER_LABEL[provider] ?? provider;
-  const unauthed = errorKind === "auth" || errors.some((entry) => /no .*credentials/i.test(entry));
+  // Explicit inconclusive/transport error kinds (`unavailable`, `rate_limited`,
+  // `timeout`, `network`) must not be upgraded to `unauthed` by matching raw
+  // error strings (such as a CLI `authentication error` when the Keychain was
+  // unreadable). Genuine `auth`, `forbidden` (403), `unknown`, and untyped
+  // errors keep their existing reconnect classification.
+  const inconclusiveNonAuth = errorKind === "unavailable"
+    || errorKind === "rate_limited"
+    || errorKind === "timeout"
+    || errorKind === "network";
+  const unauthed = errorKind === "auth"
+    || (!inconclusiveNonAuth && errors.some((entry) => /no .*credentials/i.test(entry)));
   // A 401/403 means we reached the API but auth was rejected (expired token,
   // failed refresh) — that's "reconnect", not "couldn't reach".
-  const authExpired = errors.some((entry) => /\b(401|403)\b|authentication|invalid.*credential/i.test(entry));
+  const authExpired = !inconclusiveNonAuth
+    && errors.some((entry) => /\b(401|403)\b|authentication|invalid.*credential/i.test(entry));
 
   const carriedWindows = filterUnexpiredCarriedWindows(prevWindows, polledAt);
   if (unauthed || authExpired) {

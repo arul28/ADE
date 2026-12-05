@@ -7638,14 +7638,15 @@ describe("per-account quota attribution", () => {
       expect(snap.balanceIssues ?? []).toEqual([]);
 
       // 4. Default account with unreadable Keychain and no file login on user refresh:
-      // CLI auth error must stay inconclusive instead of publishing `unauthed`.
+      // even a raw CLI `authentication error` message must stay inconclusive instead
+      // of publishing `unauthed` via buildProviderWindows text matching.
       _testing.resetAccountRateLimitsForTest();
       clearClaudeCredentialCache();
       mockState.securityExitCode = 36;
       mockState.securitySecretExitCode = 36;
       mockState.ptySpawn.mockReset();
       mockState.ptySpawn.mockImplementation(() => {
-        throw new Error("Claude CLI sign-in is required.");
+        throw new Error("authentication error: please run /login");
       });
       const def: ProviderInstance = {
         ...defaultInstance(),
@@ -7662,6 +7663,72 @@ describe("per-account quota attribution", () => {
       expect(snap.accounts?.find((a) => a.id === "claude:claude")?.login).not.toBe("signed_out");
       expect(snap.providerStatus?.claude?.state).not.toBe("unauthed");
       expect(snap.balanceIssues ?? []).toEqual([]);
+
+      // 5. Cached file-fallback provenance: first read fails Keychain secret (-w exit 36)
+      // and caches a file token on a 429 poll; a second poll hits the cache, gets HTTP 401
+      // and CLI `authentication error` while Keychain attributes/unlock look healthy — must
+      // STILL preserve `keychainFailed` and avoid both `signed_out` and `unauthed`.
+      _testing.resetAccountRateLimitsForTest();
+      clearClaudeCredentialCache();
+      mockState.securityExitCode = 0;
+      mockState.securitySecretExitCode = 36;
+      mockState.keychainUnlockState = "unlocked";
+      writeJson(path.join(workHome, ".credentials.json"), {
+        claudeAiOauth: { accessToken: "cached-file-token", refreshToken: "ref", expiresAt: Date.now() + 60 * 60_000 },
+      });
+      let phase5Attempt = 0;
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+        if (url.endsWith("/api/oauth/usage")) phase5Attempt += 1;
+        return {
+          ok: false,
+          status: phase5Attempt === 1 ? 429 : 401,
+          headers: { get: () => (phase5Attempt === 1 ? "120" : null) },
+          json: async () => ({}),
+        };
+      }));
+      mockState.ptySpawn.mockReset();
+      mockState.ptySpawn.mockImplementation(() => {
+        throw new Error("authentication error: please run /login");
+      });
+      const firstFallbackService = makeService([work]);
+      services.push(firstFallbackService);
+      await firstFallbackService.forceRefresh({ allowInteractiveAuth: false });
+      expect(phase5Attempt).toBe(1);
+      // Cooldown elapses while the module-level credential cache stays warm (no Keychain re-read);
+      // second poll hits the cached file fallback and receives HTTP 401 + CLI authentication error.
+      _testing.resetAccountRateLimitsForTest();
+      const secretReadsBeforeCacheHit = mockState.securityCalls.filter((argv) => argv.includes("-w")).length;
+      const cachedFallbackService = makeService([work]);
+      services.push(cachedFallbackService);
+      await cachedFallbackService.forceRefresh({ allowInteractiveAuth: true });
+      expect(phase5Attempt).toBe(2);
+      expect(mockState.securityCalls.filter((argv) => argv.includes("-w")).length).toBe(secretReadsBeforeCacheHit);
+      expect(mockState.ptySpawn).toHaveBeenCalledTimes(1);
+      snap = cachedFallbackService.getUsageSnapshot();
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
+      expect(snap.providerStatus?.claude?.state).not.toBe("unauthed");
+      expect(snap.balanceIssues ?? []).toEqual([]);
+
+      // 6. Genuine auth failure (Keychain readable & item absent) with raw CLI `authentication error`
+      // MUST still classify as `signed_out` and `unauthed`.
+      _testing.resetAccountRateLimitsForTest();
+      clearClaudeCredentialCache();
+      mockState.securityExitCode = 44;
+      mockState.securitySecretExitCode = 44;
+      writeJson(path.join(workHome, ".credentials.json"), {
+        claudeAiOauth: { accessToken: "expired-genuine", refreshToken: "ref", expiresAt: Date.now() - 60_000 },
+      });
+      mockState.ptySpawn.mockReset();
+      mockState.ptySpawn.mockImplementation(() => {
+        throw new Error("authentication error: please run /login");
+      });
+      const genuineAuthFailService = makeService([work]);
+      services.push(genuineAuthFailService);
+      await genuineAuthFailService.forceRefresh({ allowInteractiveAuth: true });
+      expect(mockState.ptySpawn).toHaveBeenCalledTimes(1);
+      snap = genuineAuthFailService.getUsageSnapshot();
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+      expect(snap.providerStatus?.claude?.state).toBe("unauthed");
     } finally {
       Object.defineProperty(process, "platform", { value: realPlatform });
       mockState.securityExitCode = 44;

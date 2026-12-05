@@ -172,6 +172,28 @@ describe("readClaudeLogin", () => {
       credentials: expect.objectContaining({ accessToken: "file-access", source: "claude-credentials-file" }),
       keychainFailed: true,
     });
+    // Subsequent cached read preserves `keychainFailed: true` provenance.
+    await expect(readClaudeLogin()).resolves.toEqual({
+      state: "ok",
+      credentials: expect.objectContaining({ accessToken: "file-access", source: "claude-credentials-file" }),
+      keychainFailed: true,
+    });
+
+    // Once invalidated and a Keychain read succeeds, `keychainFailed` clears.
+    clearClaudeCredentialCache();
+    mockState.spawn.mockImplementation(() => fakeSecurityChild(JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "keychain-recovered",
+        refreshToken: "keychain-refresh",
+        expiresAt: Date.now() + 8 * 60 * 60_000,
+      },
+    })));
+    const recovered = await readClaudeLogin();
+    expect(recovered).toEqual({
+      state: "ok",
+      credentials: expect.objectContaining({ accessToken: "keychain-recovered", source: "macos-keychain" }),
+    });
+    expect("keychainFailed" in recovered && recovered.keychainFailed).toBeFalsy();
   });
 
   it("carries keychainFailed on expired file fallback and returns unreadable when expired file lacks refreshToken", async () => {

@@ -442,6 +442,8 @@ export function isClaudeTokenExpiredOrExpiring(creds: ClaudeLocalAuthCredentials
 type ClaudeCredentialCacheEntry = {
   credentials: ClaudeLocalAuthCredentials | null;
   missUntilMs: number;
+  /** True when the cached credentials came from a file fallback after a Keychain secret read failed. */
+  keychainFailed?: boolean;
 };
 const claudeCredentialCache = new Map<string, ClaudeCredentialCacheEntry>();
 
@@ -474,8 +476,13 @@ export function invalidateCachedClaudeCredentials(configHome?: string): void {
 export function cacheClaudeCredentials(
   credentials: ClaudeLocalAuthCredentials,
   configHome?: string,
+  keychainFailed = false,
 ): void {
-  claudeCredentialCache.set(claudeCacheKey(configHome), { credentials, missUntilMs: 0 });
+  claudeCredentialCache.set(claudeCacheKey(configHome), {
+    credentials,
+    missUntilMs: 0,
+    ...(keychainFailed ? { keychainFailed: true } : {}),
+  });
 }
 
 /**
@@ -511,7 +518,11 @@ export async function readClaudeLogin(
   const cacheKey = claudeCacheKey(options.configHome);
   const cached = claudeCredentialCache.get(cacheKey);
   if (cached?.credentials && !isClaudeTokenExpiredOrExpiring(cached.credentials)) {
-    return { state: "ok", credentials: cached.credentials };
+    return {
+      state: "ok",
+      credentials: cached.credentials,
+      ...(cached.keychainFailed ? { keychainFailed: true } : {}),
+    };
   }
 
   const skipMissCache = options.skipMissCache ?? (options.allowKeychain !== false);
@@ -526,10 +537,12 @@ export async function readClaudeLogin(
   claudeCacheEntry(cacheKey).missUntilMs = 0;
 
   if (!isClaudeTokenExpiredOrExpiring(creds)) {
-    cacheClaudeCredentials(creds, options.configHome);
+    cacheClaudeCredentials(creds, options.configHome, keychainFailed);
     return { state: "ok", credentials: creds, ...(keychainFailed ? { keychainFailed: true } : {}) };
   }
-  claudeCacheEntry(cacheKey).credentials = null;
+  const entry = claudeCacheEntry(cacheKey);
+  entry.credentials = null;
+  entry.keychainFailed = false;
   // Without a refresh token the CLI cannot renew it either — unless the
   // Keychain secret read itself failed, in which case the file fallback is
   // inconclusive rather than a confirmed sign-out.
