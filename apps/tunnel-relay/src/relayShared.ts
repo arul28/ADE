@@ -63,14 +63,32 @@ export function constantTimeEqual(left: string, right: string): boolean {
   return diff === 0;
 }
 
+const HMAC_KEY_CACHE_MAX = 32;
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+
+function cachedHmacKey(secret: string): Promise<CryptoKey> {
+  const cached = hmacKeyCache.get(secret);
+  if (cached) {
+    hmacKeyCache.delete(secret);
+    hmacKeyCache.set(secret, cached);
+    return cached;
+  }
+  const imported = crypto.subtle
+    .importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+    .catch((error) => {
+      if (hmacKeyCache.get(secret) === imported) hmacKeyCache.delete(secret);
+      throw error;
+    });
+  hmacKeyCache.set(secret, imported);
+  if (hmacKeyCache.size > HMAC_KEY_CACHE_MAX) {
+    const oldest = hmacKeyCache.keys().next().value;
+    if (oldest !== undefined) hmacKeyCache.delete(oldest);
+  }
+  return imported;
+}
+
 export async function hmacSha256Hex(secret: string, message: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
+  const key = await cachedHmacKey(secret);
   return toHex(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
 }
 

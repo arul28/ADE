@@ -98,6 +98,7 @@ import {
   isRemoteRuntimeConnectionError,
   type RemoteConnectionPool,
 } from "./remoteConnectionPool";
+import { MAX_RELAY_WAIT_FOR_HOST_MS } from "./syncRuntimeTransport";
 import type { Logger } from "../logging/logger";
 import { RemoteDialTelemetry, type RemoteDialOutcome, type RemoteDialOutcomeDetail } from "./remoteDialTelemetry";
 
@@ -3290,7 +3291,15 @@ export class RemoteConnectionService {
     const deadline = Date.now() + waitMs;
     for (;;) {
       try {
-        return await this.pool.connect(target, { bypassFailureBackoff: true, initiatedBy: "user" });
+        const remainingMs = Math.max(0, deadline - Date.now());
+        const relayWaitForHostMs = remainingMs > 0
+          ? Math.min(MAX_RELAY_WAIT_FOR_HOST_MS, remainingMs)
+          : undefined;
+        return await this.pool.connect(target, {
+          bypassFailureBackoff: true,
+          initiatedBy: "user",
+          ...(relayWaitForHostMs ? { relayWaitForHostMs } : {}),
+        });
       } catch (error) {
         // A Disconnect pressed meanwhile ends the wait.
         if (!this.isDisconnectGenerationCurrent(target.id, generation)) throw error;

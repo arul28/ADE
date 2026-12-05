@@ -1,6 +1,7 @@
 import { mintDeviceApprovalLink } from "../deviceAppApproval";
 import { expectCloudComputerSignIn } from "../newDeviceEmail";
 import { unsettledPhoneMilli } from "./credits";
+import { cachedHmacSha256Key } from "./seal";
 import { findByUserCode, normalizeUserCode, resolveDeviceRequestOptions } from "../deviceAuthorization";
 import { sha256Hex } from "../sinkUtils";
 import { ADE_FREE_MODELS, isAdeFreeModelId } from "../../../desktop/src/shared/adeFreeModels";
@@ -321,12 +322,13 @@ const newJoinSalt = (): string => base64Url(crypto.getRandomValues(new Uint8Arra
  * the computer an earlier attempt made (adopted by the create's replay) holds
  * the code the row's hash matches. Null when the key isn't set.
  */
+const joinKeyEncoder = new TextEncoder();
+
 async function joinCodeOf(env: CloudEnv, launchId: string, salt: string): Promise<string | null> {
   const secret = env.CLOUD_LAUNCH_JOIN_KEY?.trim();
   if (!secret) return null;
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return base64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`ade-cloud-launch-join:v1:${launchId}:${salt}`))));
+  const key = await cachedHmacSha256Key(secret);
+  return base64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, joinKeyEncoder.encode(`ade-cloud-launch-join:v1:${launchId}:${salt}`))));
 }
 
 /** `github.com/owner/repo` from any spelling a git remote has, or null for anything that isn't GitHub. */
@@ -1141,23 +1143,33 @@ export async function startServerLaunch(
     }
   }
 
-  // Files first: each one named must already be here, at the size it says.
-  for (const file of parsed.chat?.attachments ?? []) {
+  // Files first: each one named must already be here, at the size it says (checked in parallel).
+  const attachments = parsed.chat?.attachments ?? [];
+  if (attachments.length) {
     const bucket = env.CLOUD_CHATS;
-    const head = bucket ? await bucket.head(r2KeyOf(userId, launchId, file.fileId)) : null;
-    if (!head || head.size !== file.sizeBytes) return badRequest(`Upload "${file.name}" first, then start the launch.`);
+    const heads = bucket
+      ? await Promise.all(attachments.map((file) => bucket.head(r2KeyOf(userId, launchId, file.fileId))))
+      : attachments.map(() => null);
+    for (let index = 0; index < attachments.length; index += 1) {
+      const file = attachments[index]!;
+      const head = heads[index];
+      if (!head || head.size !== file.sizeBytes) return badRequest(`Upload "${file.name}" first, then start the launch.`);
+    }
   }
 
   const requestJson = JSON.stringify(parsed);
   const expiresAt = now + CLOUD_LAUNCH_RECORD_TTL_MS;
   // A default-size Small of a repository whose setup needed Medium starts at Medium (the request keeps what was asked).
-  const start = await startSizeOf(env, userId, parsed, now);
+  let salt = newJoinSalt();
+  const [start, initialJoinCode] = await Promise.all([
+    startSizeOf(env, userId, parsed, now),
+    joinCodeOf(env, launchId, salt),
+  ]);
   const autoSize = start.remembered ? "remembered" : null;
   let sizeId = start.sizeId;
   // The join code's salt and hash land with the claim, before the provider is
   // called, so a retry after a lost create answer works the same code out again.
-  let salt = newJoinSalt();
-  let joinCode = (await joinCodeOf(env, launchId, salt))!;
+  let joinCode = initialJoinCode!;
   // One write: a draft becomes the launch, or a new row is the launch. A start
   // racing this one changes nothing here, goes on into the create, and is
   // answered by its replay (409 while the first create is in flight).
@@ -1820,9 +1832,11 @@ async function handleStages(request: Request, env: CloudEnv, row: LaunchRow, now
   if ((written.meta?.changes ?? 0) !== 1) return fail("launch_closed", "This launch isn't running.", 409);
   // The chat exists: the computer started it with the first message.
   if (sessionId) {
-    await firstMessageDeliveredStatement(env, row.launch_id, sessionId, now).run();
-    // A chat's message this launch carries reads delivered, even after an earlier try marked it failed.
-    await chatMessagesDeliveredStatement(env, row.launch_id, now).run();
+    await env.DB.batch([
+      firstMessageDeliveredStatement(env, row.launch_id, sessionId, now),
+      // A chat's message this launch carries reads delivered, even after an earlier try marked it failed.
+      chatMessagesDeliveredStatement(env, row.launch_id, now),
+    ]);
     // The follow-ups queued on the launch join the new chat's queue, so the chat shows a failed one.
     try {
       await carryLaunchMessagesToChat(env, row, sessionId, now);
@@ -2606,11 +2620,13 @@ export async function handleLaunchJoin(request: Request, env: CloudEnv, path: st
   }
   // The computer signs in to Clerk next, from this address: Clerk's "new device" email for that sign-in isn't sent
   // (`newDeviceEmail.ts`). Before the link is answered, so the note is there first. Never fails the join.
-  await expectCloudComputerSignIn(env, row.user_id, request, now);
   // The network the computer joined from is ADE Cloud's own (Free Small's tripwire, `sponsoredSmall.ts`). Never fails the join.
-  await noteComputerJoin(env, instanceId, requestNetwork(request)).catch((error: unknown) => {
-    reportCloudFailure("cloud.computer_join_network_failed", { message: error instanceof Error ? error.message : "unknown" });
-  });
+  await Promise.all([
+    expectCloudComputerSignIn(env, row.user_id, request, now),
+    noteComputerJoin(env, instanceId, requestNetwork(request)).catch((error: unknown) => {
+      reportCloudFailure("cloud.computer_join_network_failed", { message: error instanceof Error ? error.message : "unknown" });
+    }),
+  ]);
   logCloud("cloud.launch_joined", { launchId, userId: row.user_id, rejoin });
   return json({ url: link.url, joinExpiresAt });
 }

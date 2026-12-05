@@ -107,6 +107,7 @@ import {
   testPlanOf,
   type AccountRow,
   type CloudEnv,
+  type ComputerRow,
 } from "./store";
 
 /** Webhook delivery ids are kept this long against repeats. */
@@ -478,7 +479,11 @@ export async function phoneCreditsFor(env: CloudEnv, account: AccountRow, now: n
     const read = await accountWithUnsettledPhones(env, account.user_id, now);
     if (read.liveUsedMilli != null) return { liveUsedMilli: read.liveUsedMilli, phoneRateMilli };
   }
-  return { liveUsedMilli: liveUsedMilli(account, await listComputers(env, account.user_id), now) + await unsettledPhoneMilli(env, account, now), phoneRateMilli };
+  const [computers, unsettled] = await Promise.all([
+    listComputers(env, account.user_id),
+    unsettledPhoneMilli(env, account, now),
+  ]);
+  return { liveUsedMilli: liveUsedMilli(account, computers, now) + unsettled, phoneRateMilli };
 }
 
 /**
@@ -551,21 +556,43 @@ type PhoneContext = {
   liveRowId: string | null;
   /** This period's phone rows, newest first. */
   rows: PhoneRow[];
+  /** New-phone start rate already resolved for this account (`phoneStartRate`). */
+  startRateMilli: number | null;
 };
 
 /** The account, its usage and its live phone: one NoMac read, and only when a phone is live. */
-async function phoneContext(env: CloudEnv, userId: string, now: number): Promise<PhoneContext | Response> {
+async function phoneContext(
+  env: CloudEnv,
+  userId: string,
+  now: number,
+  options: { account?: AccountRow } = {},
+): Promise<PhoneContext | Response> {
   const label = phoneLabelFor(userId);
   if (!label) {
     logCloud("cloud.phone_label_unusable", { userId });
     return fail("phone_unavailable", "The DAEX Cloud iPhone can't be used with this account.", 400);
   }
-  const account = await loadAccount(env, userId, now);
-  let rows = await periodPhones(env, userId, account.period_start);
+  const account = options.account ?? await loadAccount(env, userId, now);
+  // Batch period phones, any cross-period live phone, newest phone id, and live computers in ONE D1 round trip
+  // while resolving the account's phone start rate in parallel.
+  const [[periodRes, liveRes, newestRes, computersRes], startRateMilli] = await Promise.all([
+    env.DB.batch([
+      env.DB.prepare("select * from cloud_phones where user_id = ? and created_at >= ? order by created_at desc")
+        .bind(userId, account.period_start),
+      env.DB.prepare("select * from cloud_phones where user_id = ? and state = 'live' order by created_at desc limit 1")
+        .bind(userId),
+      env.DB.prepare("select phone_id from cloud_phones where user_id = ? order by created_at desc limit 1")
+        .bind(userId),
+      env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null")
+        .bind(userId),
+    ]),
+    phoneStartRate(env, userId),
+  ]);
+  let rows = (periodRes?.results ?? []) as PhoneRow[];
   let live: PhoneContext["live"] = null;
   // The live phone may be from an earlier period (it ran across the turn).
   const liveRow = rows.find((row) => row.state === "live")
-    ?? await env.DB.prepare("select * from cloud_phones where user_id = ? and state = 'live' order by created_at desc limit 1").bind(userId).first<PhoneRow>();
+    ?? ((liveRes?.results?.[0] as PhoneRow | undefined) ?? null);
   let unreadLiveRowId: string | null = null;
   if (liveRow) {
     const where = whereOfRow(liveRow);
@@ -580,10 +607,29 @@ async function phoneContext(env: CloudEnv, userId: string, now: number): Promise
       if (LIVE_STATES.has(read.session.state) && saved?.state === "live") live = { ...read, createdAt: liveRow.created_at, where: { ...where, ref: read.session.ref ?? where.ref } };
     }
   }
-  const newest = await env.DB.prepare("select phone_id from cloud_phones where user_id = ? order by created_at desc limit 1").bind(userId).first<{ phone_id: string }>();
-  // Read after the live phone's save: its new minutes are in the credits by then.
-  const credits = await phoneCreditsFor(env, account, now, { reload: liveRow != null, live: liveRow ? { rateMilli: liveRow.rate_milli ?? null } : undefined });
-  return { account, label, usage: phoneUsageOf(account, rows, now, credits), live, lastPhoneId: newest?.phone_id ?? null, liveRowId: unreadLiveRowId, rows };
+  const newestId = rows[0]?.phone_id ?? (newestRes?.results?.[0] as { phone_id: string } | undefined)?.phone_id ?? null;
+  // When no phone is live, we already have the exact computer list and zero unsettled phone credits
+  // from the single batch above. When a phone was live, reload fresh after savePhone so its newly
+  // settled minutes are counted once.
+  const credits: PhoneCredits = liveRow
+    ? await phoneCreditsFor(env, account, now, {
+        reload: true,
+        ...(live || unreadLiveRowId ? { live: { rateMilli: liveRow.rate_milli ?? null } } : {}),
+      })
+    : {
+        liveUsedMilli: liveUsedMilli(account, (computersRes?.results ?? []) as ComputerRow[], now),
+        phoneRateMilli: startRateMilli ?? undefined,
+      };
+  return {
+    account,
+    label,
+    usage: phoneUsageOf(account, rows, now, credits),
+    live,
+    lastPhoneId: newestId,
+    liveRowId: unreadLiveRowId,
+    rows,
+    startRateMilli,
+  };
 }
 
 /** A live phone from an earlier period ran under that period's terms. */
@@ -773,12 +819,16 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
   const starting = path === CLOUD_PATHS.phone && request.method === "POST";
   // A start is use of the free plan: one free plan per computer and per GitHub account, as a computer's start
   // settles them (`routes.ts`), only once the account may use the phone at all.
+  let preloadedAccount: AccountRow | undefined;
   if (starting) {
     const account = await loadAccount(env, userId, now);
-    await settleFreePlanComputer(env, account, readComputerSignal(request), "use", { now, waitUntil });
-    await settleFreePlanGithub(env, account, { now, waitUntil });
+    const [computerChanged, githubChanged] = await Promise.all([
+      settleFreePlanComputer(env, account, readComputerSignal(request), "use", { now, waitUntil }),
+      settleFreePlanGithub(env, account, { now, waitUntil }),
+    ]);
+    if (!computerChanged && !githubChanged) preloadedAccount = account;
   }
-  const context = await phoneContext(env, userId, now);
+  const context = await phoneContext(env, userId, now, { account: preloadedAccount });
   if (context instanceof Response) return context;
   if (starting) return startPhone(request, env, userId, now, context, picked, waitUntil);
   if (request.method !== "POST") return fail("not_found", "DAEX Cloud has no such route.", 404);
@@ -955,9 +1005,12 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
     if ((claimed.meta?.changes ?? 0) !== 1) return startingElsewhere();
     let begun: Awaited<ReturnType<typeof startOnRoute>>;
     try {
-      // Read after the claim: a start that lost its answer while this one waited holds the route.
-      const held = await env.DB.prepare("select phone_start_unsure, phone_start_unsure_at from cloud_accounts where user_id = ?")
-        .bind(userId).first<Pick<AccountRow, "phone_start_unsure" | "phone_start_unsure_at">>();
+      // Read unsure-start state and any racing live phone in one atomic batch after claiming.
+      const [heldRes, anotherRes] = await env.DB.batch([
+        env.DB.prepare("select phone_start_unsure, phone_start_unsure_at from cloud_accounts where user_id = ?").bind(userId),
+        env.DB.prepare("select 1 from cloud_phones where user_id = ? and state = 'live' limit 1").bind(userId),
+      ]);
+      const held = (heldRes?.results?.[0] as Pick<AccountRow, "phone_start_unsure" | "phone_start_unsure_at"> | undefined) ?? null;
       const route = heldToUnsureStart(routed, held ?? {}, now);
       if (route instanceof Response) {
         logCloud("cloud.phone_start_refused", { userId, code: "phone_start_unsure", provider: held?.phone_start_unsure ?? null });
@@ -971,12 +1024,12 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
         return fail("phone_unavailable", "Your last DAEX Cloud iPhone start didn't finish answering, and that phone may still be coming up. Try again in a few minutes.", 503);
       }
       // A start that finished between this request's read and its claim: its phone is the answer next time.
-      const another = await env.DB.prepare("select 1 from cloud_phones where user_id = ? and state = 'live' limit 1").bind(userId).first();
-      if (another) return startingElsewhere();
+      if (anotherRes?.results?.[0]) return startingElsewhere();
       begun = await startOnRoute(env, route, userId, { userId, label: context.label, device, minutes, lastPhoneId: context.lastPhoneId, now });
       // The account was deleted while the provider started it: no row comes back under the person's id,
       // and the phone stops rather than run unbilled.
-      if (!(begun instanceof Response) && !(await savePhone(env, userId, begun.started.session, now, { free: accountRules(context.account) === "free", onlyLiveAccount: true, rateMilli: await phoneStartRate(env, userId) }))) {
+      const rateMilli = context.startRateMilli;
+      if (!(begun instanceof Response) && !(await savePhone(env, userId, begun.started.session, now, { free: accountRules(context.account) === "free", onlyLiveAccount: true, rateMilli }))) {
         const { provider: gone, started: { session: orphan } } = begun;
         const stopped = await PHONE_PROVIDERS[gone].stop(env, userId, orphan.id, { provider: gone, ref: orphan.ref ?? null, device: orphan.device ?? null })
           .catch((): { ok: false } => ({ ok: false }));

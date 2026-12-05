@@ -15,6 +15,7 @@
  */
 
 import { CLOUD_PLAN_PAST_DUE_SENTENCE, isCloudRefusalCode, type CloudAgentLimitsUpdate } from "../../../../../account-directory/src/cloud/contract";
+import { runWithConcurrency } from "../../../shared/concurrency";
 import { isCloudMacId } from "./cloudComputerRules";
 import { CloudApiError, type CloudApiClient } from "../../../shared/cloudApiClient";
 import { cloudAgentExtraDiskCentsOf } from "../../../shared/adeCloud/accountCalls";
@@ -119,12 +120,16 @@ export async function enableCloudSleepWherePending(
   instances: readonly CloudInstance[],
   options: { logger?: CloudLogger; skip?: (instance: CloudInstance) => boolean } = {},
 ): Promise<Array<{ instanceId: string; result: CloudEnableSleepResult }>> {
-  const results: Array<{ instanceId: string; result: CloudEnableSleepResult }> = [];
-  for (const instance of instances) {
-    if (instance.status !== "running" || !instance.metadata[CLOUD_MACHINE_KEY_METADATA]) continue;
-    if (cloudSleepPolicyOf(instance).state !== "pending" || options.skip?.(instance)) continue;
-    results.push({ instanceId: instance.id, result: await enableCloudSleep(client, instance.id, { logger: options.logger }) });
-  }
+  const pending = instances.filter((instance) =>
+    instance.status === "running"
+    && Boolean(instance.metadata[CLOUD_MACHINE_KEY_METADATA])
+    && cloudSleepPolicyOf(instance).state === "pending"
+    && !options.skip?.(instance));
+  if (pending.length === 0) return [];
+  const results: Array<{ instanceId: string; result: CloudEnableSleepResult }> = new Array(pending.length);
+  await runWithConcurrency(pending, 4, async (instance, idx) => {
+    results[idx] = { instanceId: instance.id, result: await enableCloudSleep(client, instance.id, { logger: options.logger }) };
+  });
   return results;
 }
 

@@ -65,7 +65,19 @@ canvas{touch-action:none;cursor:pointer;background:transparent}
     pc.ontrack = function(event){ if (event.track.kind === "video") { stream.addTrack(event.track); video.srcObject = stream; resume(); } };
     pc.onconnectionstatechange = function(){ if (pc.connectionState === "failed" || pc.connectionState === "closed") end(); };
     var offer = await pc.createOffer(); await pc.setLocalDescription(offer);
-    await new Promise(function(resolve){ if (pc.iceGatheringState === "complete") return resolve(); var t = setTimeout(resolve, 2000); pc.addEventListener("icegatheringstatechange", function(){ if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); } }); });
+    await new Promise(function(resolve){
+      if (pc.iceGatheringState === "complete") return resolve();
+      var done = false;
+      function finish(){ if (done) return; done = true; clearTimeout(maxT); clearTimeout(graceT); resolve(); }
+      var maxT = setTimeout(finish, 2000), graceT = null;
+      pc.addEventListener("icegatheringstatechange", function(){ if (pc.iceGatheringState === "complete") finish(); });
+      pc.addEventListener("icecandidate", function(e){
+        if (!e.candidate) return finish();
+        // Start the 250ms settle grace only once a non-host candidate arrives (or when no ICE servers are configured),
+        // so strict-firewall clients never truncate slower STUN/TURN relay allocation.
+        if (!graceT && (!ice.length || !/\btyp host\b/.test(e.candidate.candidate || ""))) graceT = setTimeout(finish, 250);
+      });
+    });
     var answer = await fetch(whep, { method: "POST", headers: { "content-type": "application/sdp" }, body: pc.localDescription.sdp });
     if (answer.status === 404 || answer.status === 410) return end();
     if (!answer.ok) throw new Error("stream " + answer.status);
@@ -73,12 +85,12 @@ canvas{touch-action:none;cursor:pointer;background:transparent}
   }
   play().catch(function(){ if (!ended) say("The phone's picture didn't load. Close and open the view again."); });
 
-  var socket = null, actionId = 0, queue = [];
+  var socket = null, actionId = 0, queue = [], retryMs = 500;
   function connect(){
     if (!wsUrl || ended) return;
     socket = new WebSocket(wsUrl);
-    socket.onopen = function(){ while (queue.length) socket.send(queue.shift()); };
-    socket.onclose = function(event){ socket = null; if (event.code === 4404 || event.code === 4410) return end(); if (!ended) setTimeout(connect, 1000); };
+    socket.onopen = function(){ retryMs = 500; while (queue.length) socket.send(queue.shift()); };
+    socket.onclose = function(event){ socket = null; if (event.code === 4404 || event.code === 4410) return end(); if (!ended) { var d = retryMs; retryMs = Math.min(4000, retryMs * 2); setTimeout(connect, d); } };
     socket.onmessage = function(event){ if (typeof event.data === "string" && /"(SESSION_ENDED|DEVICE_STOPPED|session_ended)"/.test(event.data)) end(); };
   }
   function send(action, fields){

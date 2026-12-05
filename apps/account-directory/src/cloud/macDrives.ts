@@ -90,10 +90,18 @@ export async function handleOwnerMacTemplate(env: CloudEnv, body: Record<string,
  * copies a template only into a drive it makes, so a drive made empty never gets one.
  */
 export async function templateDriveFor(env: CloudEnv, row: Pick<ComputerRow, "channel">): Promise<string | null> {
-  const read = async (key: string) => (await readSetting(env, key))?.trim() || null;
-  return (row.channel === "beta" ? await read("mac_template_drive_beta") : null)
-    ?? await read("mac_template_drive_stable")
-    ?? await read("mac_template_drive");
+  const keys = row.channel === "beta"
+    ? ["mac_template_drive_beta", "mac_template_drive_stable", "mac_template_drive"]
+    : ["mac_template_drive_stable", "mac_template_drive"];
+  const rows = (await env.DB.prepare(
+    `select key, value from cloud_settings where key in (${keys.map(() => "?").join(", ")})`,
+  ).bind(...keys).all<{ key: string; value: string }>()).results ?? [];
+  const byKey = new Map(rows.map((entry) => [entry.key, entry.value.trim() || null]));
+  for (const key of keys) {
+    const value = byKey.get(key);
+    if (value) return value;
+  }
+  return null;
 }
 
 /* ---- Upkeep ---- */

@@ -1345,3 +1345,10 @@ Measured on the Windows 11 Pro PC (`windows`, AMD Ryzen 9 7950X3D, 63 GB RAM, No
 | First contentful paint (`fcpMs`, Chrome 158 `--headless=new`) | 312 / 304 (Chrome 155) | 724 ms (708–728 ms; quantized to headless Chrome 158 Windows GPU cold init after the sign-in DOM is already mounted at 111.9 ms) | 345 (open item — Chrome headless GPU init) |
 
 Root cause fixed on Windows: cold signed-out boot previously opened two separate `IndexedDbStorage` handles, called `sessionStore.load()` twice, ran three serial `readwrite` IndexedDB/LevelDB transactions (`ensureTrustReset`, `pruneMachineCatalogs`, `pruneAccountOwnedEnvironments`) incurring NTFS flush overhead on fresh profiles, and waited until they finished before loading `WebSignInGate`. Sharing one `IndexedDbStorage` handle, coalescing `sessionStore.load()`, checking `readonly` before opening `readwrite` transactions (0 IndexedDB writes on a fresh signed-out profile), and preloading `WebSignInGate` in parallel cut `gateVisibleMs` on Windows from **375 ms to 111.9 ms** (-70.2%).
+
+## DAEX Cloud lifecycle, providers, backups & tunnel-relay performance pass (2026-12-05)
+
+Platform-independent Cloudflare Workers (`account-directory`, `tunnel-relay`) and shared desktop/CLI remote-wake & cloud-storage paths (`perf/perf-cloud-lifecycle`, see `docs/perf/macos-baseline.md` for the full 13-row table). Key wins shared identically by Windows clients connecting to DAEX Cloud:
+- **Wake-to-connect handoff (`connectWokenMachine` → `?ready=2&waitMs=25000`):** replaces 1.5 s polling loops (10–30 Worker/DO calls over a 15–45 s wake + up to 1.5 s tail delay) with a single hibernatable WebSocket paired immediately on host connect (~0 ms tail delay, immediate cancellation on Disconnect).
+- **Cloud iPhone (`GET`/`POST /cloud/phone`) & Linux create (`POST /cloud/computers`):** D1 round trips reduced `-50%` (`10 → 5`), `-44%` (`18 → 10`), and `-21%` (`14 → 11`) with zero extra Cloudflare ops.
+- **Rest-save / lane backup / fork capsule:** server commit `-59%` to `-67%`, brain upload `-63.3%`, unchanged-chat scan `-86.0%` (`7.2×`). Ceilings unchanged.

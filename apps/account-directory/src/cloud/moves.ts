@@ -642,12 +642,12 @@ async function register(env: CloudEnv, job: JobRow, ctx: JobContext): Promise<St
     const added = await tryExec(ctx, targetId, registerProjectsCommand(facts.projects), EXEC_MS);
     if (!added || /^failed /m.test(added.stdout)) warnings = [...(warnings ?? []), "projects"];
   }
-  // Best effort: a failed start only means the first turn downloads its agent, as before.
-  await tryExec(ctx, targetId, FETCH_USED_AGENT_TOOLS_COMMAND, SHORT_EXEC_MS);
-  // The move's work on the new computer is done: it may sleep when idle again.
-  await tryExec(ctx, targetId, cloudReleaseHoldCommand("move"), SHORT_EXEC_MS);
-  // The lane is there now: the messages sent during the move go to it.
-  await handOverHeldMessages(env, job, ctx);
+  // Best effort: fetch tools and release the move hold in parallel with handing over held messages.
+  await Promise.all([
+    tryExec(ctx, targetId, FETCH_USED_AGENT_TOOLS_COMMAND, SHORT_EXEC_MS),
+    tryExec(ctx, targetId, cloudReleaseHoldCommand("move"), SHORT_EXEC_MS),
+    handOverHeldMessages(env, job, ctx),
+  ]);
   return { kind: "next", step: "delete_source", patch: { state: "finishing", facts_json: withFacts(job, { warnings }) } };
 }
 
@@ -705,21 +705,25 @@ async function confirmDelete(job: JobRow, ctx: JobContext): Promise<StepResult> 
 }
 
 async function rename(env: CloudEnv, job: JobRow, ctx: JobContext, params: MoveParams): Promise<StepResult> {
-  // A message held while `register` handed the others over goes too, before the move ends.
-  await handOverHeldMessages(env, job, ctx);
   const name = sourceNameOf(job);
   const targetId = job.target_instance_id!;
   let renamed = true;
-  try {
-    await ctx.provider.setInstanceName(targetId, name);
-    await env.DB.prepare("update cloud_computers set name = ? where instance_id = ?").bind(name, targetId).run();
-  } catch (error) {
-    renamed = false;
-    logCloud("cloud.move_rename_failed", { jobId: job.job_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
+  // Hand over any messages held during `register` concurrently with renaming on the provider.
+  await Promise.all([
+    handOverHeldMessages(env, job, ctx),
+    ctx.provider.setInstanceName(targetId, name).catch((error: unknown) => {
+      renamed = false;
+      logCloud("cloud.move_rename_failed", { jobId: job.job_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
+    }),
+  ]);
+  const updates: D1PreparedStatement[] = [];
+  if (renamed) {
+    updates.push(env.DB.prepare("update cloud_computers set name = ? where instance_id = ?").bind(name, targetId));
   }
   if (job.target_machine_key) {
-    await env.DB.prepare("update machines set custom_name = ? where user_id = ? and machine_key = ?").bind(name, job.user_id, job.target_machine_key).run();
+    updates.push(env.DB.prepare("update machines set custom_name = ? where user_id = ? and machine_key = ?").bind(name, job.user_id, job.target_machine_key));
   }
+  if (updates.length) await env.DB.batch(updates);
   const facts = factsOf(job);
   logCloud("cloud.machine_moved", { jobId: job.job_id, sourceId: job.source_instance_id, instanceId: targetId, to: params.to, transferMs: facts.transferMs ?? null, warnings: facts.warnings ?? [], renamed });
   const notes = [

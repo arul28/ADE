@@ -95,6 +95,12 @@ export type OpenSyncEnvelopeConnectionOptions = {
   endpoint: string;
   /** Safe operation identifier appended only to Relay URLs as `cid`. */
   correlationId?: string;
+  /**
+   * Optional wait budget (ms) for a waking host on a Relay `/connect/` URL.
+   * Appends `ready=2&waitMs=<ms>` and waits for the relay's `{t:"ready",v:2}`
+   * frame (falling back cleanly if the server does not negotiate ready-v2).
+   */
+  relayWaitForHostMs?: number;
   connectTimeoutMs?: number;
   signal?: AbortSignal;
   createWebSocket?: (endpoint: string) => WebSocket;
@@ -104,6 +110,8 @@ export type OpenSyncEnvelopeConnectionOptions = {
 
 const CORRELATION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const MAX_RELAY_WAIT_FOR_HOST_MS = 25_000;
+const RELAY_ACCEPTED_NEGOTIATION_MS = 350;
 
 export function withSyncRelayCorrelationId(endpoint: string, correlationId?: string): string {
   const normalized = correlationId?.trim() ?? "";
@@ -114,6 +122,26 @@ export function withSyncRelayCorrelationId(endpoint: string, correlationId?: str
   const url = new URL(endpoint);
   url.searchParams.set("cid", normalized.toLowerCase());
   return url.toString();
+}
+
+export function withSyncRelayWaitForHost(
+  endpoint: string,
+  waitMs?: number,
+): { endpoint: string; waitMs: number } {
+  if (waitMs == null || !Number.isFinite(waitMs) || waitMs <= 0) {
+    return { endpoint, waitMs: 0 };
+  }
+  const url = new URL(endpoint);
+  if (!url.pathname.startsWith("/connect/")) {
+    return { endpoint, waitMs: 0 };
+  }
+  const clamped = Math.min(MAX_RELAY_WAIT_FOR_HOST_MS, Math.trunc(waitMs));
+  if (clamped <= 0) {
+    return { endpoint, waitMs: 0 };
+  }
+  url.searchParams.set("ready", "2");
+  url.searchParams.set("waitMs", String(clamped));
+  return { endpoint: url.toString(), waitMs: clamped };
 }
 
 export type OpenPairedSyncConnectionOptions = OpenSyncEnvelopeConnectionOptions & {
@@ -309,80 +337,190 @@ function createConnection(
   };
 }
 
+/**
+ * Opens `ws` and, when `relayWaitMs > 0`, completes the relay's ready-v2
+ * handshake (`{t:"accepted",v:2}` → `{t:"ready",v:2}`) on the same listener
+ * lifecycle so frames coalesced into the HTTP 101 `head` buffer (emitted on
+ * `process.nextTick` before Promise microtasks) are never dropped.
+ */
+async function openAndWaitRelay(
+  ws: WebSocket,
+  timeoutMs: number,
+  relayWaitMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let opened = ws.readyState === WebSocket.OPEN;
+    let accepted = false;
+    let connectTimer: ReturnType<typeof setTimeout> | null = null;
+    let acceptedTimer: ReturnType<typeof setTimeout> | null = null;
+    let readyTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (connectTimer) clearTimeout(connectTimer);
+      if (acceptedTimer) clearTimeout(acceptedTimer);
+      if (readyTimer) clearTimeout(readyTimer);
+      ws.off("open", onOpen);
+      ws.off("message", onMessage);
+      ws.off("error", onError);
+      ws.off("close", onClose);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = (action: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      action();
+    };
+    const closeQuietly = (reason: string) => {
+      try {
+        // Closing a CONNECTING socket emits an async 'error' event after cleanup()
+        // removes onError; swallow it so it cannot crash the process.
+        ws.on("error", () => {});
+        ws.close(1000, reason);
+      } catch {
+        // already closing
+      }
+    };
+    const startAcceptedWindow = () => {
+      if (accepted || acceptedTimer || settled) return;
+      acceptedTimer = setTimeout(() => {
+        // Pre-ready-v2 Worker (or mock server): no accepted frame arrived within
+        // the negotiation window, so fall back to sending hello immediately.
+        finish(resolve);
+      }, RELAY_ACCEPTED_NEGOTIATION_MS);
+      acceptedTimer.unref?.();
+    };
+    const onMessage = (data: RawData) => {
+      if (relayWaitMs <= 0) return;
+      let parsed: { t?: unknown; v?: unknown } | null = null;
+      try {
+        parsed = JSON.parse(wsDataToText(data)) as { t?: unknown; v?: unknown };
+      } catch {
+        return;
+      }
+      if (!accepted && parsed?.t === "accepted" && parsed?.v === 2) {
+        accepted = true;
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        if (acceptedTimer) {
+          clearTimeout(acceptedTimer);
+          acceptedTimer = null;
+        }
+        readyTimer = setTimeout(() => {
+          finish(() => {
+            closeQuietly("Relay ready timed out.");
+            reject(new Error(`Timed out waiting for relay readiness after ${relayWaitMs + timeoutMs}ms.`));
+          });
+        }, relayWaitMs + timeoutMs);
+        readyTimer.unref?.();
+        return;
+      }
+      if (parsed?.t === "ready" && parsed?.v === 2) {
+        finish(resolve);
+      }
+    };
+    const onOpen = () => {
+      if (settled) return;
+      opened = true;
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+      if (relayWaitMs <= 0) {
+        finish(resolve);
+        return;
+      }
+      startAcceptedWindow();
+    };
+    const onError = (error: Error) => {
+      finish(() => {
+        closeQuietly("Sync connection failed.");
+        reject(new Error(`Failed to connect to sync endpoint: ${error.message}`));
+      });
+    };
+    const onClose = (code?: number, reason?: Buffer) => {
+      finish(() => reject(Object.assign(
+        new Error(
+          opened
+            ? "Sync endpoint closed before the relay was ready."
+            : "Sync endpoint closed before the connection opened.",
+        ),
+        { closeCode: typeof code === "number" ? code : null, closeReason: reason?.toString("utf8") || null },
+      )));
+    };
+    const onAbort = () => {
+      finish(() => {
+        closeQuietly("Sync connection cancelled.");
+        reject(signal ? abortError(signal) : new Error("Sync connection cancelled."));
+      });
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
+      onClose();
+      return;
+    }
+    if (relayWaitMs > 0) {
+      ws.on("message", onMessage);
+    }
+    ws.once("error", onError);
+    ws.once("close", onClose);
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    if (opened) {
+      if (relayWaitMs <= 0) {
+        finish(resolve);
+        return;
+      }
+      startAcceptedWindow();
+      return;
+    }
+
+    connectTimer = setTimeout(() => {
+      finish(() => {
+        closeQuietly("Sync connection timed out.");
+        reject(new Error(`Timed out connecting to sync endpoint after ${timeoutMs}ms.`));
+      });
+    }, timeoutMs);
+    connectTimer.unref?.();
+    ws.once("open", onOpen);
+  });
+}
+
 export async function openSyncEnvelopeConnection(
   options: OpenSyncEnvelopeConnectionOptions,
 ): Promise<SyncEnvelopeConnection> {
   const endpoint = normalizeSyncEndpoint(options.endpoint);
-  const socketEndpoint = withSyncRelayCorrelationId(endpoint, options.correlationId);
+  const { endpoint: waitEndpoint, waitMs: relayWaitMs } = withSyncRelayWaitForHost(
+    endpoint,
+    options.relayWaitForHostMs,
+  );
+  const socketEndpoint = withSyncRelayCorrelationId(waitEndpoint, options.correlationId);
   const timeoutMs = normalizeTimeout(options.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS);
   if (options.signal?.aborted) throw abortError(options.signal);
   const ws = options.createWebSocket?.(socketEndpoint) ?? new WebSocket(socketEndpoint);
-  const connection = createConnection(endpoint, ws);
 
   if (options.signal?.aborted) {
-    connection.close(1000, "Sync connection cancelled.");
+    try {
+      ws.on("error", () => {});
+      ws.close(1000, "Sync connection cancelled.");
+    } catch {
+      // already closing
+    }
     throw abortError(options.signal);
   }
-  if (ws.readyState === WebSocket.OPEN) {
-    options.onSocketOpen?.();
-    return connection;
+  if (ws.readyState !== WebSocket.OPEN || relayWaitMs > 0) {
+    await openAndWaitRelay(ws, timeoutMs, relayWaitMs, options.signal);
   }
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    function cleanup(): void {
-      clearTimeout(timer);
-      ws.off("open", onOpen);
-      ws.off("error", onError);
-      ws.off("close", onClose);
-      options.signal?.removeEventListener("abort", onAbort);
-    }
-    function onOpen(): void {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      options.onSocketOpen?.();
-      resolve();
-    }
-    function onError(error: Error): void {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      connection.close(1000, "Sync connection failed.");
-      reject(new Error(`Failed to connect to sync endpoint: ${error.message}`));
-    }
-    function onClose(code?: number, reason?: Buffer): void {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(Object.assign(
-        new Error("Sync endpoint closed before the connection opened."),
-        { closeCode: typeof code === "number" ? code : null, closeReason: reason?.toString("utf8") || null },
-      ));
-    }
-    function onAbort(): void {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      connection.close(1000, "Sync connection cancelled.");
-      reject(options.signal ? abortError(options.signal) : new Error("Sync connection cancelled."));
-    }
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      connection.close(1000, "Sync connection timed out.");
-      reject(new Error(`Timed out connecting to sync endpoint after ${timeoutMs}ms.`));
-    }, timeoutMs);
-    timer.unref?.();
-    if (options.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    ws.once("open", onOpen);
-    ws.once("error", onError);
-    ws.once("close", onClose);
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-  });
+  const connection = createConnection(endpoint, ws);
+  options.onSocketOpen?.();
   return connection;
 }
 

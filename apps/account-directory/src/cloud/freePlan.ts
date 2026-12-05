@@ -157,10 +157,16 @@ async function refuse(env: CloudEnv, account: AccountRow, hash: string, platform
   if ((result.meta.changes ?? 0) === 1) {
     logCloud("cloud.free_plan.refused", { userId: account.user_id, platform });
     captureCloudFreePlan(env, waitUntil, account.user_id, "refused", platform, now);
-    const seen = await env.DB.prepare("select count(*) as accounts from cloud_account_computers where computer_hash = ?").bind(hash).first<{ accounts: number }>();
-    if ((seen?.accounts ?? 0) >= MANY_ACCOUNTS_ON_ONE_COMPUTER) {
-      // Abuse-shaped: many accounts made on one computer to get free hours again.
-      reportCloudFailure("cloud.free_plan.many_accounts_one_computer", { userId: account.user_id, accounts: seen?.accounts }, "cloud-free-plan");
+    // Isolate the diagnostic count query so a transient D1 read error never hides the
+    // fact that `cloud_accounts` was already updated (`return true`).
+    try {
+      const seen = await env.DB.prepare("select count(*) as accounts from cloud_account_computers where computer_hash = ?").bind(hash).first<{ accounts: number }>();
+      if ((seen?.accounts ?? 0) >= MANY_ACCOUNTS_ON_ONE_COMPUTER) {
+        // Abuse-shaped: many accounts made on one computer to get free hours again.
+        reportCloudFailure("cloud.free_plan.many_accounts_one_computer", { userId: account.user_id, accounts: seen?.accounts }, "cloud-free-plan");
+      }
+    } catch (error) {
+      reportCloudFailure("cloud.free_plan.many_accounts_check_failed", { userId: account.user_id, message: error instanceof Error ? error.message : "unknown" }, "cloud-free-plan");
     }
     return true;
   }

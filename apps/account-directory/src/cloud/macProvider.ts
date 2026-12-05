@@ -37,6 +37,7 @@
  */
 
 import type { AfterDeleteOptions } from "./computerDeleteAfter";
+import { runWithConcurrency } from "./concurrency";
 import {
   CLOUD_COMPUTER_UNAVAILABLE_SENTENCE,
   CLOUD_LAUNCH_JOIN_TTL_MS,
@@ -457,12 +458,15 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
     .bind(token, row.instance_id).run();
   if ((claimed.meta?.changes ?? 0) !== 1) return retry ? "stopped" : macStatusOf((row.mac_state as CloudMacStateName | null) ?? "stopped");
   row.mac_start_token = token;
-  const minutes = Math.min(MAC_RUN_MINUTES, await macCreditMinutesLeft(env, row.user_id, now));
+  const [creditMinutes, template] = await Promise.all([
+    macCreditMinutesLeft(env, row.user_id, now),
+    templateDriveFor(env, row),
+  ]);
+  const minutes = Math.min(MAC_RUN_MINUTES, creditMinutes);
   if (minutes < 1) throw new CloudProviderError("You're out of DAEX Cloud credits for this period.", "out_of_hours", 402);
   // DAEX's own drive upkeep never makes a person wait: its session is stopped now, and NoMac starts the person's
   // Mac from its save. Only an upkeep start still in flight holds the start, for a minute (the tick tries again).
   if (await clearUpkeepFor(env, row.instance_id, now) === "hold") return holdStart(env, row, now, "upkeep_starting", reason);
-  const template = await templateDriveFor(env, row);
   if (!template) {
     reportCloudFailure("cloud.mac_start_refused_no_template", { instanceId: macId }, "cloud-mac");
     throw new CloudProviderError("DAEX Cloud can't start a Mac right now. Try again soon.", "template_unset", 503);
@@ -767,11 +771,14 @@ export async function bootMac(env: CloudEnv, row: ComputerRow, sessionId: string
     ADE_CLOUD_MAC_SESSION: sessionId,
     ...testWorkerAccountEnv(env),
   };
-  const minVersion = (await readSetting(env, `mac_min_version_${row.channel === "beta" ? "beta" : "stable"}`))?.trim();
-  if (minVersion && MAC_VERSION_SHAPE.test(minVersion)) bootEnv.ADE_MIN_VERSION = minVersion;
   const launchId = bootEnv.ADE_LAUNCH_ID;
+  const [rawMinVersion, code] = await Promise.all([
+    readSetting(env, `mac_min_version_${row.channel === "beta" ? "beta" : "stable"}`),
+    launchId ? macBootJoinCode(env, launchId, row.instance_id, now) : Promise.resolve(null),
+  ]);
+  const minVersion = rawMinVersion?.trim();
+  if (minVersion && MAC_VERSION_SHAPE.test(minVersion)) bootEnv.ADE_MIN_VERSION = minVersion;
   if (launchId) {
-    const code = await macBootJoinCode(env, launchId, row.instance_id, now);
     if (code) bootEnv.ADE_LAUNCH_JOIN = code;
     else delete bootEnv.ADE_LAUNCH_ID;
   }
@@ -953,13 +960,12 @@ export async function createMac(env: CloudEnv, input: CloudCreateInput): Promise
   if (!looksLikeMacId(instanceId)) throw new CloudProviderError("DAEX Cloud couldn't make that Mac.", "bad_request", 409);
   const { ADE_LAUNCH_JOIN: _join, ...keptEnv } = input.env ?? {};
   const metadata = { ...(input.metadata ?? {}), ade_mac_instance_id: instanceId };
-  const marked = await env.DB.prepare(`
+  const row = await env.DB.prepare(`
     update cloud_computers set provider = 'nomac', os = 'mac', mac_label = ?, mac_state = 'queued', mac_state_at = ?,
       mac_metadata_json = ?, mac_boot_env_json = ?
     where instance_id = ? and deleted_at is null
-  `).bind(macLabelOf(env, instanceId), Date.now(), JSON.stringify(metadata), JSON.stringify(keptEnv), pending.instance_id).run();
-  if ((marked.meta?.changes ?? 0) === 0) throw new CloudProviderError("DAEX Cloud couldn't make that Mac.", "bad_request", 409);
-  const row = await env.DB.prepare("select * from cloud_computers where instance_id = ?").bind(pending.instance_id).first<ComputerRow>();
+    returning *
+  `).bind(macLabelOf(env, instanceId), Date.now(), JSON.stringify(metadata), JSON.stringify(keptEnv), pending.instance_id).first<ComputerRow>();
   if (!row) throw new CloudProviderError("DAEX Cloud couldn't make that Mac.", "bad_request", 409);
   // The start writes on the pending row, keyed at NoMac by the Mac's own id: a retry reaches the same session.
   const status = await startMac(env, row, Date.now(), instanceId);
@@ -1073,12 +1079,12 @@ export async function runMacTick(env: CloudEnv, now: number): Promise<void> {
     }
     return answer;
   };
-  for (const row of rows) {
+  const processRow = async (row: ComputerRow): Promise<void> => {
     try {
       if (!await reaches(row.user_id)) {
         // The switch went back: the Mac stops, its drive stays under the normal cleanup clock, nothing bills after.
         await stopMac(env, row, now, "mac_switch_off");
-        continue;
+        return;
       }
       if (!row.mac_session_id) {
         if (now - (row.mac_state_at ?? now) > MAC_OWN_QUEUE_MS) {
@@ -1089,7 +1095,7 @@ export async function runMacTick(env: CloudEnv, now: number): Promise<void> {
         } else if (retries++ < MAC_RETRY_PER_TICK) {
           await startMac(env, row, now, row.instance_id, { retry: true });
         }
-        continue;
+        return;
       }
       await syncMac(env, row, now, "seen_by_tick");
       if (row.mac_session_id && row.mac_state === "running" && row.mac_hard_deadline_at != null && row.mac_hard_deadline_at - now < MAC_EXTEND_WITHIN_MS) {
@@ -1098,7 +1104,18 @@ export async function runMacTick(env: CloudEnv, now: number): Promise<void> {
     } catch (error) {
       reportCloudFailure("cloud.mac_tick_failed", { code: error instanceof CloudProviderError ? error.code : "unknown" }, "cloud-mac");
     }
+  };
+  // Group by account so distinct accounts tick 4-way concurrently while Macs
+  // sharing one account run serially and never race on the same credit balance.
+  const rowsByUser = new Map<string, ComputerRow[]>();
+  for (const row of rows) {
+    const group = rowsByUser.get(row.user_id);
+    if (group) group.push(row);
+    else rowsByUser.set(row.user_id, [row]);
   }
+  await runWithConcurrency([...rowsByUser.values()], 4, async (accountRows) => {
+    for (const row of accountRows) await processRow(row);
+  });
   if (mode === "off") return;
   await stopOrphanSessions(env, now).catch((error: unknown) => {
     reportCloudFailure("cloud.mac_orphans_failed", { message: error instanceof Error ? error.message : "unknown" }, "cloud-mac");
@@ -1126,6 +1143,7 @@ async function stopOrphanSessions(env: CloudEnv, now: number): Promise<void> {
   const answer = await macCall(env, "GET", "/mac/sessions?labeled=true&limit=100");
   if (answer.status !== 200) return;
   const sessions = (Array.isArray(answer.body?.sessions) ? answer.body.sessions as unknown[] : []).map(macSessionOf);
+  const candidates: Array<{ session: MacSession; instanceId: string }> = [];
   for (const session of sessions) {
     if (!session || !isLiveSession(session) || session.state === "stopping") continue;
     const instanceId = instanceIdOfMacLabel(env, session.label);
@@ -1133,10 +1151,31 @@ async function stopOrphanSessions(env: CloudEnv, now: number): Promise<void> {
     const created = isoMs(session.created_at) ?? now;
     // A start in flight writes its session just after NoMac answers it: only older ones are orphans.
     if (now - created < 5 * 60_000) continue;
-    // A row's own session, or DAEX's drive upkeep (it ends by its own two-minute limit).
-    const owner = await env.DB.prepare(`select 1 as held from cloud_computers where provider = 'nomac' and deleted_at is null and mac_session_id = ?
-      union all select 1 from cloud_mac_sessions where session_id = ? and upkeep = 1 limit 1`).bind(session.id, session.id).first<{ held: number }>();
-    if (owner) continue;
+    candidates.push({ session, instanceId });
+  }
+  if (!candidates.length) return;
+  const idsJson = JSON.stringify(candidates.map(({ session }) => session.id));
+  const heldRows = (await env.DB.prepare(`
+    select mac_session_id as id from cloud_computers
+    where provider = 'nomac' and deleted_at is null and mac_session_id in (select value from json_each(?))
+    union
+    select session_id as id from cloud_mac_sessions
+    where upkeep = 1 and session_id in (select value from json_each(?))
+  `).bind(idsJson, idsJson).all<{ id: string }>()).results ?? [];
+  const heldIds = new Set(heldRows.map((entry) => entry.id));
+  for (const { session, instanceId } of candidates) {
+    if (heldIds.has(session.id)) continue;
+    // Re-check ownership right before DELETE so a concurrent startMac adoption while earlier
+    // DELETEs were in flight can never tear down an adopted session.
+    const adopted = await env.DB.prepare(`
+      select 1 as held from cloud_computers
+      where provider = 'nomac' and deleted_at is null and mac_session_id = ?
+      union
+      select 1 as held from cloud_mac_sessions
+      where upkeep = 1 and session_id = ?
+      limit 1
+    `).bind(session.id, session.id).first<{ held: number }>();
+    if (adopted) continue;
     await macCall(env, "DELETE", `/mac/sessions/${encodeURIComponent(session.id)}?confirm=true`);
     reportCloudFailure("cloud.mac_orphan_stopped", { instanceId }, "cloud-mac");
   }

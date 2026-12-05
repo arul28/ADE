@@ -112,6 +112,70 @@ describe("openSyncRuntimeTransport", () => {
     )).toThrow("canonical UUID v4");
   });
 
+  it("appends ready=2&waitMs on relay /connect URLs and waits for accepted+ready before returning", async () => {
+    let openedEndpoint = "";
+    let socketRef: FakeWebSocket | null = null;
+    const opening = openSyncEnvelopeConnection({
+      endpoint: "wss://relay.example/connect/machine",
+      relayWaitForHostMs: 30_000,
+      createWebSocket: (endpoint) => {
+        openedEndpoint = endpoint;
+        socketRef = new FakeWebSocket(() => {});
+        return socketRef as unknown as WebSocket;
+      },
+    });
+
+    // Wait a tick for the open event to attach the ready-v2 listener.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(openedEndpoint).toBe("wss://relay.example/connect/machine?ready=2&waitMs=25000");
+
+    let resolved = false;
+    void opening.then(() => { resolved = true; });
+    socketRef!.receive(JSON.stringify({ t: "accepted", v: 2 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(resolved).toBe(false);
+
+    socketRef!.receive(JSON.stringify({ t: "ready", v: 2 }));
+    const connection = await opening;
+    expect(resolved).toBe(true);
+    expect(connection.endpoint).toBe("wss://relay.example/connect/machine");
+    connection.close();
+  });
+
+  it("captures accepted frames emitted on process.nextTick of open (HTTP 101 head coalescing)", async () => {
+    let socketRef: FakeWebSocket | null = null;
+    const opening = openSyncEnvelopeConnection({
+      endpoint: "wss://relay.example/connect/machine",
+      relayWaitForHostMs: 10_000,
+      createWebSocket: () => {
+        const ws = new FakeWebSocket(() => {}, false);
+        socketRef = ws;
+        queueMicrotask(() => {
+          ws.readyState = 1;
+          ws.emit("open");
+          // Mirrors ws/lib/websocket.js setSocket(): head bytes emit on nextTick
+          // before Promise microtasks resume after `await open`.
+          process.nextTick(() => {
+            ws.receive(JSON.stringify({ t: "accepted", v: 2 }));
+          });
+        });
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    let resolved = false;
+    void opening.then(() => { resolved = true; });
+    // Wait past RELAY_ACCEPTED_NEGOTIATION_MS (350ms): if `accepted` had been dropped,
+    // `opening` would have fallen back and resolved prematurely.
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    expect(resolved).toBe(false);
+
+    socketRef!.receive(JSON.stringify({ t: "ready", v: 2 }));
+    const connection = await opening;
+    expect(resolved).toBe(true);
+    connection.close();
+  });
+
   it("adds an ephemeral account proof only to the relay hello", () => {
     const paired = credentials();
     const hello = buildDesktopPairedHello(paired, {

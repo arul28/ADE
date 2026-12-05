@@ -100,8 +100,8 @@ function revylSessionOf(raw: Record<string, unknown> | null, device: string | nu
 }
 
 /** One phone as Revyl answers it now, or null when it can't be read. */
-async function readRevylPhone(env: CloudEnv, userId: string, phoneId: string, device: string | null): Promise<RevylPhoneSession | null> {
-  const workspace = await knownWorkspace(env, userId);
+async function readRevylPhone(env: CloudEnv, userId: string, phoneId: string, device: string | null, existingWorkspace?: WorkspaceRow): Promise<RevylPhoneSession | null> {
+  const workspace = existingWorkspace ?? await knownWorkspace(env, userId);
   if (!workspace) return null;
   const answer = await workspaceJson(env, workspace, "GET", `/execution/device-sessions/${encodeURIComponent(phoneId)}`);
   return answer.status === 200 ? revylSessionOf(answer.body, device) : null;
@@ -121,8 +121,10 @@ async function startRevylPhone(env: CloudEnv, userId: string, device: CloudPhone
     : undefined;
   if (running && typeof running.id === "string") {
     // Only a phone still coming up or running: never one stopping, nor one ADE already saw end (a stop, then a start).
-    const read = await readRevylPhone(env, userId, running.id, named);
-    const row = read ? await env.DB.prepare("select state from cloud_phones where phone_id = ?").bind(running.id).first<{ state: string }>() : null;
+    const [read, row] = await Promise.all([
+      readRevylPhone(env, userId, running.id, named, workspace),
+      env.DB.prepare("select state from cloud_phones where phone_id = ?").bind(running.id).first<{ state: string }>(),
+    ]);
     if (read && (read.state === "ready" || read.state === "provisioning") && row?.state !== "ended") return { session: read, reused: true };
   }
   const target = REVYL_DEVICES[named];
@@ -145,7 +147,7 @@ async function startRevylPhone(env: CloudEnv, userId: string, device: CloudPhone
     const unknown = started.status >= 500 || started.status < 300;
     return fail("phone_unavailable", unknown ? "The DAEX Cloud iPhone isn't answering right now. Try again in a moment." : `The DAEX Cloud iPhone refused that: ${withoutPhoneProviderNames(revylErrorOf(started).message)}`, unknown ? 502 : 400);
   }
-  const read = await readRevylPhone(env, userId, sessionId, named);
+  const read = await readRevylPhone(env, userId, sessionId, named, workspace);
   return {
     session: read ?? {
       id: sessionId,
@@ -159,8 +161,8 @@ async function startRevylPhone(env: CloudEnv, userId: string, device: CloudPhone
 }
 
 /** Stops one phone. Answers Revyl's status (404: already gone). */
-async function stopRevylPhone(env: CloudEnv, userId: string, phoneId: string): Promise<number> {
-  const workspace = await knownWorkspace(env, userId);
+async function stopRevylPhone(env: CloudEnv, userId: string, phoneId: string, existingWorkspace?: WorkspaceRow | null): Promise<number> {
+  const workspace = existingWorkspace === undefined ? await knownWorkspace(env, userId) : existingWorkspace;
   if (!workspace) return 404;
   const answer = await workspaceJson(env, workspace, "POST", `/execution/device/sessions/${encodeURIComponent(phoneId)}/stop`);
   return answer.status;
@@ -436,8 +438,8 @@ async function routeRevylCall(env: CloudEnv, userId: string, phone: { id: string
 /* ---- The provider record (`phones.ts`) ---- */
 
 /** One phone as Revyl answers it now, in the shape `phones.ts` keeps, or null when it can't be read. */
-async function readKept(env: CloudEnv, userId: string, phoneId: string, where: PhoneWhere): Promise<PhoneRead | null> {
-  const session = await readRevylPhone(env, userId, phoneId, where.device).catch((error: unknown) => {
+async function readKept(env: CloudEnv, userId: string, phoneId: string, where: PhoneWhere, existingWorkspace?: WorkspaceRow): Promise<PhoneRead | null> {
+  const session = await readRevylPhone(env, userId, phoneId, where.device, existingWorkspace).catch((error: unknown) => {
     logCloud("cloud.phone_revyl_read_failed", { userId, phoneId, message: error instanceof Error ? error.message : "unknown" });
     return null;
   });
@@ -457,7 +459,7 @@ export const REVYL_PHONE: PhoneProviderServer = {
     return started instanceof Response ? started : { session: { ...started.session, provider: "revyl" }, reused: started.reused };
   },
 
-  read: readKept,
+  read: (env, userId, phoneId, where) => readKept(env, userId, phoneId, where),
 
   async gone(env, userId, phoneId) {
     const workspace = await knownWorkspace(env, userId);
@@ -468,9 +470,16 @@ export const REVYL_PHONE: PhoneProviderServer = {
   },
 
   async stop(env, userId, phoneId, where) {
-    const status = await stopRevylPhone(env, userId, phoneId).catch(() => 504);
+    let workspace: Awaited<ReturnType<typeof knownWorkspace>>;
+    try {
+      workspace = await knownWorkspace(env, userId);
+    } catch {
+      return { ok: false, status: 504, code: "http_504" };
+    }
+    if (!workspace) return { ok: true, status: 404, after: null };
+    const status = await stopRevylPhone(env, userId, phoneId, workspace).catch(() => 504);
     if (stopRefused(status)) return { ok: false, status, code: `http_${status}` };
-    const after = await readKept(env, userId, phoneId, where);
+    const after = await readKept(env, userId, phoneId, where, workspace);
     // Revyl reads a phone it just took a stop for as running a few seconds more: it is stopping (ended here).
     if (after && status < 300 && LIVE_STATES.has(after.session.state)) {
       after.session.state = "stopping";

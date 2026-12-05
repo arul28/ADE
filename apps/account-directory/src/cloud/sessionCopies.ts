@@ -201,7 +201,10 @@ function lastLines(text: string): { text: string; lines: number } {
 async function handlePut(request: Request, env: CloudEnv, bucket: R2Bucket, userId: string, machineKey: string, sessionId: string, now: number): Promise<Response> {
   const body = await readCappedJson(request, CLOUD_SESSION_MAX_BYTES + BODY_OVERHEAD_BYTES);
   if (!body.ok) return body.tooLarge ? fail("copy_too_large", "That session copy is too large to save.", 413) : unreadable();
-  const computer = await callingComputer(env, request, userId, body.value.instanceId);
+  const [computer, keys] = await Promise.all([
+    callingComputer(env, request, userId, body.value.instanceId),
+    userKeys(env, userId, now),
+  ]);
   // Only the owner's own computers save copies.
   if (!computer) return fail("not_found", "DAEX Cloud has no such computer.", 404);
   const input = readSessionRowInput(body.value.row);
@@ -210,18 +213,19 @@ async function handlePut(request: Request, env: CloudEnv, bucket: R2Bucket, user
   const copy = format === "text" ? lastLines(body.value.text) : { text: body.value.text, lines: Math.min(CLOUD_SESSION_MAX_LINES, Number(body.value.lineCount) || 0) };
   const plain = encoder.encode(copy.text);
   if (plain.byteLength > CLOUD_SESSION_MAX_BYTES) return fail("copy_too_large", "That session copy is too large to save.", 413);
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
-  const sealed = await sealBytes(keys.aes, copyAad(userId, machineKey, sessionId), encoder.encode(JSON.stringify({ format, text: copy.text })));
-  const summary = await sealJson(keys, summaryAad(userId, machineKey, sessionId), {
-    title: input.title,
-    laneName: input.laneName,
-    toolType: input.toolType,
-    projectId: input.projectId,
-    status: input.status,
-    format,
-    ...(input.laneColor ? { laneColor: input.laneColor } : {}),
-  });
+  const [sealed, summary] = await Promise.all([
+    sealBytes(keys.aes, copyAad(userId, machineKey, sessionId), encoder.encode(JSON.stringify({ format, text: copy.text }))),
+    sealJson(keys, summaryAad(userId, machineKey, sessionId), {
+      title: input.title,
+      laneName: input.laneName,
+      toolType: input.toolType,
+      projectId: input.projectId,
+      status: input.status,
+      format,
+      ...(input.laneColor ? { laneColor: input.laneColor } : {}),
+    }),
+  ]);
   const lastActivity = input.lastActivityAt ? Date.parse(input.lastActivityAt) : null;
   const key = newObjectKey(userId, machineKey, sessionId);
   /** Only while the tick has not claimed this save's object: a claimed one is gone. */
@@ -230,12 +234,16 @@ async function handlePut(request: Request, env: CloudEnv, bucket: R2Bucket, user
   let hadRow = false;
   // Twice at most: a save, move or delete between the read and the write reads again.
   for (let attempt = 0; attempt < 2 && !written; attempt += 1) {
-    const existing = await env.DB.prepare("select bytes, r2_key from cloud_session_copies where user_id = ? and machine_key = ? and session_id = ?")
-      .bind(userId, machineKey, sessionId).first<{ bytes: number; r2_key: string }>();
+    const [existingResult, totalResult] = await env.DB.batch([
+      env.DB.prepare("select bytes, r2_key from cloud_session_copies where user_id = ? and machine_key = ? and session_id = ?")
+        .bind(userId, machineKey, sessionId),
+      env.DB.prepare("select coalesce(sum(bytes), 0) as total from cloud_session_copies where user_id = ?").bind(userId),
+    ]);
+    const existing = (existingResult?.results?.[0] as { bytes: number; r2_key: string } | undefined) ?? null;
     // The row this save read went since (a move or a delete): a new one here would bring the copy back.
     if (!existing && hadRow) break;
     hadRow ||= existing != null;
-    const total = await env.DB.prepare("select coalesce(sum(bytes), 0) as total from cloud_session_copies where user_id = ?").bind(userId).first<{ total: number }>();
+    const total = (totalResult?.results?.[0] as { total: number } | undefined) ?? null;
     if ((total?.total ?? 0) - (existing?.bytes ?? 0) + sealed.byteLength > CLOUD_SESSION_MAX_ACCOUNT_BYTES) {
       if (attempt > 0) await sweep(env, [objectOf(key)]);
       logCloud("cloud.session_account_full", { userId, limitBytes: CLOUD_SESSION_MAX_ACCOUNT_BYTES });
@@ -354,10 +362,12 @@ export async function listSessionRows(
 }
 
 async function handleGet(env: CloudEnv, bucket: R2Bucket, userId: string, machineKey: string, sessionId: string, now: number): Promise<Response> {
-  const row = await env.DB.prepare("select * from cloud_session_copies where user_id = ? and machine_key = ? and session_id = ?")
-    .bind(userId, machineKey, sessionId).first<SessionRow>();
+  const [row, keys] = await Promise.all([
+    env.DB.prepare("select * from cloud_session_copies where user_id = ? and machine_key = ? and session_id = ?")
+      .bind(userId, machineKey, sessionId).first<SessionRow>(),
+    userKeys(env, userId, now),
+  ]);
   if (!row) return notFound();
-  const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
   const object = await bucket.get(row.r2_key);
   const opened = object ? await openBytes(keys.aes, copyAad(userId, machineKey, sessionId), new Uint8Array(await object.arrayBuffer())) : null;

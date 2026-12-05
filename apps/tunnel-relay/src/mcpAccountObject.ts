@@ -40,14 +40,10 @@ export async function handleMcpAccount(
   request: Request,
   pathname: string,
 ): Promise<Response> {
-  const [rawMembers, rawFront, rawOff] = await Promise.all([
-    storage.get<string[]>("members"),
-    storage.get<string>("front"),
-    storage.get<string[]>(OFF_MEMBERS_KEY),
-  ]);
-  const members = rawMembers ?? [];
-  const front = rawFront ?? null;
-  const off = rawOff ?? [];
+  const stored = await storage.get<string[] | string | null>(["members", "front", OFF_MEMBERS_KEY]);
+  const members = (stored.get("members") as string[] | undefined) ?? [];
+  const front = (stored.get("front") as string | null | undefined) ?? null;
+  const off = (stored.get(OFF_MEMBERS_KEY) as string[] | undefined) ?? [];
   if (pathname === MCP_ACCOUNT_PATH && request.method === "GET") {
     return jsonResponse(
       { members, front, ...(off.length ? { off } : {}) } satisfies McpAccountState,
@@ -76,8 +72,8 @@ export async function handleMcpAccount(
     next.push(machineKey);
     if (next.length > MCP_ACCOUNT_MAX_MEMBERS) next = next.slice(next.length - MCP_ACCOUNT_MAX_MEMBERS);
   }
-  await storage.put("members", next);
-  if (front && !next.includes(front)) await storage.put("front", null);
+  const writes: Record<string, unknown> = { members: next };
+  if (front && !next.includes(front)) writes.front = null;
   // A machine that left because ADE MCP is off there is remembered as off;
   // joining again, or leaving for any other reason, forgets it.
   let nextOff = off.filter((key) => key !== machineKey);
@@ -86,8 +82,9 @@ export async function handleMcpAccount(
     if (nextOff.length > MCP_ACCOUNT_MAX_MEMBERS) nextOff = nextOff.slice(nextOff.length - MCP_ACCOUNT_MAX_MEMBERS);
   }
   if (nextOff.length !== off.length || nextOff.some((key, index) => key !== off[index])) {
-    await storage.put(OFF_MEMBERS_KEY, nextOff);
+    writes[OFF_MEMBERS_KEY] = nextOff;
   }
+  await storage.put(writes);
   return new Response(null, { status: 204 });
 }
 
@@ -164,17 +161,16 @@ export async function reconcileMcpAccount(
   },
 ): Promise<McpAccountReconcile> {
   const { machineKey, desired, joined, stale } = args;
-  const [rawStored, rawLeaving, rawLeftOff] = await Promise.all([
-    storage.get<string>(JOINED_KEY),
-    storage.get<string[]>(LEAVING_KEY),
-    storage.get<string>(LEFT_OFF_KEY),
-  ]);
-  const stored = rawStored ?? null;
-  const previouslyLeaving = rawLeaving ?? [];
+  const storedMap = await storage.get<string | string[]>([JOINED_KEY, LEAVING_KEY, LEFT_OFF_KEY]);
+  const rawStored = storedMap.get(JOINED_KEY);
+  const rawLeaving = storedMap.get(LEAVING_KEY);
+  const rawLeftOff = storedMap.get(LEFT_OFF_KEY);
+  const stored = typeof rawStored === "string" ? rawStored : null;
+  const previouslyLeaving = Array.isArray(rawLeaving) ? rawLeaving : [];
   // The account this machine is remembered as "off" on. Joining any account
   // other than that one tells the old one it moved on, so its address stops
   // saying "off" and says it is no longer served.
-  let leftOff = rawLeftOff ?? null;
+  let leftOff = typeof rawLeftOff === "string" ? rawLeftOff : null;
   // Only the account it is on is left as "off"; older ones it is still
   // leaving (retries, a stale route) were left because it moved. Recorded
   // before the remove, so a retried remove still says "off".

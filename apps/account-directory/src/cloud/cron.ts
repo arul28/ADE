@@ -1,4 +1,5 @@
 import { syncAdPricesInTick, syncPhonePricesInTick } from "./adPrice";
+import { runWithConcurrency } from "./concurrency";
 import type { GravityEnv } from "./gravity";
 import { carryLaunchMessagesForComputer, expireChatMessages } from "./chatMessages";
 import { runLinearRenewalCron } from "./linearRenewal";
@@ -96,24 +97,26 @@ type TickComputer = ComputerRow & { last_seen_at: number | null };
 export async function runCloudMinuteCron(env: CloudEnv, options: { now?: number; provider?: CloudProvider; waitUntil?: CloudWaitUntil } = {}): Promise<void> {
   const now = options.now ?? Date.now();
   const waitUntil = options.waitUntil;
-  // Rows only, no provider: a queued message never arrives days late, and final rows don't pile up.
-  await expireChatMessages(env, now).catch((error: unknown) => {
-    reportCloudFailure("cloud.chat_messages_sweep_failed", { message: error instanceof Error ? error.message : "unknown" });
-  });
-  // Saved storage a request let go of but didn't finish deleting (`storageSweeps.ts`).
-  await sweepLeftovers(env, now).catch((error: unknown) => {
-    reportCloudFailure("cloud.storage_sweeps_failed", { message: error instanceof Error ? error.message : "unknown" });
-  });
-  // No provider either: a renewed Linear grant whose publish failed during the request is published here, so it is not lost.
-  await runLinearRenewalCron(env, now).catch((error: unknown) => {
-    reportCloudFailure("cloud.linear_renewal_cron_failed", { message: error instanceof Error ? error.message : "unknown" });
-  });
-  // NoMac only: a cloud iPhone whose paid-for minutes ran out stops on the minute (`phones.ts`).
-  await stopPhonesDue(env, now).catch((error: unknown) => {
-    reportCloudFailure("cloud.phone_stops_failed", { message: error instanceof Error ? error.message : "unknown" });
-  });
-  // Pricing v3: each cloud iPhone on its price now, with or without computers (`adPrice.ts`). Never throws.
-  await syncPhonePricesInTick(env as GravityEnv, now);
+  // Independent per-minute maintenance tasks run concurrently before the compute tick:
+  // chat message expiry, leftover R2 sweeps, Linear grant renewal, and phone stops -> pricing sync.
+  await Promise.all([
+    expireChatMessages(env, now).catch((error: unknown) => {
+      reportCloudFailure("cloud.chat_messages_sweep_failed", { message: error instanceof Error ? error.message : "unknown" });
+    }),
+    sweepLeftovers(env, now).catch((error: unknown) => {
+      reportCloudFailure("cloud.storage_sweeps_failed", { message: error instanceof Error ? error.message : "unknown" });
+    }),
+    runLinearRenewalCron(env, now).catch((error: unknown) => {
+      reportCloudFailure("cloud.linear_renewal_cron_failed", { message: error instanceof Error ? error.message : "unknown" });
+    }),
+    (async () => {
+      await stopPhonesDue(env, now).catch((error: unknown) => {
+        reportCloudFailure("cloud.phone_stops_failed", { message: error instanceof Error ? error.message : "unknown" });
+      });
+      // Pricing v3: each cloud iPhone on its price now, with or without computers (`adPrice.ts`). Never throws.
+      await syncPhonePricesInTick(env as GravityEnv, now);
+    })(),
+  ]);
   // The DAEX Cloud Mac (`macProvider.ts`): held starts, extends, the switch going back, orphans. Its own NoMac
   // reads, beside the Linux tick (never ahead of it: a slow NoMac must not make the zero stop late), awaited at the end.
   const macTick = runMacTick(env, now).catch((error: unknown) => {
@@ -384,7 +387,9 @@ async function settleAccounts(env: CloudEnv, provider: CloudProvider, computers:
   // Running credits phones' minutes their provider hasn't billed yet: spent already, as the limits count them.
   // Read for the period before a roll; a phone of a rolled account is settled into its old period by the roll.
   const phones = await unsettledPhoneMilliByUser(env, accounts.filter((row) => row.deleted_at == null), now);
-  await Promise.all(accounts.map(async (row) => {
+  let inJobsPromise: Promise<Set<string>> | null = null;
+  const readInJobs = (): Promise<Set<string>> => (inJobsPromise ??= computersInJobs(env));
+  await runWithConcurrency(accounts, 6, async (row) => {
     // Most accounts roll at once on the 1st: a tick does its share and leaves the rest due.
     if (row.deleted_at == null && row.period_end <= now && ++rolls > PERIOD_ROLLS_PER_TICK) return;
     try {
@@ -425,7 +430,7 @@ async function settleAccounts(env: CloudEnv, provider: CloudProvider, computers:
           reason: "out_of_hours",
           keep: owned.filter((computer) => !stopped.includes(computer)).map((computer) => computer.instance_id),
         });
-        await stopAll(env, provider, stopped, now, "out_of_hours");
+        await stopAll(env, provider, stopped, now, "out_of_hours", readInJobs);
         // A credits phone uses the same balance: held to it now, not at its next check.
         if (phones.has(account.user_id)) await enforcePhoneAllowance(env, account.user_id, now);
       }
@@ -433,7 +438,7 @@ async function settleAccounts(env: CloudEnv, provider: CloudProvider, computers:
       // One account's failure must not cost every other account its tick.
       reportCloudFailure("cloud.tick_account_failed", { userId: row.user_id, message: error instanceof Error ? error.message : "unknown" });
     }
-  }));
+  });
   // One query however many accounts are blocked. Scheduled work is refused while wakes are: a timed
   // wake reaches only a sleeping computer, and these are stopped.
   // The person hears once a period that their timed wake-ups were cancelled (`accountNotices.ts`).
@@ -449,10 +454,17 @@ async function settleAccounts(env: CloudEnv, provider: CloudProvider, computers:
  * rests with them (`markRestedWithBackups`), so a cleanup can delete it later
  * with no wake. Nothing wakes it again for free.
  */
-async function stopAll(env: CloudEnv, provider: CloudProvider, computers: TickComputer[], now: number, reason: WakeBlock): Promise<void> {
+async function stopAll(
+  env: CloudEnv,
+  provider: CloudProvider,
+  computers: TickComputer[],
+  now: number,
+  reason: WakeBlock,
+  readInJobs: () => Promise<Set<string>> = () => computersInJobs(env),
+): Promise<void> {
   // A server move in flight finishes first (it is bounded): stopped mid-copy, both computers would be left half-moved.
-  const inJobs = await computersInJobs(env);
-  await Promise.all(computers.map(async (computer) => {
+  const inJobs = await readInJobs();
+  await runWithConcurrency(computers, 4, async (computer) => {
     if (computer.cold_storage === 1) return;
     if (inJobs.has(computer.instance_id)) return;
     if (computer.free_wake_until != null && computer.free_wake_until > now) return;
@@ -474,7 +486,7 @@ async function stopAll(env: CloudEnv, provider: CloudProvider, computers: TickCo
     if (await stopWithRetry(env, provider, computer, now, reason)) {
       await markRestedWithBackups(env, computer.instance_id, backupReportId, now);
     }
-  }));
+  });
 }
 
 /** True when the computer is stopped now. */
@@ -543,7 +555,7 @@ async function sleepUnseen(env: CloudEnv, provider: CloudProvider, computers: Ti
   });
   const sleeps = (computer: TickComputer) => (inJobs ? !inJobs.has(computer.instance_id) : computer.last_seen_at != null)
     && (joining ? !joining.has(computer.instance_id) : computer.last_seen_at != null);
-  await Promise.all(unseen.filter(sleeps).map(async (computer) => {
+  await runWithConcurrency(unseen.filter(sleeps), 4, async (computer) => {
     try {
       const status = await provider.sleepInstance(computer.instance_id, "no_check_in");
       const statements = statusChangeStatements(env, computer, status, now, "no_check_in");
@@ -552,7 +564,7 @@ async function sleepUnseen(env: CloudEnv, provider: CloudProvider, computers: Ti
     } catch (error) {
       reportCloudFailure("cloud.backstop_sleep_failed", { instanceId: computer.instance_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
     }
-  }));
+  });
 }
 
 async function runOwnerChecks(env: CloudEnv, provider: CloudProvider, instances: CloudInstance[], computers: TickComputer[], now: number): Promise<void> {

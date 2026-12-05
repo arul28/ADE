@@ -25,11 +25,9 @@ if [ "${1:-}" = "--root-setup" ]; then
   # A socket can outlive a daemon that died; only a live one counts.
   pgrep -x dockerd >/dev/null 2>&1 && exit 0
   # the provider's VM kernel ships netfilter as modules, unloaded: without them
-  # dockerd can't make its NAT chain and exits.
-  for module in nf_tables nft_chain_nat nft_compat nf_nat xt_MASQUERADE xt_conntrack xt_addrtype \
-    iptable_nat iptable_filter br_netfilter bridge veth overlay; do
-    modprobe "$module" 2>/dev/null || true
-  done
+  # dockerd can't make its NAT chain and exits. Load all in one modprobe call.
+  modprobe -a nf_tables nft_chain_nat nft_compat nf_nat xt_MASQUERADE xt_conntrack xt_addrtype \
+    iptable_nat iptable_filter br_netfilter bridge veth overlay 2>/dev/null || true
   # Keep common dev-stack ports out of the kernel's range for outgoing
   # connections (32768-60999 by default). Supabase listens on 54320-54329,
   # inside it, so a busy setup (npm, image pulls) sometimes took one as an
@@ -121,11 +119,13 @@ log="$ADE_HOME/logs/brain-entrypoint.log"
 # carries an older one, so the machine installs it before its first brain
 # starts: no restart, and the machine joins on the person's version.
 pick_ade
+need_pick=0
 if [ -n "${ADE_MIN_VERSION:-}" ] && [ "$(newest_version "$version" "$ADE_MIN_VERSION")" != "$version" ]; then
   echo "$(date -u +%FT%TZ) installing ADE $ADE_MIN_VERSION (this machine has ${version:-none})" >> "$log"
   ADE_RUNTIME_ROOT="$runtime" ADE_RUNTIME_NODE_MODULES="$runtime/node_modules" NODE_PATH="$runtime/node_modules" \
     "$bin" brain update --version "$ADE_MIN_VERSION" --no-restart --foreground >> "$log" 2>&1 \
     || echo "$(date -u +%FT%TZ) installing ADE $ADE_MIN_VERSION failed; starting ${version:-the image ADE}" >> "$log"
+  need_pick=1
 fi
 # `daex` beside the persistent-disk `ade`: the `--foreground` update above runs
 # in the old process, which only replaces `ade`. Anything already named `daex`
@@ -164,13 +164,17 @@ while true; do
   # its hour-long download link; a pause older than two hours is one whose
   # desktop quit mid-move, so the brain comes back.
   while [ -f "$ADE_HOME/brain.paused" ]; do
+    need_pick=1
     find "$ADE_HOME/brain.paused" -mmin +120 -delete 2>/dev/null
     sleep 5
   done
   start=$(date +%s)
   # Without the folder, the redirect below fails and no brain ever starts.
   mkdir -p "$ADE_HOME/logs"
-  pick_ade
+  if [ "$need_pick" = 1 ]; then
+    pick_ade
+  fi
+  need_pick=1
   echo "$(date -u +%FT%TZ) starting the brain: $bin" >> "$log"
   # The brain's terminals and agents get the same `ade` first on their PATH.
   PATH="${bin%/ade}:$base_path" ADE_RUNTIME_ROOT="$runtime" \

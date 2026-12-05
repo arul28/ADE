@@ -175,3 +175,28 @@ export async function openJson(keys: UserKeys, aad: string, stored: string | nul
     return undefined;
   }
 }
+
+const HMAC_SHA256_KEY_CACHE_MAX = 16;
+const hmacSha256KeyCache = new Map<string, Promise<CryptoKey>>();
+
+/** Bounded LRU cache for imported HMAC-SHA256 signing keys (evicts rejections). */
+export function cachedHmacSha256Key(secret: string): Promise<CryptoKey> {
+  const cached = hmacSha256KeyCache.get(secret);
+  if (cached) {
+    hmacSha256KeyCache.delete(secret);
+    hmacSha256KeyCache.set(secret, cached);
+    return cached;
+  }
+  const imported = crypto.subtle
+    .importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+    .catch((error) => {
+      if (hmacSha256KeyCache.get(secret) === imported) hmacSha256KeyCache.delete(secret);
+      throw error;
+    });
+  hmacSha256KeyCache.set(secret, imported);
+  if (hmacSha256KeyCache.size > HMAC_SHA256_KEY_CACHE_MAX) {
+    const oldest = hmacSha256KeyCache.keys().next().value;
+    if (oldest !== undefined) hmacSha256KeyCache.delete(oldest);
+  }
+  return imported;
+}

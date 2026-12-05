@@ -3,7 +3,7 @@ import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { buildAccountMachineListPayload } from "../directory";
 import { accountTokenStaleResponse, refuseSignedOutMachine } from "../machineGrants";
-import { liveUsedWithPhones } from "./credits";
+import { accountWithUnsettledPhones, liveUsedWithPhones } from "./credits";
 import { handleCloudWakeRequest, isCloudWakeRequest, type MacTimedWake } from "../cloudWake";
 import { readBoundedJson } from "../sinkUtils";
 import { captureCloudAction, cloudActionTracker, type CloudActionOrigin, type CloudRefusal, type CloudRefusedAction, type CloudWaitUntil } from "./analytics";
@@ -615,13 +615,16 @@ async function getAccountContext(env: CloudEnv, userId: string, now: number): Pr
   adDayFull: (which: NoAdRoomKind) => Refused;
 }> {
   const account = await loadAccount(env, userId, now);
-  const computers = await listComputers(env, userId);
-  // A running credits phone's unbilled minutes are spent already: a computer can't use them too.
-  const liveUsed = await liveUsedWithPhones(env, account, now);
-  // A Small that uses hours on Free (no sponsored cards, `smallUsesNoHours`) stops at 0 like any other size.
-  const smallFree = await smallUsesNoHours(env, account);
-  // A free plan a GitHub rule holds: a refusal names the hold, not credits spent. Read only for a held account.
-  const freeGithub = account.free_github_hold != null ? await freePlanGithubOf(env, account).catch(() => null) : null;
+  // Read the account, its computers and any running credits phones in one atomic
+  // batch (avoiding a separate listComputers query) while checking smallUsesNoHours
+  // and any free-plan GitHub hold in parallel.
+  const [snapshot, smallFree, freeGithub] = await Promise.all([
+    accountWithUnsettledPhones(env, account.user_id, now),
+    smallUsesNoHours(env, account),
+    account.free_github_hold != null ? freePlanGithubOf(env, account).catch(() => null) : Promise.resolve(null),
+  ]);
+  const computers = snapshot.computers;
+  const liveUsed = snapshot.liveUsedMilli ?? liveUsedMilli(account, computers, now);
   const held = freeGithub && freeGithub.state !== "ok" ? freeGithub : null;
   // Free under Pricing v3 with no credits left: the refusal says how its Small keeps working. Read only then.
   const wayOut = !smallFree && !hasNoFreePlan(account) && isOutOfHours(account, liveUsed) ? await freeSmallWayOut(env as GravityEnv, account) : null;
@@ -931,11 +934,20 @@ async function releasePending(env: CloudEnv, pendingId: string): Promise<void> {
  * the first message its create was priced at the ad price for counts once
  * (`countStoredFirstProof`, never a message the replay names).
  */
-async function finishMadeComputer(env: CloudEnv, provider: CloudProvider, userId: string, instance: CloudInstance, now: number): Promise<void> {
+async function finishMadeComputer(
+  env: CloudEnv,
+  provider: CloudProvider,
+  userId: string,
+  instance: CloudInstance,
+  now: number,
+  options: { hadAdFirstProof?: boolean } = {},
+): Promise<void> {
   await enforceBlockAfterCreate(env, provider, userId, instance.id, now);
   if (isOutsideAgentMetadata(instance.metadata)) await noteOutsideAgentWork(env as GravityEnv, { instance_id: instance.id, user_id: userId }, now);
+  if (options.hadAdFirstProof === false) return;
   const unproved = await env.DB.prepare("select instance_id, created_at, ad_first_proof from cloud_computers where instance_id = ? and deleted_at is null and ad_first_proof is not null")
     .bind(instance.id).first<Pick<ComputerRow, "instance_id" | "created_at" | "ad_first_proof">>();
+  // Reload a fresh account after the provider boot so billing window & usage are never stale.
   if (unproved) await countStoredFirstProof(env as GravityEnv, await loadAccount(env, userId, now), unproved, now);
 }
 
@@ -1084,15 +1096,19 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     if (replay) return replay;
   }
 
-  const channel = asked === "beta" || await accountOnBeta(env, userId, now) ? "beta" : "stable";
-  const targets = await readUpdateTargets(env);
+  const [onBeta, targets, accountCtx] = await Promise.all([
+    asked === "beta" ? Promise.resolve(true) : accountOnBeta(env, userId, now),
+    readUpdateTargets(env),
+    getAccountContext(env, userId, now),
+  ]);
+  const channel = onBeta ? "beta" : "stable";
   // A Mac has no image: its drive brings its own DAEX, so no Linux template is needed.
   const templateVersion = size.type === "mac" ? MAC_TEMPLATE_VERSION : channelTemplate(targets, channel);
   if (!templateVersion || (size.type === "mac" && !await templateDriveFor(env, { channel }))) {
     reportCloudFailure("cloud.create_refused_no_template_version", { userId, channel });
     return refused(fail("template_unset", CANT_MAKE_COMPUTER_MESSAGE, 503));
   }
-  const { account, computers, outOfHoursFor, outOfHoursAt, noAdRoom, adDayFull } = await getAccountContext(env, userId, now);
+  const { account, computers, outOfHoursFor, outOfHoursAt, noAdRoom, adDayFull } = accountCtx;
   const isMove = body.moveFromInstanceId !== undefined;
   const action = isMove ? "move" : "create";
   const { metadata, requestId } = withRequestId(env, clientMetadata);
@@ -1193,7 +1209,7 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
       ...(extras.onMade?.(instance) ?? []),
     ]);
     // A block that landed while the provider made it (a launch mid-create), an outside agent's work, its first message.
-    await finishMadeComputer(env, provider, userId, instance, Date.now());
+    await finishMadeComputer(env, provider, userId, instance, Date.now(), { hadAdFirstProof: Boolean(adPrice && !reservation.adPriceTaken) });
     track({ action, tier: tierOf(size) });
     return { kind: "made", instance, answer: withUpdateFacts(instance, { channel, template_version: templateVersion, update_state: null, updated_at: null, update_error: null, provider: size.type === "mac" ? "nomac" : null }, targets) };
   } catch (error) {
