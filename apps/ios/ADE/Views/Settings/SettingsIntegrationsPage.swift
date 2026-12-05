@@ -9,17 +9,29 @@ private let settingsIntegrationsLog = Logger(subsystem: "com.ade.ios", category:
 /// GitHub, Linear, Jira, and Webhooks.
 struct SettingsIntegrationsPage: View {
   let syncService: SyncService
+  @Environment(\.openURL) private var openURL
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var accountGitHub = GitHubAccountConnection.shared
+  @ObservedObject private var accountProjects = AccountProjectStore.shared
   @StateObject private var composioStore: ComposioAppsStore
+  @State private var localRequestedAnchor: String?
 
-  init(syncService: SyncService, composioStore: ComposioAppsStore? = nil) {
+  init(syncService: SyncService, composioStore: ComposioAppsStore? = nil, initialAnchor: String? = nil) {
     self.syncService = syncService
     _composioStore = StateObject(wrappedValue: composioStore ?? ComposioAppsStore())
+    _localRequestedAnchor = State(initialValue: initialAnchor)
   }
 
   @State private var github: IntegrationSummary = .checking
   @State private var githubRepo: String?
+  @State private var githubAccountCredentials: SettingsGitHubAccountCredentials?
+  @State private var githubAuthSource: String?
+  @State private var githubSharingBusy = false
+  @State private var githubSharingError: String?
+  @State private var repoDiagnostics: GitHubDirectRepositoriesDiagnosis?
+  @State private var repoDiagnosticsError: GitHubDirectError?
+  @State private var repoDiagnosticsLoading = false
+  @State private var repoDiagnosticsRequestSeq = 0
   @State private var jira: IntegrationSummary = .checking
   /// Linear's own status lives on `SyncService` (the Work pane reads it too),
   /// so a connect or disconnect on the pushed screen shows here on return.
@@ -31,20 +43,45 @@ struct SettingsIntegrationsPage: View {
   private var machine: String { syncService.machineDisplayName }
   private var hasProject: Bool { syncService.activeProjectId != nil }
 
+  private var availableAnchors: Set<String> {
+    connected ? ["github", "linear", "jira"] : ["github"]
+  }
+
+  private var activeScrollAnchor: String? {
+    if let requested = syncService.settingsRequestedAnchor, availableAnchors.contains(requested) {
+      return requested
+    }
+    if let local = localRequestedAnchor, availableAnchors.contains(local) {
+      return local
+    }
+    return nil
+  }
+
   var body: some View {
-    ADESettingsPage(route: .integrations) {
+    ADESettingsPage(
+      route: .integrations,
+      scrollToId: activeScrollAnchor,
+      onScrolled: {
+        if let requested = syncService.settingsRequestedAnchor, availableAnchors.contains(requested) {
+          syncService.settingsRequestedAnchor = nil
+        }
+        if let local = localRequestedAnchor, availableAnchors.contains(local) {
+          localRequestedAnchor = nil
+        }
+      }
+    ) {
       composioAppsSection
+      githubSection.id("github")
       if !connected {
         ADESettingsNotice(message: SettingsPageCopy.connectMachine)
       } else {
         if !hasProject {
-          // Said once here; the three project cards below then show only a
+          // Said once here; the project cards below then show only a
           // quiet status row, not the same warning three times.
-          ADESettingsNotice(message: "GitHub, Linear and Jira follow the open project. Open a project to see them.", tone: .neutral)
+          ADESettingsNotice(message: "Linear and Jira follow the open project. Open a project to see them.", tone: .neutral)
         }
-        githubSection
-        linearSection
-        jiraSection
+        linearSection.id("linear")
+        jiraSection.id("jira")
         webhooksSection
       }
     }
@@ -52,6 +89,7 @@ struct SettingsIntegrationsPage: View {
     .task { await composioStore.load(sync: false) }
     .task(id: connected) { if connected { await loadGitHub() } }
     .task { await accountGitHub.refreshStatus() }
+    .task(id: repoDiagnosticsTaskKey) { await loadRepoDiagnostics(force: false) }
     .task(id: connected) { if connected { await loadLinear() } }
     .task(id: connected) { if connected { await loadJira() } }
   }
@@ -178,34 +216,290 @@ struct SettingsIntegrationsPage: View {
 
   // MARK: - GitHub
 
+  private var githubCardStatus: IntegrationSummary? {
+    if connected && hasProject, let summary = projectStatus(github, readBy: "github.getStatus") {
+      return summary
+    }
+    switch accountGitHub.state {
+    case .connected(let login):
+      return IntegrationSummary(label: "Connected as @\(login)", tone: .ok)
+    case .needsReauth:
+      return IntegrationSummary(label: "Reconnect needed", tone: .warn)
+    case .notConnected:
+      return IntegrationSummary(label: "GitHub App not connected", tone: .neutral)
+    case .unavailable:
+      return IntegrationSummary(label: "Couldn't check GitHub", tone: .neutral)
+    case .unknown:
+      return .checking
+    default:
+      return connected ? projectStatus(github, readBy: "github.getStatus") : nil
+    }
+  }
+
   private var githubSection: some View {
     SettingsIntegrationCard(
       name: "GitHub",
       tagline: "Open, review and merge pull requests, follow checks, and work on issues.",
-      status: projectStatus(github, readBy: "github.getStatus")
+      status: githubCardStatus
     ) {
       ADEBrandTile(brand: .github, size: 42)
     } rows: {
-      updateNotice(readBy: "github.getStatus")
-      if hasProject, let githubRepo {
+      if connected { updateNotice(readBy: "github.getStatus") }
+      if connected, hasProject, let githubRepo {
         ADESettingsValueRow(title: "Repository", value: githubRepo, mono: true)
       }
-      if hasProject, github == .notConnected {
-        switch accountGitHub.state {
-        case .notConnected, .needsReauth:
-          // The account's GitHub sign-in serves every computer that has none.
-          ADESettingsRow(title: "Connect GitHub", hint: "Connect it to your \(Brand.name) account. Every device and computer can use it.", symbol: "link", tint: .slate) {
-            Button(accountGitHub.connecting ? "Connecting…" : "Connect") {
-              Task { await accountGitHub.connect() }
+      switch accountGitHub.state {
+      case .connected(let login):
+        ADESettingsRow(
+          "\(Brand.name) for GitHub",
+          hint: "Connected as @\(login) on your \(Brand.name) account. \(Brand.cloudName) computers use it automatically.",
+          symbol: "checkmark.circle",
+          tint: .green
+        )
+      case .notConnected, .needsReauth:
+        // The account's GitHub sign-in serves every cloud computer and phone directly.
+        ADESettingsRow(
+          title: accountGitHub.state == .notConnected ? "Connect GitHub" : "Reconnect GitHub",
+          hint: "Connect it to your \(Brand.name) account. \(Brand.cloudName) computers and this phone use it automatically.",
+          symbol: "link",
+          tint: .slate
+        ) {
+          Button(accountGitHub.connecting ? "Connecting…" : (accountGitHub.state == .notConnected ? "Connect" : "Reconnect")) {
+            Task {
+              await accountGitHub.connect()
+              if connected { await loadGitHub() }
+              await loadRepoDiagnostics(force: true)
             }
-            .buttonStyle(ADEKitButtonStyle(prominent: true))
-            .disabled(accountGitHub.connecting)
           }
-        default:
+          .buttonStyle(ADEKitButtonStyle(prominent: true))
+          .disabled(accountGitHub.connecting)
+        }
+      default:
+        if connected, hasProject, github == .notConnected {
           ADESettingsRow("Connect on your computer", hint: "Settings › Integrations › GitHub")
         }
       }
+      githubSharingRows
+      githubRepoDiagnosticsRows
     }
+  }
+
+  private var githubDiagnosticRepos: [GitHubDirectRepoRef] {
+    var seen: Set<String> = []
+    var out: [GitHubDirectRepoRef] = []
+    func push(owner: String, name: String) {
+      let cleanOwner = owner.trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cleanOwner.isEmpty, !cleanName.isEmpty,
+            let ref = GitHubDirectRepoRef(owner: cleanOwner, name: cleanName) else { return }
+      if seen.insert(ref.key).inserted { out.append(ref) }
+    }
+    if let githubRepo {
+      let parts = githubRepo.split(separator: "/", maxSplits: 1)
+      if parts.count == 2 { push(owner: String(parts[0]), name: String(parts[1])) }
+    }
+    let rest = accountProjects.liveProjects
+      .filter { $0.host.lowercased() == "github.com" }
+      .sorted { "\($0.owner)/\($0.name)".localizedCaseInsensitiveCompare("\($1.owner)/\($1.name)") == .orderedAscending }
+    for project in rest {
+      push(owner: project.owner, name: project.name)
+    }
+    return out
+  }
+
+  private var isAccountGitHubConnected: Bool {
+    if case .connected = accountGitHub.state { return true }
+    return false
+  }
+
+  private var repoDiagnosticsTaskKey: String {
+    guard isAccountGitHubConnected else { return "off" }
+    return githubDiagnosticRepos.map(\.key).joined(separator: ",")
+  }
+
+  @ViewBuilder
+  private var githubSharingRows: some View {
+    if connected, let creds = githubAccountCredentials, creds.isCloudComputer != true {
+      let canToggle = syncService.supportsRemoteAction("github.setAccountCredentialOnComputer")
+      if creds.ghFromAccount == true || (creds.ghOffHere == true && creds.ghAvailableInAccount == true) {
+        let isOff = creds.ghFromAccount != true && creds.ghOffHere == true
+        let supportsField = creds.ghOffHere != nil && canToggle
+        ADESettingsRow(
+          title: "Account GitHub CLI on \(machine)",
+          hint: isOff
+            ? "\(Brand.name) doesn't use your account's GitHub CLI sign-in on \(machine)."
+            : (supportsField
+              ? "Shared with \(machine) through your \(Brand.name) account."
+              : "Shared with \(machine) through your \(Brand.name) account. Update \(Brand.name) there to change this."),
+          symbol: "terminal",
+          tint: isOff ? .slate : .green
+        ) {
+          if supportsField {
+            Button(isOff ? "Use here" : "Turn off") {
+              Task { await toggleAccountGitHubCredential(kind: "gh", enabled: isOff) }
+            }
+            .buttonStyle(ADEKitButtonStyle(prominent: isOff))
+            .disabled(githubSharingBusy)
+          }
+        }
+      }
+      if creds.patFromAccount == true || (creds.patOffHere == true && creds.patAvailableInAccount == true) {
+        let isOff = creds.patFromAccount != true && creds.patOffHere == true
+        let supportsField = creds.patOffHere != nil && canToggle
+        ADESettingsRow(
+          title: "Account token on \(machine)",
+          hint: isOff
+            ? "\(Brand.name) doesn't use your account's token on \(machine)."
+            : (supportsField
+              ? "Shared with \(machine) through your \(Brand.name) account."
+              : "Shared with \(machine) through your \(Brand.name) account. Update \(Brand.name) there to change this."),
+          symbol: "key",
+          tint: isOff ? .slate : .green
+        ) {
+          if supportsField {
+            Button(isOff ? "Use here" : "Turn off") {
+              Task { await toggleAccountGitHubCredential(kind: "pat", enabled: isOff) }
+            }
+            .buttonStyle(ADEKitButtonStyle(prominent: isOff))
+            .disabled(githubSharingBusy)
+          }
+        }
+      }
+      if let githubSharingError {
+        ADESettingsNotice(message: githubSharingError)
+          .padding(.horizontal, ADEKit.inset)
+          .padding(.bottom, 8)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var githubRepoDiagnosticsRows: some View {
+    if isAccountGitHubConnected {
+      if let error = repoDiagnosticsError {
+        let detail: String = {
+          if error.kind == .rateLimited {
+            if let retryAt = error.retryAt {
+              return "GitHub's rate limit paused the check. Try again after \(retryAt.formatted(date: .omitted, time: .shortened))."
+            }
+            return "GitHub's rate limit paused the check. Try again in a few minutes."
+          }
+          if error.kind == .signInExpired {
+            return "Your GitHub App connection ended. Reconnect GitHub above, then try again."
+          }
+          return "GitHub didn't answer right now. Try again in a moment."
+        }()
+        ADESettingsRow(
+          title: "Couldn't check repository permissions",
+          hint: detail,
+          symbol: "exclamationmark.triangle",
+          tint: .amber
+        ) {
+          Button(repoDiagnosticsLoading ? "Checking…" : "Retry") {
+            Task { await loadRepoDiagnostics(force: true) }
+          }
+          .buttonStyle(ADEKitButtonStyle(prominent: false))
+          .disabled(repoDiagnosticsLoading)
+        }
+      } else if let diagnosis = repoDiagnostics, !diagnosis.issues.isEmpty || diagnosis.incomplete {
+        ADESettingsRow(
+          title: "Repository permissions",
+          hint: diagnosis.issues.count == 1
+            ? "1 \(Brand.name) repository needs a GitHub permission change."
+            : diagnosis.issues.count > 1
+              ? "\(diagnosis.issues.count) \(Brand.name) repositories need a GitHub permission change."
+              : "Some repositories couldn't be verified because GitHub returned more items than one check reads.",
+          symbol: "exclamationmark.shield",
+          tint: .amber
+        ) {
+          Button(repoDiagnosticsLoading ? "Checking…" : "Check again") {
+            Task { await loadRepoDiagnostics(force: true) }
+          }
+          .buttonStyle(ADEKitButtonStyle(prominent: false))
+          .disabled(repoDiagnosticsLoading)
+        }
+        ForEach(diagnosis.issues) { issue in
+          ADESettingsRow(
+            title: issue.fullName,
+            hint: repoIssueHint(issue),
+            symbol: "exclamationmark.shield",
+            tint: .amber
+          ) {
+            if let url = URL(string: issue.fixUrl) {
+              Button(repoIssueActionLabel(issue.cause)) {
+                openURL(url)
+              }
+              .buttonStyle(ADEKitButtonStyle(prominent: false))
+            }
+          }
+        }
+        if diagnosis.incomplete {
+          ADESettingsRow(
+            title: "Some repositories couldn't be checked",
+            hint: "GitHub returned more installations or selected repositories than one check reads.",
+            symbol: "info.circle",
+            tint: .slate
+          ) {
+            if let url = URL(string: githubInstallationsSettingsURLString) {
+              Button("GitHub") { openURL(url) }
+                .buttonStyle(ADEKitButtonStyle(prominent: false))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func repoIssueActionLabel(_ cause: GitHubAppRepoPermissionCause) -> String {
+    switch cause {
+    case .appNotInstalled: return "Install"
+    case .repoNotSelected: return "Select"
+    case .installationSuspended: return "Review"
+    case .orgApprovalPending: return "Approve"
+    case .missingPermissions: return "Update"
+    }
+  }
+
+  private func repoIssueHint(_ issue: GitHubAppRepoPermissionIssue) -> String {
+    let base: String
+    switch issue.cause {
+    case .appNotInstalled:
+      base = "The \(Brand.name) GitHub App isn't installed on \(issue.owner)."
+    case .repoNotSelected:
+      base = "Not in the repositories selected for \(Brand.name) for GitHub on \(issue.owner)."
+    case .installationSuspended:
+      base = "The \(Brand.name) GitHub App installation on \(issue.owner) is suspended."
+    case .orgApprovalPending:
+      let names = formatRepoPermissionNames(issue.missingPermissions)
+      base = "An org admin on \(issue.owner) hasn't approved the App's permissions (\(names))."
+    case .missingPermissions:
+      let names = formatRepoPermissionNames(issue.missingPermissions)
+      base = "Read-only on \(issue.owner) — missing write access (\(names))."
+    }
+    if connected, let source = githubAuthSource {
+      if source == "gh" || source == "account_gh" {
+        return "\(base) Your GitHub CLI sign-in may still cover this repository."
+      }
+      if source == "pat" || source == "environment" {
+        return "\(base) Your personal access token may still cover this repository."
+      }
+    }
+    return base
+  }
+
+  private func formatRepoPermissionNames(_ missing: [String]) -> String {
+    let labels: [String: String] = [
+      "contents": "Contents",
+      "pull_requests": "Pull requests",
+      "issues": "Issues",
+      "metadata": "Metadata",
+    ]
+    let filtered = missing.filter { $0 != "metadata" }.map { labels[$0] ?? $0 }
+    let list = filtered.isEmpty ? missing.map { labels[$0] ?? $0 } : filtered
+    if list.isEmpty { return "write permissions" }
+    if list.count == 1 { return list[0] }
+    if list.count == 2 { return "\(list[0]) and \(list[1])" }
+    return list.dropLast().joined(separator: ", ") + ", and " + list.last!
   }
 
   // MARK: - Linear
@@ -313,9 +607,74 @@ struct SettingsIntegrationsPage: View {
       let status = try await syncService.fetchGitHubSettingsStatus()
       github = IntegrationSummary(github: status)
       githubRepo = status.repo.map { "\($0.owner)/\($0.name)" }
+      githubAccountCredentials = status.accountCredentials
+      githubAuthSource = status.writeAuthSource ?? status.authSource
     } catch {
       settingsIntegrationsLog.warning("GitHub status read failed: \(error.localizedDescription, privacy: .public)")
       github = .couldNotCheck
+    }
+  }
+
+  private func toggleAccountGitHubCredential(kind: String, enabled: Bool) async {
+    githubSharingBusy = true
+    githubSharingError = nil
+    defer { githubSharingBusy = false }
+    do {
+      let status = try await syncService.setGitHubAccountCredentialOnComputer(kind: kind, enabled: enabled)
+      github = IntegrationSummary(github: status)
+      githubRepo = status.repo.map { "\($0.owner)/\($0.name)" }
+      githubAccountCredentials = status.accountCredentials
+      githubAuthSource = status.writeAuthSource ?? status.authSource
+    } catch {
+      settingsIntegrationsLog.warning("GitHub sharing toggle failed: \(error.localizedDescription, privacy: .public)")
+      githubSharingError = "Couldn't update that on \(machine). Update \(Brand.name) there or try again."
+    }
+  }
+
+  private func loadRepoDiagnostics(force: Bool) async {
+    repoDiagnosticsRequestSeq &+= 1
+    let seq = repoDiagnosticsRequestSeq
+    guard isAccountGitHubConnected else {
+      repoDiagnosticsLoading = false
+      repoDiagnostics = nil
+      repoDiagnosticsError = nil
+      return
+    }
+    let repos = githubDiagnosticRepos
+    guard !repos.isEmpty else {
+      #if DEBUG
+      if GitHubDirectClient.shared.repoDiagnosticsPreview != nil {
+        repoDiagnosticsLoading = true
+        let result = await GitHubDirectClient.shared.diagnoseRepositories([], force: force)
+        guard repoDiagnosticsRequestSeq == seq else { return }
+        repoDiagnosticsLoading = false
+        switch result {
+        case .success(let diagnosis):
+          repoDiagnostics = diagnosis
+          repoDiagnosticsError = nil
+        case .failure(let error):
+          repoDiagnostics = nil
+          repoDiagnosticsError = error
+        }
+        return
+      }
+      #endif
+      repoDiagnosticsLoading = false
+      repoDiagnostics = nil
+      repoDiagnosticsError = nil
+      return
+    }
+    repoDiagnosticsLoading = true
+    let result = await GitHubDirectClient.shared.diagnoseRepositories(repos, force: force)
+    guard repoDiagnosticsRequestSeq == seq else { return }
+    repoDiagnosticsLoading = false
+    switch result {
+    case .success(let diagnosis):
+      repoDiagnostics = diagnosis
+      repoDiagnosticsError = nil
+    case .failure(let error):
+      repoDiagnostics = nil
+      repoDiagnosticsError = error
     }
   }
 

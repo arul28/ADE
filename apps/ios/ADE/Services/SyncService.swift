@@ -4846,19 +4846,28 @@ final class SyncService: ObservableObject {
   /// Debounces persistence of the roster snapshot to the App Group cache.
   var rosterPersistTask: Task<Void, Never>?
   @Published var settingsPresented = false {
-    // A Deleted & Archived link that Settings closed before showing is spent.
-    didSet { if !settingsPresented { deletedArchivedRequest = nil } }
+    // A Deleted & Archived or section-scroll link that Settings closed before showing is spent.
+    didSet {
+      if !settingsPresented {
+        deletedArchivedRequest = nil
+        settingsRequestedAnchor = nil
+      }
+    }
   }
   /// The Settings page to open with the sheet (a row title), taken by the
   /// Settings host when it presents.
   @Published var settingsRequestedPage: String?
+  /// Optional card id to scroll to once the target Settings page opens (for `ade://settings/<id>`).
+  @Published var settingsRequestedAnchor: String?
 
   /// The tab and filter Settings › Deleted & Archived opens on. The page
   /// takes it when it shows, or at once when it already shows.
   @Published var deletedArchivedRequest: DeletedArchivedRequest?
 
-  /// Opens Settings on one page, such as Machines from "Connect a computer".
-  func presentSettings(_ route: SettingsRoute) {
+  /// Opens Settings on one page, such as Machines from "Connect a computer"
+  /// or Integrations scrolled to GitHub from `ade://settings/integrations.github`.
+  func presentSettings(_ route: SettingsRoute, anchor: String? = nil) {
+    settingsRequestedAnchor = anchor
     settingsRequestedPage = route.title
     settingsPresented = true
   }
@@ -14843,6 +14852,40 @@ final class SyncService: ObservableObject {
 
   func fetchPullRequestSnapshot(prId: String) async throws -> PullRequestSnapshot? {
     database.fetchPullRequestSnapshot(prId: prId)
+  }
+
+  func savePullRequestSnapshotCache(prId: String, snapshot: PullRequestSnapshot) async {
+    do {
+      try await performDatabaseOffMain {
+        try $0.savePullRequestSnapshot(prId: prId, snapshot: snapshot)
+      }
+    } catch {
+      CrashReporting.capture(error, context: ["area": "prs.save_snapshot_cache"])
+    }
+  }
+
+  func fetchPullRequestDetail(prId: String) async throws -> PrDetail {
+    try await sendDecodableCommand(action: "prs.getDetail", args: ["prId": prId], as: PrDetail.self)
+  }
+
+  func fetchPullRequestFiles(prId: String) async throws -> [PrFile] {
+    try await sendDecodableCommand(action: "prs.getFiles", args: ["prId": prId], as: [PrFile].self)
+  }
+
+  func fetchPullRequestCommits(prId: String) async throws -> [PrCommit] {
+    try await sendDecodableCommand(action: "prs.getCommits", args: ["prId": prId], as: [PrCommit].self)
+  }
+
+  func fetchPullRequestStatus(prId: String) async throws -> PrStatus {
+    try await sendDecodableCommand(action: "prs.getStatus", args: ["prId": prId], as: PrStatus.self)
+  }
+
+  func fetchPullRequestReviews(prId: String) async throws -> [PrReview] {
+    try await sendDecodableCommand(action: "prs.getReviews", args: ["prId": prId], as: [PrReview].self)
+  }
+
+  func fetchPullRequestComments(prId: String) async throws -> [PrComment] {
+    try await sendDecodableCommand(action: "prs.getComments", args: ["prId": prId], as: [PrComment].self)
   }
 
   /// Fetches the aggregated mobile PR snapshot from the paired host. This
@@ -32154,6 +32197,52 @@ extension SyncService {
   /// The account and cloud state `forgetDeletedCloudComputerPairings` last
   /// ran on: each run reads the saved pairings, so it runs once per state.
   @MainActor private enum DeletedCloudPairings { static var lastInputs: String? }
+
+  /// Drops this phone's saved pairing and live connection for any computer
+  /// removed or forgotten on the account (including when removed from another
+  /// client). Active machines currently on `activeMachines` are never touched
+  /// so a computer re-added on purpose stays paired.
+  func forgetRemovedAccountMachinePairings(
+    removed: [AccountRemovedMachine],
+    forgotten: [AccountForgottenMachine],
+    activeMachines: [AccountMachine]
+  ) {
+    let activeKeys = Set(activeMachines.map { $0.machineKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+    let activeDeviceIds = Set(activeMachines.compactMap { nonEmptyTrimmed($0.deviceId) })
+
+    var droppedKeys = Set<String>()
+    var droppedDeviceIds = Set<String>()
+    for entry in removed {
+      let key = entry.machineKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let deviceId = nonEmptyTrimmed(entry.deviceId)
+      if activeKeys.contains(key) || (deviceId.map { activeDeviceIds.contains($0) } == true) { continue }
+      if !key.isEmpty { droppedKeys.insert(key) }
+      if let deviceId { droppedDeviceIds.insert(deviceId) }
+    }
+    for entry in forgotten {
+      let key = entry.machineKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let deviceId = nonEmptyTrimmed(entry.deviceId)
+      if activeKeys.contains(key) || (deviceId.map { activeDeviceIds.contains($0) } == true) { continue }
+      if !key.isEmpty { droppedKeys.insert(key) }
+      if let deviceId { droppedDeviceIds.insert(deviceId) }
+    }
+    guard !droppedKeys.isEmpty || !droppedDeviceIds.isEmpty else { return }
+
+    let droppedFleetKeys = Set(droppedDeviceIds.map { HiddenMachineStore.fleetKey(deviceId: $0) })
+    for (storageKey, profile) in loadSavedProfiles() {
+      let profileDeviceIds = [profile.lastHostDeviceId, profile.hostIdentity].compactMap { nonEmptyTrimmed($0) }
+      let relayKeys = ([profile.lastSuccessfulAddress] + profile.savedAddressCandidates + (profile.savedRelayCandidates ?? []))
+        .compactMap { $0.flatMap(syncRelayMachineKey(from:))?.split(separator: "/").last.map { $0.lowercased() } }
+      let matchesDevice = droppedFleetKeys.contains(storageKey)
+        || profileDeviceIds.contains(where: { droppedDeviceIds.contains($0) })
+      let matchesKey = relayKeys.contains(where: { droppedKeys.contains($0) })
+      guard matchesDevice || matchesKey else { continue }
+      machineFleet?.stopKeepingLive(machineKey: storageKey)
+      if let host = discoveredHost(fromSavedProfile: profile) {
+        removeSavedHost(host, suspendAutoReconnect: false)
+      }
+    }
+  }
 
   /// Drops this phone's pairing with each ADE Cloud computer the account has
   /// deleted. Kept, it listed in Machines as a paused or connecting "ADE

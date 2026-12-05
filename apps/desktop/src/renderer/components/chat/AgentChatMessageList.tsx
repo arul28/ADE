@@ -14,6 +14,7 @@ import {
   resetKindEffect,
   resetKindSpoken,
 } from "../../../shared/usageResetCredit";
+import { sanitizeClaudeSessionQuotaCardForScout } from "../../../shared/claudeSessionQuota";
 import { captureError } from "../../../shared/sentry/capture";
 import {
   CaretDown,
@@ -289,6 +290,7 @@ import { readPendingInputRequest } from "../../../shared/pendingInputRequest";
 import { AnsweredQuestionReceipt, OpenQuestionReceipt } from "./QuestionReceipts";
 import { ProjectSecretRequestReceipt } from "./ProjectSecretCard";
 import { IntegrationConnectReceipt } from "./IntegrationConnectCard";
+import { CloudLaneApprovalReceipt } from "./CloudLaneApprovalCard";
 import { ComposioConnectReceipt, ConnectionApprovalReceipt } from "./ConnectionApprovalCard";
 import { McpServerRequestReceipt } from "./LazyMcpServerCard";
 import { MachineRemovalReceipt } from "./MachineRemovalCard";
@@ -5058,6 +5060,16 @@ function renderEvent(
       );
     }
 
+    if (nativeCard?.kind === "cloud-lane-approval") {
+      return (
+        <CloudLaneApprovalReceipt
+          card={nativeCard.card}
+          resolution={isResolved ? (resolvedState ?? "cancelled") : null}
+          answers={options?.resolvedInputAnswers?.get(event.itemId)}
+        />
+      );
+    }
+
     if (isAskUser && pendingRequest && pendingRequest.questions.length > 0) {
       if (!isResolved) {
         return (
@@ -5288,10 +5300,13 @@ function renderEvent(
     // schema's action row could never be used. `retry`/`refresh` re-enter the
     // card's own surface (which refetches on mount); anything else is broadcast
     // for a host to pick up, mirroring `ade:chat:open-info`.
+    const card = options?.surfaceProfile === "persistent_identity"
+      ? sanitizeClaudeSessionQuotaCardForScout(event)
+      : event;
     return (
       <AdeCard
-        card={event}
-        onAction={(actionId) => dispatchAdeCardAction(event, actionId, options?.sessionId ?? null)}
+        card={card}
+        onAction={(actionId) => dispatchAdeCardAction(card, actionId, options?.sessionId ?? null)}
       />
     );
   }

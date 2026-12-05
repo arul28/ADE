@@ -19,11 +19,25 @@ func ctoHomeRowName(_ sync: SyncService) -> String {
 func ctoChooseHome(_ option: WorkNewChatMachineOption, sync: SyncService) async throws -> String? {
   // The machine that is already the home has nothing to change or take.
   if !sync.ctoHomeNeedsChoice, option.machineKey == sync.ctoHomeMachineKey { return nil }
+  let previousKey = sync.ctoHomeMachineKey
+  let previousCloudInstanceId = sync.ctoHomeCloudInstanceId
+  let previousName = sync.ctoHomeMachineName
+  let fromHome: [String: Any]? = if !sync.ctoHomeNeedsChoice {
+    [
+      "kind": nonEmptyTrimmed(previousCloudInstanceId) != nil ? "cloud" : "machine",
+      "deviceId": previousKey.flatMap { HiddenMachineStore.identity(fromFleetKey: $0) } as Any,
+      "machineKey": previousKey.flatMap { AccountService.shared.accountMachineKey(forFleetKey: $0) } as Any,
+      "cloudInstanceId": previousCloudInstanceId as Any,
+      "name": previousName as Any,
+    ]
+  } else {
+    nil
+  }
   let record = try await sync.setCtoHomeMachine(machineKey: option.machineKey, name: option.name)
-  guard let adopted = await sync.adoptCtoAccountCopy(home: record, machineKey: option.machineKey),
+  guard let adopted = await sync.adoptCtoAccountCopy(home: record, machineKey: option.machineKey, fromHome: fromHome),
         adopted.restored
   else { return nil }
-  return "Moved from \(adopted.fromName ?? "the old machine"). Notes, routines and recent chat came along."
+  return "Moved from \(adopted.fromName ?? "the old machine"). Notes, routines and conversation came along."
 }
 
 /// The CTO's one question — where it lives — as a full page: the first run on

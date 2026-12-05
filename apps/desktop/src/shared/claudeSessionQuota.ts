@@ -189,6 +189,7 @@ export function buildClaudeSessionQuotaCard(args: {
   turnId?: string | null;
   snapshot: ClaudeSessionQuotaSnapshot;
   dismissed?: boolean;
+  isScout?: boolean;
 }): AdeCardPayload {
   const cardId = claudeSessionQuotaCardId(args.sessionId);
   if (args.dismissed) {
@@ -209,17 +210,27 @@ export function buildClaudeSessionQuotaCard(args: {
       variant: CLAUDE_SESSION_QUOTA_CARD_VARIANT,
       state: "live",
       title: "Claude refused this account's billing",
-      subtitle: "Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or move this chat to another account.",
+      subtitle: args.isScout
+        ? "Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or switch this scout's brain in Settings."
+        : "Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or move this chat to another account.",
       rows: [{
         icon: "info",
-        text: "Usually a payment past due or no API credits left. Waiting does not lift it. Fork keeps this thread's history.",
+        text: args.isScout
+          ? "Usually a payment past due or no API credits left. Waiting does not lift it."
+          : "Usually a payment past due or no API credits left. Waiting does not lift it. Fork keeps this thread's history.",
       }],
-      actions: [{
-        id: CLAUDE_SESSION_QUOTA_CARD_ACTION,
-        label: "Fork in this lane",
-        kind: "primary" as const,
-      }],
-      fallbackText: "Claude refused this account's billing. Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or move this chat to another account.",
+      ...(args.isScout
+        ? {}
+        : {
+            actions: [{
+              id: CLAUDE_SESSION_QUOTA_CARD_ACTION,
+              label: "Fork in this lane",
+              kind: "primary" as const,
+            }],
+          }),
+      fallbackText: args.isScout
+        ? "Claude refused this account's billing. Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or switch this scout's brain in Settings."
+        : "Claude refused this account's billing. Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or move this chat to another account.",
       ...(args.turnId ? { turnId: args.turnId } : {}),
     };
   }
@@ -242,24 +253,69 @@ export function buildClaudeSessionQuotaCard(args: {
     variant: CLAUDE_SESSION_QUOTA_CARD_VARIANT,
     state: "live",
     title,
-    subtitle: "Send again after reset, or fork this thread.",
+    subtitle: args.isScout
+      ? "Send again after reset, or switch this scout's brain in Settings."
+      : "Send again after reset, or fork this thread.",
     ...(percent != null
       ? { metrics: [{ label: "used", value: `${percent}%`, tone: "warning" as const }] }
       : {}),
     ...(progress ? { progress } : {}),
     rows: [{
       icon: "info",
-      text: "Same Claude login after reset. Fork keeps this thread's history.",
+      text: args.isScout
+        ? "Same Claude login after reset, or pick another brain in this scout's settings."
+        : "Same Claude login after reset. Fork keeps this thread's history.",
     }],
-    actions: [{
-      id: CLAUDE_SESSION_QUOTA_CARD_ACTION,
-      label: "Fork in this lane",
-      kind: "primary" as const,
-    }],
-    fallbackText: resetLabel
-      ? `${limitLabel} · resets ${resetLabel}. Send again after reset, or fork this thread.`
-      : `${limitLabel}. Send again after reset, or fork this thread.`,
+    ...(args.isScout
+      ? {}
+      : {
+          actions: [{
+            id: CLAUDE_SESSION_QUOTA_CARD_ACTION,
+            label: "Fork in this lane",
+            kind: "primary" as const,
+          }],
+        }),
+    fallbackText: args.isScout
+      ? (resetLabel
+          ? `${limitLabel} · resets ${resetLabel}. Send again after reset, or switch this scout's brain in Settings.`
+          : `${limitLabel}. Send again after reset, or switch this scout's brain in Settings.`)
+      : (resetLabel
+          ? `${limitLabel} · resets ${resetLabel}. Send again after reset, or fork this thread.`
+          : `${limitLabel}. Send again after reset, or fork this thread.`),
     ...(args.turnId ? { turnId: args.turnId } : {}),
+  };
+}
+
+/**
+ * Strips lane-fork affordances from a `claude_session_quota` card when rendered
+ * inside a scout/CTO chat (`persistent_identity`), covering older remote or
+ * cloud brains that emitted the card before scout-aware quota cards shipped.
+ */
+export function sanitizeClaudeSessionQuotaCardForScout<T extends AdeCardPayload>(card: T): T {
+  if (card.variant !== CLAUDE_SESSION_QUOTA_CARD_VARIANT) return card;
+  const actions = card.actions;
+  const hasForkAction = Array.isArray(actions)
+    && actions.some((action) => action.id === CLAUDE_SESSION_QUOTA_CARD_ACTION);
+  if (!hasForkAction) return card;
+  const filteredActions = actions.filter((action) => action.id !== CLAUDE_SESSION_QUOTA_CARD_ACTION);
+  const nextSubtitle = typeof card.subtitle === "string"
+    ? card.subtitle
+        .replace(/or fork this thread\.?$/i, "or switch this scout's brain in Settings.")
+        .replace(/or move this chat to another account\.?$/i, "or switch this scout's brain in Settings.")
+    : card.subtitle;
+  const nextRows = Array.isArray(card.rows)
+    ? card.rows.map((row) => ({
+        ...row,
+        text: row.text
+          .replace("Same Claude login after reset. Fork keeps this thread's history.", "Same Claude login after reset, or pick another brain in this scout's settings.")
+          .replace(/\s*Fork keeps this thread's history\.?$/, ""),
+      }))
+    : card.rows;
+  return {
+    ...card,
+    ...(nextSubtitle !== undefined ? { subtitle: nextSubtitle } : {}),
+    ...(nextRows !== undefined ? { rows: nextRows } : {}),
+    actions: filteredActions.length > 0 ? filteredActions : undefined,
   };
 }
 

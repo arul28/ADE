@@ -2089,6 +2089,47 @@ func workPendingQuestionEntry(
 /// apps/desktop/src/shared/pendingInputAnswers.ts. An absent or unrecognised
 /// kind falls through every branch here and reads as an approval, which is the
 /// safer of the two words to be wrong with.
+/// Parses `providerMetadata.adeCloudLaneApproval` when present on a cloud lane-start request.
+func workReadIsCloudApproval(_ request: [String: Any]) -> Bool {
+  guard let metadata = request["providerMetadata"] as? [String: Any] else { return false }
+  return workBoolValue(metadata["adeCloudApproval"]) == true
+}
+
+func workReadCloudLaneApproval(_ request: [String: Any]) -> WorkCloudLaneApprovalCardModel? {
+  guard let metadata = request["providerMetadata"] as? [String: Any],
+        let raw = metadata["adeCloudLaneApproval"] as? [String: Any] else { return nil }
+  let version = (raw["v"] as? NSNumber)?.intValue ?? (raw["v"] as? Int)
+  guard version == 1 else { return nil }
+  guard let os = optionalString(raw["os"]), (os == "linux" || os == "mac" || os == "iphone"),
+        let question = optionalString(raw["question"]),
+        let confirmLabel = optionalString(raw["confirmLabel"]) else { return nil }
+  let specsLine = optionalString(raw["specsLine"]) ?? ""
+  let detailLine = optionalString(raw["detailLine"])
+  let limitNotice = optionalString(raw["limitNotice"])
+  let alwaysAllowNote = optionalString(raw["alwaysAllowNote"]) ?? ""
+  let rawOptions = raw["alwaysAllowOptions"] as? [[String: Any]] ?? []
+  let allowedValues: Set<String> = ["always_agent", "always_project", "always_all"]
+  let alwaysAllowOptions: [WorkCloudLaneApprovalOption] = rawOptions.compactMap { entry in
+    guard let value = optionalString(entry["value"]), allowedValues.contains(value),
+          let label = optionalString(entry["label"]) else { return nil }
+    return WorkCloudLaneApprovalOption(
+      value: value,
+      label: label,
+      hint: optionalString(entry["hint"])
+    )
+  }
+  return WorkCloudLaneApprovalCardModel(
+    os: os,
+    question: question,
+    specsLine: specsLine,
+    detailLine: detailLine,
+    confirmLabel: confirmLabel,
+    limitNotice: limitNotice,
+    alwaysAllowOptions: alwaysAllowOptions,
+    alwaysAllowNote: alwaysAllowNote
+  )
+}
+
 func pendingWorkQuestionFromApproval(
   description: String,
   detail: String?,
@@ -2127,7 +2168,9 @@ func pendingWorkQuestionFromApproval(
       body: optionalString(request["body"]) ?? optionalString(request["description"]),
       source: optionalString(request["source"]) ?? optionalString(detailObject["source"]),
       blocking: workReadIsBlocking([request]),
-      dismissible: workReadIsDismissible([request])
+      dismissible: workReadIsDismissible([request]),
+      isCloudApproval: workReadIsCloudApproval(request),
+      cloudLaneApproval: workReadCloudLaneApproval(request)
     )
   }
 

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createGithubIssueOps } from "./githubIssueOps";
 import { createRepeatedFailureGate } from "../logging/repeatedFailure";
-import { appGrantAllowsCapability, gateAppCandidates } from "../../../shared/github/githubAppGrant";
+import { appGrantAllowsCapability, diagnoseGitTransportMissingReason, gateAppCandidates } from "../../../shared/github/githubAppGrant";
 import { createGithubAccountAppCredential } from "./githubAccountAppCredential";
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { GITHUB_CLI_SIGN_IN_REQUIRED, githubCliCredentialInventory, githubCliLoginEnv, githubCliOnlyFromCache } from "./githubConnectMode";
@@ -726,6 +726,8 @@ export function createGithubService({
   const ghAuthProvider = ghAuthTokenProvider ?? readGitHubCliAuthToken;
   const sharedGhAuth = processGithubAuthState(ghAuthProvider);
   let statusInFlight: Promise<GitHubStatus> | null = null;
+  let statusCacheGeneration = 0;
+  let statusInFlightGeneration = 0;
   let cachedStatusCredentialInventoryKey: string | null = null;
 
   // The revision guard rides alongside the TTL: signing out of the `gh` CLI
@@ -745,6 +747,7 @@ export function createGithubService({
     cachedStatus = null;
     cachedAt = 0;
     cachedStatusCredentialInventoryKey = null;
+    statusCacheGeneration += 1;
   };
 
   const credentialsChanged = (args: {
@@ -2062,6 +2065,15 @@ export function createGithubService({
   const tokenValidationFailures = createRepeatedFailureGate();
 
   const computeStatus = async (opts: { forceRefresh?: boolean } = {}): Promise<GitHubStatus> => {
+    const startGeneration = statusCacheGeneration;
+    const cacheComputedStatus = (status: GitHubStatus, at: number, inventoryKey: string): GitHubStatus => {
+      if (statusCacheGeneration === startGeneration) {
+        cachedStatus = status;
+        cachedAt = at;
+        cachedStatusCredentialInventoryKey = inventoryKey;
+      }
+      return status;
+    };
     if (opts.forceRefresh) {
       cachedStatus = null;
       cachedAt = 0;
@@ -2090,7 +2102,7 @@ export function createGithubService({
       : githubCredentialCooldown(candidate, Date.now(), { resource: "core" });
     if (!primaryCandidate) {
       const failure = inventory.failures[0] ?? null;
-      cachedStatus = {
+      return cacheComputedStatus({
         tokenStored: inventory.appTokenStored,
         patTokenStored: inventory.patTokenStored,
         tokenDecryptionFailed,
@@ -2120,10 +2132,7 @@ export function createGithubService({
         repoAccessOk: null,
         repoAccessError: null,
         connected: false,
-      };
-      cachedAt = Date.now();
-      cachedStatusCredentialInventoryKey = credentialInventoryKey;
-      return cachedStatus;
+      }, Date.now(), credentialInventoryKey);
     }
 
     const now = Date.now();
@@ -2293,10 +2302,7 @@ export function createGithubService({
         repoAccessError,
         connected,
       };
-      cachedStatus = status;
-      cachedAt = now;
-      cachedStatusCredentialInventoryKey = credentialInventoryKey;
-      return status;
+      return cacheComputedStatus(status, now, credentialInventoryKey);
     }
 
     const failure = readCredentialFailures.find((entry) => entry.authFailure.kind === "rate_limited")
@@ -2306,7 +2312,7 @@ export function createGithubService({
         authFailure: classifyGitHubAuthFailure({ message: "GitHub authentication could not be verified." }).authFailure,
         rateLimit: null,
       };
-    cachedStatus = {
+    return cacheComputedStatus({
       tokenStored: true,
       patTokenStored: inventory.patTokenStored,
       tokenDecryptionFailed: false,
@@ -2338,17 +2344,17 @@ export function createGithubService({
       repoAccessOk: null,
       repoAccessError: null,
       connected: false,
-    };
-    cachedAt = now;
-    cachedStatusCredentialInventoryKey = credentialInventoryKey;
-    return cachedStatus;
+    }, now, credentialInventoryKey);
   };
 
   const getStatus = async (opts: { forceRefresh?: boolean } = {}): Promise<GitHubStatus> => {
-    if (statusInFlight) {
-      if (!opts.forceRefresh) return await statusInFlight;
+    while (statusInFlight) {
+      if (!opts.forceRefresh && statusInFlightGeneration === statusCacheGeneration) {
+        return await statusInFlight;
+      }
       await statusInFlight.catch(() => {});
     }
+    const generation = statusCacheGeneration;
     // Corroborate a failing status against githubstatus.com. Shared with the
     // headless (brain) service so both getStatus owners behave identically.
     // Git's own sign-in is a separate leg from the API ladder; its check is
@@ -2374,6 +2380,7 @@ export function createGithubService({
       };
     });
     statusInFlight = work;
+    statusInFlightGeneration = generation;
     try {
       return await work;
     } finally {
@@ -2545,7 +2552,7 @@ export function createGithubService({
     // The account's copy of a `gh` login, for an owner without the App.
     peekAccountGhToken: () => ghAccountSync.readAccountToken(),
     // Saved PAT fallback for PR proof uploads (`use=upload`).
-    peekAccountPatToken: () => readStoredPatToken(),
+    peekAccountPatToken: () => (cliOnly() ? null : readStoredPatToken()),
     readGrant: readAppIssueGrant,
     readRepoOwner: async () => (await detectRepo().catch(() => null))?.owner ?? null,
     peekRepoOwner: () => peekGithubRepoOwnerFromGitConfig(projectRoot),
@@ -2939,6 +2946,14 @@ export function createGithubService({
     };
   };
 
+  const readUploadToken = (): string | null => {
+    const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
+    if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+    if (cliOnly()) return null;
+    const pat = readStoredPatToken()?.trim() || null;
+    return pat && !/^gh[us]_/.test(pat) ? pat : null;
+  };
+
   return {
     // Names the project it describes, so a renderer that asked for another
     // project (mid switch) can drop it. See GitHubRemoteStatus.
@@ -2953,11 +2968,17 @@ export function createGithubService({
     /** The same from cached values only (a synchronous environment build). */
     peekSessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.peekForSession(env),
     /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT), or null. */
-    readUploadToken: (): string | null => {
-      const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
-      if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
-      const pat = readStoredPatToken()?.trim() || null;
-      return pat && !/^gh[us]_/.test(pat) ? pat : null;
+    readUploadToken,
+    /** Non-App token suitable for `gh --attach` (respecting CLI-only mode), or null. */
+    readUploadTokenAsync: async (): Promise<string | null> => {
+      const onlyCli = cliOnly();
+      if (!onlyCli) {
+        const envToken = readEnvToken()?.trim() || null;
+        if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      }
+      const localGh = (await readGhAuthToken()).token?.trim() || null;
+      if (localGh && !/^gh[us]_/.test(localGh)) return localGh;
+      return readUploadToken();
     },
     verifyStoredPat,
 
@@ -3088,6 +3109,21 @@ export function createGithubService({
       // A change reaches onChanged above, which drops the cached status.
     },
 
+    /**
+     * Turn using the account's shared `gh` login or PAT off (`enabled: false`)
+     * or back on (`enabled: true`) on this computer only. Never touches a local
+     * `gh` login or locally pasted PAT, and is never allowed on DAEX Cloud.
+     */
+    async setAccountCredentialOnComputer(args: { kind: "gh" | "pat"; enabled: boolean }): Promise<void> {
+      if (args?.kind === "gh") {
+        await ghAccountSync.setOffHere(!args.enabled);
+      } else if (args?.kind === "pat") {
+        await patAccountSync.setOffHere(!args.enabled);
+      } else {
+        throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
+      }
+    },
+
     clearToken(): void {
       const previousToken = readStoredPatToken();
       persistToken(null);
@@ -3125,8 +3161,26 @@ export function createGithubService({
     /** `owner`: the remote's GitHub owner, when the caller knows it (the App installation check). */
     async getGitTransportTokenOrThrowAsync(opts: { owner?: string | null } = {}): Promise<string> {
       const token = (await readGitTransportAuthToken(opts.owner ?? null)).token;
-      if (!token) throw new Error(cliOnly() ? GITHUB_CLI_SIGN_IN_REQUIRED : "GitHub auth missing. Run `gh auth login -h github.com -s repo -s workflow` or add a personal access token in Settings.");
+      if (!token) {
+        const error = new Error(
+          cliOnly()
+            ? GITHUB_CLI_SIGN_IN_REQUIRED
+            : "GitHub auth missing. Run `gh auth login -h github.com -s repo -s workflow` or add a personal access token in Settings.",
+        ) as Error & { code?: string };
+        error.code = "GITHUB_AUTH_MISSING";
+        throw error;
+      }
       return token;
+    },
+    diagnoseGitTransportFailure(owner: string | null = null) {
+      const view = accountApp.client?.peek() ?? null;
+      return diagnoseGitTransportMissingReason({
+        cliOnly: cliOnly(),
+        owner,
+        accountAppState: view?.state ?? null,
+        accountAppToken: view?.usableToken ?? null,
+        readGrant: readAppIssueGrant,
+      });
     },
 
     requestRawWithCredentialFallback,

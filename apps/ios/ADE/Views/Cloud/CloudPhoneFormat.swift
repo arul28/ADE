@@ -868,8 +868,12 @@ func cloudLimitsPresetName(_ limits: CloudPhoneLimits) -> String {
 }
 
 func cloudLimitsSummary(_ limits: CloudPhoneLimits, words: CloudBalanceWords) -> String {
-  guard limits.unattendedSpend else { return "Unattended agents ask before anything uses \(words.unit)" }
-  return "\(limits.machinesPerDay) new computers a day, up to \(cloudShapeLabel(limits.maxShape))"
+  let alwaysCount = limits.alwaysAllow?.count ?? 0
+  let alwaysTail = alwaysCount > 0 ? " · \(alwaysCount) always allowed" : ""
+  guard limits.unattendedSpend else {
+    return "Unattended agents ask before anything uses \(words.unit)\(alwaysTail)"
+  }
+  return "\(limits.machinesPerDay) new computers a day, up to \(cloudShapeLabel(limits.maxShape))\(alwaysTail)"
 }
 
 // MARK: - "You're on Plus"

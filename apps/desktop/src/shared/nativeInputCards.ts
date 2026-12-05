@@ -6,6 +6,10 @@
  * one place that answers, so a new card is added here once.
  */
 import {
+  readCloudLaneApprovalCard,
+  type CloudLaneApprovalCardMetadata,
+} from "./cloudLaneApprovalCard";
+import {
   readComposioConnectCard,
   readConnectionApprovalCard,
   type ComposioConnectCardMetadata,
@@ -25,7 +29,8 @@ export type NativeInputCard =
   | { kind: "machine-removal"; card: MachineRemovalRequestCard }
   | { kind: "login"; card: PasswordLoginRequestCard }
   | { kind: "connection-approval"; card: ConnectionApprovalCardMetadata }
-  | { kind: "composio-connect"; card: ComposioConnectCardMetadata };
+  | { kind: "composio-connect"; card: ComposioConnectCardMetadata }
+  | { kind: "cloud-lane-approval"; card: CloudLaneApprovalCardMetadata };
 
 export function readNativeInputCard(
   request: Pick<PendingInputRequest, "providerMetadata"> | null | undefined,
@@ -45,6 +50,8 @@ export function readNativeInputCard(
   if (connectionApproval) return { kind: "connection-approval", card: connectionApproval };
   const composioConnect = readComposioConnectCard(request);
   if (composioConnect) return { kind: "composio-connect", card: composioConnect };
+  const cloudLaneApproval = readCloudLaneApprovalCard(request);
+  if (cloudLaneApproval) return { kind: "cloud-lane-approval", card: cloudLaneApproval };
   return null;
 }
 
@@ -58,5 +65,6 @@ export function cardShowsOwnError(card: NativeInputCard | null): boolean {
     || card?.kind === "machine-removal"
     || card?.kind === "login"
     || card?.kind === "connection-approval"
-    || card?.kind === "composio-connect";
+    || card?.kind === "composio-connect"
+    || card?.kind === "cloud-lane-approval";
 }

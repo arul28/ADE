@@ -730,7 +730,11 @@ export class FakeD1Database {
       return before - this.pairingGrants.length;
     }
     if (normalized.includes("insert into revoked_machines")) {
-      const [userId, machineKey, deviceId, revokedAt] = values;
+      const hasPubkey = normalized.includes("pubkey");
+      const userId = values[0];
+      const machineKey = values[1];
+      const deviceId = values[2];
+      const revokedAt = hasPubkey ? values[4] : values[3];
       // Mirror whichever conflict clause the source actually uses, so a revert
       // to a bare `device_id = excluded.device_id` fails the retry test rather
       // than being papered over here.

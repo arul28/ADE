@@ -3940,6 +3940,11 @@ export async function createAdeRuntime(args: {
           if (options?.surface !== "cli") cloudChatUploader?.noteChatDeleted(sessionId);
           noteChatDeletedForMcp(mcpProjectId, sessionId, chat);
         },
+        onTranscriptImported: (sessionId) => {
+          // A scout moved onto DAEX Cloud imports its history before its first
+          // turn here: upload it now so a rest before the next turn keeps it.
+          cloudChatUploader?.noteTurnEnded(sessionId, "completed");
+        },
         onTurnSettled: (event) => captureAgentTurnSettledAnalytics({
           analytics: productAnalyticsService,
           projectId,
@@ -4134,6 +4139,14 @@ export async function createAdeRuntime(args: {
               return null;
             }
           },
+          machineKey: () => {
+            try {
+              return cloudRelayStore.getMachineIdentity().machineKey;
+            } catch {
+              return null;
+            }
+          },
+          cloudInstanceId: () => (isAdeCloudComputer() ? process.env.ADE_CLOUD_INSTANCE_ID?.trim() ?? null : null),
           ctoState: ctoStateService,
           ctoMemory: ctoMemoryService,
           // The project's CTO by its scout id (the same chat as no id).
@@ -4146,6 +4159,20 @@ export async function createAdeRuntime(args: {
             logger,
           }),
           replaceRoutines: (routines) => chatServiceForCtoCopy.replaceCtoRoutines(routines, projectScoutId),
+          importConversation: async ({ copy, fromHome }) => {
+            const link = readScoutsLink();
+            const botId = scoutIdNow();
+            if (!link?.importConversation || !botId) {
+              return { outcome: "none", imported: 0, totalEvents: 0 };
+            }
+            return await link.importConversation({
+              botId,
+              chatBotId: null,
+              copy,
+              fromHome,
+              importIntoChat: (importArgs) => chatServiceForCtoCopy.importMovedBotTranscript(importArgs),
+            });
+          },
           startFreshThread: () => chatServiceForCtoCopy.startFreshCtoThread(projectScoutId),
           threadIsBusy: () => chatServiceForCtoCopy.isCtoThreadBusy(projectScoutId),
           onMoveLanded: (outcome) => reportCtoHomeMove(productAnalyticsService, outcome),

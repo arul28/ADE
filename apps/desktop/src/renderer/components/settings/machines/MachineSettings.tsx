@@ -16,11 +16,12 @@ import {
   Robot,
   Terminal,
   TerminalWindow,
+  Trash,
 } from "@phosphor-icons/react";
 import type { AutoUpdatePreferences, KeepAwakeLevel, KeepAwakeSnapshot } from "../../../../shared/types";
 import type { TerminalShellSettings } from "../../../../shared/types/terminalShells";
 import { updateTrackLabel, type UpdateTrack } from "../../../../shared/updateTrack";
-import type { ProjectMachine } from "../../../state/projectMachines";
+import { isAdeCloudProjectMachine, type ProjectMachine } from "../../../state/projectMachines";
 import { isAdeAvailable } from "../../../lib/adeAvailability";
 import { useAutoUpdateSnapshot } from "../../app/useAutoUpdateSnapshot";
 import { showToast } from "../../app/toast/toastStore";
@@ -39,6 +40,23 @@ import { MachineWorkCopies } from "./MachineWorkCopies";
 import { MachineOnThisComputer } from "./MachineOnThisComputer";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
+import {
+  ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL,
+  THIS_COMPUTER_REMOVE_CONFIRM,
+  accountMachineRemovalConfirmBody,
+  accountMachineRemoveConfirmTitle,
+  accountMachineRemovedToast,
+  localMachineRemoveConfirmBody,
+  localMachineRemoveConfirmTitle,
+} from "../../../../shared/accountDirectory";
+import { confirmDialog } from "../../ui/dialog";
+import { Banner } from "../../ui/notice";
+import { cachedAccountMachinesNow, invalidateAccountMachines, onAccountMachinesRead } from "../../../lib/account";
+import type { AdeAccountMachine } from "../../../../shared/types/account";
+import { useAdeCloudLaneComputers } from "../../../state/adeCloudLaneIndex";
+import { useScoutsLivingOnDeviceWarning } from "../../../state/botsStore";
+import { useOptionalWebWorkspace } from "../../../webclient/workspace/WebWorkspaceContext";
+import { isWebClientMode } from "../../../lib/webClientMode";
 
 /**
  * Everything Settings knows or can change about one machine, in four groups
@@ -195,7 +213,240 @@ export function MachineSettings({
         </MachineGroup>
       ) : null}
       <MachineWorkCopies pin={scope.pin} reach={reach} isThisMachine={isThis} />
+      <MachineRemoveSection
+        scope={scope}
+        machine={machine}
+        name={name}
+        connection={connection}
+        onRemoved={() => openMachine(null, "machines")}
+      />
     </div>
+  );
+}
+
+/**
+ * Remove this computer, another account computer, or a hand-added server right
+ * from Settings → Machines, including when it is offline or no longer exists.
+ * DAEX Cloud computers keep their own Delete computer flow on Settings → DAEX Cloud.
+ */
+function MachineRemoveSection({
+  scope,
+  machine,
+  name,
+  connection,
+  onRemoved,
+}: {
+  scope: SettingsMachinePage;
+  machine: ProjectMachine | null;
+  name: string;
+  connection: MachineFacts["connection"];
+  onRemoved: () => void;
+}) {
+  const workspace = useOptionalWebWorkspace();
+  const cloudIndex = useAdeCloudLaneComputers();
+  const [busy, setBusy] = useState(false);
+  const target = connection?.target ?? null;
+  const deviceId = target?.pairedMachine?.hostIdentity?.trim() ?? machine?.deviceId ?? null;
+  const scoutWarning = useScoutsLivingOnDeviceWarning(deviceId);
+  const [signedInHere, setSignedInHere] = useState<boolean | null>(null);
+  const [desktopAccountMachines, setDesktopAccountMachines] = useState<readonly AdeAccountMachine[]>(
+    () => (workspace ? [] : (cachedAccountMachinesNow() ?? [])),
+  );
+  const isThis = scope.isThisMachine;
+
+  useEffect(() => {
+    if (workspace) return;
+    return onAccountMachinesRead((machines) => setDesktopAccountMachines(machines));
+  }, [workspace]);
+
+  useEffect(() => {
+    if (!isThis || isWebClientMode()) {
+      setSignedInHere(null);
+      return;
+    }
+    const readStatus = window.ade?.account?.status;
+    if (!isAdeAvailable(readStatus)) {
+      setSignedInHere(false);
+      return;
+    }
+    let cancelled = false;
+    void readStatus()
+      .then((status) => { if (!cancelled) setSignedInHere(Boolean(status?.signedIn)); })
+      .catch((error: unknown) => {
+        console.warn("[MachineSettings] failed to read account status", error);
+        if (!cancelled) setSignedInHere(false);
+      });
+    return () => { cancelled = true; };
+  }, [isThis]);
+
+  const knownAccountMachines = workspace ? workspace.account.machines : desktopAccountMachines;
+  const accountMachineKey = target?.pairedMachine?.machineKey?.trim()
+    || (knownAccountMachines.find((entry) =>
+      (deviceId && entry.deviceId === deviceId)
+      || entry.machineKey === scope.machineId)?.machineKey ?? null);
+  const targetId = target?.id ?? (!isThis ? scope.machineId : null);
+  const isLiveCloudComputer = Boolean(
+    (machine && isAdeCloudProjectMachine(machine, cloudIndex))
+    || (accountMachineKey && cloudIndex.computers.some(
+      (computer) => computer.machineKey?.trim().toLowerCase() === accountMachineKey.toLowerCase(),
+    )),
+  );
+  if (isLiveCloudComputer) return null;
+
+  if (isThis) {
+    const removeThisComputer = window.ade?.account?.removeThisComputer;
+    if (isWebClientMode() || !signedInHere || !isAdeAvailable(removeThisComputer)) {
+      return null;
+    }
+    const handleRemoveThis = async () => {
+      if (busy) return;
+      const confirmed = await confirmDialog({
+        title: THIS_COMPUTER_REMOVE_CONFIRM.title,
+        message: THIS_COMPUTER_REMOVE_CONFIRM.body,
+        children: scoutWarning
+          ? <Banner layout="inline" model={{ id: "machine-remove-this-scouts", tone: "warning", title: scoutWarning }} />
+          : undefined,
+        confirmLabel: THIS_COMPUTER_REMOVE_CONFIRM.confirmLabel,
+        destructive: true,
+        size: "md",
+      });
+      if (!confirmed) return;
+      setBusy(true);
+      try {
+        await removeThisComputer();
+        invalidateAccountMachines();
+        showToast({ tone: "success", title: "Signed out and removed this computer" });
+      } catch (error) {
+        showToast({ tone: "error", title: `Couldn't remove ${name}`, message: plainErrorText(error, `Couldn't remove ${name}.`, name) });
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <MachineGroup title="Account">
+        <MachineRow
+          icon={<Trash size={14} />}
+          title="Sign out and remove this computer"
+          value="Removes this computer from your devices and clears your account data here"
+          control={(
+            <button
+              type="button"
+              className="ade-modern-btn"
+              data-size="sm"
+              data-tone="danger"
+              disabled={busy}
+              onClick={() => void handleRemoveThis()}
+              data-testid="machine-settings-remove"
+            >
+              {busy ? "Removing…" : "Sign out and remove…"}
+            </button>
+          )}
+        />
+      </MachineGroup>
+    );
+  }
+
+  const desktopRemoveMachine = window.ade?.account?.removeMachine;
+  const canRemoveAccount = Boolean(
+    accountMachineKey && (workspace ? true : isAdeAvailable(desktopRemoveMachine)),
+  );
+  const desktopRemoveTarget = window.ade?.remoteRuntime?.removeTarget;
+  const canRemoveLocal = Boolean(
+    targetId && (workspace ? true : isAdeAvailable(desktopRemoveTarget)),
+  );
+  if (!canRemoveAccount && !canRemoveLocal) return null;
+
+  const handleRemoveOther = async () => {
+    if (busy) return;
+    if (canRemoveAccount && accountMachineKey) {
+      const confirmed = await confirmDialog({
+        title: accountMachineRemoveConfirmTitle(name),
+        message: accountMachineRemovalConfirmBody({
+          machineKey: accountMachineKey,
+          deviceId,
+          name,
+          customName: null,
+          platform: null,
+          deviceType: null,
+          reachableEndpoints: [],
+          lastSeenAt: null,
+          online: scope.online,
+        }),
+        children: scoutWarning
+          ? <Banner layout="inline" model={{ id: "machine-remove-scouts", tone: "warning", title: scoutWarning }} />
+          : undefined,
+        confirmLabel: ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL,
+        destructive: true,
+        size: "md",
+      });
+      if (!confirmed) return;
+      setBusy(true);
+      try {
+        if (workspace) {
+          await workspace.removeAccountMachine(accountMachineKey);
+        } else if (isAdeAvailable(desktopRemoveMachine)) {
+          await desktopRemoveMachine(accountMachineKey);
+          invalidateAccountMachines();
+        }
+        showToast({ tone: "success", title: accountMachineRemovedToast(name) });
+        onRemoved();
+      } catch (error) {
+        showToast({ tone: "error", title: `Couldn't remove ${name}`, message: plainErrorText(error, `Couldn't remove ${name}.`, name) });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (canRemoveLocal && targetId) {
+      const confirmed = await confirmDialog({
+        title: localMachineRemoveConfirmTitle(name),
+        message: localMachineRemoveConfirmBody(name),
+        confirmLabel: "Remove",
+        destructive: true,
+        size: "md",
+      });
+      if (!confirmed) return;
+      setBusy(true);
+      try {
+        if (workspace) {
+          await workspace.forgetEnvironment(targetId);
+        } else if (isAdeAvailable(desktopRemoveTarget)) {
+          await desktopRemoveTarget(targetId);
+        }
+        showToast({ tone: "success", title: `Removed ${name}` });
+        onRemoved();
+      } catch (error) {
+        showToast({ tone: "error", title: `Couldn't remove ${name}`, message: plainErrorText(error, `Couldn't remove ${name}.`, name) });
+      } finally {
+        setBusy(false);
+      }
+    }
+  };
+
+  return (
+    <MachineGroup title="Remove">
+      <MachineRow
+        icon={<Trash size={14} />}
+        title={canRemoveAccount ? "Remove from account" : "Remove from this computer"}
+        value={canRemoveAccount
+          ? "Signs it out, clears your account data there, and removes it on every device"
+          : "Removes this saved server from your list of computers here"}
+        control={(
+          <button
+            type="button"
+            className="ade-modern-btn"
+            data-size="sm"
+            data-tone="danger"
+            disabled={busy}
+            onClick={() => void handleRemoveOther()}
+            data-testid="machine-settings-remove"
+          >
+            {busy ? "Removing…" : canRemoveAccount ? "Remove from account…" : "Remove…"}
+          </button>
+        )}
+      />
+    </MachineGroup>
   );
 }
 

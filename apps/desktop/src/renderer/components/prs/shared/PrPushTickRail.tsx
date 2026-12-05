@@ -58,7 +58,7 @@ export function PrPushTickRail({
           <button
             key={tick.id}
             type="button"
-            aria-label={`Jump to ${tick.shortSha}: ${tick.subject.split("\n")[0]}`}
+            aria-label={tick.shortSha ? `Jump to ${tick.shortSha}: ${tick.subject.split("\n")[0]}` : `Jump to ${tick.subject.split("\n")[0]}`}
             aria-current={active || undefined}
             data-testid="pr-push-tick"
             data-talked={talked || undefined}
@@ -94,8 +94,10 @@ export function PrPushTickRail({
           }}
         >
           <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: COLORS.textMuted }}>
-            <span style={{ fontFamily: MONO_FONT, color: COLORS.accent }}>{hover.tick.shortSha}</span>
-            <span>· {relativeWhen(hover.tick.at)}</span>
+            {hover.tick.shortSha ? (
+              <span style={{ fontFamily: MONO_FONT, color: COLORS.accent }}>{hover.tick.shortSha}</span>
+            ) : null}
+            <span>{hover.tick.shortSha ? `· ${relativeWhen(hover.tick.at)}` : relativeWhen(hover.tick.at)}</span>
             {hover.tick.commitCount > 1 ? <span>· {hover.tick.commitCount} commits</span> : null}
           </div>
           <div className="mt-0.5 line-clamp-2 text-[12px] font-medium" style={{ color: COLORS.textPrimary }}>

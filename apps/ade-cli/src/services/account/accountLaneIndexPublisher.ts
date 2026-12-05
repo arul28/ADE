@@ -50,6 +50,8 @@ export type AccountLaneIndexPublisher = {
   resend: () => void;
   /** Publishes now (tests, and a brain that stops). */
   flush: () => Promise<void>;
+  /** Clears pending publishes and deletes `account-lanes.json`. Never touches lanes or worktrees. */
+  purge: () => void;
   dispose: () => void;
 };
 
@@ -75,6 +77,11 @@ export function resendAccountLanes(): void {
   installed?.resend();
 }
 
+/** Purge the live installed lane-index publisher, if one is running in this process. */
+export function purgeInstalledAccountLaneIndexPublisher(): void {
+  installed?.purge();
+}
+
 /** The hash of a lane set: the same lanes in any order hash the same. */
 export function accountLaneIndexHash(lanes: readonly AccountLaneIndexEntry[]): string {
   const sorted = [...lanes].sort((a, b) => (a.laneId < b.laneId ? -1 : a.laneId > b.laneId ? 1 : 0));
@@ -90,6 +97,7 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
   let running: Promise<void> | null = null;
   let disposed = false;
   let resendNext = false;
+  let purgeGeneration = 0;
 
   const readCache = (): CacheFile => {
     try {
@@ -114,6 +122,7 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
   };
 
   const publish = async (): Promise<void> => {
+    const gen = purgeGeneration;
     const machineKey = deps.machineKey();
     if (!machineKey) return;
     const cache = readCache();
@@ -130,12 +139,14 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
     const reads = [...pending.entries()];
     pending.clear();
     for (const [projectId, read] of reads) {
+      if (gen !== purgeGeneration) return;
       try {
         cache.projects[projectId] = await read();
       } catch (error) {
         logger.warn("account.lanes_read_failed", { projectId, error: error instanceof Error ? error.message : String(error) });
       }
     }
+    if (gen !== purgeGeneration) return;
     const projects = deps.listProjects();
     const known = new Map(projects.map((project) => [project.projectId, project.accountProjectId ?? null]));
     for (const projectId of Object.keys(cache.projects)) if (!known.has(projectId)) delete cache.projects[projectId];
@@ -146,10 +157,12 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
     const capped = lanes.slice(0, ACCOUNT_LANE_INDEX_MAX_PER_MACHINE);
     const hash = accountLaneIndexHash(capped);
     if (hash === cache.hash) {
+      if (gen !== purgeGeneration) return;
       writeCache(cache);
       return;
     }
     const put = await deps.putLanes().catch(() => null);
+    if (gen !== purgeGeneration) return;
     if (!put) {
       // Not signed in: the rows are kept, and the next change (or brain start) sends them.
       writeCache(cache);
@@ -163,6 +176,7 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
     } catch (error) {
       logger.warn("account.lanes_publish_failed", { error: error instanceof Error ? error.message : String(error) });
     }
+    if (gen !== purgeGeneration) return;
     writeCache(cache);
   };
 
@@ -201,12 +215,28 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
       schedule();
     },
     async flush() {
+      const flushGen = purgeGeneration;
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
       await (running ?? Promise.resolve());
+      if (purgeGeneration !== flushGen) return;
       await run();
+    },
+    purge() {
+      purgeGeneration += 1;
+      pending.clear();
+      resendNext = false;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try {
+        fs.rmSync(file, { force: true, maxRetries: 3, retryDelay: 50 });
+      } catch (error) {
+        logger.warn("account.lanes_cache_purge_failed", { error: error instanceof Error ? error.name : "unknown" });
+      }
     },
     dispose() {
       disposed = true;

@@ -9296,9 +9296,12 @@ describe("CTO-gated Linear sync commands", () => {
         // Update & restart stops every chat on the machine.
         "machine.updateImpact",
         "machine.updateAndRestart",
+        // Turning shared GitHub credentials on/off on this computer is controller-only.
+        "github.setAccountCredentialOnComputer",
       ]);
       const controllerAllowedActions = new Set<string>([
         "cloud.restoreKeptLane",
+        "github.setAccountCredentialOnComputer",
         "laneShare.create",
         "laneShare.updateRights",
         "laneShare.revoke",

@@ -4,6 +4,7 @@ import type {
   AdeAccountMachineWipe,
   AdeAccountMachineEndpoint,
   AdeAccountMachinesResult,
+  AdeAccountRemovedMachine,
   AdeInstallChannel,
   MachineUpdateAnnouncementState,
 } from "./types/account";
@@ -458,23 +459,14 @@ export function accountMachineRemoveConfirmTitle(name: string | null | undefined
 
 /**
  * The body of every Remove confirmation for another machine (desktop sheet
- * and web confirm): what happens, whether it is online now, then the
- * recent-activity warning and the install's home.
+ * and web confirm): one short line saying what happens.
  */
 export function accountMachineRemovalConfirmBody(
   machine: AdeAccountMachine,
-  nowMs: number = Date.now(),
+  _nowMs: number = Date.now(),
 ): string {
-  const name = capitalized(nameOrThisComputer(accountMachineDisplayName(machine)));
-  const home = machine.adeHome?.trim();
-  return [
-    `${name} will be signed out of ${BRAND.NAME} and disappear from your machine list on every device. Chats, terminals and files on it stay on that computer. To use it with ${BRAND.NAME} again, someone has to sign in on it.`,
-    machine.online
-      ? "It's online now and will be signed out within a minute."
-      : "It's offline. It will be signed out as soon as it connects.",
-    accountMachineRecentActivityWarning(machine, nowMs),
-    home ? `This install uses ${home}.` : null,
-  ].filter(Boolean).join("\n\n");
+  const name = nameOrThisComputer(accountMachineDisplayName(machine));
+  return `Removes ${name} from your ${BRAND.NAME} account on every device, signs it out, and clears your account data there — your repos and local logins stay.`;
 }
 
 export const ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL = "Remove and sign out";
@@ -482,9 +474,23 @@ export const ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL = "Remove and sign out";
 /** "Sign out and remove…" on this computer. */
 export const THIS_COMPUTER_REMOVE_CONFIRM = Object.freeze({
   title: `Sign out of ${BRAND.NAME} on this computer?`,
-  body: `This computer leaves your ${BRAND.NAME} account and your machine list on every device. Your chats and files stay here. Sign in again to bring it back.`,
+  body: `Signs this computer out of ${BRAND.NAME}, removes it from your devices, and clears your account data here — your repos and local logins stay.`,
   confirmLabel: "Sign out and remove",
 });
+
+/** Confirmation copy for removing a hand-added / locally paired server not on the account. */
+export function localMachineRemoveConfirmTitle(name: string | null | undefined): string {
+  return `Remove ${nameOrThisComputer(name)}?`;
+}
+
+export function localMachineRemoveConfirmBody(name: string | null | undefined): string {
+  return `Removes ${nameOrThisComputer(name)} from your list of computers here — nothing on that server is deleted.`;
+}
+
+/** The bytes a machine signs for `POST /account/machines/:key/removal-status`. */
+export function machineRemovalStatusMessage(machineKey: string, userId: string, timestamp: number): string {
+  return `daex-machine-removal-status-v1\n${machineKey}\n${userId}\n${timestamp}`;
+}
 
 export function accountMachineForgetConfirmTitle(name: string | null | undefined): string {
   return `Forget ${nameOrThisComputer(name)}?`;
@@ -562,6 +568,26 @@ export function parseForgottenAccountMachines(payload: unknown): AdeAccountForgo
     forgotten.push({ machineKey, deviceId: boundedString(raw.deviceId, MAX_ID_CHARS), name: boundedString(raw.name, MAX_LABEL_CHARS), forgottenAt });
   }
   return forgotten;
+}
+
+/**
+ * Parse `GET /account/machines`'s `removed` list (`revoked_machines.sign_out = 1`).
+ * Tolerant like `parseForgottenAccountMachines`: a server that predates it
+ * returns `[]` and malformed entries are skipped.
+ */
+export function parseRemovedAccountMachines(payload: unknown): AdeAccountRemovedMachine[] {
+  if (!isRecord(payload) || !Array.isArray(payload.removed)) return [];
+  const removed: AdeAccountRemovedMachine[] = [];
+  const seen = new Set<string>();
+  for (const raw of payload.removed.slice(0, MAX_FORGOTTEN_MACHINES)) {
+    if (!isRecord(raw)) continue;
+    const machineKey = boundedString(raw.machineKey, MAX_ID_CHARS);
+    const revokedAt = typeof raw.revokedAt === "number" && Number.isFinite(raw.revokedAt) ? raw.revokedAt : null;
+    if (!machineKey || revokedAt === null || seen.has(machineKey)) continue;
+    seen.add(machineKey);
+    removed.push({ machineKey, deviceId: boundedString(raw.deviceId, MAX_ID_CHARS), revokedAt });
+  }
+  return removed;
 }
 
 export function parseAccountMachinesPayload(payload: unknown): AdeAccountMachine[] {
@@ -847,10 +873,12 @@ export async function fetchAccountMachines(args: {
     }
     const payload = await readBoundedAccountDirectoryJson(response);
     const wipes = parseAccountMachineWipesPayload(payload);
+    const removed = parseRemovedAccountMachines(payload);
     return {
       state: "ok",
       machines: parseAccountMachinesPayload(payload),
       forgotten: parseForgottenAccountMachines(payload),
+      ...(removed.length > 0 ? { removed } : {}),
       message: null,
       ...(wipes.length > 0 ? { wipes } : {}),
     };

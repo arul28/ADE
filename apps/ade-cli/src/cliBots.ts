@@ -650,7 +650,7 @@ function buildHomePlan(args: string[]): CliPlan {
     assertHomeHasProject(bot, home, choice, values);
     return { part: "home", botId: bot.id, value: home };
   },
-    (bot) => `${bot.name} now lives on ${choice.kind === "cloud" ? BRAND.CLOUD_NAME : choice.kind === "this" ? "this computer" : choice.name}. Its memory moves with it; its old chat stays readable where it was.`,
+    (bot) => `${bot.name} now lives on ${choice.kind === "cloud" ? BRAND.CLOUD_NAME : choice.kind === "this" ? "this computer" : choice.name}. Its memory and conversation move with it.`,
     homeSteps(choice, ref));
 }
 

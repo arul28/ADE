@@ -195,7 +195,7 @@ export function useCtoHome(active: boolean, readOnly = false): CtoHomeState {
       || adeCloudInstanceIdForMachine({ hostname: machine.hostname, machineKey: machine.machineId })
       || null;
     const record: CtoHomeMachineRecord = cloudInstanceId ? { ...base, cloudInstanceId } : base;
-    readGeneration.current += 1;
+    const chooseGen = ++readGeneration.current;
     const { synced } = await persistCtoHome({ accountScope: keys.accountScope, pin: pin, localKey: keys.localKey, record });
     // The new home takes the CTO from the account copy: its notes, identity,
     // routines and last turns, even when the old home is asleep or gone. The
@@ -203,12 +203,23 @@ export function useCtoHome(active: boolean, readOnly = false): CtoHomeState {
     let adopted: CtoAdoptAccountCopyResult | null = null;
     const adopt = window.ade?.cto?.adoptAccountCopy;
     if (adopt) {
-      adopted = await adopt({ home: record }, ctoFolderPin(machine)).catch(() => null);
+      const prior = stored.record;
+      const fromHome = prior
+        ? {
+          deviceId: prior.deviceId ?? null,
+          machineKey: null,
+          cloudInstanceId: ctoHomeCloudInstanceId(prior),
+          sessionId: null,
+        }
+        : null;
+      adopted = await adopt({ home: record, ...(fromHome ? { fromHome } : {}) }, ctoFolderPin(machine)).catch(() => null);
     }
-    setStored({ key: storeKey, loaded: true, record, localOnly: !synced });
+    if (readGeneration.current === chooseGen) {
+      setStored({ key: storeKey, loaded: true, record, localOnly: !synced });
+    }
     return adopted;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ctoFolderPin, keys.accountScope, keys.localKey, storeKey, thisMachineDeviceName, binding?.key]);
+  }, [ctoFolderPin, keys.accountScope, keys.localKey, storeKey, stored.record, thisMachineDeviceName, binding?.key]);
 
   const state = useMemo<Omit<CtoHomeState, "choose">>(() => {
     const base = {

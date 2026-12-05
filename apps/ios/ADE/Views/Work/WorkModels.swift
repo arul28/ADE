@@ -291,6 +291,29 @@ struct WorkPendingQuestion: Identifiable, Hashable {
   var id: String { questionId }
 }
 
+/// One secondary always-allow option on a DAEX Cloud lane-start approval card.
+struct WorkCloudLaneApprovalOption: Hashable, Identifiable {
+  let value: String
+  let label: String
+  let hint: String?
+  var id: String { value }
+}
+
+/// Structured metadata for a DAEX Cloud lane-start approval card (`providerMetadata.adeCloudLaneApproval`).
+struct WorkCloudLaneApprovalCardModel: Hashable {
+  let os: String
+  let question: String
+  let specsLine: String
+  let detailLine: String?
+  let confirmLabel: String
+  let limitNotice: String?
+  let alwaysAllowOptions: [WorkCloudLaneApprovalOption]
+  let alwaysAllowNote: String
+
+  var isMac: Bool { os == "mac" }
+  var isIphone: Bool { os == "iphone" }
+}
+
 struct WorkPendingQuestionModel: Identifiable, Hashable {
   let id: String
   let questions: [WorkPendingQuestion]
@@ -309,6 +332,10 @@ struct WorkPendingQuestionModel: Identifiable, Hashable {
   /// and still holds an open app-server request, so dismissing it locally would
   /// strand the turn. Only the host's explicit flag earns the Dismiss button.
   var dismissible: Bool = false
+  /// True for any DAEX Cloud approval card (`providerMetadata.adeCloudApproval == true`).
+  var isCloudApproval: Bool = false
+  /// Native DAEX Cloud approval card metadata, when present.
+  var cloudLaneApproval: WorkCloudLaneApprovalCardModel? = nil
 
   var primary: WorkPendingQuestion { questions.first ?? WorkPendingQuestion(questionId: "response", question: "", options: [], allowsFreeform: true) }
   var questionId: String { primary.questionId }

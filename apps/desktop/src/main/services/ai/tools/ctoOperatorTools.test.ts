@@ -1482,6 +1482,58 @@ describe("createCtoOperatorTools", () => {
     expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
       title: "Access on windows",
     }));
+
+    // Cloud and Cloud iPhone self-approved actions delegate to their own approval
+    // gate on the home machine with callerChatSessionId — no double confirmDestructive card.
+    requestApproval.mockClear();
+    runAction.mockClear();
+    const cloudWake = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "cloud",
+      action: "wake",
+      args: { machine: "inst_1" },
+    } as never) as any;
+    const phoneStart = await tools.runMachineAction!.execute({
+      domain: "cloud_phone",
+      action: "start",
+      args: { device: "iphone" },
+    } as never) as any;
+    expect(cloudWake).toMatchObject({ success: true, isThisMachine: true });
+    expect(phoneStart).toMatchObject({ success: true, isThisMachine: true });
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(runAction).toHaveBeenNthCalledWith(1, home, expect.objectContaining({
+      domain: "cloud",
+      action: "wake",
+      callerChatSessionId: "cto-current",
+    }));
+    expect(runAction).toHaveBeenNthCalledWith(2, home, expect.objectContaining({
+      domain: "cloud_phone",
+      action: "start",
+      callerChatSessionId: "cto-current",
+    }));
+
+    // Machine-local cloud actions (`cloud.clear_caches`, `cloud_phone.installApp`) on a remote machine
+    // stay on the selected remote machine so they read its files/caches, and confirm once at home.
+    requestApproval.mockClear();
+    runAction.mockClear();
+    const remoteCaches = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "cloud",
+      action: "clear_caches",
+      purpose: "free disk space on windows",
+    } as never) as any;
+    const remoteInstall = await tools.runMachineAction!.execute({
+      machine: "windows",
+      domain: "cloud_phone",
+      action: "installApp",
+      args: { appPath: "/tmp/App.app" },
+      purpose: "install the iOS Simulator build from windows",
+    } as never) as any;
+    expect(remoteCaches).toMatchObject({ success: true, isThisMachine: false });
+    expect(remoteInstall).toMatchObject({ success: true, isThisMachine: false });
+    expect(requestApproval).toHaveBeenCalledTimes(2);
+    expect(runAction).toHaveBeenNthCalledWith(1, expect.objectContaining({ isThisMachine: false }), expect.objectContaining({ domain: "cloud", action: "clear_caches" }));
+    expect(runAction).toHaveBeenNthCalledWith(2, expect.objectContaining({ isThisMachine: false }), expect.objectContaining({ domain: "cloud_phone", action: "installApp", args: { appPath: "/tmp/App.app" } }));
   });
 
   it("answers a usage summary by default and the full breakdowns only when asked", async () => {

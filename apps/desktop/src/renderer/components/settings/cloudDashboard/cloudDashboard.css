@@ -778,6 +778,68 @@ html[data-motion="reduced"] .adecd-hero-plan[data-celebrate] { animation: none !
 .adecd-limits-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--kit-text-3); }
 .adecd-limits-note svg { flex: none; margin-top: 2px; }
 
+/* Saved always-allow rules for starting DAEX Cloud lanes. */
+.adecd-always-block { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
+.adecd-always-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+.adecd-always-head > div { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.adecd-always-head b { font-size: 12.5px; font-weight: 500; }
+.adecd-always-head small { font-size: 11.5px; color: var(--kit-text-3); line-height: 1.45; }
+.adecd-always-clear { font-size: 11.5px; padding: 4px 9px; flex: none; }
+.adecd-always-rows { display: flex; flex-direction: column; }
+.adecd-always-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 12px;
+}
+.adecd-always-row + .adecd-always-row { border-top: 1px solid var(--kit-rule); }
+.adecd-always-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+  color: var(--kit-text-2);
+  flex: none;
+}
+.adecd-always-text { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.adecd-always-title { font-size: 12.5px; font-weight: 500; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adecd-always-sub { font-size: 11px; color: var(--kit-text-3); }
+.adecd-always-os {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: color-mix(in srgb, #5b9cf6 14%, transparent);
+  color: #60a5fa;
+}
+.adecd-always-os[data-os="mac"] {
+  background: color-mix(in srgb, #d97706 16%, transparent);
+  color: #fbbf24;
+}
+.adecd-always-os[data-os="iphone"] {
+  background: color-mix(in srgb, #6366f1 18%, transparent);
+  color: #a5b4fc;
+}
+:root[data-theme="light"] .adecd-always-os[data-os="linux"],
+.light .adecd-always-os[data-os="linux"] {
+  color: #1d4ed8;
+}
+:root[data-theme="light"] .adecd-always-os[data-os="mac"],
+.light .adecd-always-os[data-os="mac"] {
+  color: #92400e;
+}
+:root[data-theme="light"] .adecd-always-os[data-os="iphone"],
+.light .adecd-always-os[data-os="iphone"] {
+  color: #4338ca;
+}
+.adecd-always-remove { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 4px 8px; flex: none; }
+.adecd-always-empty { margin: 0; font-size: 12px; line-height: 1.5; color: var(--kit-text-3); padding: 10px 12px; border: 1px dashed var(--kit-rule); border-radius: 9px; }
+
 /* Invite friends. */
 .adecd-invite-body { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px 24px; align-items: start; }
 .adecd-invite-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

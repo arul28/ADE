@@ -7672,7 +7672,10 @@ function registerCtoRemoteCommands({ args, register }: RemoteCommandRegistration
   register("cto.adoptAccountCopy", { viewerAllowed: true, queueable: false }, async (payload) => {
     const copy = args.ctoAccountCopyService?.() ?? null;
     if (!copy) return { restored: false, fromName: null, savedAt: null };
-    return await copy.adopt({ home: payload.home });
+    const fromHome = payload.fromHome && typeof payload.fromHome === "object" && !Array.isArray(payload.fromHome)
+      ? (payload.fromHome as import("../../../../desktop/src/shared/ctoAccountCopy").CtoAdoptFromHomeHint)
+      : null;
+    return await copy.adopt({ home: payload.home, ...(fromHome ? { fromHome } : {}) });
   });
   register("cto.getAccountCopyStatus", { viewerAllowed: true }, async () =>
     args.ctoAccountCopyService?.()?.status()
@@ -8109,6 +8112,16 @@ function registerMiscRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.githubService, "GitHub service not available.").getStatus({
       forceRefresh: payload.forceRefresh === true,
     }));
+  // Per-computer opt-out of account-shared GitHub credentials (`gh` / PAT):
+  // owner-only write (same security boundary as `providerLogins.setOnComputer`).
+  register("github.setAccountCredentialOnComputer", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload): Promise<GitHubStatus> => {
+    const kind = payload.kind === "gh" || payload.kind === "pat" ? payload.kind : null;
+    if (!kind) throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
+    const enabled = payload.enabled === true;
+    const github = requireService(args.githubService, "GitHub service not available.");
+    await github.setAccountCredentialOnComputer({ kind, enabled });
+    return await github.getStatus();
+  });
   register("github.getRemoteStatus", { viewerAllowed: true, observesAbort: true }, async (): Promise<GitHubRemoteStatus> =>
     requireService(args.githubService, "GitHub service not available.").getRemoteStatus());
   // The web client's PR timers run in the browser but spend THIS machine's
@@ -8739,7 +8752,7 @@ export async function refreshPullRequestsForSync(
       .map((pr) => pr.id);
   }
   const wantedPrIds = snapshotPrIds === null ? null : new Set(snapshotPrIds);
-  const candidates = (snapshotPrIds === null
+  const readCandidates = () => (snapshotPrIds === null
     ? args.prService.listSnapshots()
     : snapshotPrIds.length === 0
       ? []
@@ -8748,6 +8761,35 @@ export async function refreshPullRequestsForSync(
         : args.prService.listSnapshots({ prIds: snapshotPrIds }))
     // The service narrows in SQL; this keeps the reply exact regardless.
     .filter((snapshot) => wantedPrIds === null || wantedPrIds.has(snapshot.prId));
+
+  let candidates = readCandidates();
+  // `prService.refresh({ prId })` updates only the summary row in `pull_requests`,
+  // never `pull_request_snapshots`. When a client explicitly asks for a single
+  // PR's snapshot (for example an older phone opening a PR whose detail was
+  // never opened on desktop, or whose snapshot only holds polled checks),
+  // hydrate the missing snapshot parts so it never receives a partial/empty row.
+  if (
+    prId
+    && snapshotScope !== "none"
+    && typeof args.prService.refreshSnapshots === "function"
+  ) {
+    const targetPr = prs.find((pr) => pr.id === prId);
+    if (targetPr) {
+      const existing = candidates.find((snapshot) => snapshot.prId === prId);
+      const missingFiles = (targetPr.additions > 0 || targetPr.deletions > 0) && (!existing || existing.files.length === 0);
+      if (!existing || existing.detail == null || existing.status == null || existing.commits == null || missingFiles) {
+        try {
+          await args.prService.refreshSnapshots({ prId });
+          candidates = readCandidates();
+        } catch (error) {
+          args.logger.warn("sync.prs_refresh.snapshot_hydrate_failed", {
+            prId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+  }
 
   // Open PRs first, so a budget cut drops history rather than live work.
   const stateByPrId = new Map(allPrs.map((pr) => [pr.id, pr.state] as const));
@@ -8856,6 +8898,7 @@ function registerPrAndDeeplinkRemoteCommands({ args, register }: RemoteCommandRe
   register("prs.getReviews", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getReviews(requirePrId(payload, "prs.getReviews")));
   register("prs.getComments", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getComments(requirePrId(payload, "prs.getComments")));
   register("prs.getFiles", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getFiles(requirePrId(payload, "prs.getFiles")));
+  register("prs.getCommits", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getCommits(requirePrId(payload, "prs.getCommits")));
   register("prs.getGitHubSnapshot", { viewerAllowed: true, observesAbort: true, budgetMs: PR_GITHUB_READ_COMMAND_BUDGET_MS }, async (payload) =>
     args.prService.getGithubSnapshot({
       force: payload.force === true,

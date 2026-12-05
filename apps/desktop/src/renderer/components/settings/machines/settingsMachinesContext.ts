@@ -40,8 +40,8 @@ export type SettingsMachinesValue = {
   thisMachineName: string | null;
   /** What each machine is called in a list (`settingsMachineNames`), by machine id. */
   machineNames: ReadonlyMap<string, string>;
-  /** Opens a page about one machine: its Machines page, or its AI tools (one of them with `provider`). */
-  openMachine: (machineId: string, tab?: "machines" | "agents" | "android" | "apple", page?: ProviderPageLink) => void;
+  /** Opens a page about one machine: its Machines page, or its AI tools (one of them with `provider`). Pass null to return to the list. */
+  openMachine: (machineId: string | null, tab?: "machines" | "agents" | "android" | "apple", page?: ProviderPageLink) => void;
   /** Opens another Settings page, at a card when `anchor` is given. */
   openTab: (tab: string, anchor?: string) => void;
 };

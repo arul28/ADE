@@ -30,6 +30,42 @@ enum BotAnimal: String, CaseIterable, Identifiable, Codable, Hashable {
   case lion, dog, monkey, bunny, cat, owl, fox, bear, frog, deer, koala, penguin
   var id: String { rawValue }
   var label: String { rawValue.capitalized }
+
+  /// Quiet, animal-grounded personality subtitle (matches desktop `botTheme.ts`).
+  var trait: String {
+    switch self {
+    case .lion: return "Bold & steady"
+    case .dog: return "Loyal & quick"
+    case .monkey: return "Curious & clever"
+    case .bunny: return "Fast & alert"
+    case .cat: return "Independent & sharp"
+    case .owl: return "Quiet & observant"
+    case .fox: return "Resourceful & quick"
+    case .bear: return "Calm & thorough"
+    case .frog: return "Nimble & patient"
+    case .deer: return "Focused & gentle"
+    case .koala: return "Unflappable & clear"
+    case .penguin: return "Orderly & dependable"
+    }
+  }
+
+  /// Natural dominant hue (0-360) so skin shifts rotate the UI tint in lockstep.
+  var naturalHue: Int {
+    switch self {
+    case .lion: return 36
+    case .dog: return 32
+    case .monkey: return 28
+    case .bunny: return 348
+    case .cat: return 258
+    case .owl: return 215
+    case .fox: return 24
+    case .bear: return 30
+    case .frog: return 152
+    case .deer: return 32
+    case .koala: return 210
+    case .penguin: return 212
+    }
+  }
 }
 
 /// The closed list of colours, in the order `defaultBotLookFor` indexes them
@@ -84,6 +120,23 @@ enum BotColorID: String, CaseIterable, Identifiable, Codable, Hashable {
         alpha: 1)
     })
   }
+
+  static func forHue(_ hue: Int, fallback: BotColorID) -> BotColorID {
+    let normalized = ((hue % 360) + 360) % 360
+    switch normalized {
+    case 0..<18: return .red
+    case 18..<40: return .orange
+    case 40..<66: return .amber
+    case 66..<112: return .lime
+    case 112..<162: return .emerald
+    case 162..<190: return .teal
+    case 190..<222: return .sky
+    case 222..<255: return .indigo
+    case 255..<295: return .violet
+    case 295..<332: return .pink
+    default: return .rose
+    }
+  }
 }
 
 /// The closed list of skins, in order (desktop `BOT_SKINS`): the animal's own
@@ -118,6 +171,12 @@ struct BotLook: Equatable, Hashable, Codable {
   var color: BotColorID
   /// Absent on records written before skins, which read as natural.
   var skin: BotSkinID
+
+  /// Theme-aware accent colour harmonizing with the scout's rendered animal + skin.
+  var tintColor: Color {
+    if skin == .natural { return color.color }
+    return BotColorID.forHue(animal.naturalHue + skin.hue, fallback: color).color
+  }
 
   /// A stored look, field by field: an animal or colour this build does not
   /// know (a newer build added it) becomes the seed's default for that field;

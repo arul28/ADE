@@ -21,6 +21,8 @@ import { ProviderLogo } from "../shared/ProviderLogos";
 import { cn } from "../ui/cn";
 import { useChatPaneScope } from "./agentChatApi";
 import { QuestionOptionPreview } from "./questionOptionPreview";
+import { ADE_CLOUD_APPROVAL_METADATA_KEY } from "../../../shared/adeCloud";
+import { navigateToAppTarget } from "../../lib/openExternal";
 import { isImeComposing } from "../../lib/imeComposition";
 
 /**
@@ -656,7 +658,18 @@ export function AskQuestionComposer({
       ) : null}
 
       {answerButtons ? (
-        <div className="flex justify-end gap-2 px-3.5 pb-3 pt-1">
+        <div className="flex items-center justify-between gap-2 px-3.5 pb-3 pt-1">
+          {request.providerMetadata?.[ADE_CLOUD_APPROVAL_METADATA_KEY] === true ? (
+            <button
+              type="button"
+              data-testid="ask-question-cloud-limits-link"
+              onClick={() => navigateToAppTarget({ kind: "settings", entryId: "integrations.ade-cloud-agent-limits" })}
+              className="text-[length:calc(var(--chat-font-size)*11.5/14)] font-medium text-fg/45 underline decoration-fg/25 underline-offset-2 transition-colors hover:text-fg/80 hover:decoration-fg/60"
+            >
+              What agents may do
+            </button>
+          ) : <span />}
+          <div className="flex justify-end gap-2">
           {[...answerButtons].sort((a, b) => Number(b.value === "deny") - Number(a.value === "deny")).map((option) => (
             <button
               key={option.value}
@@ -674,6 +687,7 @@ export function AskQuestionComposer({
               {option.label}
             </button>
           ))}
+          </div>
         </div>
       ) : (
         <>
@@ -867,6 +881,16 @@ export function AskQuestionComposer({
                 className="rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.11em] text-fg/40 transition-colors hover:bg-fg/[0.05] hover:text-fg/62 disabled:pointer-events-none disabled:opacity-40"
               >
                 {comparing ? "⇄ Single" : "⇄ Compare"}
+              </button>
+            ) : null}
+            {request.providerMetadata?.[ADE_CLOUD_APPROVAL_METADATA_KEY] === true ? (
+              <button
+                type="button"
+                data-testid="ask-question-cloud-limits-link"
+                onClick={() => navigateToAppTarget({ kind: "settings", entryId: "integrations.ade-cloud-agent-limits" })}
+                className="text-[length:calc(var(--chat-font-size)*11/14)] font-medium text-fg/45 underline decoration-fg/25 underline-offset-2 transition-colors hover:text-fg/80 hover:decoration-fg/60"
+              >
+                What agents may do
               </button>
             ) : null}
             <span className="flex-1" />

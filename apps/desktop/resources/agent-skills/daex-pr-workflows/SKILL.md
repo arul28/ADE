@@ -120,17 +120,21 @@ caption: The description is now a Brief.
 ```
 ````
 
-`daex prs create` and `daex prs body` upload each cited file to GitHub and
-rewrite the citation, so GitHub shows the picture in place and DAEX shows it
-side by side. An item that cannot go up (no file on this machine, over
-GitHub's size limit) keeps its citation, and the command says so. To run the
-upload again on a PR that exists:
+`daex prs create` and `daex prs body` upload each cited file to GitHub (or
+DAEX Cloud's hosted proof store when only DAEX's GitHub App sign-in is
+connected or `gh` is older than 2.99.0) and rewrite the citation, so GitHub
+shows the picture in place and DAEX shows it side by side. Never run raw
+`gh pr comment --attach` / `gh pr edit --attach` on a cloud computer: use
+`daex prs create`, `daex prs body`, or `daex proof publish`. An item that
+cannot go up (no file on this machine, over the size limit) keeps its citation,
+and the command says so. To run the upload again on a PR that exists:
 
 ```bash
 daex proof publish --pr <number or URL> --in-body --text
 ```
 
-It needs `gh` 2.99.0 or later.
+If a GitHub sign-in or permission is missing, point the person to Settings ›
+Integrations › GitHub (`ade://settings/integrations.github`).
 
 After `daex prs create` makes the PR, it prints a short list under "For the
 reader": the parts your text lacks. The PR is made in each case. Fix the text

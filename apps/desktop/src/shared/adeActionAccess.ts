@@ -488,7 +488,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
     write: [
       "clearToken", "clearAppUserAuth", "detectRepo", "createRepoAutolink", "createIssue",
       "linkSubIssue", "updateIssue", "commentOnIssue", "pollAppUserDeviceAuth",
-      "publishCurrentProject", "setGhAccountSharing", "setToken", "startAppUserDeviceAuth",
+      "publishCurrentProject", "setGhAccountSharing", "setAccountCredentialOnComputer", "setToken", "startAppUserDeviceAuth",
     ],
   },
   jira: {

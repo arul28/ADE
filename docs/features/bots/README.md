@@ -26,7 +26,7 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/desktop/src/main/services/cto/botServices.ts`, `skillShelf.ts`, `aboutYouStore.ts` | One service set per scout (memory, learning, routines, the account copy); the shared skill shelf; "about you" notes shared by every scout. |
 | `apps/desktop/src/main/services/chat/agentChatService.ts`, `botHostPort.ts`, `botAskRelay.ts` | A session carries `botId`; `ensureIdentitySession({ botId })`; `acceptBotAsk`; the seam to the brain; an ask's answer through the cross-scope outbox. |
 | `apps/desktop/src/main/services/ai/tools/ctoOperatorTools.ts` | A scout's own tools: `listBots`, `askBot`, `createBot`, `updateBot` (core pack). |
-| `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout; the computer whose open makes it is its home, unless the repository already named one in `cto.homeMachine`), `cloudBootBot.ts`, `botDeferredQueue.ts` (asks kept on disk for a resting cloud home until its queue takes them), `botStatusThrottle.ts` (status rows and notices, paced), `botAdoptChat.ts` ("Make this a scout"), `botComputerRelease.ts`, `botPush.ts`. |
+| `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home, `chat.cancelStart`), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout; the computer whose open makes it is its home, unless the repository already named one in `cto.homeMachine`), `cloudBootBot.ts`, `botDeferredQueue.ts` (asks kept on disk for a resting cloud home until its queue takes them), `botStatusThrottle.ts` (status rows and notices, paced), `botAdoptChat.ts` ("Make this a scout"), `botTranscriptTransfer.ts` (full conversation transfer on moves and pre-release safety proof), `botComputerRelease.ts`, `botPush.ts`. |
 | `apps/push-relay/src/accountSettings.ts` | The account settings rows the registry lives in; the 50-scout cap held in each write's own statement (`LIVE_SCOUT_GUARD_SQL`), and tombstones no client may remove. |
 | `apps/desktop/src/main/services/analytics/ctoHomeProductAnalytics.ts` | Content-free product facts `scout_hosted` and `scout_ask` ([logging](../../logging.md)). |
 | `apps/ade-cli/src/services/bots/botsScopeRouting.ts` | A scout's own `daex` commands reach the bots scope (`isBotsScopeRoot`); lane, Git, PR and test commands refused there; what the person's client may do there (`botsScopePersonScreenRefusal`); `BotSeatOwners` (a scout as the owner of its screen). |
@@ -36,7 +36,8 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/ade-cli/src/cliBots.ts` | `daex scouts` (alias `daex bots`). |
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
 | `apps/account-directory/src/cloud/botComputers.ts`, `botComputerRelease.ts`, `ctoCopy.ts` | A scout's DAEX Cloud computer (`kind: "bot"` launches; only that launch names a computer's scout, a client's `ade_bot_id` metadata is dropped); freeing a deleted scout's computer; the account copy and shelf reads that wake nothing. |
-| `apps/desktop/src/renderer/components/bots/` | The Scouts tab, the scout page, its side panel and settings, the new-scout sheet, the avatar (`avatar/`). |
+| `apps/desktop/src/shared/ctoTailParser.ts` | Shared `User:` / `Assistant:` parser for `CtoAccountCopy.tail` (used for resting cloud previews and offline-home fallback). |
+| `apps/desktop/src/renderer/components/bots/` | The Scouts tab, the scout page, `BotCloudLaunchStrip.tsx` (cloud startup progress strip), `BotLookPicker.tsx` / `botTheme.ts` (inline animal & colour pickers and per-animal tinting), side panel and settings, the new-scout sheet, the avatar (`avatar/`). |
 | `apps/desktop/src/renderer/components/bots/BotChildChatPage.tsx`, `botChildChats.ts`, `botsTabMemory.ts` | A chat a CTO scout started, read in the Scouts tab through the CTO's project copy, with its header; the Activity list's summaries it draws from; where the tab was, for a return. |
 | `apps/desktop/src/renderer/components/chat/chatPrProjectOpen.ts` | Links in a scout's transcript: a PR opens its project's PRs tab (else GitHub); on the Scouts tab other pages open in the system browser. |
 | `apps/desktop/src/renderer/webclient/adapter/bots.ts` | `window.ade.bots` on the hosted web client. |
@@ -110,21 +111,30 @@ the lists close as for a person's delete, and a wake since refuses it with
 nothing deleted. An awake computer is checked again once it rests; each
 resting scout computer is asked about at most every 5 minutes. A scout that
 moved off DAEX Cloud frees its old computer through its new home instead
-(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`); the account
-server keeps that computer's saved chats and lane backups readable by the owner
-while clearing its `@` menus, and purges kept data from earlier deleted launched
+(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`, `keepChats: true`),
+only after `proveConversationSafe` confirms the left computer's conversation is
+readable from the new home or the account's saved chats; the account server
+keeps that computer's saved chats and lane backups readable by the owner while
+clearing its `@` menus, and purges kept data from earlier deleted launched
 computers of the scout once the scout is deleted (either via `bot_deleted` or on
 the minute cron).
 
-Moving a scout (Move in the Computer tab on the desktop and the web client;
-settings, then Computer, on the iPhone) writes its `home` row, then asks the
-new home to take notes, routines and recent chat from the account copy
-(`adoptAccountCopy` on that home, up to three tries; until it answers the
-person is told it comes along once that computer catches up). A DAEX Cloud
-home takes the copy when its computer starts. Work already running on the old
-computer stays there. Activity lists the open PRs and the proof of the
-scout's chat and the chats it started (`chat.listOutputs` on its home); on
-the iPhone a screenshot opens through `chat.getImageDataUrl`.
+Moving a scout (Move in Settings › Computer or the Computer tab on desktop and
+the web client; Settings › Computer on the iPhone) best-effort flushes the old
+live home's latest account copy, writes its `home` row, then asks the new home
+to take notes, routines, and the full verbatim conversation (`adoptAccountCopy`
+with `fromHome` hint, importing saved cloud chats or the carried tail into the
+new home's chat transcript; up to three tries). A DAEX Cloud home shows the
+carried conversation immediately while resting and adopts the full copy when its
+computer boots (`cloudBootBot.ts`, using fast initial sync and never overwriting
+a home if the person moved the scout away while it booted). First messages sent
+to an unmade cloud scout sync fast (`botHostRouter.ts` bounded fast-sync + live
+`callOnMachine` delivery before falling back to the resting queue) while showing
+live startup stages (`BotCloudLaunchStrip.tsx`) and keeping the composer open
+for follow-up messages. Work already running on the old computer stays there.
+Activity lists the open PRs and the proof of the scout's chat and the chats it
+started (`chat.listOutputs` on its home); on the iPhone a screenshot opens
+through `chat.getImageDataUrl`.
 
 An account holds at most `BOTS_MAX_PER_ACCOUNT` (50) live scouts. The clients
 check first for a quick sentence; the push relay's settings write

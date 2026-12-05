@@ -184,6 +184,8 @@ import {
 import {
   AccountMachineDirectoryService,
   reconcileAccountOwnedMachineTrust,
+  findHandAddedLocalTargets,
+  removeHandAddedLocalTarget,
 } from "./services/account/accountMachineDirectoryService";
 import { buildDegradedProjectlessSyncSnapshot } from "./services/sync/projectlessSyncSnapshot";
 import { createSyncCloudRelayStore } from "./services/sync/syncCloudRelayStore";
@@ -4006,9 +4008,63 @@ export function createMultiProjectRpcRequestHandler(
               `account.deleteMachine requires confirmation: "${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION}". The removed machine can only rejoin when someone confirms it on that computer.`,
             );
           }
-          const result = await machineDirectory.deleteMachine(
-            typeof actionArgs.machine === "string" ? actionArgs.machine : "",
-          );
+          const selector = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
+          const trimmedSelector = selector.trim();
+          const localCandidates = findHandAddedLocalTargets(selector);
+          if (localCandidates.length > 0) {
+            const exactLocalIdMatch = localCandidates.length === 1 && localCandidates[0]!.id === trimmedSelector;
+            let matchedAccountMachines: Array<{ machineKey: string; name: string }> = [];
+            if (!exactLocalIdMatch && accountAuthService.getStatus().signedIn) {
+              const listed = await machineDirectory.listMachines().catch(() => null);
+              if (!listed || listed.state !== "ok") {
+                throw new JsonRpcError(
+                  JsonRpcErrorCode.internalError,
+                  `Couldn't check your DAEX account computers before removing "${trimmedSelector}". Try again when online, or pass the saved server id (${localCandidates.map((entry) => entry.id).join(", ")}).`,
+                );
+              }
+              const lower = trimmedSelector.toLowerCase();
+              matchedAccountMachines = listed.machines
+                .filter((entry) =>
+                  entry.machineKey.trim().toLowerCase() === lower
+                  || entry.deviceId?.trim() === trimmedSelector
+                  || entry.name?.trim().toLowerCase() === lower
+                  || entry.customName?.trim().toLowerCase() === lower,
+                )
+                .map((entry) => ({
+                  machineKey: entry.machineKey,
+                  name: entry.customName?.trim() || entry.name?.trim() || entry.machineKey,
+                }));
+            }
+            if (matchedAccountMachines.length > 0) {
+              const accountChoices = matchedAccountMachines.map((entry) => `${entry.name} (${entry.machineKey})`);
+              const localChoices = localCandidates.map((entry) => `${entry.name} (${entry.id})`);
+              throw new JsonRpcError(
+                JsonRpcErrorCode.invalidParams,
+                `"${selector.trim()}" matches both an account computer (${accountChoices.join(", ")}) and a saved server (${localChoices.join(", ")}). Pass the machine key or server id to remove the right one.`,
+              );
+            }
+            if (localCandidates.length > 1) {
+              throw new JsonRpcError(
+                JsonRpcErrorCode.invalidParams,
+                `Multiple saved servers match "${selector.trim()}": ${localCandidates.map((entry) => `${entry.name} (${entry.id})`).join(", ")}. Pass the server id to remove one.`,
+              );
+            }
+            const removedLocal = removeHandAddedLocalTarget(localCandidates[0]!.id);
+            if (removedLocal) {
+              return {
+                domain: "account",
+                action,
+                result: {
+                  ok: true,
+                  machineKey: removedLocal.id,
+                  name: removedLocal.name,
+                  localTargetRemoved: true,
+                },
+                statusHints: {},
+              };
+            }
+          }
+          const result = await machineDirectory.deleteMachine(selector);
           return { domain: "account", action, result, statusHints: {} };
         }
         const result = await machineDirectory.pairMachine(

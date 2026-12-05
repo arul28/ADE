@@ -23,6 +23,7 @@ import { useBotHomeProjectPin } from "./useBotHomeProjectPin";
 import { useBotHome, type BotHomeView } from "./botHome";
 import { BotSidePanel, type BotPanelTab } from "./BotSidePanel";
 import { BotSettings } from "./BotSettings";
+import { BotCloudLaunchStrip } from "./BotCloudLaunchStrip";
 import { BotReadFailed } from "./BotReadFailed";
 import { botPath } from "./BotsPage";
 import { noteBotPageOpen } from "../../hooks/useBotAttention";
@@ -509,6 +510,7 @@ function BotPageBody({
                 />
               </div>
             ) : null}
+            {!settings ? <BotCloudLaunchStrip bot={bot} home={home} /> : null}
             <div className="ade-cto-stage" hidden={settings}>{stage}</div>
           </div>
           {panelShown && docked ? panel(false) : null}

@@ -29,6 +29,7 @@ enum CloudPreviews {
     "duo-cloud-sponsored-ad-question", "duo-cloud-sponsored-ad-midturn",
     "duo-cloud-sponsored-asleep-question", "duo-cloud-sponsored-asleep-approval",
     "duo-cloud-mac", "duo-cloud-mac-machine", "duo-cloud-mac-plans",
+    "duo-cloud-lane-approval", "duo-cloud-lane-approval-mac", "duo-cloud-lane-approval-iphone",
   ]
 
   /// The three sponsored formats, each in the real chat screen (transcript,
@@ -73,7 +74,40 @@ enum CloudPreviews {
     var json = smallCosts ? listJSON().replacingOccurrences(of: #""multiplierMilli":0,"tier":"small""#, with: #""multiplierMilli":500,"tier":"small""#) : listJSON()
     if name.hasPrefix("duo-cloud-mac") { json = withMacJSON(json) }
     guard let list = try? JSONDecoder().decode(CloudPhoneList.self, from: Data(json.utf8)) else { return nil }
-    let limits = CloudPhoneLimits(unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", preset: "balanced", extraDiskMonthCents: nil)
+    let limits = CloudPhoneLimits(
+      unattendedSpend: true,
+      machinesPerDay: 3,
+      maxShape: "4x16",
+      preset: "balanced",
+      extraDiskMonthCents: nil,
+      allowMacStart: false,
+      alwaysAllow: [
+        CloudAgentAlwaysAllowRule(
+          id: "project:linux:github.com/acme/widgets",
+          scope: "project",
+          os: "linux",
+          target: "github.com/acme/widgets",
+          label: "acme/widgets",
+          createdAt: 1_790_812_800_000
+        ),
+        CloudAgentAlwaysAllowRule(
+          id: "scout:mac:bot_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          scope: "scout",
+          os: "mac",
+          target: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          label: "Ops Scout",
+          createdAt: 1_790_812_900_000
+        ),
+        CloudAgentAlwaysAllowRule(
+          id: "chat:iphone:chat_ios_sim",
+          scope: "chat",
+          os: "iphone",
+          target: "chat_ios_sim",
+          label: "Verify iOS checkout flow",
+          createdAt: 1_790_813_000_000
+        ),
+      ]
+    )
     // `duo-cloud-upgraded`: this phone last saw the account on Free, a period ago, with 79.1 hours left.
     // Only the fixture account's entry changes: every other account's record on this device stays.
     if name == "duo-cloud-upgraded", let code = list.account?.referral?.code {
@@ -82,6 +116,9 @@ enum CloudPreviews {
       UserDefaults.standard.set(all, forKey: CloudPlanSeenStore.defaultsKey)
     }
     let store = CloudPaneStore(syncService: sync, fixtureList: list, limits: limits, signIns: signInsFixture(), now: fixtureNow)
+    if name == "duo-cloud-lane-approval" { return AnyView(CloudLaneApprovalChatFixture(os: "linux", store: store)) }
+    if name == "duo-cloud-lane-approval-mac" { return AnyView(CloudLaneApprovalChatFixture(os: "mac", store: store)) }
+    if name == "duo-cloud-lane-approval-iphone" { return AnyView(CloudLaneApprovalChatFixture(os: "iphone", store: store)) }
     if name.hasPrefix("duo-cloud-sponsored-") {
       // A Free account the switch reaches: the question unanswered, or answered yes.
       // `duo-cloud-sponsored-small`: unanswered while the server's `smallNeedsCards` rule is on.
@@ -275,7 +312,40 @@ enum CloudPreviews {
     if !available { account.sponsored = nil }
     AccountCloudStore.shared.seedPreview(access: nil, account: account)
     let sync = SyncService.shared ?? SyncService()
-    let limits = CloudPhoneLimits(unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", preset: "balanced", extraDiskMonthCents: nil)
+    let limits = CloudPhoneLimits(
+      unattendedSpend: true,
+      machinesPerDay: 3,
+      maxShape: "4x16",
+      preset: "balanced",
+      extraDiskMonthCents: nil,
+      allowMacStart: false,
+      alwaysAllow: [
+        CloudAgentAlwaysAllowRule(
+          id: "project:linux:github.com/acme/widgets",
+          scope: "project",
+          os: "linux",
+          target: "github.com/acme/widgets",
+          label: "acme/widgets",
+          createdAt: 1_790_812_800_000
+        ),
+        CloudAgentAlwaysAllowRule(
+          id: "scout:mac:bot_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          scope: "scout",
+          os: "mac",
+          target: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          label: "Ops Scout",
+          createdAt: 1_790_812_900_000
+        ),
+        CloudAgentAlwaysAllowRule(
+          id: "chat:iphone:chat_ios_sim",
+          scope: "chat",
+          os: "iphone",
+          target: "chat_ios_sim",
+          label: "Verify iOS checkout flow",
+          createdAt: 1_790_813_000_000
+        ),
+      ]
+    )
     let store = CloudPaneStore(syncService: sync, fixtureList: list, limits: limits, signIns: signInsFixture(), now: fixtureNow)
     switch surface {
     case "plans":
@@ -375,7 +445,40 @@ enum CloudPreviews {
     let json = listJSON().replacingOccurrences(of: #""dueForDeletion":[]"#, with: #""dueForDeletion":[\#(entryJSON)]"#)
     guard let list = try? JSONDecoder().decode(CloudPhoneList.self, from: Data(json.utf8)) else { return nil }
     let sync = SyncService.shared ?? SyncService()
-    let limits = CloudPhoneLimits(unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", preset: "balanced", extraDiskMonthCents: nil)
+    let limits = CloudPhoneLimits(
+      unattendedSpend: true,
+      machinesPerDay: 3,
+      maxShape: "4x16",
+      preset: "balanced",
+      extraDiskMonthCents: nil,
+      allowMacStart: false,
+      alwaysAllow: [
+        CloudAgentAlwaysAllowRule(
+          id: "project:linux:github.com/acme/widgets",
+          scope: "project",
+          os: "linux",
+          target: "github.com/acme/widgets",
+          label: "acme/widgets",
+          createdAt: 1_790_812_800_000
+        ),
+        CloudAgentAlwaysAllowRule(
+          id: "scout:mac:bot_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          scope: "scout",
+          os: "mac",
+          target: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          label: "Ops Scout",
+          createdAt: 1_790_812_900_000
+        ),
+        CloudAgentAlwaysAllowRule(
+          id: "chat:iphone:chat_ios_sim",
+          scope: "chat",
+          os: "iphone",
+          target: "chat_ios_sim",
+          label: "Verify iOS checkout flow",
+          createdAt: 1_790_813_000_000
+        ),
+      ]
+    )
     let store = CloudPaneStore(syncService: sync, fixtureList: list, limits: limits, signIns: signInsFixture(), now: fixtureNow)
     if variant == "machine" {
       return AnyView(NavigationStack { CloudMachineScreen(store: store, instanceId: "a9x7c6v5b4") })
@@ -990,6 +1093,143 @@ private struct CloudTierRequestChatFixture: View {
       .background(ADEColor.pageBackground.ignoresSafeArea())
       .navigationTitle("fix-login-redirect")
       .navigationBarTitleDisplayMode(.inline)
+    }
+  }
+}
+
+/// Interactive preview fixture for the DAEX Cloud approval card (Linux, Mac, and Cloud iPhone).
+private struct CloudLaneApprovalChatFixture: View {
+  let os: String
+  let store: CloudPaneStore
+  @State private var picked: String? = nil
+  @State private var showingLimits = false
+
+  private var cardModel: WorkCloudLaneApprovalCardModel {
+    if os == "mac" {
+      return WorkCloudLaneApprovalCardModel(
+        os: "mac",
+        question: "Start a lane on a \(Brand.cloudName) Mac?",
+        specsLine: "6 CPU, 8 GB, 20 GB drive · 5 credits a minute (4 with ads)",
+        detailLine: nil,
+        confirmLabel: "Start the Mac",
+        limitNotice: nil,
+        alwaysAllowOptions: [
+          WorkCloudLaneApprovalOption(value: "always_agent", label: "Always allow this chat", hint: nil),
+          WorkCloudLaneApprovalOption(value: "always_project", label: "Always allow any agent in acme/widgets", hint: "On all machines"),
+          WorkCloudLaneApprovalOption(value: "always_all", label: "Always allow all agents in \(Brand.name)", hint: nil),
+        ],
+        alwaysAllowNote: "Covers \(Brand.cloudName) Macs only (5 credits/min, 4 with ads). Daily limit still applies."
+      )
+    }
+    if os == "iphone" {
+      return WorkCloudLaneApprovalCardModel(
+        os: "iphone",
+        question: "Start the \(Brand.cloudName) iPhone?",
+        specsLine: "iPhone 17 Pro · 5 credits a minute (4 with ads)",
+        detailLine: nil,
+        confirmLabel: "Start the iPhone",
+        limitNotice: nil,
+        alwaysAllowOptions: [
+          WorkCloudLaneApprovalOption(value: "always_agent", label: "Always allow this chat", hint: nil),
+          WorkCloudLaneApprovalOption(value: "always_project", label: "Always allow any agent in acme/widgets", hint: "On all machines"),
+          WorkCloudLaneApprovalOption(value: "always_all", label: "Always allow all agents in \(Brand.name)", hint: nil),
+        ],
+        alwaysAllowNote: "Covers the \(Brand.cloudName) iPhone only (5 credits/min, 4 with ads). Daily limit still applies."
+      )
+    }
+    return WorkCloudLaneApprovalCardModel(
+      os: "linux",
+      question: "Start a lane on \(Brand.cloudName)?",
+      specsLine: "Medium (4 CPU, 8 GB) · 10 credits an hour (8 with ads)",
+      detailLine: nil,
+      confirmLabel: "Start it",
+      limitNotice: nil,
+      alwaysAllowOptions: [
+        WorkCloudLaneApprovalOption(value: "always_agent", label: "Always allow this chat", hint: nil),
+        WorkCloudLaneApprovalOption(value: "always_project", label: "Always allow any agent in acme/widgets", hint: "On all machines"),
+        WorkCloudLaneApprovalOption(value: "always_all", label: "Always allow all agents in \(Brand.name)", hint: nil),
+      ],
+      alwaysAllowNote: "Covers Linux lanes only (Macs and iPhone still ask). Limits still apply."
+    )
+  }
+
+  private var pendingQuestion: WorkPendingQuestionModel {
+    WorkPendingQuestionModel(
+      id: "preview-cloud-\(os)-approval",
+      questions: [
+        WorkPendingQuestion(
+          questionId: "decision",
+          question: cardModel.question,
+          options: [
+            WorkPendingQuestionOption(label: cardModel.confirmLabel, value: "yes", description: nil, recommended: true),
+          ] + cardModel.alwaysAllowOptions.map {
+            WorkPendingQuestionOption(label: $0.label, value: $0.value, description: $0.hint)
+          },
+          allowsFreeform: false,
+          header: Brand.cloudName
+        )
+      ],
+      title: cardModel.question,
+      body: cardModel.specsLine,
+      source: "claude",
+      isCloudApproval: true,
+      cloudLaneApproval: cardModel
+    )
+  }
+
+  private var leadMessage: String {
+    if os == "mac" {
+      return "I'll run the Xcode build and simulator tests on a fresh \(Brand.cloudName) Mac lane."
+    }
+    if os == "iphone" {
+      return "I'll boot the \(Brand.cloudName) iPhone to verify the checkout screen and capture screenshots."
+    }
+    return "I'll spin up a fresh \(Brand.cloudName) lane for the login redirect fix and run the full suite there."
+  }
+
+  var body: some View {
+    NavigationStack {
+      VStack(spacing: 0) {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            Text(leadMessage)
+              .font(.system(size: 15))
+              .foregroundStyle(ADEColor.textPrimary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            if let picked {
+              Text("Answered: \(picked)")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ADEColor.success)
+            }
+          }
+          .padding(16)
+        }
+        Spacer(minLength: 0)
+        WorkStructuredQuestionCard(
+          question: pendingQuestion,
+          busy: false,
+          onSelectOption: { option, _ in
+            picked = option.label
+            return true
+          },
+          onSubmitAll: { _, _ in true },
+          onDecline: {
+            picked = "Not now"
+            return true
+          },
+          fallbackProvider: "claude",
+          maxCardHeight: 540,
+          onOpenCloudLimits: { showingLimits = true }
+        )
+        .padding(.horizontal, 14)
+        .padding(.bottom, 16)
+      }
+      .background(ADEColor.pageBackground.ignoresSafeArea())
+      .navigationTitle("fix-login-redirect")
+      .navigationBarTitleDisplayMode(.inline)
+      .sheet(isPresented: $showingLimits) {
+        CloudLimitsSheet(store: store)
+      }
     }
   }
 }

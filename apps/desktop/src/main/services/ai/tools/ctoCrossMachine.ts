@@ -80,6 +80,12 @@ export type CtoRemoteActionCall = {
   arg?: string | number | boolean;
   /** Per-call ceiling. The bridge clamps it; connecting has its own budget. */
   timeoutMs?: number;
+  /**
+   * The scout/CTO chat session invoking this action on the home brain, so
+   * account-wide cloud approval gates can match saved scout always-allow rules
+   * and post a single approval card in that chat. Ignored over remote bridges.
+   */
+  callerChatSessionId?: string | null;
 };
 
 /** One action a machine will run for the CTO, as that machine reports it. */

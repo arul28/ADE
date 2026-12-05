@@ -711,9 +711,11 @@ export class DesktopPairedMachineStore {
   remove(hostDeviceIdOrMachineKey: string): boolean {
     const id = hostDeviceIdOrMachineKey.trim();
     if (!id) return false;
+    const lowerId = id.toLowerCase();
     const file = this.read();
     const machines = file.machines.filter((machine) =>
-      machine.hostIdentity.deviceId !== id && machine.machineKey !== id
+      machine.hostIdentity.deviceId !== id
+      && machine.machineKey?.trim().toLowerCase() !== lowerId
     );
     if (machines.length === file.machines.length) return false;
     this.write({ version: 1, machines });

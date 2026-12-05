@@ -9486,4 +9486,107 @@ describe("ADE Cloud actions over the brain", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("the CTO thread cannot grant or widen alwaysAllow via set_limits", async () => {
+    const { runtime } = createRuntime();
+    (runtime as any).accountAuthService = { getStatus: () => ({ signedIn: true, userId: "user-cto-limits" }), getAccessToken: vi.fn(async () => "account-token") };
+    const putSeen = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      if (path === "/cloud/access") return reply({ enabled: true });
+      if (path === "/cloud/limits" && (init?.method ?? "GET") === "GET") {
+        return reply({
+          limits: { unattendedSpend: false, machinesPerDay: 2, maxShape: "4x8", allowMacStart: false, alwaysAllow: [] },
+          today: { day: "2026-12-04", started: 0 },
+        });
+      }
+      if (path === "/cloud/limits" && init?.method === "PUT") {
+        putSeen();
+        return reply({ ok: true });
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    try {
+      await withEnv({ ADE_ACCOUNT_DIRECTORY_URL: "https://directory.test", ADE_DEFAULT_ROLE: "cto" }, async () => {
+        const callAsCto = await createCtoActionCaller({ runtime, serverVersion: "test" });
+
+        const response = await callAsCto("run_ade_action", {
+          domain: "cloud",
+          action: "set_limits",
+          args: { approval: { by: "person" }, alwaysAllow: [{ scope: "all", os: "linux" }] },
+        });
+
+        expect(JSON.stringify(response)).toMatch(/Only your own click in DAEX can save an always-allow rule/);
+        expect(putSeen).not.toHaveBeenCalled();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("scout/CTO cloud.wake, resize, and delete do not bypass approval, and trusted chatSessionId posts one card in that chat", async () => {
+    const { runtime } = createRuntime();
+    (runtime as any).accountAuthService = { getStatus: () => ({ signedIn: true, userId: "user-cto-wake" }), getAccessToken: vi.fn(async () => "account-token") };
+    (runtime as any).accountVaultStore = {
+      get: vi.fn(() => JSON.stringify({
+        v: 3,
+        agents: { unattendedSpend: false, machinesPerDay: 2, maxShape: "4x8", allowMacStart: false, alwaysAllow: [] },
+      })),
+      set: vi.fn(),
+    };
+    const cards: Array<{ chatSessionId: string; title: string }> = [];
+    runtime.agentChatService = {
+      ...runtime.agentChatService,
+      getSessionSummary: vi.fn(async (id: string) => ({ id, identityKey: "cto", botId: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", title: "Ops Scout" })),
+      getPermissionCeiling: vi.fn(() => "full-auto"),
+      requestChatInput: vi.fn(async (input: { chatSessionId: string; title: string }) => {
+        cards.push({ chatSessionId: input.chatSessionId, title: input.title });
+        return { decision: "decline", answers: {} };
+      }),
+      queueAgentNote: vi.fn(),
+      recordSystemNotice: vi.fn(),
+    } as any;
+    const asleepBox = { ...box, status: "stopped" };
+    const fetchStub = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      if (path === "/cloud/access") return reply({ enabled: true });
+      if (path === "/cloud/account") return reply(account);
+      if (path === "/cloud/limits") return reply({ limits: { unattendedSpend: false, machinesPerDay: 2, maxShape: "4x8", allowMacStart: false, alwaysAllow: [] }, today: { day: "2026-12-04", started: 0 } });
+      if (path === "/cloud/instances" && (init?.method ?? "GET") === "GET") return reply({ data: [asleepBox] });
+      if (path === "/cloud/instances/inst0000" && (init?.method ?? "GET") === "GET") return reply({ data: asleepBox });
+      if (path.endsWith("/wake") || path.endsWith("/resize") || init?.method === "DELETE") return reply({ ok: true });
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchStub);
+    try {
+      await withEnv({ ADE_ACCOUNT_DIRECTORY_URL: "https://directory.test", ADE_DEFAULT_ROLE: "cto" }, async () => {
+        // 1. In-process CTO action caller with the scout's chatSessionId: posts the approval card instead of bypassing.
+        const callAsCto = await createCtoActionCaller({ runtime, serverVersion: "test" });
+        const wakeRes = await callAsCto("run_ade_action", { domain: "cloud", action: "wake", args: { machine: "inst0000" } }, { chatSessionId: "scout-chat-1" });
+        const resizeRes = await callAsCto("run_ade_action", { domain: "cloud", action: "resize", args: { machine: "inst0000", shape: "4x8" } }, { chatSessionId: "scout-chat-1" });
+        const deleteRes = await callAsCto("run_ade_action", { domain: "cloud", action: "delete", args: { machine: "inst0000" } }, { chatSessionId: "scout-chat-1" });
+
+        expect((wakeRes as any)?.error?.message ?? JSON.stringify(wakeRes)).toMatch(/person said no/);
+        expect((resizeRes as any)?.error?.message ?? JSON.stringify(resizeRes)).toMatch(/person said no/);
+        expect((deleteRes as any)?.error?.message ?? JSON.stringify(deleteRes)).toMatch(/person said no/);
+        expect(cards).toEqual([
+          { chatSessionId: "scout-chat-1", title: 'Wake "box" on DAEX Cloud' },
+          { chatSessionId: "scout-chat-1", title: 'Resize "box" to Medium' },
+          { chatSessionId: "scout-chat-1", title: 'Delete "box"' },
+        ]);
+
+        // 2. A CTO/scout CLI session over RPC also goes through approval rather than bypassing as person.
+        const handler = createAdeRpcRequestHandler({ runtime, serverVersion: "test" });
+        await initialize(handler, { role: "cto", chatSessionId: "scout-chat-1" }, { clientInfo: { name: "ade-cli", version: "t" } });
+        const cliWake = await callTool(handler, "run_ade_action", { domain: "cloud", action: "wake", args: { machine: "inst0000" } });
+        expect(cliWake.isError).toBe(true);
+        expect(cards).toHaveLength(4);
+        expect(fetchStub.mock.calls.some(([url]) => String(url).endsWith("/wake"))).toBe(false);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

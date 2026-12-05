@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AppWindow, ArrowsLeftRight, Monitor } from "@phosphor-icons/react";
+import { AppWindow, ArrowRight, ArrowsLeftRight, CheckCircle, Monitor, WarningCircle } from "@phosphor-icons/react";
+import { useNavigate } from "react-router-dom";
 import { BRAND } from "../../../shared/brand";
+import { cloudAccountComputers } from "../../../shared/cloudComputerLimit";
 import type { BotHome, BotMachineTarget, BotSummary } from "../../../shared/types/bots";
 import type { BotComputerScreen } from "../../../shared/botScreen";
 import type { AgentChatRemoteWorkUse, AgentChatSessionSummary, OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
@@ -8,6 +10,10 @@ import type { DeviceKind } from "../../../shared/types/deviceSources";
 import { compareSessionToolUse, sessionToolUseKey, type SessionToolUse } from "../../../shared/sessionToolUse";
 import { relativeWhen } from "../../lib/format";
 import { refreshBots, writeBotPart } from "../../state/botsStore";
+import { retryCloudAccountRead, useCloudAccount, useCloudAccountReadFailed } from "../../state/cloudAccountStore";
+import { useAdeCloudEnabled } from "../../state/cloudAccess";
+import { ADE_CLOUD_PLAN_ANCHOR, adeCloudSettingsRoute } from "../settings/settingsHash";
+import { botCloudComputersLine } from "./NewBotSheet";
 import type { WorkSidebarTab } from "../../state/appStore";
 import { sessionToolUseLabel, ToolGlyph } from "../terminals/SessionToolUseMarks";
 import { WORK_TOOL_COMPONENTS, type WorkToolPanelProps } from "../terminals/workToolPanels";
@@ -24,6 +30,9 @@ import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { BotScreenWebView } from "./BotScreenWebView";
 import { BotReadFailed } from "./BotReadFailed";
+import { BotAvatar } from "./avatar/BotAvatar";
+import { botAnimalLabel } from "./avatar/BotLookPicker";
+import { botLookTintVar } from "./botTheme";
 import { RemoteOrLaneTool } from "../terminals/remoteWorkToolPanels";
 
 /** What `bots.call({ method: "computerView" })` answers (`screen` from homes that know it). */
@@ -54,7 +63,11 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
   const [attempt, setAttempt] = useState(0);
   const target = home.live ? home.target : null;
   // A resting cloud home: what its computer had open at its last save, from the account copy (wakes nothing).
-  const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId: bot.id } : null);
+  // Project CTOs (`cto_*`) store their copy under their repository origin.
+  const botCopyOrigin = bot.kind === "cto" ? bot.project?.origin ?? null : null;
+  const copyRead = useAdeCloudAccountRead(
+    home.resting ? { call: "botCopy" as const, botId: bot.id, ...(botCopyOrigin ? { origin: botCopyOrigin } : {}) } : null,
+  );
   const savedUses = useMemo(() => {
     const copy = home.resting && copyRead.state.data?.available ? copyRead.state.data.copy : null;
     return [...(copy?.toolUse ?? [])].sort(compareSessionToolUse);
@@ -460,21 +473,60 @@ const ADOPT_TRIES = 3;
 
 const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
+function fromHomeHintOf(bot: BotSummary): {
+  deviceId: string | null;
+  machineKey: string | null;
+  cloudInstanceId: string | null;
+  sessionId: string | null;
+} | null {
+  const home = bot.home;
+  if (!home) return null;
+  if (home.kind === "cloud") {
+    return {
+      deviceId: home.deviceId ?? null,
+      machineKey: home.machineKey ?? null,
+      cloudInstanceId: home.instanceId ?? null,
+      sessionId: bot.status?.sessionId ?? null,
+    };
+  }
+  return {
+    deviceId: home.deviceId ?? null,
+    machineKey: null,
+    cloudInstanceId: null,
+    sessionId: bot.status?.sessionId ?? null,
+  };
+}
+
 /**
- * Moves a scout to another home: the registry's `home` row (account data, no
- * pin; the old home refuses its turns from then on, by that row), then the
- * new home takes it from the account copy (notes, routines, the chat's last
- * turns), as the CTO's move does. The new home may not have the row yet: it
- * is asked a few times. A DAEX Cloud home takes the copy when its computer
- * starts, with the next message.
+ * Moves a scout to another home: flushes the old live home's latest account
+ * copy (never waking a resting cloud computer), writes the registry's `home`
+ * row (account data, no pin; the old home refuses its turns from then on),
+ * then has the new home take notes, routines and the full conversation. A
+ * DAEX Cloud home takes the copy and conversation when its computer starts.
  */
-async function moveBotHome(bot: BotSummary, next: BotHome, target: BotMachineTarget | null): Promise<{ adopted: boolean }> {
+async function moveBotHome(
+  bot: BotSummary,
+  next: BotHome,
+  target: BotMachineTarget | null,
+  previousLiveTarget: BotMachineTarget | null,
+): Promise<{ adopted: boolean }> {
+  const fromHome = fromHomeHintOf(bot);
+  // Best-effort flush of any debounced notes/turns on the old live home before the home row flips.
+  if (previousLiveTarget) {
+    await Promise.race([
+      window.ade.bots.call({ botId: bot.id, method: "flushAccountCopy" }, previousLiveTarget).catch(() => null),
+      pause(2_500),
+    ]);
+  }
   await writeBotPart({ part: "home", botId: bot.id, value: next });
   void refreshBots();
   if (next.kind === "cloud" || !target) return { adopted: false };
   for (let attempt = 0; attempt < ADOPT_TRIES; attempt += 1) {
     try {
-      await window.ade.bots.call({ botId: bot.id, method: "adoptAccountCopy", args: { home: next } }, target);
+      await window.ade.bots.call(
+        { botId: bot.id, method: "adoptAccountCopy", args: { home: next, ...(fromHome ? { fromHome } : {}) } },
+        target,
+      );
       return { adopted: true };
     } catch {
       if (attempt < ADOPT_TRIES - 1) await pause(1500 * (attempt + 1));
@@ -483,26 +535,46 @@ async function moveBotHome(bot: BotSummary, next: BotHome, target: BotMachineTar
   return { adopted: false };
 }
 
-function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }) {
+export function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }) {
+  const navigate = useNavigate();
   const { options, localDeviceId } = useBotWhereOptions();
   const resolve = useBotHomeResolver();
   const currentId = botWhereIdOf(bot.home, localDeviceId);
+  const currentOption = options.find((option) => option.id === currentId) ?? null;
+  const currentLabel = currentOption?.label ?? (bot.home?.kind === "cloud" ? BRAND.CLOUD_NAME : bot.home?.name ?? "No computer");
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const picked = options.find((option) => option.id === pickedId && option.id !== currentId) ?? null;
+  const cloudPicked = picked?.id === "cloud";
+  const cloudAccount = useCloudAccount(cloudPicked);
+  const cloudOn = useAdeCloudEnabled(cloudPicked);
+  const cloudReadFailed = useCloudAccountReadFailed(cloudPicked);
+  const cloudLine = cloudPicked ? botCloudComputersLine(cloudAccountComputers(cloudAccount)) : null;
+  const cloudState: "off" | "reading" | "failed" | "known" = !cloudPicked
+    ? "known"
+    : !cloudOn
+      ? "off"
+      : cloudLine
+        ? "known"
+        : cloudReadFailed ? "failed" : "reading";
+  const cloudFull = cloudLine?.full ?? false;
+  const moveDisabled = !picked || busy || cloudFull || cloudState !== "known";
+  const tint = botLookTintVar(bot.look);
 
   const move = async () => {
-    if (!picked || busy) return;
+    if (moveDisabled || !picked) return;
     setBusy(true);
     setError(null);
     const next = picked.home();
     try {
       const target = resolve({ home: next }).target;
-      const { adopted } = await moveBotHome(bot, next, target);
+      const previous = resolve({ home: bot.home });
+      const previousLiveTarget = previous.live && !previous.resting ? previous.target : null;
+      const { adopted } = await moveBotHome(bot, next, target, previousLiveTarget);
       if (next.kind !== "cloud" && !adopted) {
-        setNote(`${bot.name} lives on ${picked.label} now. Its notes and chat come along once that computer catches up.`);
+        setNote(`${bot.name} lives on ${picked.label} now. Its notes and conversation come along once that computer catches up.`);
         setBusy(false);
         return;
       }
@@ -518,47 +590,125 @@ function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }
       open
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       title={`Move ${bot.name}`}
-      description="Notes, routines and recent chat come along. Work already running on the old computer stays there."
-      width={440}
+      width={472}
       dismissible={!busy}
       testId="bot-move-sheet"
       actions={note
         ? [{ label: "Done", onClick: onClose, variant: "solid" }]
         : [
-            { label: busy ? "Moving…" : picked ? `Move to ${picked.label}` : "Pick a place", onClick: () => void move(), disabled: !picked || busy, variant: "solid" },
+            { label: busy ? "Moving…" : picked ? `Move to ${picked.label}` : "Pick a destination", onClick: () => void move(), disabled: moveDisabled, variant: "solid" },
             { label: "Cancel", onClick: onClose, disabled: busy, variant: "secondary" },
           ]}
     >
-      {note ? <p className="text-[12.5px] text-[var(--kit-text-2)]" role="status">{note}</p> : (
-        <div className="flex flex-col gap-1" role="radiogroup" aria-label="Where it lives">
-          {options.map((option) => {
-            const current = option.id === currentId;
-            const selected = option.id === (pickedId ?? currentId);
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                disabled={current}
-                onClick={() => setPickedId(option.id)}
-                className={cn("ade-bot-where", selected && "is-selected")}
-              >
-                <span className="ade-bot-where-icon">{option.icon}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12.5px] font-medium text-fg">
-                    {option.label}
-                    {current ? <span className="ml-1.5 text-[11px] font-normal text-[var(--kit-text-3)]">Now</span> : null}
-                  </span>
-                  {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
-                </span>
-                <span className="ade-bot-where-dot" aria-hidden />
-              </button>
-            );
-          })}
+      <div className="ade-bot-move" style={{ "--scout-tint": tint } as React.CSSProperties}>
+        <div className="ade-bot-move-hero">
+          <div className="ade-bot-move-avatar">
+            <span className="ade-bot-move-halo" aria-hidden />
+            <BotAvatar
+              look={bot.look}
+              size={54}
+              state={busy ? "thinking" : picked ? "signature" : "still"}
+              playKey={picked?.id}
+              title={`${bot.name}, ${botAnimalLabel(bot.look.animal)}`}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[14px] font-semibold text-fg">{bot.name}</div>
+            <div className="ade-bot-move-route" aria-label="Move route">
+              <span className="ade-bot-route-chip">{currentLabel}</span>
+              <ArrowRight size={12} weight="bold" className="ade-bot-route-arrow" aria-hidden />
+              <span className={cn("ade-bot-route-chip", picked ? "ade-bot-route-chip--target" : "ade-bot-route-chip--empty")}>
+                {picked ? picked.label : "Choose destination"}
+              </span>
+            </div>
+          </div>
         </div>
-      )}
-      {error ? <p className="mt-2 text-[11.5px] text-[var(--kit-crit)]" role="alert">{error}</p> : null}
+
+        {note ? (
+          <div className="ade-bot-move-note" role="status">
+            <CheckCircle size={16} weight="fill" className="shrink-0 text-[var(--color-success,#30a46c)]" />
+            <span>{note}</span>
+          </div>
+        ) : (
+          <>
+            {bot.status?.working ? (
+              <div className="ade-bot-cloud-note ade-bot-cloud-note--warn" role="status" data-testid="bot-move-working-warning">
+                <WarningCircle size={14} weight="fill" className="shrink-0" />
+                <span>{bot.name} is working now. Moving stops its current turn and carries its saved history over.</span>
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Where it lives">
+              {options.map((option) => {
+                const current = option.id === currentId;
+                const selected = option.id === (pickedId ?? currentId);
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={current || busy}
+                    onClick={() => setPickedId(option.id)}
+                    className={cn("ade-bot-where", selected && "is-selected", current && "is-current")}
+                  >
+                    <span className="ade-bot-where-icon">{option.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-medium text-fg">{option.label}</span>
+                        {current ? <span className="ade-bot-pill">Current</span> : null}
+                        {!current && option.id === "cloud" ? <span className="ade-bot-pill">Always on</span> : null}
+                      </span>
+                      {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
+                    </span>
+                    <span className="ade-bot-where-dot" aria-hidden />
+                  </button>
+                );
+              })}
+            </div>
+
+            {cloudState === "reading" ? (
+              <div className="ade-bot-cloud-note" role="status">
+                {`Reading your ${BRAND.CLOUD_NAME} plan…`}
+              </div>
+            ) : cloudState === "failed" || cloudState === "off" ? (
+              <div className="ade-bot-cloud-note ade-bot-cloud-note--crit" role="status">
+                <span className="min-w-0 flex-1">
+                  {cloudState === "off" ? `${BRAND.CLOUD_NAME} isn't available in this window.` : `Couldn't read your ${BRAND.CLOUD_NAME} plan.`}
+                </span>
+                {cloudState === "failed" ? (
+                  <button type="button" className="ade-bot-inline-btn" onClick={retryCloudAccountRead}>Retry</button>
+                ) : null}
+              </div>
+            ) : null}
+            {cloudLine ? (
+              <div className={cn("ade-bot-cloud-note", cloudFull && "ade-bot-cloud-note--warn")}>
+                <span className="min-w-0 flex-1">{cloudLine.text}</span>
+                {cloudFull ? (
+                  <button
+                    type="button"
+                    className="ade-bot-inline-btn"
+                    onClick={() => { onClose(); navigate(adeCloudSettingsRoute(ADE_CLOUD_PLAN_ANCHOR)); }}
+                  >
+                    Upgrade
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="ade-bot-move-carry">
+              <div className="ade-bot-move-carry-row">
+                <CheckCircle size={13} weight="fill" className="ade-bot-move-carry-check" aria-hidden />
+                <span>Full conversation, notes, rules and routines move with it.</span>
+              </div>
+              <div className="ade-bot-move-carry-row ade-bot-move-carry-row--muted">
+                <span>Child chats already running on the old computer stay there.</span>
+              </div>
+            </div>
+          </>
+        )}
+        {error ? <p className="ade-bot-cloud-note ade-bot-cloud-note--crit" role="alert">{error}</p> : null}
+      </div>
     </Dialog>
   );
 }

@@ -5286,6 +5286,15 @@ declare global {
          * gh login off the ADE account; `enabled: true` shares this machine's.
          */
         setGhAccountSharing?: (args: { enabled: boolean }, pin?: OpenProjectBinding | null) => Promise<GitHubStatus>;
+        /**
+         * Optional: an older ADE does not have it. `enabled: false` stops this
+         * computer from adopting the account's shared `gh` login or PAT;
+         * `enabled: true` uses it on this computer again.
+         */
+        setAccountCredentialOnComputer?: (
+          args: { kind: "gh" | "pat"; enabled: boolean },
+          pin?: OpenProjectBinding | null,
+        ) => Promise<GitHubStatus>;
         getAppUserAuthStatus: (pin?: OpenProjectBinding | null) => Promise<GitHubAppUserAuthStatus>;
         startAppUserDeviceAuth: (pin?: OpenProjectBinding | null) => Promise<GitHubAppDeviceAuthStartResult>;
         pollAppUserDeviceAuth: (args: {

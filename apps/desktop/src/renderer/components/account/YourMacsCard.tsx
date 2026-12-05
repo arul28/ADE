@@ -39,6 +39,7 @@ import {
   SHOW_IN_MY_MACHINES_LABEL,
 } from "../../../shared/accountDirectory";
 import { showToast } from "../app/toast/toastStore";
+import { useScoutsLivingOnDeviceWarning } from "../../state/botsStore";
 import type { ThisMachineRefusal } from "../../../shared/accountMachineRefusal";
 import {
   NO_CONNECTED_MACHINE_IDS,
@@ -487,6 +488,7 @@ export function YourMacsCard({
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<AdeAccountMachine | null>(null);
+  const pendingRemovalScoutWarning = useScoutsLivingOnDeviceWarning(pendingRemoval?.deviceId);
   const [pendingWipe, setPendingWipe] = useState<AdeAccountMachine | null>(null);
   const [pendingForget, setPendingForget] = useState<ComputerDisplayRow | null>(null);
   // "Forget…" on an account row (hides it on every device; it stays signed in),
@@ -1636,7 +1638,10 @@ export function YourMacsCard({
       {pendingRemoval ? (
         <ConfirmSheet
           title={accountMachineRemoveConfirmTitle(accountMachineRowLabel(pendingRemoval))}
-          body={accountMachineRemovalConfirmBody(pendingRemoval)}
+          body={[
+            accountMachineRemovalConfirmBody(pendingRemoval),
+            pendingRemovalScoutWarning,
+          ].filter(Boolean).join("\n\n")}
           confirmLabel={ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL}
           danger
           busy={removing}
@@ -1691,9 +1696,9 @@ export function YourMacsCard({
       {routes.relayDialog}
       {pendingForget ? (
         <ConfirmSheet
-          title={`Forget ${pendingForget.name} on this browser?`}
-          body="This tab will stop retrying that computer. It stays on your account if it is still signed in there."
-          confirmLabel="Forget"
+          title={`Remove ${pendingForget.name}?`}
+          body={`Removes ${pendingForget.name} from your list of computers in this browser — nothing on that computer is deleted.`}
+          confirmLabel="Remove"
           danger
           busy={removing}
           onConfirm={() => void confirmForget()}

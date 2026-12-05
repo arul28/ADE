@@ -104,8 +104,10 @@ import { CtoContextWindowRow, CtoFusionProfileRow } from "./CtoCopilotRows";
 import { BRAND } from "../../../shared/brand";
 import type { BotLook, BotSummary } from "../../../shared/types/bots";
 import { botLookToLegacyAvatar } from "../../../shared/botRegistry";
-import { BotLookEditor } from "../bots/avatar/BotLookPicker";
+import { BotAvatar } from "../bots/avatar/BotAvatar";
+import { botAnimalLabel, BotLookEditor } from "../bots/avatar/BotLookPicker";
 import { writeBotLook } from "../bots/avatar/botLookRegistry";
+import { botAnimalTrait, botLookTintVar } from "../bots/botTheme";
 import { ctoLookAccent, type CtoDrawnLook } from "./ctoLook";
 import { useCtoHomeBridge } from "./ctoHomeBridge";
 
@@ -134,6 +136,8 @@ export type CtoSettingsPageProps = {
    * it, Look picks an animal and its colour (skin); without it, the old shape kit.
    */
   bot?: BotSummary | null;
+  /** Compact home badge rendered on the scout identity card in the settings rail. */
+  botHomeBadge?: { label: string; tone: "live" | "cloud" | "warn" } | null;
   pin: OpenProjectBinding | null;
   identity: CtoIdentity | null;
   sessionId: string | null;
@@ -985,6 +989,7 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
   const hasProjectSidebar = useHasProjectSidebar();
   const legacyLook = useMemo(() => resolveCtoAvatarLook(identity?.avatar), [identity?.avatar]);
   const look: CtoDrawnLook = props.bot?.look ?? legacyLook;
+  const accent = props.bot ? botLookTintVar(props.bot.look) : ctoLookAccent(look);
   const name = props.name?.trim() || identity?.name?.trim() || "CTO";
 
   useEffect(() => { setSectionState(initialSection); }, [initialSection]);
@@ -999,17 +1004,37 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
   ];
 
   const rail = (
-    <nav aria-label={`${name} settings`} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <nav aria-label={`${name} settings`} className="ade-bot-settings-nav flex min-h-0 flex-1 flex-col overflow-y-auto">
       <button
         type="button"
         onClick={onBack}
-        className="mx-2 mt-2 flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-[var(--kit-text-2)] outline-none transition-colors hover:bg-[var(--kit-hover)] hover:text-fg focus-visible:ring-1 focus-visible:ring-[var(--cto-accent-line)]"
+        className="ade-bot-settings-back mx-2 mt-2 flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] font-medium text-[var(--kit-text-2)] outline-none transition-colors hover:bg-[var(--kit-hover)] hover:text-fg focus-visible:ring-1 focus-visible:ring-[var(--cto-accent-line)]"
       >
         <ArrowLeft size={13} weight="bold" />
         Back to chat
       </button>
-      <div className="kit-rule mx-3 my-2" />
-      <div className="flex flex-col gap-0.5 px-2 pb-3">
+      {props.bot ? (
+        <div className="ade-bot-settings-card" data-testid="bot-settings-identity-card">
+          <div className="ade-bot-settings-card-av">
+            <span className="ade-bot-settings-card-halo" aria-hidden />
+            <BotAvatar look={props.bot.look} size={42} hoverPlays title={`${name}, ${botAnimalLabel(props.bot.look.animal)}`} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-semibold text-fg">{name}</div>
+            <div className="truncate text-[11px] text-[var(--kit-text-3)]">
+              {botAnimalLabel(props.bot.look.animal)} · {botAnimalTrait(props.bot.look.animal)}
+            </div>
+            {props.botHomeBadge ? (
+              <span className="ade-bot-settings-home-pill" data-tone={props.botHomeBadge.tone}>
+                {props.botHomeBadge.label}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div className="kit-rule mx-3 my-2" />
+      )}
+      <div className="ade-bot-settings-items flex flex-col gap-0.5 px-2 pb-3">
         {entries.map((entry) => {
           const selected = entry.id === section;
           return (
@@ -1019,14 +1044,14 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
               aria-current={selected ? "page" : undefined}
               onClick={() => setSection(entry.id)}
               className={cn(
-                "flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[var(--cto-accent-line)]",
-                selected ? "bg-[var(--kit-active)] font-semibold text-fg" : "font-medium text-[var(--kit-text-2)] hover:bg-[var(--kit-hover)] hover:text-fg",
+                "ade-bot-settings-item flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[var(--cto-accent-line)]",
+                selected ? "is-selected font-semibold text-fg" : "font-medium text-[var(--kit-text-2)] hover:bg-[var(--kit-hover)] hover:text-fg",
               )}
               style={entry.danger ? { color: "var(--kit-crit)" } : undefined}
             >
               <span
                 className="flex h-4 w-4 shrink-0 items-center justify-center"
-                style={{ color: entry.danger ? "var(--kit-crit)" : selected ? ctoLookAccent(look) : "var(--kit-text-3)" }}
+                style={{ color: entry.danger ? "var(--kit-crit)" : selected ? accent : "var(--kit-text-3)" }}
               >
                 {entry.icon}
               </span>
@@ -1072,20 +1097,21 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
 
   return (
     <div
-      className="flex min-h-0 flex-1"
+      className={cn("ade-bot-settings-shell flex min-h-0 flex-1", props.bot && "ade-bot-settings-shell--scout")}
       data-testid="cto-settings-page"
       style={{
-        ["--cto-accent" as string]: ctoLookAccent(look),
-        ["--cto-accent-line" as string]: `color-mix(in srgb, ${ctoLookAccent(look)} 40%, transparent)`,
+        ["--cto-accent" as string]: accent,
+        ["--scout-tint" as string]: accent,
+        ["--cto-accent-line" as string]: `color-mix(in srgb, ${accent} 40%, transparent)`,
       }}
     >
       {hasProjectSidebar ? (
         <ProjectSidebarSlot active={active}>{rail}</ProjectSidebarSlot>
       ) : (
-        <div className="flex w-[196px] shrink-0 flex-col border-r border-[var(--kit-rule)]">{rail}</div>
+        <div className="ade-bot-settings-rail flex w-[224px] shrink-0 flex-col border-r border-[var(--kit-rule)]">{rail}</div>
       )}
       <div className="min-w-0 flex-1 overflow-auto">
-        <div className="px-8 py-7" style={{ maxWidth: 780 }}>
+        <div className="ade-bot-settings-body px-8 py-7" style={{ maxWidth: 780 }}>
           {pane}
         </div>
       </div>

@@ -35,6 +35,7 @@ import {
   pendingWipeForRegister,
   listWipedDeviceIds,
   requestMachineWipe,
+  verifyEd25519Signature,
 } from "./machineWipes";
 import {
   escrowDeviceGrant,
@@ -244,6 +245,8 @@ type AccountRoute =
   | { kind: "machine"; machineKey: string }
   /** POST: a wiped computer's signed receipt. */
   | { kind: "wipe-receipt"; machineKey: string }
+  /** POST: a computer whose Clerk grant expired checks whether it was removed, signed with its own identity key. */
+  | { kind: "removal-status"; machineKey: string }
   /** POST hides the machine from the list ("Forget"); DELETE shows it again. */
   | { kind: "forget"; machineKey: string }
   /** POST: the computer's own sign-out ends its kept grants and keeps its row. */
@@ -256,6 +259,7 @@ const MACHINE_SUBROUTES = {
   "sign-out": "signOut",
   grant: "grant",
   "wipe-receipt": "wipe-receipt",
+  "removal-status": "removal-status",
 } as const;
 
 export const DEFAULT_ONLINE_WINDOW_MS = 150_000;
@@ -1382,7 +1386,7 @@ async function handleRegister(
   // timer. One indexed read, beside the row read so it adds no round trip.
   // The device ids of computers this account wiped lately ride the answer, so
   // every other computer drops its pairing with them on its own heartbeat.
-  const [row, accountProjectsCursor, wipedDeviceIds] = await Promise.all([
+  const [row, accountProjectsCursor, wipedDeviceIds, removedDeviceIds] = await Promise.all([
     env.DB.prepare(`
       select ${MACHINE_ROW_COLUMNS}
         from machines
@@ -1390,6 +1394,7 @@ async function handleRegister(
     `).bind(userId, input.machineKey).first<MachineRow>(),
     readHeartbeatProjectsCursor(userId, env),
     readHeartbeatWipedDeviceIds(userId, input.deviceId, env),
+    readHeartbeatRemovedDeviceIds(userId, input.deviceId, env),
   ]);
   if (!row) return json({ error: "machine was not stored" }, { status: 500 });
   // `supersededMachineKeys` is additive and omitted when empty; the cursor is
@@ -1399,6 +1404,7 @@ async function handleRegister(
     ...(supersededMachineKeys.length > 0 ? { supersededMachineKeys } : {}),
     ...(accountProjectsCursor !== null ? { [ACCOUNT_PROJECTS_CURSOR_FIELD]: accountProjectsCursor } : {}),
     ...(wipedDeviceIds.length > 0 ? { wipedDeviceIds } : {}),
+    ...(removedDeviceIds.length > 0 ? { removedDeviceIds } : {}),
   });
 }
 
@@ -1415,6 +1421,75 @@ async function readHeartbeatWipedDeviceIds(userId: string, ownDeviceId: string, 
   }
 }
 
+/** Most removed machines or device ids one list or heartbeat answer names, newest first. */
+const MAX_REMOVED_LISTED = 100;
+
+/**
+ * Device ids of computers this account removed (`sign_out = 1`), newest first,
+ * so every other computer drops its pairing with them on its next heartbeat.
+ * Never fails the heartbeat.
+ */
+async function readHeartbeatRemovedDeviceIds(userId: string, ownDeviceId: string, env: Env): Promise<string[]> {
+  try {
+    const rows = (await env.DB.prepare(`
+      select r.device_id
+        from revoked_machines r
+       where r.user_id = ? and r.sign_out = 1 and r.device_id is not null
+         and not exists (
+           select 1 from machines m
+            where m.user_id = r.user_id and m.device_id = r.device_id
+         )
+       order by r.revoked_at desc
+       limit ?
+    `).bind(userId, MAX_REMOVED_LISTED).all<{ device_id: string }>()).results ?? [];
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const row of rows) {
+      const id = row.device_id?.trim();
+      if (!id || id === ownDeviceId || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  } catch (error) {
+    reportCloudFailure("directory.removed_device_ids_failed", {
+      userId,
+      message: scrubString(error instanceof Error ? error.message : String(error)),
+    });
+    return [];
+  }
+}
+
+/**
+ * Computers this account removed (`sign_out = 1`), newest first, so every
+ * client drops stale local pairings, saved targets, and caches for them.
+ */
+async function removedMachines(
+  env: Pick<Env, "DB">,
+  userId: string,
+): Promise<Array<{ machineKey: string; deviceId: string | null; revokedAt: number }>> {
+  try {
+    const rows = (await env.DB.prepare(`
+      select machine_key, device_id, revoked_at
+        from revoked_machines
+       where user_id = ? and sign_out = 1
+       order by revoked_at desc
+       limit ?
+    `).bind(userId, MAX_REMOVED_LISTED).all<{ machine_key: string; device_id: string | null; revoked_at: number }>()).results ?? [];
+    return rows.map((row) => ({
+      machineKey: row.machine_key,
+      deviceId: row.device_id ?? null,
+      revokedAt: row.revoked_at,
+    }));
+  } catch (error) {
+    reportCloudFailure("directory.removed_read_failed", {
+      userId,
+      message: scrubString(error instanceof Error ? error.message : String(error)),
+    });
+    return [];
+  }
+}
+
 export async function buildAccountMachineListPayload(
   env: MachineListEnv,
   userId: string,
@@ -1422,11 +1497,12 @@ export async function buildAccountMachineListPayload(
 ): Promise<{
   machines: Array<Record<string, unknown>>;
   forgotten: Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>;
+  removed?: Array<{ machineKey: string; deviceId: string | null; revokedAt: number }>;
   wipes?: Awaited<ReturnType<typeof listMachineWipes>>;
 }> {
   const windowMs = onlineWindowMs(env);
-  // Issue all four independent reads concurrently (1 D1 RTT instead of 3 sequential).
-  const [machineResult, cloud, forgotten, wipes] = await Promise.all([
+  // Issue all five independent reads concurrently (1 D1 RTT instead of sequential).
+  const [machineResult, cloud, forgotten, removed, wipes] = await Promise.all([
     env.DB.prepare(`
       select ${MACHINE_ROW_COLUMNS}
         from machines
@@ -1437,6 +1513,7 @@ export async function buildAccountMachineListPayload(
     `).bind(userId).all<MachineRow>(),
     cloudComputerTruth(env, userId),
     forgottenMachines(env, userId),
+    removedMachines(env, userId),
     listMachineWipes(env.DB, userId, now).catch((error: unknown) => {
       reportCloudFailure("directory.machine_wipes_list_failed", {
         userId,
@@ -1453,7 +1530,19 @@ export async function buildAccountMachineListPayload(
     if (left.online !== right.online) return left.online ? -1 : 1;
     return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
   });
-  return { machines, forgotten, ...(wipes.length > 0 ? { wipes } : {}) };
+  const activeMachineKeys = new Set(machines.map((machine) => machine.machineKey.trim().toLowerCase()));
+  const activeDeviceIds = new Set(machines.flatMap((machine) => (machine.deviceId?.trim() ? [machine.deviceId.trim()] : [])));
+  const visibleRemoved = removed.filter((entry) => {
+    if (activeMachineKeys.has(entry.machineKey.trim().toLowerCase())) return false;
+    if (entry.deviceId?.trim() && activeDeviceIds.has(entry.deviceId.trim())) return false;
+    return true;
+  });
+  return {
+    machines,
+    forgotten,
+    ...(visibleRemoved.length > 0 ? { removed: visibleRemoved } : {}),
+    ...(wipes.length > 0 ? { wipes } : {}),
+  };
 }
 
 async function handleList(
@@ -1593,26 +1682,36 @@ async function handleDelete(
   // out too.
   //
   // A wipe already wrote the revocation and dropped the row in its own batch.
-  const known = wipe ? null : existing ?? await env.DB.prepare(`
-    select 1 as found from revoked_machines where user_id = ?1 and machine_key = ?2
-    union all
-    select 1 as found from forgotten_machines where user_id = ?1 and machine_key = ?2
-    limit 1
+  const forgotten = wipe || existing ? null : await env.DB.prepare(`
+    select device_id, pubkey from forgotten_machines where user_id = ?1 and machine_key = ?2 limit 1
+  `).bind(userId, machineKey).first<{ device_id: string | null; pubkey: string | null }>();
+  const known = wipe ? null : existing ?? forgotten ?? await env.DB.prepare(`
+    select 1 as found from revoked_machines where user_id = ?1 and machine_key = ?2 limit 1
   `).bind(userId, machineKey).first<{ found: number }>();
   const nowMs = Date.now();
   let grants: { revoked: number; pending: number; unknown: boolean } = { revoked: 0, pending: 0, unknown: true };
   if (known) {
     // `sign_out = 1`: the removal signs the computer out. Its next register
     // (or any call naming its key) is refused with `signOut: true`.
+    // Keep the machine's Ed25519 identity pubkey (from machines or
+    // forgotten_machines) so if its Clerk grant expired while offline it can
+    // still verify removal via signed `removal-status`.
     await env.DB.prepare(`
-      insert into revoked_machines(user_id, machine_key, device_id, revoked_at, reason, sign_out)
-      values (?, ?, ?, ?, 'removed', 1)
+      insert into revoked_machines(user_id, machine_key, device_id, pubkey, revoked_at, reason, sign_out)
+      values (?, ?, ?, ?, ?, 'removed', 1)
       on conflict(user_id, machine_key) do update set
         device_id = coalesce(excluded.device_id, revoked_machines.device_id),
+        pubkey = coalesce(excluded.pubkey, revoked_machines.pubkey),
         revoked_at = excluded.revoked_at,
         reason = excluded.reason,
         sign_out = 1
-    `).bind(userId, machineKey, existing?.device_id ?? null, nowMs).run();
+    `).bind(
+      userId,
+      machineKey,
+      existing?.device_id ?? forgotten?.device_id ?? null,
+      existing?.pubkey ?? forgotten?.pubkey ?? null,
+      nowMs,
+    ).run();
     await env.DB.batch([
       env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
       // Removing wins over hiding: the forget marker goes with the row.
@@ -1771,11 +1870,14 @@ async function handleForget(
     // delete without the marker would bring it back on the next heartbeat.
     await env.DB.batch([
       env.DB.prepare(`
-        insert into forgotten_machines (user_id, machine_key, device_id, name, forgotten_at)
-        values (?, ?, ?, ?, ?)
+        insert into forgotten_machines (user_id, machine_key, device_id, pubkey, name, forgotten_at)
+        values (?, ?, ?, ?, ?, ?)
         on conflict (user_id, machine_key) do update set
-          device_id = excluded.device_id, name = excluded.name, forgotten_at = excluded.forgotten_at
-      `).bind(userId, machineKey, existing.device_id, existing.custom_name ?? existing.name, forgottenAt),
+          device_id = excluded.device_id,
+          pubkey = coalesce(excluded.pubkey, forgotten_machines.pubkey),
+          name = excluded.name,
+          forgotten_at = excluded.forgotten_at
+      `).bind(userId, machineKey, existing.device_id, existing.pubkey ?? null, existing.custom_name ?? existing.name, forgottenAt),
       env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
     ]);
   }
@@ -2005,6 +2107,75 @@ function withCorrelationId(response: Response, correlationId: string): Response 
   });
 }
 
+/** The bytes a machine signs for `POST /account/machines/:key/removal-status`. */
+export function machineRemovalStatusMessage(machineKey: string, userId: string, timestamp: number): string {
+  return `daex-machine-removal-status-v1\n${machineKey}\n${userId}\n${timestamp}`;
+}
+
+const MAX_REMOVAL_STATUS_BODY_BYTES = 4 * 1024;
+const REMOVAL_STATUS_TIMESTAMP_SKEW_MS = 5 * 60_000;
+
+/**
+ * `POST /account/machines/:key/removal-status`: lets a computer whose Clerk
+ * grant already expired (for example, it was offline when removed and its
+ * refresh token was revoked at Clerk) verify with the server whether it was
+ * removed from `userId`.
+ *
+ * No bearer token travels here. Instead, the computer signs
+ * `machineRemovalStatusMessage(machineKey, userId, timestamp)` with its own
+ * Ed25519 machine identity key, and the server verifies it against the `pubkey`
+ * captured on `revoked_machines` when that machine was removed.
+ *
+ * Fail closed: every non-matching, unverified, active, or unknown request
+ * answers `{ removed: false }` so an unauthenticated caller can never probe
+ * removal state or trigger clearing on any computer.
+ */
+async function handleRemovalStatus(
+  request: Request,
+  env: Env,
+  machineKey: string,
+  nowMs: number,
+): Promise<Response> {
+  if (request.method !== "POST") return text("method not allowed", 405);
+  let raw: unknown;
+  try {
+    const body = await readBoundedBody(request, MAX_REMOVAL_STATUS_BODY_BYTES);
+    if (!body.ok) return json({ error: "request body too large" }, { status: 413 });
+    raw = JSON.parse(body.text);
+  } catch {
+    return json({ error: "invalid request body" }, { status: 400 });
+  }
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  const userId = typeof record?.userId === "string" ? record.userId.trim() : "";
+  const timestamp = typeof record?.timestamp === "number" && Number.isSafeInteger(record.timestamp) ? record.timestamp : Number.NaN;
+  const signature = typeof record?.signature === "string" ? record.signature.trim() : "";
+  if (!userId || userId.length > 128 || !Number.isFinite(timestamp) || !signature || signature.length > 256) {
+    return json({ error: "invalid request body" }, { status: 400 });
+  }
+  if (Math.abs(nowMs - timestamp) > REMOVAL_STATUS_TIMESTAMP_SKEW_MS) {
+    return json({ removed: false });
+  }
+  const row = await env.DB.prepare(`
+    select r.revoked_at, r.pubkey,
+           exists (select 1 from machines m where m.user_id = ?1 and m.machine_key = ?2) as active
+      from revoked_machines r
+     where r.user_id = ?1 and r.machine_key = ?2 and r.sign_out = 1
+     limit 1
+  `).bind(userId, machineKey).first<{ revoked_at: number; pubkey: string | null; active: number }>();
+  if (!row || row.active || !row.pubkey) {
+    return json({ removed: false });
+  }
+  const valid = await verifyEd25519Signature(
+    row.pubkey,
+    machineRemovalStatusMessage(machineKey, userId, timestamp),
+    signature,
+  );
+  if (!valid) {
+    return json({ removed: false });
+  }
+  return json({ removed: true, signOut: true, revokedAt: row.revoked_at });
+}
+
 async function handleRequestCore(
   request: Request,
   env: Env,
@@ -2048,6 +2219,11 @@ async function handleRequestCore(
   if (route.kind === "wipe-receipt") {
     const machineKey = route.machineKey;
     return await handleWipeReceipt(request, env.DB, machineKey, Date.now(), (userId) => endWipedMachineSignIn(env, userId, machineKey));
+  }
+  // A removed computer whose Clerk grant expired while offline verifies its
+  // removal with its own Ed25519 identity signature rather than a bearer token.
+  if (route.kind === "removal-status") {
+    return await handleRemovalStatus(request, env, route.machineKey, (options.now ?? Date.now)());
   }
   const timeMachineList = route.kind === "list" && request.method === "GET";
   const authStartedAt = timeMachineList ? performance.now() : 0;

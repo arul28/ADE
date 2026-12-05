@@ -145,8 +145,12 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
     const card = anchor ? ANCHOR_CARD[anchor] ?? anchor : null;
     if (!card) return;
     const element = document.getElementById(card);
-    element?.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-  }, [hash]);
+    if (!element) return;
+    element.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    element.classList.add("ade-settings-flash");
+    const timer = window.setTimeout(() => element.classList.remove("ade-settings-flash"), 1_200);
+    return () => window.clearTimeout(timer);
+  }, [hash, navigationKey]);
   const [sizing, setSizing] = useState<DashLane | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   // One clock per read: "ran 3 h ago" moves when the list is read again, not on a timer.

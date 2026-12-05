@@ -515,8 +515,12 @@ function buildActivityEvents(
       if (seenIds.has(id)) continue;
       seenIds.add(id);
       const actor = asString(entry?.actor?.login);
-      const beforeSha = asString(entry?.before_commit_sha).slice(0, 7);
-      const afterSha = asString(entry?.after_commit_sha).slice(0, 7);
+      const rawBeforeSha = asString(entry?.before_commit_sha) || asString(entry?.before_commit?.sha);
+      const rawAfterSha = asString(entry?.after_commit_sha)
+        || asString(entry?.after_commit?.sha)
+        || asString(entry?.commit_id);
+      const beforeSha = rawBeforeSha.slice(0, 7);
+      const afterSha = rawAfterSha.slice(0, 7);
       events.push({
         id,
         type: "force_push",
@@ -524,11 +528,13 @@ function buildActivityEvents(
         avatarUrl: asString(entry?.actor?.avatar_url) || null,
         body: beforeSha && afterSha
           ? `Force-pushed branch from ${beforeSha} to ${afterSha}`
-          : "Force-pushed branch",
+          : afterSha
+            ? `Force-pushed branch to ${afterSha}`
+            : "Force-pushed branch",
         timestamp: asString(entry?.created_at) || "",
         metadata: {
-          beforeSha: asString(entry?.before_commit_sha),
-          afterSha: asString(entry?.after_commit_sha),
+          beforeSha: rawBeforeSha || null,
+          afterSha: rawAfterSha || null,
         }
       });
     } else if (eventType === "committed") {
@@ -1604,6 +1610,7 @@ export function createPrService({
   openExternal,
   onHotRefreshChanged,
   refreshDefaultBranchAfterMerge,
+  uploadHostedProofFile,
 }: {
   db: AdeDb;
   logger: Logger;
@@ -1624,6 +1631,8 @@ export function createPrService({
    * branch instead of waiting for the background auto-pull. Never throws.
    */
   refreshDefaultBranchAfterMerge?: (baseBranch: string) => Promise<void>;
+  /** Hosted R2 PR proof uploader (`POST /cloud/pr-proof`) for shell body repair when `gh --attach` cannot upload. */
+  uploadHostedProofFile?: ((filePath: string, contentType: string) => Promise<string>) | null;
 }) {
   const PR_COLUMNS = `id, lane_id, project_id, repo_owner, repo_name, github_pr_number,
     github_url, github_node_id, title, state, base_branch, head_branch,
@@ -2489,6 +2498,21 @@ export function createPrService({
       ...opts,
       preferUploadToken: ghArgs.some((arg) => arg === "--attach" || arg.startsWith("--attach=")),
     }),
+    hasUploadToken: async () => {
+      const svc = githubService as {
+        readUploadTokenAsync?: () => Promise<string | null>;
+        readUploadToken?: () => string | null;
+      };
+      if (svc.readUploadTokenAsync) return Boolean(await svc.readUploadTokenAsync());
+      if (svc.readUploadToken?.()) return true;
+      try {
+        const token = (await githubService.getTokenOrThrowAsync())?.trim() || "";
+        return Boolean(token) && !/^gh[us]_/.test(token);
+      } catch {
+        return false;
+      }
+    },
+    uploadHostedFile: uploadHostedProofFile ?? null,
   });
 
   /**
@@ -8202,16 +8226,29 @@ export function createPrService({
   };
 
   const refreshSnapshotData = async (prId: string): Promise<void> => {
-    const [detail, status, checks, reviews, comments, files, commits] = await Promise.all([
-      getDetailSnapshot(prId).catch(() => null),
-      computeStatus(rowToSummary(requireRow(prId))).catch(() => null),
-      getChecks(prId).catch(() => null),
-      getReviews(prId).catch(() => null),
-      getComments(prId).catch(() => null),
-      getFilesSnapshot(prId).catch(() => null),
-      getCommitsSnapshot(prId).catch(() => null),
+    const row = requireRow(prId);
+    const coords = coordsFromRow(row);
+    const [detail, status, checks, reviews, comments, files, commits] = await Promise.allSettled([
+      getDetailSnapshot(prId),
+      computeStatus(rowToSummary(row)),
+      getChecks(prId),
+      getReviews(prId),
+      getCommentsByCoords(coords, true),
+      getFilesSnapshot(prId),
+      getCommitsSnapshot(prId),
     ]);
-    upsertSnapshotRow({ prId, detail, status, checks, reviews, comments, files, commits });
+    // Only overwrite columns whose fetch succeeded so a transient GitHub
+    // failure never wipes an existing cached description, files, or checks.
+    upsertSnapshotRow({
+      prId,
+      ...(detail.status === "fulfilled" ? { detail: detail.value } : {}),
+      ...(status.status === "fulfilled" ? { status: status.value } : {}),
+      ...(checks.status === "fulfilled" ? { checks: checks.value } : {}),
+      ...(reviews.status === "fulfilled" ? { reviews: reviews.value } : {}),
+      ...(comments.status === "fulfilled" ? { comments: comments.value } : {}),
+      ...(files.status === "fulfilled" ? { files: files.value } : {}),
+      ...(commits.status === "fulfilled" ? { commits: commits.value } : {}),
+    });
   };
 
   /** One writer's typing is a stream of nearly identical reads: join and keep them per repo and query. */
@@ -9108,11 +9145,22 @@ export function createPrService({
     const timeoutMs = opts.timeoutMs ?? 90_000;
     let ghToken: string | null = null;
     if (opts.preferUploadToken) {
-      ghToken = (githubService as { readUploadToken?: () => string | null }).readUploadToken?.() ?? null;
+      const svc = githubService as {
+        readUploadTokenAsync?: () => Promise<string | null>;
+        readUploadToken?: () => string | null;
+      };
+      ghToken = svc.readUploadTokenAsync
+        ? await svc.readUploadTokenAsync()
+        : (svc.readUploadToken?.() ?? null);
     }
     if (!ghToken) {
       try {
-        ghToken = await githubService.getTokenOrThrowAsync();
+        const candidate = await githubService.getTokenOrThrowAsync();
+        // Never inject a GitHub App token (`ghu_`/`ghs_`) into `gh --attach`:
+        // GitHub refuses App tokens on upload and setting GH_TOKEN would override a local `gh` login.
+        if (!opts.preferUploadToken || !/^gh[us]_/.test(candidate.trim())) {
+          ghToken = candidate;
+        }
       } catch {
         ghToken = null;
       }
@@ -12950,6 +12998,33 @@ export function createPrService({
       const item = gitHubItemFromRawPull(rawPull, repo);
       if (["comments", "reviews", "checks", "timeline"].some((part) => unavailableParts.has(part))) {
         unavailableParts.add("activity");
+      }
+
+      // If this PR also has a local row in this project, warm its cached
+      // snapshot with every part that succeeded at zero extra GitHub cost.
+      const matchedRow = listRows().find((row) =>
+        Number(row.github_pr_number) === prNumber
+        && row.repo_owner.toLowerCase() === repo.owner.toLowerCase()
+        && row.repo_name.toLowerCase() === repo.name.toLowerCase()
+      );
+      if (matchedRow) {
+        try {
+          upsertSnapshotRow({
+            prId: matchedRow.id,
+            detail: { ...anchor.detail, prId: matchedRow.id },
+            ...(!unavailableParts.has("status") && status ? { status: { ...status, prId: matchedRow.id } } : {}),
+            ...(!unavailableParts.has("checks") ? { checks } : {}),
+            ...(!unavailableParts.has("reviews") ? { reviews } : {}),
+            ...(!unavailableParts.has("comments") ? { comments } : {}),
+            ...(!unavailableParts.has("files") ? { files } : {}),
+            ...(!unavailableParts.has("commits") ? { commits } : {}),
+          });
+        } catch (error) {
+          logger.warn("prs.mobile_detail_snapshot_cache_failed", {
+            prId: matchedRow.id,
+            error: getErrorMessage(error),
+          });
+        }
       }
 
       return {

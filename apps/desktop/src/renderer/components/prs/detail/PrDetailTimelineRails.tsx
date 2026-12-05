@@ -279,16 +279,17 @@ export function buildTimelineEvents(args: {
   // Activity events split into push / label / merge.
   for (const act of args.activity) {
     if (act.type === "commit") {
-      const sha = readActivityString(act, "sha") ?? act.id;
+      const realSha = readActivityString(act, "sha") || "";
+      const sha = realSha || act.id;
       const subject = readActivityString(act, "subject") ?? act.body ?? "";
       events.push({
         id: `commit:${sha}`,
         type: "commit_push",
         timestamp: act.timestamp,
         author: act.author ?? null,
-        avatarUrl: act.avatarUrl ?? commitAvatarBySha.get(sha) ?? null,
+        avatarUrl: act.avatarUrl ?? (realSha ? commitAvatarBySha.get(realSha) : null) ?? null,
         sha,
-        shortSha: shortenSha(sha),
+        shortSha: realSha ? shortenSha(realSha) : "",
         subject,
         commitCount: 1,
         forcePushed: false,
@@ -299,7 +300,10 @@ export function buildTimelineEvents(args: {
       const afterSha = readActivityString(act, "afterSha");
       // Same key the commit rail uses (`||` so an empty afterSha falls through),
       // so selecting the rail's force-push entry scrolls to this event.
-      const sha = afterSha || readActivityString(act, "sha") || act.id;
+      // Only a real commit hash becomes `shortSha`; never truncate `act.id`
+      // (`"force-push-..."` -> `"force-p"`).
+      const realSha = afterSha || readActivityString(act, "sha") || "";
+      const sha = realSha || act.id;
       events.push({
         id: `fpush:${act.id}`,
         type: "commit_push",
@@ -307,7 +311,7 @@ export function buildTimelineEvents(args: {
         author: act.author ?? null,
         avatarUrl: act.avatarUrl ?? null,
         sha,
-        shortSha: shortenSha(sha),
+        shortSha: realSha ? shortenSha(realSha) : "",
         subject: readActivityString(act, "subject") ?? "Force-pushed",
         commitCount: 1,
         forcePushed: true,
@@ -645,11 +649,12 @@ export function buildCommitRailCommits(
     // afterSha) so selecting a rail entry scrolls to it. Use `||` not `??` so an
     // empty-string sha falls through to a non-empty, unique id.
     const afterSha = forcePushed ? readActivityString(act, "afterSha") : null;
-    const sha = afterSha || readActivityString(act, "sha") || act.id;
+    const realSha = afterSha || readActivityString(act, "sha") || "";
+    const sha = realSha || act.id;
     const subject = readActivityString(act, "subject") ?? act.body ?? (forcePushed ? "Force-pushed branch" : "");
     commits.push({
       sha,
-      shortSha: shortenSha(sha),
+      shortSha: realSha ? shortenSha(realSha) : "",
       subject,
       author: act.author ?? "unknown",
       authoredAt: act.timestamp,

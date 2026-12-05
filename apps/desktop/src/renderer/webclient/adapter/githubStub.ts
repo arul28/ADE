@@ -69,6 +69,10 @@ export function createGithubNamespace(deps: {
     // No `setGhAccountSharing`: it is user-only, which the brain grants the
     // desktop app alone, and the field is optional, so Settings shows no
     // sharing buttons here.
+    setAccountCredentialOnComputer: (args: { kind: "gh" | "pat"; enabled: boolean }) =>
+      call("github.setAccountCredentialOnComputer", args, () => {
+        throw new Error(`Update ${BRAND.NAME} there to change this.`);
+      }, false),
     getAppUserAuthStatus: async () => ({ ...GITHUB_APP_USER_AUTH_UNSUPPORTED }),
     startAppUserDeviceAuth: async () => ({ ok: false, error: "unsupported" }),
     pollAppUserDeviceAuth: async () => ({ status: "expired" }),

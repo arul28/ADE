@@ -221,6 +221,18 @@ import type { AdeAccountMachine, AdeAccountMachineWipe } from "../shared/types/a
 
 /** "Sign out and wipe" asked in this preview session, by machine key. */
 const mockMachineWipes = new Map<string, AdeAccountMachineWipe>();
+const mockRemovedMachines = new Set<string>();
+const mockRemovedTargets = new Set<string>();
+const mockConnectionSnapshotListeners = new Set<(snapshot: unknown) => void>();
+let mockBuildConnectionSnapshot: (() => Promise<unknown>) | null = null;
+function emitMockConnectionSnapshot(): void {
+  if (!mockBuildConnectionSnapshot || mockConnectionSnapshotListeners.size === 0) return;
+  void mockBuildConnectionSnapshot().then((snapshot) => {
+    for (const listener of mockConnectionSnapshotListeners) {
+      try { listener(snapshot); } catch { /* ignore */ }
+    }
+  });
+}
 
 // The browser preview holds no power locks, so it reports the honest default.
 const MOCK_KEEP_AWAKE_SNAPSHOT = INERT_KEEP_AWAKE_SNAPSHOT;
@@ -7490,10 +7502,16 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
                 online: false,
               },
               ...browserMockOfflineMacAccountMachines(),
-            ] as AdeAccountMachine[]).filter((machine) => !mockMachineWipes.has(machine.machineKey)),
+            ] as AdeAccountMachine[]).filter(
+              (machine) => !mockMachineWipes.has(machine.machineKey) && !mockRemovedMachines.has(machine.machineKey),
+            ),
           };
         },
-        removeMachine: async (machineKey: string) => ({ ok: true as const, machineKey }),
+        removeMachine: async (machineKey: string) => {
+          mockRemovedMachines.add(machineKey);
+          emitMockConnectionSnapshot();
+          return { ok: true as const, machineKey };
+        },
         wipeMachine: async (machineKey: string) => {
           if (machineKey === "mk_studio") throw new Error("This is the computer you are using. Sign out of DAEX here from the Account page instead.");
           const wipe = {
@@ -8468,11 +8486,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             diagnosis: { tone: "success", title: "Studio Mac is reachable through Tailscale." },
             hostStall: { durationMs: 12_400, endedAt: Date.now() - 2 * 60_000, loadAverage1m: 21.3, cpuCount: 8 },
           }),
-      listTargets: browserMockFlag("mockOneMachine") ? resolved([]) : resolved([{
+      listTargets: async () => (browserMockFlag("mockOneMachine") ? [] : [{
         id: "mock-remote",
         name: "Studio Mac",
         hostname: "studio.local",
-        transport: "paired",
+        transport: "paired" as const,
         pairedMachine: { hostIdentity: "mock-studio", machineKey: "mk_studio_mac" },
         sshUser: null,
         port: null,
@@ -8480,16 +8498,17 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         lastSeenArch: "darwin-arm64",
         runtimeBinaryVersion: "0.0.0-browser",
         lastConnectedAt: Date.now(),
-      }, ...mockCloudLaneTargets(), ...browserMockOfflineMacConnections().map((entry) => entry.target)]),
-      getConnectionSnapshot: browserMockFlag("mockOneMachine")
-        ? resolved({ connections: [], connectedCount: 0, updatedAt: Date.now() })
-        : resolved({
-        connections: [{
+      }, ...mockCloudLaneTargets(), ...browserMockOfflineMacConnections().map((entry) => entry.target)]).filter(
+        (target) => !mockRemovedTargets.has(target.id) && !(target.pairedMachine?.machineKey && mockRemovedMachines.has(target.pairedMachine.machineKey)),
+      ),
+      getConnectionSnapshot: (mockBuildConnectionSnapshot = async () => {
+        if (browserMockFlag("mockOneMachine")) return { connections: [], connectedCount: 0, updatedAt: Date.now() };
+        const connections = [{
           target: {
             id: "mock-remote",
             name: "Studio Mac",
             hostname: "studio.local",
-            transport: "paired",
+            transport: "paired" as const,
             pairedMachine: { hostIdentity: "mock-studio", machineKey: "mk_studio_mac" },
             sshUser: null,
             port: null,
@@ -8498,12 +8517,12 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             runtimeBinaryVersion: "0.0.0-browser",
             lastConnectedAt: Date.now(),
           },
-          state: "connected",
+          state: "connected" as const,
           arch: "darwin-arm64",
           version: browserMockFlag("mockHealthyMachines") ? MOCK_HEALTHY_MACHINE_VERSION : "0.0.0-browser",
           // `?mockMachineDrift`: the Studio's brain was updated alone, its app was not.
           ...(browserMockFlag("mockMachineDrift") ? { appVersion: "0.0.0-app" } : {}),
-          route: { kind: "tailnet", endpoint: "100.64.0.2" },
+          route: { kind: "tailnet" as const, endpoint: "100.64.0.2" },
           capabilities: {
             projects: true,
             machineProjects: {
@@ -8537,7 +8556,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             id: "mock-windows",
             name: browserMockFlag("mockSameNameMachines") ? "Studio Mac" : "windows",
             hostname: "win-box.local",
-            transport: "paired",
+            transport: "paired" as const,
             pairedMachine: { hostIdentity: "mock-windows" },
             sshUser: null,
             port: null,
@@ -8546,7 +8565,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             runtimeBinaryVersion: "0.0.0-browser",
             lastConnectedAt: Date.now() - 3 * 86_400_000,
           },
-          state: "idle",
+          state: "idle" as const,
           arch: "win32-x64",
           version: "0.0.0-browser",
           route: null,
@@ -8562,7 +8581,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
                 id: "mock-windows",
                 name: "Windows PC",
                 hostname: "win-box.local",
-                transport: "paired",
+                transport: "paired" as const,
                 pairedMachine: { hostIdentity: "mock-windows" },
                 sshUser: null,
                 port: null,
@@ -8571,9 +8590,9 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
                 runtimeBinaryVersion: MOCK_HEALTHY_MACHINE_VERSION,
                 lastConnectedAt: Date.now(),
               },
-              state: "connected",
+              state: "connected" as const,
               version: MOCK_HEALTHY_MACHINE_VERSION,
-              route: { kind: "lan", endpoint: "192.168.1.40" },
+              route: { kind: "lan" as const, endpoint: "192.168.1.40" },
               capabilities: { projects: true },
               lastAttemptedAt: Date.now(),
               connectedAt: Date.now(),
@@ -8597,23 +8616,35 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           lastError: null,
           lastAttemptedAt: Date.now(),
           connectedAt: Date.now(),
-        }))],
-        connectedCount: (browserMockFlag("mockHealthyMachines") ? 3 : 1) + mockCloudLaneTargets().length,
-        updatedAt: Date.now(),
+        }))].filter(
+          (entry) => !mockRemovedTargets.has(entry.target.id) && !(entry.target.pairedMachine?.machineKey && mockRemovedMachines.has(entry.target.pairedMachine.machineKey)),
+        );
+        return {
+          connections,
+          connectedCount: connections.filter((entry) => entry.state === "connected").length,
+          updatedAt: Date.now(),
+        };
       }),
-      onConnectionSnapshotChanged: noop,
+      onConnectionSnapshotChanged: (listener: (snapshot: unknown) => void) => {
+        mockConnectionSnapshotListeners.add(listener);
+        return () => { mockConnectionSnapshotListeners.delete(listener); };
+      },
       listDiscoveredMachines: resolved({ machines: [], diagnostics: [] }),
-      saveTarget: resolvedArg({
-        id: "mock-remote",
-        name: "Mock remote",
-        hostname: "mock.local",
-        sshUser: "ade",
-        port: 22,
-        sshKeyPath: null,
-        lastSeenArch: null,
-        runtimeBinaryVersion: null,
-        lastConnectedAt: null,
-      }),
+      saveTarget: async () => {
+        mockRemovedTargets.delete("mock-remote");
+        emitMockConnectionSnapshot();
+        return {
+          id: "mock-remote",
+          name: "Mock remote",
+          hostname: "mock.local",
+          sshUser: "ade",
+          port: 22,
+          sshKeyPath: null,
+          lastSeenArch: null,
+          runtimeBinaryVersion: null,
+          lastConnectedAt: null,
+        };
+      },
       setAutoConnect: resolvedArg({
         id: "mock-remote",
         name: "Mock remote",
@@ -8626,7 +8657,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         lastConnectedAt: null,
         autoConnect: true,
       }),
-      removeTarget: resolvedArg({ removed: true }),
+      removeTarget: async (targetId: string) => {
+        mockRemovedTargets.add(targetId);
+        emitMockConnectionSnapshot();
+        return { removed: true };
+      },
       // Connect asks for the host key first; the preview trusts every one.
       getSshHostKeyTrust: resolvedArg({ state: "trusted" }),
       connect: withOfflineMacsConnect(withHeldElsewhereConnect(resolvedArg({

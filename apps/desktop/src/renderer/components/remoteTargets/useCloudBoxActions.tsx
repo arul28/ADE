@@ -33,6 +33,7 @@ import {
 } from "../../../shared/accountDirectory";
 import { captureError } from "../../../shared/sentry/capture";
 import type { AdeAccountMachine } from "../../../shared/types/account";
+import { scoutsLivingOnDeviceWarning } from "../../state/botsStore";
 import type { AttentionItem } from "../../../shared/types/attention";
 import { showToast } from "../app/toast/toastStore";
 import { confirmDialog, Dialog } from "../ui/dialog";
@@ -308,9 +309,13 @@ export function useCloudBoxActions(args: {
     if (removing.current.has(key)) return;
     removing.current.add(key);
     try {
+      const scoutWarning = scoutsLivingOnDeviceWarning(input.machine.deviceId);
       const ok = await confirmDialog({
         title: accountMachineRemoveConfirmTitle(input.name),
         message: <span style={{ whiteSpace: "pre-line" }}>{accountMachineRemovalConfirmBody(input.machine)}</span>,
+        children: scoutWarning
+          ? <Banner layout="inline" model={{ id: "machine-remove-scouts", tone: "warning", title: scoutWarning }} />
+          : undefined,
         confirmLabel: ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL,
         destructive: true,
         size: "md",

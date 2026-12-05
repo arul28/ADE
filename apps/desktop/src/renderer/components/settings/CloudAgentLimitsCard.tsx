@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Lock, Robot } from "@phosphor-icons/react";
+import { ChatCircle, GitBranch, Globe, Lock, Robot, Trash } from "@phosphor-icons/react";
 import {
   CLOUD_LIMITS_PRESETS,
   CLOUD_MACHINES_PER_DAY_CHOICES,
   CLOUD_SHAPES,
   cloudLimitsPresetOf,
+  describeCloudAlwaysAllowRule,
+  normalizeCloudAlwaysAllowRules,
+  type CloudAgentAlwaysAllowRule,
   type CloudAgentLimits,
 } from "../../../shared/adeCloud";
 import { IntegrationChoice } from "./integrations/IntegrationChrome";
@@ -144,23 +147,49 @@ export function CloudAgentLimitsCard() {
   const disabled = busy || limits == null;
 
   const unattended = limits?.unattendedSpend ?? null;
+  const alwaysAllow = normalizeCloudAlwaysAllowRules(limits?.alwaysAllow);
+  const showCaps = Boolean(unattended) || alwaysAllow.length > 0;
   // "Yes" starts from Balanced's limits when the saved ones are the "No" preset's leftovers.
+  // Saved always-allow rules stay intact when toggling unattended spend.
   const allow = (value: boolean) => {
     if (!limits || limits.unattendedSpend === value) return;
-    void save(value && preset === "ask" ? CLOUD_LIMITS_PRESETS.balanced : { ...limits, unattendedSpend: value });
+    if (value && preset === "ask") {
+      void save({
+        ...CLOUD_LIMITS_PRESETS.balanced,
+        ...(limits.alwaysAllow ? { alwaysAllow: limits.alwaysAllow } : {}),
+      });
+      return;
+    }
+    void save({ ...limits, unattendedSpend: value });
+  };
+  const removeAlwaysAllow = (ruleId: string) => {
+    if (!limits) return;
+    const remaining = alwaysAllow.filter((rule) => rule.id !== ruleId);
+    void save({ ...limits, alwaysAllow: remaining });
+  };
+  const clearAlwaysAllow = () => {
+    if (!limits || !alwaysAllow.length) return;
+    void save({ ...limits, alwaysAllow: [] });
+  };
+
+  const ruleIcon = (rule: CloudAgentAlwaysAllowRule) => {
+    if (rule.scope === "all") return <Globe size={13} weight="regular" />;
+    if (rule.scope === "project") return <GitBranch size={13} weight="regular" />;
+    if (rule.scope === "scout") return <Robot size={13} weight="regular" />;
+    return <ChatCircle size={13} weight="regular" />;
   };
 
   return (
     <section id="cloud-agent-limits" data-settings-anchor="cloud-agent-limits" className="kit-card adecd-card" aria-label="What agents may do">
       <header className="kit-card-head">
         <Robot size={14} />
-        What agents may do alone
+        What agents may do
       </header>
       <div className="kit-card-body adecd-limits">
-        <p className="adecd-lead">An agent you're watching always asks in its chat first. These rules are for a full-auto chat or an automation, when nobody is watching. Outside agents (through {BRAND.NAME} MCP) may use {BRAND.CLOUD_NAME} on paid plans only.</p>
+        <p className="adecd-lead">An agent you're watching asks in its chat first unless you always allow it below. The unattended rules apply to full-auto chats and automations; outside agents (through {BRAND.NAME} MCP) may use {BRAND.CLOUD_NAME} on paid plans only.</p>
         <div className="kit-panel adecd-limit-rows">
           <div className="adecd-limit-row">
-            <div><b>May they make or change computers?</b></div>
+            <div><b>May unattended agents make or change computers?</b><small>Full-auto chats and automations when nobody is watching</small></div>
             <IntegrationChoice
               label="When nobody is watching, may agents make or change computers?"
               value={unattended == null ? null : unattended ? "yes" : "no"}
@@ -172,10 +201,10 @@ export function CloudAgentLimitsCard() {
               ]}
             />
           </div>
-          {unattended ? (
+          {showCaps ? (
             <>
               <div className="adecd-limit-row">
-                <div><b>New computers a day</b><small>Made, copied or moved by agents</small></div>
+                <div><b>New computers a day</b><small>Applies to unattended agents and always-allowed starts</small></div>
                 <IntegrationChoice
                   label="New computers a day"
                   value={limits?.machinesPerDay ?? null}
@@ -197,24 +226,83 @@ export function CloudAgentLimitsCard() {
                 />
               </div>
               {/* Off by default (every preset): a Mac start shows the person its card. Within the day's count above. */}
-              <div className="adecd-limit-row">
-                <div><b>May they start a Mac?</b><small>Cloud Macs use more credits than other computers</small></div>
-                <IntegrationChoice
-                  label="When nobody is watching, may agents start a Mac?"
-                  value={limits ? (limits.allowMacStart === true ? "yes" : "no") : null}
-                  disabled={disabled}
-                  onChange={(choice) => setLimit({ allowMacStart: choice === "yes" })}
-                  options={[
-                    { value: "no", label: "No, always ask me" },
-                    { value: "yes", label: "Yes" },
-                  ]}
-                />
-              </div>
+              {unattended ? (
+                <div className="adecd-limit-row">
+                  <div><b>May unattended agents start a Mac?</b><small>Cloud Macs use 5 credits a minute (4 with ads)</small></div>
+                  <IntegrationChoice
+                    label="When nobody is watching, may agents start a Mac?"
+                    value={limits ? (limits.allowMacStart === true ? "yes" : "no") : null}
+                    disabled={disabled}
+                    onChange={(choice) => setLimit({ allowMacStart: choice === "yes" })}
+                    options={[
+                      { value: "no", label: "No, always ask me" },
+                      { value: "yes", label: "Yes" },
+                    ]}
+                  />
+                </div>
+              ) : null}
             </>
           ) : null}
         </div>
 
-        <p className="adecd-limits-note"><Lock size={12} weight="fill" /> Always yours to decide: changing a computer's size, keeping one awake for good, raising these limits, and deleting a computer an agent didn't make.</p>
+        <div className="adecd-always-block" data-testid="cloud-always-allow-section">
+          <div className="adecd-always-head">
+            <div>
+              <b>Always allowed to start</b>
+              <small>Saved from approval cards across your account (Linux lanes, Mac lanes, and Cloud iPhone). Daily limit, largest size and credits still apply.</small>
+            </div>
+            {alwaysAllow.length > 1 ? (
+              <button
+                type="button"
+                className="kit-btn kit-btn-ghost adecd-always-clear"
+                disabled={disabled}
+                data-testid="cloud-always-allow-clear"
+                onClick={clearAlwaysAllow}
+              >
+                Remove all
+              </button>
+            ) : null}
+          </div>
+          {alwaysAllow.length > 0 ? (
+            <div className="kit-panel adecd-always-rows" role="list" aria-label="Always allowed to start lanes">
+              {alwaysAllow.map((rule) => {
+                const desc = describeCloudAlwaysAllowRule(rule);
+                return (
+                  <div
+                    key={rule.id}
+                    role="listitem"
+                    className="adecd-always-row"
+                    data-testid={`cloud-always-allow-rule-${rule.id}`}
+                  >
+                    <span className="adecd-always-icon" aria-hidden>{ruleIcon(rule)}</span>
+                    <div className="adecd-always-text">
+                      <span className="adecd-always-title">{desc.title}</span>
+                      <span className="adecd-always-sub">{desc.subtitle}</span>
+                    </div>
+                    <span className="adecd-always-os" data-os={rule.os}>{desc.osLabel}</span>
+                    <button
+                      type="button"
+                      className="kit-btn kit-btn-ghost adecd-always-remove"
+                      disabled={disabled}
+                      aria-label={`Remove ${desc.title} (${desc.osLabel})`}
+                      data-testid={`cloud-always-allow-remove-${rule.id}`}
+                      onClick={() => removeAlwaysAllow(rule.id)}
+                    >
+                      <Trash size={12} weight="regular" />
+                      Remove
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="adecd-always-empty" data-testid="cloud-always-allow-empty">
+              None saved yet. Choose an always-allow option on a cloud approval card to stop being asked for that agent, project, or all of {BRAND.NAME}.
+            </p>
+          )}
+        </div>
+
+        <p className="adecd-limits-note"><Lock size={12} weight="fill" /> Always yours to decide: changing a computer's size, keeping one awake for good, raising these limits, making a computer with no lane, and deleting a computer an agent didn't make.</p>
         {error ? (
           // A 409 means another device saved first and ADE loaded its limits:
           // news. A refusal says the server's sentence. Neither is a bug, so

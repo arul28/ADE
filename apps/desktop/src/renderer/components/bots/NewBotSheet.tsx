@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Desktop } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { BRAND } from "../../../shared/brand";
@@ -22,6 +22,7 @@ import { SettingsToggle } from "../settings/primitives";
 import { Dialog } from "../ui/dialog";
 import { cn } from "../ui/cn";
 import { BotLookEditor } from "./avatar/BotLookPicker";
+import { botLookTintVar } from "./botTheme";
 import { useBotProjectOptions } from "./botProjectOptions";
 import { useBotWhereOptions } from "./botWhereOptions";
 import { BotBrainPicker, useBotHomeModelOptions } from "./BotBrainPicker";
@@ -74,6 +75,9 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
   const [brainPick, setBrainPick] = useState<{ whereId: string; modelId: string; reasoningEffort: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Reuse the same scout id across retries inside this open dialog so a partial
+  // failure followed by Retry never creates duplicate or orphaned scouts.
+  const pendingIdRef = useRef<BotId | null>(null);
 
   // The look follows the name until the person picks one (its colour is still written, shown nowhere).
   const takenLooks = useMemo(() => [...botsSnapshot().byId.values()].map((bot) => bot.look), []);
@@ -147,7 +151,9 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
     if (!where) return;
     setBusy(true);
     setError(null);
-    const id = newBotId();
+    const isRetry = Boolean(pendingIdRef.current);
+    const id = pendingIdRef.current ?? newBotId();
+    pendingIdRef.current = id;
     const createdAt = new Date().toISOString();
     const record: BotRecord = { v: 1, id, kind: "bot", name: cleanName, look, createdAt, createdBy: { kind: "person" }, deletedAt: null };
     const home = where.home();
@@ -155,22 +161,33 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
     try {
       const api = window.ade?.bots;
       if (!api) throw new Error(`This build can't make ${BRAND.BOTS_NOUN} yet.`);
-      const wrote = await api.registryWrite({ part: "bot", botId: id, value: record });
-      if (!wrote.ok) throw new Error(wrote.message ?? `Couldn't make the ${BRAND.BOT_NOUN}.`);
-      const summary: BotSummary = { ...record, project: note, home, brain: brain ? { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } : null, muted: false, status: null, readSeq: 0 };
-      noteBotMade(summary);
+      // Write sub-rows (home, project, brain) BEFORE the `bot` row so a dropped
+      // connection mid-setup never leaves a half-created "No home yet" scout in
+      // the list (`parseBotRows` ignores sub-rows until `bot` exists). On retry,
+      // also write explicit clears when an optional field was removed.
       const homeWrite = await api.registryWrite({ part: "home", botId: id, value: home });
       if (!homeWrite.ok) throw new Error(homeWrite.message ?? `Couldn't save where the ${BRAND.BOT_NOUN} lives.`);
-      if (note) {
-        const projectWrite = await api.registryWrite({ part: "project", botId: id, value: note });
+      if (note || isRetry) {
+        const projectWrite = await api.registryWrite({ part: "project", botId: id, value: note ?? null });
         if (!projectWrite.ok) throw new Error(projectWrite.message ?? "Couldn't save its project.");
       }
       // Before its first message: the home starts its chat on this model (a
       // DAEX Cloud computer reads the row when it boots).
-      if (brain) {
-        const brainWrite = await api.registryWrite({ part: "brain", botId: id, value: { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } });
+      if (brain || isRetry) {
+        const brainWrite = await api.registryWrite({
+          part: "brain",
+          botId: id,
+          value: brain
+            ? { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort }
+            : { modelId: null, reasoningEffort: null },
+        });
         if (!brainWrite.ok) throw new Error(brainWrite.message ?? "Couldn't save its model.");
       }
+      const wrote = await api.registryWrite({ part: "bot", botId: id, value: record });
+      if (!wrote.ok) throw new Error(wrote.message ?? `Couldn't make the ${BRAND.BOT_NOUN}.`);
+      const summary: BotSummary = { ...record, project: note, home, brain: brain ? { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } : null, muted: false, status: null, readSeq: 0 };
+      noteBotMade(summary);
+      pendingIdRef.current = null;
       void refreshBots();
       onMade(id);
     } catch (err) {
@@ -180,12 +197,14 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
     }
   };
 
+  const tint = botLookTintVar(look);
+
   return (
     <Dialog
       open
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       title={adopt ? `Make this a ${BRAND.BOT_NOUN}` : `New ${BRAND.BOT_NOUN}`}
-      width={460}
+      width={adopt ? 480 : 680}
       dismissible={!busy}
       testId="new-bot-sheet"
       actions={[
@@ -193,131 +212,157 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
         { label: "Cancel", onClick: onClose, disabled: busy, variant: "secondary" },
       ]}
     >
-      <div className="flex flex-col gap-5">
-        <BotLookEditor
-          look={look}
-          onChange={setPickedLook}
-          name={name}
-          onNameChange={setName}
-          onNameSubmit={() => void make()}
-          namePlaceholder="Name it"
-          nameMaxLength={BOT_NAME_MAX_CHARS}
-          autoFocusName
-          heroSize={96}
-        />
+      <div
+        className={cn("ade-bot-setup-grid", adopt && "ade-bot-setup-grid--single")}
+        style={{ "--scout-tint": tint } as React.CSSProperties}
+      >
+        <div className="ade-bot-setup-stage">
+          <BotLookEditor
+            look={look}
+            onChange={setPickedLook}
+            name={name}
+            onNameChange={setName}
+            onNameSubmit={() => void make()}
+            namePlaceholder="Name it"
+            nameMaxLength={BOT_NAME_MAX_CHARS}
+            autoFocusName
+            heroSize={92}
+            compact={!adopt}
+          />
+        </div>
 
-        {adopt ? (
-          <div className="flex flex-col gap-1.5" data-testid="new-bot-adopt-home">
-            <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Where it lives</span>
-            <div className="ade-bot-where is-selected" aria-label={`Lives on ${adopt.machineName}`}>
-              <span className="ade-bot-where-icon"><Desktop size={14} /></span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12.5px] font-medium text-fg">{adopt.machineName}</span>
-                <span className="block truncate text-[11px] text-[var(--kit-text-3)]">Where the chat lives. The chat and its history become its chat.</span>
-              </span>
+        <div className="ade-bot-setup-options">
+          {adopt ? (
+            <div className="flex flex-col gap-1.5" data-testid="new-bot-adopt-home">
+              <span className="ade-bot-field-label">Where it lives</span>
+              <div className="ade-bot-where is-selected" aria-label={`Lives on ${adopt.machineName}`}>
+                <span className="ade-bot-where-icon"><Desktop size={14} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12.5px] font-medium text-fg">{adopt.machineName}</span>
+                  <span className="block truncate text-[11px] text-[var(--kit-text-3)]">Where the chat lives. Its history comes along.</span>
+                </span>
+              </div>
             </div>
-          </div>
-        ) : (
-        <fieldset className="flex flex-col gap-1.5">
-          <legend className="mb-1.5 text-[11.5px] font-medium text-[var(--kit-text-2)]">Where it lives</legend>
-          <div className="flex flex-col gap-1" role="radiogroup" aria-label="Where it lives">
-            {whereOptions.map((option) => {
-              const selected = option.id === where?.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => setWhereId(option.id)}
-                  className={cn("ade-bot-where", selected && "is-selected")}
-                >
-                  <span className="ade-bot-where-icon">{option.icon}</span>
+          ) : (
+            <fieldset className="flex flex-col gap-1.5">
+              <legend className="ade-bot-field-label mb-1.5">Where it lives</legend>
+              <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Where it lives">
+                {whereOptions.map((option) => {
+                  const selected = option.id === where?.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setWhereId(option.id)}
+                      className={cn("ade-bot-where", selected && "is-selected")}
+                    >
+                      <span className="ade-bot-where-icon">{option.icon}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-medium text-fg">{option.label}</span>
+                          {option.id === "cloud" ? (
+                            <span className="ade-bot-pill">Always on</span>
+                          ) : option.id === "this" ? (
+                            <span className="ade-bot-pill">Instant</span>
+                          ) : null}
+                        </span>
+                        {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
+                      </span>
+                      <span className="ade-bot-where-dot" aria-hidden />
+                    </button>
+                  );
+                })}
+              </div>
+              {cloudState === "reading" ? (
+                <div className="ade-bot-cloud-note" role="status" data-testid="new-bot-cloud-reading">
+                  {`Reading your ${BRAND.CLOUD_NAME} plan…`}
+                </div>
+              ) : cloudState === "failed" || cloudState === "off" ? (
+                <div className="ade-bot-cloud-note ade-bot-cloud-note--crit" role="status" data-testid="new-bot-cloud-failed">
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-medium text-fg">{option.label}</span>
-                    {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
+                    {cloudState === "off" ? `${BRAND.CLOUD_NAME} isn't available in this window.` : `Couldn't read your ${BRAND.CLOUD_NAME} plan.`}
                   </span>
-                  <span className="ade-bot-where-dot" aria-hidden />
-                </button>
-              );
-            })}
-          </div>
-          {cloudState === "reading" ? (
-            <div className="mt-1 px-0.5 text-[11.5px] text-[var(--kit-text-3)]" role="status" data-testid="new-bot-cloud-reading">
-              {`Reading your ${BRAND.CLOUD_NAME} plan…`}
-            </div>
-          ) : cloudState === "failed" || cloudState === "off" ? (
-            <div className="mt-1 flex items-center gap-2 px-0.5 text-[11.5px] text-[var(--kit-crit)]" role="status" data-testid="new-bot-cloud-failed">
-              <span className="min-w-0 flex-1">
-                {cloudState === "off" ? `${BRAND.CLOUD_NAME} isn't available in this window.` : `Couldn't read your ${BRAND.CLOUD_NAME} plan.`}
-              </span>
-              {cloudState === "failed" ? (
-                <button type="button" className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15" onClick={retryCloudAccountRead}>Retry</button>
+                  {cloudState === "failed" ? (
+                    <button type="button" className="ade-bot-inline-btn" onClick={retryCloudAccountRead}>Retry</button>
+                  ) : null}
+                </div>
+              ) : null}
+              {cloudLine ? (
+                <div className={cn("ade-bot-cloud-note", cloudFull && "ade-bot-cloud-note--warn")} data-testid="new-bot-cloud-line">
+                  <span className="min-w-0 flex-1">{cloudLine.text}</span>
+                  {cloudFull ? (
+                    <button
+                      type="button"
+                      className="ade-bot-inline-btn"
+                      onClick={() => { onClose(); navigate(adeCloudSettingsRoute(ADE_CLOUD_PLAN_ANCHOR)); }}
+                    >
+                      Upgrade
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </fieldset>
+          )}
+
+          {adopt || !where ? null : (
+            <div className="flex flex-col gap-1.5" data-testid="new-bot-brain">
+              <span className="ade-bot-field-label">Brain <span className="ade-bot-field-opt">optional</span></span>
+              <BotBrainPicker
+                modelId={brain?.modelId ?? ""}
+                reasoningEffort={brain?.reasoningEffort ?? null}
+                availableModelIds={brainModels.availableModelIds}
+                disabled={busy || brainModels.loadingModels || brainModels.availableModelIds.length === 0}
+                emptyLabel={brainModels.loadingModels ? "Reading its models…" : brainModels.availableModelIds.length ? "Home picks" : "No models signed in there"}
+                onChange={(modelId, reasoningEffort) => setBrainPick({ whereId: where.id, modelId, reasoningEffort })}
+              />
+              {brainModels.machineUnread ? (
+                <span className="px-0.5 text-[11px] text-[var(--kit-text-3)]" data-testid="new-bot-brain-unread">
+                  {`Couldn't read ${where.label}'s sign-ins. Showing ${BRAND.CLOUD_NAME}'s models instead.`}
+                </span>
               ) : null}
             </div>
-          ) : null}
-          {cloudLine ? (
-            <div className={cn("mt-1 flex items-center gap-2 px-0.5 text-[11.5px]", cloudFull ? "text-[var(--kit-warn)]" : "text-[var(--kit-text-3)]")} data-testid="new-bot-cloud-line">
-              <span className="min-w-0 flex-1">{cloudLine.text}</span>
-              {cloudFull ? (
-                <button
-                  type="button"
-                  className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15"
-                  onClick={() => { onClose(); navigate(adeCloudSettingsRoute(ADE_CLOUD_PLAN_ANCHOR)); }}
-                >
-                  Upgrade
-                </button>
+          )}
+
+          {adopt ? null : (
+            <div className="flex flex-col gap-2">
+              <label className="flex flex-col gap-1.5">
+                <span className="ade-bot-field-label">Project <span className="ade-bot-field-opt">optional</span></span>
+                <select className="kit-input" value={projectKey} onChange={(event) => { setProjectKey(event.target.value); setPickedMain(null); }} aria-label="Project">
+                  <option value="">None</option>
+                  {projectChoices.map((option) => <option key={option.key} value={option.key}>{option.note.name}</option>)}
+                </select>
+              </label>
+              {project ? (
+                <div className="ade-bot-main-toggle">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium text-fg">{`Main ${BRAND.BOT_NOUN}`}</div>
+                    <div className="text-[11px] text-[var(--kit-text-3)]">
+                      {`Shows next to Chat and CLI in ${project.name}${projectMain.scout ? `, in place of ${projectMain.scout.name}` : ""}`}
+                    </div>
+                  </div>
+                  <SettingsToggle label={`Main ${BRAND.BOT_NOUN} of ${project.name}`} checked={main} onChange={setPickedMain} />
+                </div>
               ) : null}
             </div>
+          )}
+
+          {!adopt && where ? (
+            <div className="ade-bot-setup-hint">
+              {where.id === "cloud"
+                ? `Starts its ${BRAND.CLOUD_NAME} computer on your first message. Move it anytime.`
+                : `Ready on ${where.label} right away. Move it to ${BRAND.CLOUD_NAME} or another computer anytime.`}
+            </div>
           ) : null}
-        </fieldset>
-        )}
 
-        {adopt || !where ? null : (
-          <div className="flex flex-col gap-1.5" data-testid="new-bot-brain">
-            <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Brain <span className="font-normal text-[var(--kit-text-3)]">(optional)</span></span>
-            <BotBrainPicker
-              modelId={brain?.modelId ?? ""}
-              reasoningEffort={brain?.reasoningEffort ?? null}
-              availableModelIds={brainModels.availableModelIds}
-              disabled={busy || brainModels.loadingModels || brainModels.availableModelIds.length === 0}
-              emptyLabel={brainModels.loadingModels ? "Reading its models…" : brainModels.availableModelIds.length ? "Its home picks" : "No models signed in there"}
-              onChange={(modelId, reasoningEffort) => setBrainPick({ whereId: where.id, modelId, reasoningEffort })}
-            />
-            {brainModels.machineUnread ? (
-              <span className="px-0.5 text-[11px] text-[var(--kit-text-3)]" data-testid="new-bot-brain-unread">
-                {`Couldn't read ${where.label}'s sign-ins (it may need a ${BRAND.NAME} update). These are ${BRAND.CLOUD_NAME}'s models; pick one it's signed in to.`}
-              </span>
-            ) : null}
-          </div>
-        )}
-
-        {adopt ? null : (
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Project <span className="font-normal text-[var(--kit-text-3)]">(optional)</span></span>
-          <select className="kit-input" value={projectKey} onChange={(event) => { setProjectKey(event.target.value); setPickedMain(null); }} aria-label="Project">
-            <option value="">None</option>
-            {projectChoices.map((option) => <option key={option.key} value={option.key}>{option.note.name}</option>)}
-          </select>
-        </label>
-        )}
-
-        {!adopt && project ? (
-          <div className="flex items-center gap-3">
-            <span className="min-w-0 flex-1">
-              <span className="block text-[12.5px] font-medium text-fg">{`Main ${BRAND.BOT_NOUN}`}</span>
-              <span className="block text-[11px] text-[var(--kit-text-3)]">
-                {`Shows next to Chat and CLI in ${project.name}${projectMain.scout ? `, in place of ${projectMain.scout.name}` : ""}`}
-              </span>
-            </span>
-            <SettingsToggle label={`Main ${BRAND.BOT_NOUN} of ${project.name}`} checked={main} onChange={setPickedMain} />
-          </div>
-        ) : null}
-
-        {full ? (
-          <p className="text-[11.5px] text-[var(--kit-warn)]">An account can have {BOTS_MAX_PER_ACCOUNT} {BRAND.BOTS_NOUN}. Delete one to make another.</p>
-        ) : null}
-        {error ? <p className="text-[11.5px] text-[var(--kit-crit)]" role="alert">{error}</p> : null}
+          {full ? (
+            <p className="ade-bot-cloud-note ade-bot-cloud-note--warn" role="alert">
+              {`An account can have ${BOTS_MAX_PER_ACCOUNT} ${BRAND.BOTS_NOUN}. Delete one to make another.`}
+            </p>
+          ) : null}
+          {error ? <p className="ade-bot-cloud-note ade-bot-cloud-note--crit" role="alert">{error}</p> : null}
+        </div>
       </div>
     </Dialog>
   );

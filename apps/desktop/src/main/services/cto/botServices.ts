@@ -120,7 +120,7 @@ export function botMemoryRoot(botsStateDir: string, botId: BotId): string {
 /** The thread hooks the account copy needs from the chat service, for this scout's chat. */
 export type BotCopyChatHooks = Pick<
   CtoAccountCopyServiceArgs,
-  "readSources" | "replaceRoutines" | "startFreshThread" | "threadIsBusy" | "onMoveLanded"
+  "readSources" | "replaceRoutines" | "importConversation" | "startFreshThread" | "threadIsBusy" | "onMoveLanded"
 >;
 
 export type CreateBotServicesArgs = {
@@ -153,6 +153,8 @@ export type CreateBotServicesArgs = {
   /** This machine's sync device id and name. */
   deviceId?: () => string | null;
   deviceName?: () => string | null;
+  machineKey?: () => string | null;
+  cloudInstanceId?: () => string | null;
   /** The chat service's hooks for this scout's chat; without them, no account copy. */
   chat?: BotCopyChatHooks | null;
   /**
@@ -219,6 +221,8 @@ export function createBotServices(args: CreateBotServicesArgs): BotServiceSet {
       settings: args.settings,
       deviceId: args.deviceId ?? (() => null),
       deviceName: args.deviceName ?? (() => null),
+      ...(args.machineKey ? { machineKey: args.machineKey } : {}),
+      ...(args.cloudInstanceId ? { cloudInstanceId: args.cloudInstanceId } : {}),
       ctoState: state,
       ctoMemory: memory,
       ...args.chat,

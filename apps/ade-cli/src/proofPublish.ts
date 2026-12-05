@@ -23,9 +23,13 @@ import path from "node:path";
 
 import {
   ghVersionCanAttach,
+  HOSTED_PR_PROOF_MAX_BYTES,
+  hostedPrProofMimeForFile,
   parseGhVersion,
   stagePrBodyProof,
   stageProofFile,
+  uploadHostedPrProofFile,
+  type HostedPrProofUploader,
   type PublishableArtifact,
 } from "../../desktop/src/main/services/prs/prBodyProofStaging";
 import {
@@ -34,10 +38,12 @@ import {
   GH_TOKEN_SOURCE_ACCOUNT_APP,
   GH_TOKEN_SOURCE_ENV,
 } from "../../desktop/src/main/services/github/githubSessionEnv";
-import { GH_TOKEN_ENDPOINT_ENV, GH_TOKEN_USE_UPLOAD } from "../../desktop/src/main/services/github/githubShellShim";
+import { peekGithubRepoOwnerFromGitConfig } from "../../desktop/src/main/services/github/gitConfigOrigin";
+import { GH_SHIM_OWNER_ENV, GH_TOKEN_ENDPOINT_ENV, GH_TOKEN_USE_UPLOAD } from "../../desktop/src/main/services/github/githubShellShim";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { rewritePrBodyProofForGithub, type PrBodyProofFile } from "../../desktop/src/shared/prBodyProof";
-import { CLOUD_PATHS, type CloudPrProofUploadResponse } from "../../account-directory/src/cloud/contract";
+
+export { HOSTED_PR_PROOF_MAX_BYTES, type HostedPrProofUploader };
 
 export type ProofPublishResult = {
   prUrl: string;
@@ -83,7 +89,7 @@ export function assertGhSupportsAttach(run: typeof spawnSync = spawnSync): void 
 /** What to do when only ADE's GitHub App sign-in could upload, which GitHub refuses. */
 export const GH_UPLOAD_NEEDS_GH_LOGIN =
   `GitHub does not take file uploads from ${BRAND.NAME}'s GitHub App sign-in, and it is the only GitHub sign-in this command has. ` +
-  `Run gh auth login on this computer, or on one of your own computers (${BRAND.NAME} shares that login with your account), then run this again.`;
+  `Run gh auth login on this computer, or connect GitHub CLI / a personal access token in Settings › Integrations › GitHub (ade://settings/integrations.github), then run this again.`;
 
 /** GitHub App tokens: user-to-server and installation. The upload endpoint refuses most of them. */
 const isGithubAppToken = (token: string): boolean => /^gh[us]_/.test(token);
@@ -143,42 +149,91 @@ export async function ghUploadEnv(env: NodeJS.ProcessEnv = process.env): Promise
   return env;
 }
 
-export type HostedPrProofUploader = (filePath: string, contentType: string) => Promise<string>;
-
 export type ProofUploadPlan =
   | { mode: "gh-attach"; env: NodeJS.ProcessEnv }
   | { mode: "hosted"; env: NodeJS.ProcessEnv; uploadHostedFile: HostedPrProofUploader };
 
-/** The hosted proof store's per-file limit; GitHub's own video limit is larger. */
-export const HOSTED_PR_PROOF_MAX_BYTES = 10 * 1024 * 1024;
+/** Extracts a GitHub repository owner from a PR URL (`github.com/<owner>/<repo>/pull/<n>`) or cwd `.git/config`. */
+function resolvePrRepoOwner(pr?: string | null, cwd?: string | null): string | null {
+  const fromUrl = pr ? /github\.com\/([A-Za-z0-9-]+)\/[^/\s]+\/pull\/\d+/i.exec(pr)?.[1] ?? null : null;
+  if (fromUrl) return fromUrl;
+  return cwd ? peekGithubRepoOwnerFromGitConfig(cwd) : null;
+}
 
-const EXT_TO_HOSTED_MIME: Readonly<Record<string, string>> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".mp4": "video/mp4",
-  ".m4v": "video/mp4",
-  ".webm": "video/webm",
-  ".mov": "video/quicktime",
-};
+/** Ensures `ADE_GH_SHIM_OWNER` is populated when the `gh` shim is active on an ownerless shell (e.g. a scout workspace). */
+function withShimOwnerIfMissing(env: NodeJS.ProcessEnv, pr?: string | null, cwd?: string | null): NodeJS.ProcessEnv {
+  if (!env[GH_TOKEN_ENDPOINT_ENV]?.trim() || env[GH_SHIM_OWNER_ENV]?.trim()) return env;
+  const owner = resolvePrRepoOwner(pr, cwd);
+  return owner ? { ...env, [GH_SHIM_OWNER_ENV]: owner } : env;
+}
+
+/** True when `gh` is present and at least 2.99.0 (supports `--attach`). */
+function ghBinaryCanAttach(run: typeof spawnSync): boolean {
+  const result = run("gh", ["--version"], { encoding: "utf8", timeout: GH_TIMEOUTS_MS.quick });
+  if (result.error || result.status !== 0) return false;
+  return ghVersionCanAttach(parseGhVersion(String(result.stdout ?? "")));
+}
 
 /**
  * Resolves how proof files will be uploaded: GitHub's native `gh --attach`
- * when a personal `gh` login or PAT is available, else DAEX's hosted R2
- * fallback (`POST /cloud/pr-proof`) when only the DAEX GitHub App token exists.
+ * when a personal `gh` login or PAT is available and `gh` supports `--attach`,
+ * else DAEX's hosted R2 fallback (`POST /cloud/pr-proof`) when only the DAEX
+ * GitHub App token exists (or `gh` is older than 2.99.0).
  */
 export async function resolveProofUploadPlan(
   env: NodeJS.ProcessEnv = process.env,
-  options: { uploadHostedFile?: HostedPrProofUploader | null } = {},
+  options: {
+    uploadHostedFile?: HostedPrProofUploader | null;
+    pr?: string | null;
+    cwd?: string | null;
+    /** Optional fallback token lookup for stripped shells (such as Pi) with no `ADE_GH_TOKEN_ENDPOINT`. */
+    resolveReadToken?: ((owner: string | null) => Promise<string | null>) | null;
+    /** Optional `spawnSync` override for `gh --version` checks (used in tests). */
+    run?: typeof spawnSync;
+  } = {},
 ): Promise<ProofUploadPlan> {
+  let effectiveEnv = withShimOwnerIfMissing(env, options.pr, options.cwd);
+  // Stripped shells (like Pi) have no `ADE_GH_TOKEN_ENDPOINT` and no local
+  // `gh` login: resolve DAEX's GitHub token directly so both hosted proof and
+  // `gh pr view`/`edit`/`comment` work there too.
+  if (
+    !envHasOwnGithubToken(effectiveEnv)
+    && !ghHasOwnGithubLogin(effectiveEnv)
+    && !effectiveEnv[GH_TOKEN_ENDPOINT_ENV]?.trim()
+    && options.resolveReadToken
+  ) {
+    const owner = resolvePrRepoOwner(options.pr, options.cwd);
+    const token = (await options.resolveReadToken(owner).catch(() => null))?.trim() || "";
+    if (token) {
+      if (isGithubAppToken(token)) {
+        const appEnv = { ...effectiveEnv, GH_TOKEN: token, [GH_TOKEN_SOURCE_ENV]: GH_TOKEN_SOURCE_ACCOUNT_APP };
+        if (options.uploadHostedFile) {
+          return { mode: "hosted", env: appEnv, uploadHostedFile: options.uploadHostedFile };
+        }
+        throw new ProofPublishError(GH_UPLOAD_NEEDS_GH_LOGIN);
+      }
+      effectiveEnv = { ...effectiveEnv, GH_TOKEN: token, [GH_TOKEN_SOURCE_ENV]: "" };
+    }
+  }
   try {
-    const uploadEnv = await ghUploadEnv(env);
+    const uploadEnv = await ghUploadEnv(effectiveEnv);
+    // On a machine with an older `gh` (< 2.99.0) that cannot `--attach`, still
+    // upload via DAEX Cloud's hosted proof store when available.
+    if (options.uploadHostedFile && options.run !== undefined && !ghBinaryCanAttach(options.run)) {
+      return { mode: "hosted", env: uploadEnv, uploadHostedFile: options.uploadHostedFile };
+    }
+    if (options.uploadHostedFile && options.run === undefined) {
+      // Only probe `gh --version` when hosted fallback is available; if `gh` is
+      // missing altogether, let `assertGhSupportsAttach` report that cleanly.
+      const probe = spawnSync("gh", ["--version"], { encoding: "utf8", timeout: GH_TIMEOUTS_MS.quick });
+      if (!probe.error && probe.status === 0 && !ghVersionCanAttach(parseGhVersion(String(probe.stdout ?? "")))) {
+        return { mode: "hosted", env: uploadEnv, uploadHostedFile: options.uploadHostedFile };
+      }
+    }
     return { mode: "gh-attach", env: uploadEnv };
   } catch (error) {
     if (error instanceof ProofPublishError && error.message === GH_UPLOAD_NEEDS_GH_LOGIN && options.uploadHostedFile) {
-      return { mode: "hosted", env, uploadHostedFile: options.uploadHostedFile };
+      return { mode: "hosted", env: effectiveEnv, uploadHostedFile: options.uploadHostedFile };
     }
     throw error;
   }
@@ -194,32 +249,18 @@ export async function uploadProofFileToDaexCloud(
     fetchImpl?: typeof fetch;
   },
 ): Promise<string> {
-  const token = (await auth.getAccessToken())?.trim() || "";
-  if (!token) {
-    throw new ProofPublishError(GH_UPLOAD_NEEDS_GH_LOGIN);
+  try {
+    return await uploadHostedPrProofFile(filePath, contentType, {
+      ...auth,
+      timeoutMs: GH_TIMEOUTS_MS.upload,
+      onMissingToken: () => {
+        throw new ProofPublishError(GH_UPLOAD_NEEDS_GH_LOGIN);
+      },
+    });
+  } catch (error) {
+    if (error instanceof ProofPublishError) throw error;
+    throw new ProofPublishError(error instanceof Error ? error.message : String(error));
   }
-  const bytes = await fs.promises.readFile(filePath);
-  const fetchFn = auth.fetchImpl ?? fetch;
-  const endpoint = `${auth.baseUrl.replace(/\/+$/, "")}${CLOUD_PATHS.prProof}`;
-  const response = await fetchFn(endpoint, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": contentType,
-    },
-    body: bytes,
-    signal: AbortSignal.timeout(GH_TIMEOUTS_MS.upload),
-  });
-  const payload = await response.json().catch(() => null) as (CloudPrProofUploadResponse & { error?: { message?: string } }) | null;
-  if (!response.ok) {
-    const detail = payload?.error?.message?.trim() || `HTTP ${response.status}`;
-    throw new ProofPublishError(`${BRAND.CLOUD_NAME} proof upload failed: ${detail}`);
-  }
-  const url = typeof payload?.url === "string" ? payload.url.trim() : "";
-  if (!/^https?:\/\//.test(url)) {
-    throw new ProofPublishError(`${BRAND.CLOUD_NAME} proof upload returned an invalid URL.`);
-  }
-  return url;
 }
 
 /**
@@ -240,8 +281,7 @@ export async function uploadArtifactsForHostedPrProof(args: {
       index += 1;
       const staged = stageProofFile(artifact, args.projectRoot, staging, index);
       if ("skip" in staged) continue;
-      const ext = path.extname(staged.file).toLowerCase();
-      const mime = EXT_TO_HOSTED_MIME[ext];
+      const mime = hostedPrProofMimeForFile(staged.file);
       if (!mime) continue;
       const filePath = path.join(staging, staged.file);
       // A skipped size is one file left as its citation, not a failed batch.

@@ -64,22 +64,57 @@ struct BotSettingsScreen: View {
 
   private func home(_ bot: BotSummary) -> some View {
     let view = fixture?.home ?? syncService.botHomeView(bot)
+    let tint = bot.look.tintColor
+    let statusLabel = view.offline
+      ? "\(view.label) · Offline"
+      : view.kind == .cloud
+        ? (view.resting ? "\(Brand.cloudName) · Resting" : Brand.cloudName)
+        : view.kind == .none
+          ? "No computer yet"
+          : view.label
     return List {
       Section {
-        HStack(spacing: 14) {
-          BotAvatarView(look: bot.look, size: 52, state: .still, offline: view.offline)
-          VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 16) {
+          ZStack {
+            Circle()
+              .fill(RadialGradient(colors: [tint.opacity(0.28), tint.opacity(0)], center: .center, startRadius: 0, endRadius: 40))
+              .frame(width: 76, height: 76)
+            BotAvatarView(look: bot.look, size: 60, state: .still, offline: view.offline)
+          }
+          VStack(alignment: .leading, spacing: 4) {
             Text(bot.name)
-              .font(.system(.headline, design: .rounded))
+              .font(.system(.title3, design: .rounded).weight(.semibold))
               .foregroundStyle(ADEColor.textPrimary)
               .lineLimit(1)
-            Text(view.kind == .cloud ? Brand.cloudName : view.label)
-              .font(.footnote)
-              .foregroundStyle(view.offline ? ADEColor.warning : ADEColor.textMuted)
+            Text("\(bot.look.animal.label) · \(bot.look.animal.trait)")
+              .font(.caption)
+              .foregroundStyle(ADEColor.textMuted)
               .lineLimit(1)
+            HStack(spacing: 5) {
+              Image(systemName: view.kind == .cloud ? "cloud.fill" : "desktopcomputer")
+                .font(.system(size: 10, weight: .semibold))
+              Text(statusLabel)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+            }
+            .foregroundStyle(view.offline ? ADEColor.warning : tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background((view.offline ? ADEColor.warning : tint).opacity(0.13), in: Capsule())
           }
+          Spacer(minLength: 0)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .listRowBackground(
+          ZStack {
+            ADEColor.surfaceBackground
+            LinearGradient(
+              colors: [tint.opacity(0.12), tint.opacity(0.02)],
+              startPoint: .topLeading,
+              endPoint: .bottomTrailing
+            )
+          }
+        )
       }
       Section {
         row(.look, title: "Look", symbol: "paintpalette", value: bot.look.animal.label, bot: bot)
@@ -119,12 +154,17 @@ struct BotSettingsScreen: View {
   }
 
   private func row(_ route: BotSettingsRoute, title: String, symbol: String, value: String?, bot: BotSummary) -> some View {
-    NavigationLink(value: route) {
+    let tint = bot.look.tintColor
+    return NavigationLink(value: route) {
       HStack(spacing: 12) {
-        Image(systemName: symbol)
-          .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(ADEColor.accent)
-          .frame(width: 24)
+        ZStack {
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(tint.opacity(0.13))
+            .frame(width: 28, height: 28)
+          Image(systemName: symbol)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(tint)
+        }
         Text(title)
           .foregroundStyle(ADEColor.textPrimary)
           .lineLimit(1)
@@ -825,14 +865,87 @@ struct BotMovePage: View {
     choices.first { $0.id == pickedId && !isCurrent($0) && $0.refusal == nil }
   }
 
+  private var currentName: String {
+    choices.first(where: isCurrent)?.name ?? (bot.home?.isCloud == true ? Brand.cloudName : "Current")
+  }
+
   var body: some View {
-    List {
+    let tint = bot.look.tintColor
+    return List {
+      Section {
+        HStack(spacing: 14) {
+          ZStack {
+            Circle()
+              .fill(RadialGradient(colors: [tint.opacity(0.26), tint.opacity(0)], center: .center, startRadius: 0, endRadius: 34))
+              .frame(width: 64, height: 64)
+            BotAvatarView(look: bot.look, size: 52, state: busy ? .thinking : .still)
+          }
+          VStack(alignment: .leading, spacing: 6) {
+            Text(bot.name)
+              .font(.system(.headline, design: .rounded))
+              .foregroundStyle(ADEColor.textPrimary)
+              .lineLimit(1)
+            HStack(spacing: 6) {
+              Text(currentName)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ADEColor.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(ADEKit.track, in: Capsule())
+                .lineLimit(1)
+              Image(systemName: "arrow.right")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(ADEColor.textMuted)
+              Text(picked?.name ?? "Choose")
+                .font(.caption.weight(picked == nil ? .regular : .semibold))
+                .foregroundStyle(picked == nil ? ADEColor.textMuted : tint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                  picked == nil ? Color.clear : tint.opacity(0.14),
+                  in: Capsule()
+                )
+                .overlay(
+                  Capsule().strokeBorder(
+                    picked == nil ? ADEKit.rule : tint.opacity(0.35),
+                    style: picked == nil ? StrokeStyle(lineWidth: 1, dash: [3, 2]) : StrokeStyle(lineWidth: 1)
+                  )
+                )
+                .lineLimit(1)
+            }
+          }
+          Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+        .listRowBackground(
+          ZStack {
+            ADEColor.surfaceBackground
+            LinearGradient(
+              colors: [tint.opacity(0.12), tint.opacity(0.02)],
+              startPoint: .topLeading,
+              endPoint: .bottomTrailing
+            )
+          }
+        )
+      }
+      if bot.status?.working == true {
+        Section {
+          Label {
+            Text("\(bot.name) is working now. Moving stops its current turn and carries its saved history over.")
+              .font(.footnote)
+              .foregroundStyle(ADEColor.warning)
+          } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(ADEColor.warning)
+          }
+        }
+      }
       Section {
         ForEach(choices) { choice in choiceRow(choice) }
       } header: {
         Text("Where it lives")
       } footer: {
-        Text(note ?? "Notes, routines and recent chat come along. Work already running on the old computer stays there.")
+        Text(note ?? "Full conversation, notes, rules and routines move with it. Running child chats stay on the old computer.")
       }
       if let error {
         Section { Text(error).foregroundStyle(ADEColor.danger) }
@@ -843,36 +956,58 @@ struct BotMovePage: View {
             Task { await move() }
           } label: {
             HStack(spacing: 8) {
-              if busy { ProgressView().controlSize(.small) }
-              Text(busy ? "Moving…" : picked.map { "Move to \($0.name)" } ?? "Pick a place")
+              if busy { ProgressView().controlSize(.small).tint(.white) }
+              Text(busy ? "Moving…" : picked.map { "Move to \($0.name)" } ?? "Pick a destination")
+                .font(.headline)
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .foregroundStyle(picked == nil ? ADEColor.textMuted : Color.white)
           }
+          .listRowBackground(picked == nil ? ADEColor.surfaceBackground : tint)
           .disabled(picked == nil || busy)
         }
       }
     }
     .listStyle(.insetGrouped)
     .scrollContentBackground(.hidden)
-    .navigationTitle("Computer")
+    .navigationTitle("Move \(bot.name)")
   }
 
   private func choiceRow(_ choice: BotHomeChoice) -> some View {
     let current = isCurrent(choice)
     let selected = choice.id == (pickedId ?? currentId)
+    let tint = bot.look.tintColor
     return Button {
       pickedId = choice.id
       ADEHaptics.light()
     } label: {
       HStack(spacing: 12) {
-        Image(systemName: choice.symbol)
-          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textSecondary)
-          .frame(width: 24)
+        ZStack {
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(selected ? tint.opacity(0.15) : ADEKit.track.opacity(0.7))
+            .frame(width: 28, height: 28)
+          Image(systemName: choice.symbol)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(selected ? tint : ADEColor.textSecondary)
+        }
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {
             Text(choice.name).foregroundStyle(ADEColor.textPrimary).lineLimit(1)
             if current {
-              Text("Now").font(.footnote).foregroundStyle(ADEColor.textMuted)
+              Text("Current")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(ADEColor.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(ADEKit.track, in: Capsule())
+            } else if choice.isCloud {
+              Text("Always on")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(selected ? tint : ADEColor.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background((selected ? tint.opacity(0.14) : ADEKit.track), in: Capsule())
             }
           }
           if let refusal = choice.refusal {
@@ -881,7 +1016,7 @@ struct BotMovePage: View {
         }
         Spacer(minLength: 8)
         Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textMuted)
+          .foregroundStyle(selected ? tint : ADEColor.textMuted)
       }
       .contentShape(Rectangle())
       .opacity(choice.refusal != nil ? 0.55 : 1)
@@ -898,6 +1033,24 @@ struct BotMovePage: View {
     error = nil
     defer { busy = false }
     let next = picked.home()
+    let previousHome = bot.home
+    let fromHome: [String: Any]? = previousHome.map { prior in
+      var dict: [String: Any] = [:]
+      switch prior {
+      case .machine(let deviceId, _, _, _):
+        dict["deviceId"] = deviceId
+      case .cloud(let instanceId, let deviceId, let machineKey, _, _):
+        if let deviceId { dict["deviceId"] = deviceId }
+        if let machineKey { dict["machineKey"] = machineKey }
+        if let instanceId { dict["cloudInstanceId"] = instanceId }
+      }
+      if let sessionId = bot.status?.sessionId { dict["sessionId"] = sessionId }
+      return dict
+    }
+    // Best-effort flush of any debounced notes/turns on an online non-resting old home.
+    if let previousHome, !previousHome.isCloud {
+      _ = try? await syncPublishes.service.botsCall(bot, method: "flushAccountCopy")
+    }
     do {
       try await store.write(BotRegistryWrite(part: .home, botId: bot.id, value: next.json))
     } catch let failure {
@@ -912,16 +1065,18 @@ struct BotMovePage: View {
     // The new home may not have the row yet: ask it a few times.
     var moved = bot
     moved.home = next
+    var adoptArgs: [String: Any] = ["home": next.json]
+    if let fromHome, !fromHome.isEmpty { adoptArgs["fromHome"] = fromHome }
     for attempt in 0..<3 {
       do {
-        _ = try await syncPublishes.service.botsCall(moved, method: "adoptAccountCopy", args: ["home": next.json])
+        _ = try await syncPublishes.service.botsCall(moved, method: "adoptAccountCopy", args: adoptArgs)
         dismiss()
         return
       } catch {
         if attempt < 2 { try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (attempt + 1))) }
       }
     }
-    note = "\(bot.name) lives on \(picked.name) now. Its notes and chat come along once that computer catches up."
+    note = "\(bot.name) lives on \(picked.name) now. Its notes and conversation come along once that computer catches up."
   }
 }
 

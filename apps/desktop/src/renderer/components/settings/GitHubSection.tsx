@@ -17,6 +17,7 @@ import {
 } from "@phosphor-icons/react";
 import { getGitHubTokenAccessState, REQUIRED_GITHUB_CLASSIC_SCOPES } from "../../../shared/githubScopes";
 import { GitHubAppInstallPanel } from "../github/GitHubAppInstallPanel";
+import { GitHubAppRepoDiagnostics } from "../github/GitHubAppRepoDiagnostics";
 import {
   describeGithubPatVerification,
   describeGithubAuthFailure,
@@ -72,6 +73,7 @@ import "./IntegrationsSettings.css";
 import { Banner } from "../ui/notice";
 import { confirmDialog } from "../ui/dialog";
 import { plainErrorText } from "../../lib/plainError";
+import { isUnsupportedAdeActionError } from "../../../shared/codedError";
 import { requirePin } from "../../state/repositoryScope";
 import { onAccountScopeChange } from "../../state/accountScopedStorage";
 import { BRAND } from "../../../shared/brand";
@@ -124,11 +126,12 @@ export function GitHubSection() {
   const [statusError, setStatusError] = useState<string | null>(null);
   const [githubTokenDraft, setGithubTokenDraft] = useState("");
   const [githubBusy, setGithubBusy] = useState(false);
+  const [diagnosticsRefreshNonce, setDiagnosticsRefreshNonce] = useState(0);
   const [showPatSetup, setShowPatSetup] = useState(false);
   const [transcriptGistsEnabled, setTranscriptGistsEnabled] = useState(false);
   // Every read and write below goes to this page's machine: its credential
   // store, its gh login, its App authorization.
-  const { pin, machineId, isThisMachine } = useSettingsMachineScope();
+  const { pin, machineId, isThisMachine, machineName } = useSettingsMachineScope();
   // The App row in the ladder below reports why the App credential is idle, and
   // only this status can tell a paused renewal from a dead authorization. Shared
   // with the install panel on this same page, which is where it is disconnected.
@@ -280,10 +283,35 @@ export function GitHubSection() {
       .finally(() => setGithubBusy(false));
   };
 
+  const setAccountCredentialOnComputer = window.ade.github.setAccountCredentialOnComputer;
+  const handleAccountCredentialOnComputer = async (kind: "gh" | "pat", enabled: boolean) => {
+    if (!setAccountCredentialOnComputer) return;
+    const where = isThisMachine ? "this computer" : (machineName?.trim() || "this computer");
+    const label = kind === "gh" ? "GitHub CLI sign-in" : "GitHub token";
+    setGithubBusy(true);
+    setAccountCredentialOnComputer({ kind, enabled }, pin)
+      .then((status) => {
+        setGithubStatus(status);
+        showToast({
+          tone: "success",
+          title: enabled ? `Using your account's ${label} on ${where}` : `Turned off on ${where}`,
+          message: enabled ? undefined : `Your other computers and ${BRAND.CLOUD_NAME} keep using it.`,
+        });
+      })
+      .catch((err) => showToast({
+        tone: "error",
+        title: "GitHub action failed",
+        message: isUnsupportedAdeActionError(err)
+          ? `Update ${BRAND.NAME} there to change this.`
+          : plainErrorText(err, "Try again in a moment."),
+      }))
+      .finally(() => setGithubBusy(false));
+  };
+
   const handleRemovePatFromAccount = async () => {
     const confirmed = await confirmDialog({
       title: `Remove the token from your ${BRAND.NAME} account?`,
-      message: "It is removed from this computer and from your other computers. A token pasted on another computer stays there.",
+      message: `Every computer that uses it through your account stops, ${BRAND.CLOUD_NAME} computers too. A token pasted on another computer stays there.`,
       confirmLabel: "Remove from my account",
       destructive: true,
     });
@@ -292,6 +320,7 @@ export function GitHubSection() {
 
   const handleRefreshStatus = () => {
     setGithubBusy(true);
+    setDiagnosticsRefreshNonce((value) => value + 1);
     void Promise.all([readStatus(true), refreshGithubConnectMode(), refreshGithubAccountApp()]).finally(() => setGithubBusy(false));
   };
 
@@ -309,15 +338,15 @@ export function GitHubSection() {
     accountAppStatus: accountAppUi.status,
     accountAppLoaded: accountAppUi.loaded,
     machineAccountApp: githubStatus?.accountApp ?? null,
-    machineCannotUseAccountApp: !isThisMachine && githubStatus != null && githubStatus.accountApp == null,
+    machineCannotUseAccountApp: !isThisMachine && pin != null && githubStatus != null && githubStatus.accountApp == null,
   });
   const effectiveAccountApp = resolvedAccountAxis.accountAppSummary;
   const accountFlowActive = resolvedAccountAxis.source === "account" && resolvedAccountAxis.state !== "checking";
-  const credentialStates = selectGithubSignInRows(githubStatus?.credentialStates ?? [], accountFlowActive);
   const accountCredentials = githubStatus?.accountCredentials ?? null;
+  const credentialStates = selectGithubSignInRows(githubStatus?.credentialStates ?? [], accountFlowActive, accountCredentials);
   // An older remote runtime reports no credential chain. The token row still
   // has to be there, since it is where a token is added, replaced or removed.
-  const allSignInRows: GitHubCredentialState[] = githubStatus && !credentialStates.some((credential) => credential.source === "pat")
+  const rowsWithPat: GitHubCredentialState[] = githubStatus && !credentialStates.some((credential) => credential.source === "pat")
     ? [...credentialStates, {
       source: "pat",
       available: githubStatus.tokenStored === true,
@@ -328,6 +357,23 @@ export function GitHubSection() {
       rateLimit: null,
     }]
     : credentialStates;
+  // When this computer opted out of the account's shared `gh` login, keep a row
+  // visible so the person can turn it back on (never a one-way door).
+  const allSignInRows: GitHubCredentialState[] = githubStatus
+    && accountCredentials?.ghOffHere
+    && accountCredentials.ghAvailableInAccount
+    && !accountCredentials.isCloudComputer
+    && !rowsWithPat.some((credential) => credential.source === "account_gh")
+    ? [...rowsWithPat, {
+      source: "account_gh",
+      available: false,
+      capabilities: ["read", "write"],
+      activeFor: [],
+      state: "unavailable",
+      failure: null,
+      rateLimit: null,
+    }]
+    : rowsWithPat;
   const signInRows = visibleGithubSignInRows(allSignInRows, connectMode.mode, githubStatus?.patTokenStored === true);
   const activeReadCredential = credentialStates.find((credential) => credential.activeFor.includes("read")) ?? null;
   const effectiveWriteAuthSource = githubStatus?.writeAuthSource
@@ -768,10 +814,11 @@ export function GitHubSection() {
               const active = credential.activeFor.length > 0;
               const badge = isPat && cliOnly && !active
                 ? { label: "Saved · unused", tone: "neutral" as const }
-                : credentialStateBadge(credential, outage != null, appAccount, effectiveAccountApp);
-              const account = accountLine(credential, accountCredentials, githubStatus?.patTokenStored === true, hasMissingScopes);
+                : credentialStateBadge(credential, outage != null, appAccount, effectiveAccountApp, accountCredentials);
+              const account = accountLine(credential, accountCredentials, githubStatus?.patTokenStored === true, hasMissingScopes, { isThisMachine, machineName });
               // An older runtime has no gh sharing action; its account line has no button.
-              const accountAction = account && (account.action === "remove-pat" || setGhAccountSharing) ? account.action : null;
+              const accountAction = account?.action && (account.action === "remove-pat" || setGhAccountSharing) ? account.action : null;
+              const computerAction = account?.computerAction && setAccountCredentialOnComputer ? account.computerAction : null;
               return (
                 <div key={credential.source} className="ade-ig-method" data-active={active ? "true" : undefined}>
                   <span className="ade-ig-method-icon" aria-hidden>{credentialSourceIcon(credential.source)}</span>
@@ -797,21 +844,37 @@ export function GitHubSection() {
                   {account ? (
                     <div className="ade-ig-method-extra">
                       <p className="ade-ig-note ade-ig-account-line">
-                        <span>{account.note}</span>
-                        {accountAction ? (
-                          <button
-                            type="button"
-                            className="ade-modern-btn"
-                            data-variant={accountAction === "share-gh" ? undefined : "ghost"}
-                            data-size="sm"
-                            disabled={githubBusy}
-                            onClick={() => {
-                              if (accountAction === "remove-pat") void handleRemovePatFromAccount();
-                              else void handleGhAccountSharing(accountAction === "share-gh");
-                            }}
-                          >
-                            {accountAction === "share-gh" ? "Share with my account" : "Remove from my account"}
-                          </button>
+                        <span className="ade-ig-account-copy">{account.note}{account.updateNotice ? ` ${account.updateNotice}` : ""}</span>
+                        {(computerAction || accountAction) ? (
+                          <span className="ade-ig-account-actions">
+                            {computerAction ? (
+                              <button
+                                type="button"
+                                className="ade-modern-btn"
+                                data-variant={computerAction.enabled ? undefined : "ghost"}
+                                data-size="sm"
+                                disabled={githubBusy}
+                                onClick={() => void handleAccountCredentialOnComputer(computerAction.kind, computerAction.enabled)}
+                              >
+                                {computerAction.label}
+                              </button>
+                            ) : null}
+                            {accountAction ? (
+                              <button
+                                type="button"
+                                className="ade-modern-btn"
+                                data-variant={accountAction === "share-gh" ? undefined : "ghost"}
+                                data-size="sm"
+                                disabled={githubBusy}
+                                onClick={() => {
+                                  if (accountAction === "remove-pat") void handleRemovePatFromAccount();
+                                  else void handleGhAccountSharing(accountAction === "share-gh");
+                                }}
+                              >
+                                {accountAction === "share-gh" ? "Share with my account" : "Remove from my account"}
+                              </button>
+                            ) : null}
+                          </span>
                         ) : null}
                       </p>
                       {account.command ? <code className="ade-int-command" style={{ marginTop: 0 }}>{account.command}</code> : null}
@@ -841,11 +904,31 @@ export function GitHubSection() {
           <GitHubAppInstallPanel
             pin={pin}
             accountApp={githubStatus?.accountApp ?? null}
-            machineCannotUseAccountApp={!isThisMachine && githubStatus != null && githubStatus.accountApp == null}
+            machineCannotUseAccountApp={!isThisMachine && pin != null && githubStatus != null && githubStatus.accountApp == null}
             onAccountAppChanged={handleRefreshStatus}
           />
         )}
       </IntegrationColumns>
+
+      {!cliOnly ? (
+        <GitHubAppRepoDiagnostics
+          appConnected={accountAppUi.connected}
+          activeRepo={githubStatus?.repo ?? null}
+          activeRepoProbeFailed={repoProbeFailed}
+          fallbackSignIn={(() => {
+            const healthy = (source: "gh" | "account_gh" | "pat" | "environment") =>
+              (githubStatus?.credentialStates ?? []).some((c) => c.source === source && c.available && c.state !== "cooldown");
+            if (effectiveWriteAuthSource === "gh" || effectiveWriteAuthSource === "account_gh" || healthy("gh") || healthy("account_gh")) {
+              return "gh";
+            }
+            if (effectiveWriteAuthSource === "pat" || effectiveWriteAuthSource === "environment" || healthy("pat") || healthy("environment")) {
+              return "token";
+            }
+            return null;
+          })()}
+          refreshNonce={diagnosticsRefreshNonce}
+        />
+      ) : null}
     </IntegrationPage>
   );
 }

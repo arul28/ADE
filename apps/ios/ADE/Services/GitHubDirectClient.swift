@@ -164,17 +164,27 @@ struct GitHubAppInstallationGrant: Equatable {
     "pull_requests": "write",
     "issues": "write",
   ]
-  static let notInstalled = GitHubAppInstallationGrant(installed: false, installationId: nil, accountType: nil, permissions: [:], manageUrl: nil)
+  static let notInstalled = GitHubAppInstallationGrant(
+    installed: false,
+    installationId: nil,
+    accountType: nil,
+    permissions: [:],
+    repositorySelection: nil,
+    suspended: false,
+    manageUrl: nil
+  )
 
   let installed: Bool
   let installationId: Int?
   let accountType: String?
   let permissions: [String: String]
+  let repositorySelection: String?
+  let suspended: Bool
   let manageUrl: String?
 
   /// The required rights the installation does not grant yet.
   var missingPermissions: [String] {
-    guard installed else { return [] }
+    guard installed, !suspended else { return [] }
     return Self.requiredPermissions.keys.sorted().filter { permission in
       let granted = permissions[permission]
       return Self.requiredPermissions[permission] == "read" ? (granted != "read" && granted != "write") : granted != "write"
@@ -201,20 +211,147 @@ struct GitHubAppInstallationGrant: Equatable {
         else if level == "admin" { permissions[permission] = "write" }
       }
       let type = account["type"] as? String
+      let selection = installation["repository_selection"] as? String
+      let suspended = (installation["suspended_at"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
       let manageUrl = id.map { id in
         type == "Organization"
           ? "https://github.com/organizations/\(login.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? login)/settings/installations/\(id)"
           : "https://github.com/settings/installations/\(id)"
       }
-      return GitHubAppInstallationGrant(installed: true, installationId: id, accountType: type, permissions: permissions, manageUrl: manageUrl)
+      return GitHubAppInstallationGrant(
+        installed: true,
+        installationId: id,
+        accountType: type,
+        permissions: permissions,
+        repositorySelection: selection == "all" || selection == "selected" ? selection : nil,
+        suspended: suspended,
+        manageUrl: manageUrl
+      )
     }
     return .notInstalled
   }
 }
 
+enum GitHubAppRepoPermissionCause: String, Equatable {
+  case appNotInstalled = "app_not_installed"
+  case repoNotSelected = "repo_not_selected"
+  case missingPermissions = "missing_permissions"
+  case orgApprovalPending = "org_approval_pending"
+  case installationSuspended = "installation_suspended"
+}
+
+struct GitHubAppRepoPermissionIssue: Equatable, Identifiable {
+  let owner: String
+  let name: String
+  let fullName: String
+  let cause: GitHubAppRepoPermissionCause
+  let accountType: String?
+  let installationId: Int?
+  let missingPermissions: [String]
+  let fixUrl: String
+
+  var id: String { fullName.lowercased() }
+}
+
+struct GitHubDirectRepositoriesDiagnosis: Equatable {
+  let checkedCount: Int
+  let issues: [GitHubAppRepoPermissionIssue]
+  let incomplete: Bool
+}
+
+let githubAppInstallURLString = "https://github.com/apps/daex/installations/new"
+let githubInstallationsSettingsURLString = "https://github.com/settings/installations"
+
+/// Checks a batch of repositories against the App's installations and, for
+/// `repository_selection == "selected"`, its selected-repositories list (which
+/// catches both private and public excluded repos). Pure.
+func githubDiagnoseRepositoriesAccess(
+  repos: [GitHubDirectRepoRef],
+  installations: Any?,
+  selectedReposByInstallation: [Int: (fullNames: Set<String>, truncated: Bool)],
+  installationsTruncated: Bool = false,
+  installUrl: String = githubAppInstallURLString,
+  manageFallbackUrl: String = githubInstallationsSettingsURLString
+) -> GitHubDirectRepositoriesDiagnosis {
+  var issues: [GitHubAppRepoPermissionIssue] = []
+  var incomplete = false
+
+  for repo in repos {
+    let fullName = "\(repo.owner)/\(repo.name)"
+    let grant = GitHubAppInstallationGrant.forOwner(installations, owner: repo.owner)
+    if !grant.installed {
+      if installationsTruncated {
+        incomplete = true
+        continue
+      }
+      issues.append(GitHubAppRepoPermissionIssue(
+        owner: repo.owner,
+        name: repo.name,
+        fullName: fullName,
+        cause: .appNotInstalled,
+        accountType: nil,
+        installationId: nil,
+        missingPermissions: [],
+        fixUrl: installUrl
+      ))
+      continue
+    }
+    let manageUrl = grant.manageUrl ?? manageFallbackUrl
+    if grant.suspended {
+      issues.append(GitHubAppRepoPermissionIssue(
+        owner: repo.owner,
+        name: repo.name,
+        fullName: fullName,
+        cause: .installationSuspended,
+        accountType: grant.accountType,
+        installationId: grant.installationId,
+        missingPermissions: [],
+        fixUrl: manageUrl
+      ))
+      continue
+    }
+    if grant.repositorySelection == "selected", let installationId = grant.installationId {
+      let selected = selectedReposByInstallation[installationId]
+      let inSelected = selected?.fullNames.contains(fullName.lowercased()) ?? false
+      if !inSelected {
+        if selected?.truncated == true {
+          incomplete = true
+        } else {
+          issues.append(GitHubAppRepoPermissionIssue(
+            owner: repo.owner,
+            name: repo.name,
+            fullName: fullName,
+            cause: .repoNotSelected,
+            accountType: grant.accountType,
+            installationId: grant.installationId,
+            missingPermissions: [],
+            fixUrl: manageUrl
+          ))
+          continue
+        }
+      }
+    }
+    let missing = grant.missingPermissions
+    if !missing.isEmpty {
+      issues.append(GitHubAppRepoPermissionIssue(
+        owner: repo.owner,
+        name: repo.name,
+        fullName: fullName,
+        cause: grant.accountType == "Organization" ? .orgApprovalPending : .missingPermissions,
+        accountType: grant.accountType,
+        installationId: grant.installationId,
+        missingPermissions: missing,
+        fixUrl: manageUrl
+      ))
+    }
+  }
+
+  return GitHubDirectRepositoriesDiagnosis(checkedCount: repos.count, issues: issues, incomplete: incomplete)
+}
+
 /// Which state a repository is in for the person (spec section 5). Pure.
 /// Order: no installation (or a public repository read without one), then a
-/// repository that does not answer, then rights not accepted.
+/// suspended or unreachable repository, then rights not accepted.
 func githubDiagnoseRepositoryAccess(
   repo: GitHubDirectRepoRef,
   grant: GitHubAppInstallationGrant,
@@ -228,6 +365,9 @@ func githubDiagnoseRepositoryAccess(
       return GitHubDirectError(kind: .appNotInstalled, owner: repo.owner, name: repo.name, reason: "read_only")
     }
     return GitHubDirectError(kind: .appNotInstalled, owner: repo.owner, name: repo.name)
+  }
+  if grant.suspended {
+    return GitHubDirectError(kind: .repoNotReachable, owner: repo.owner, name: repo.name, reason: "installation_suspended", manageUrl: grant.manageUrl, accountType: grant.accountType)
   }
   if !answered {
     return GitHubDirectError(kind: .repoNotReachable, owner: repo.owner, name: repo.name, sso: sso, manageUrl: grant.manageUrl, accountType: grant.accountType)
@@ -331,6 +471,7 @@ final class GitHubDirectClient {
   /// joins a new read nor fills the cache.
   private var signInEpoch = 0
   private var diagnoses: [String: (at: Date, error: GitHubDirectError?)] = [:]
+  private var batchDiagnoses: [String: (at: Date, diagnosis: GitHubDirectRepositoriesDiagnosis)] = [:]
   private var rateLimit: (limit: Int, remaining: Int, resetAt: Date?)?
   private var blockedUntil: Date?
   private let session: URLSession
@@ -340,6 +481,8 @@ final class GitHubDirectClient {
   var preview: GitHubDirectPreviewAnswers?
   /// Fixture screens: canned folders, files and commits (`CloudAtRestPreviews.swift`).
   var contentsPreview: GitHubContentsPreviewAnswers?
+  /// Fixture screens: canned batch repository permission diagnostics for Settings › Integrations › GitHub.
+  var repoDiagnosticsPreview: Result<GitHubDirectRepositoriesDiagnosis, GitHubDirectError>?
 #endif
 
   init() {
@@ -360,6 +503,7 @@ final class GitHubDirectClient {
     pages = [:]
     pageOrder = []
     diagnoses = [:]
+    batchDiagnoses = [:]
     blockedUntil = nil
     // The rate limit belongs to the GitHub user of the sign-in that ends here.
     rateLimit = nil
@@ -368,6 +512,7 @@ final class GitHubDirectClient {
   /// The person changed the App's installations on GitHub.
   func forgetInstallations() {
     diagnoses = [:]
+    batchDiagnoses = [:]
   }
 
   /// When background reads may run again, or nil when they may run now.
@@ -451,11 +596,96 @@ final class GitHubDirectClient {
     }
   }
 
+  func listPullFiles(_ repo: GitHubDirectRepoRef, number: Int) async -> Result<(files: [PrFile], truncated: Bool), GitHubDirectError> {
+    #if DEBUG
+    if let preview { return .success((preview.files, false)) }
+    #endif
+    return await read(repo: repo, background: false) { token, scope in
+      let items = try await self.list(
+        path: "/repos/\(repo.owner)/\(repo.name)/pulls/\(number)/files",
+        query: ["per_page": "100"],
+        maxPages: Self.sublistMaxPages,
+        token: token,
+        scope: scope,
+        repo: repo
+      )
+      return .success((items.items.compactMap(Self.pullFile), items.truncated))
+    }
+  }
+
   /// The repositories the GitHub sign-in can see, most recently pushed first.
   func listRepositories() async -> Result<[GitHubDirectRepository], GitHubDirectError> {
     await read(repo: nil, background: false) { token, scope in
       let items = try await self.list(path: "/user/repos", query: ["per_page": "100", "sort": "pushed"], maxPages: Self.listMaxPages, token: token, scope: scope, repo: nil)
       return .success(items.items.compactMap(Self.repository))
+    }
+  }
+
+  /// Checks which of the person's DAEX project repositories the GitHub App
+  /// cannot work with due to missing installation, selection, permissions,
+  /// org approval, or suspension. Reuses ETag and 5-minute TTL caches.
+  func diagnoseRepositories(_ repos: [GitHubDirectRepoRef], force: Bool = false) async -> Result<GitHubDirectRepositoriesDiagnosis, GitHubDirectError> {
+    #if DEBUG
+    if let repoDiagnosticsPreview { return repoDiagnosticsPreview }
+    #endif
+    var seen: Set<String> = []
+    var unique: [GitHubDirectRepoRef] = []
+    var reposTruncated = false
+    for repo in repos {
+      if seen.contains(repo.key) { continue }
+      if unique.count >= 500 {
+        reposTruncated = true
+        continue
+      }
+      seen.insert(repo.key)
+      unique.append(repo)
+    }
+    guard !unique.isEmpty else {
+      return .success(GitHubDirectRepositoriesDiagnosis(checkedCount: 0, issues: [], incomplete: reposTruncated))
+    }
+    return await read(repo: nil, background: false) { token, scope in
+      let cacheKey = "\(scope)\n\(reposTruncated ? "1" : "0")\n" + unique.map(\.key).sorted().joined(separator: "\n")
+      if !force, let cached = self.batchDiagnoses[cacheKey], Date().timeIntervalSince(cached.at) < Self.diagnosisTTL {
+        return .success(cached.diagnosis)
+      }
+      let installationsResult = try await self.list(path: "/user/installations", query: ["per_page": "100"], maxPages: 3, token: token, scope: scope, repo: nil)
+      let installationsPayload: [String: Any] = ["installations": installationsResult.items]
+      var selectedInstallIds: Set<Int> = []
+      for repo in unique {
+        let grant = GitHubAppInstallationGrant.forOwner(installationsPayload, owner: repo.owner)
+        if grant.installed, !grant.suspended, grant.repositorySelection == "selected", let id = grant.installationId {
+          selectedInstallIds.insert(id)
+        }
+      }
+      var selectedByInstallation: [Int: (fullNames: Set<String>, truncated: Bool)] = [:]
+      for installationId in selectedInstallIds.sorted() {
+        let reposResult = try await self.list(
+          path: "/user/installations/\(installationId)/repositories",
+          query: ["per_page": "100"],
+          maxPages: Self.listMaxPages,
+          token: token,
+          scope: scope,
+          repo: nil
+        )
+        var names: Set<String> = []
+        for entry in reposResult.items {
+          if let dict = entry as? [String: Any], let fullName = dict["full_name"] as? String {
+            names.insert(fullName.lowercased())
+          }
+        }
+        selectedByInstallation[installationId] = (names, reposResult.truncated)
+      }
+      let baseDiagnosis = githubDiagnoseRepositoriesAccess(
+        repos: unique,
+        installations: installationsPayload,
+        selectedReposByInstallation: selectedByInstallation,
+        installationsTruncated: installationsResult.truncated
+      )
+      let diagnosis = reposTruncated && !baseDiagnosis.incomplete
+        ? GitHubDirectRepositoriesDiagnosis(checkedCount: baseDiagnosis.checkedCount, issues: baseDiagnosis.issues, incomplete: true)
+        : baseDiagnosis
+      self.batchDiagnoses[cacheKey] = (Date(), diagnosis)
+      return .success(diagnosis)
     }
   }
 
@@ -573,6 +803,10 @@ final class GitHubDirectClient {
         items.append(contentsOf: array)
       } else if let runs = (json as? [String: Any])?["check_runs"] as? [Any] {
         items.append(contentsOf: runs)
+      } else if let installations = (json as? [String: Any])?["installations"] as? [Any] {
+        items.append(contentsOf: installations)
+      } else if let repositories = (json as? [String: Any])?["repositories"] as? [Any] {
+        items.append(contentsOf: repositories)
       }
       url = page.next
     }
@@ -760,6 +994,18 @@ final class GitHubDirectClient {
       path: kind == "review" ? object["path"] as? String : nil,
       line: kind == "review" ? ((object["line"] as? NSNumber) ?? (object["original_line"] as? NSNumber))?.intValue : nil,
       htmlUrl: object["html_url"] as? String
+    )
+  }
+
+  private static func pullFile(_ value: Any) -> PrFile? {
+    guard let object = value as? [String: Any], let filename = object["filename"] as? String else { return nil }
+    return PrFile(
+      filename: filename,
+      status: object["status"] as? String ?? "modified",
+      additions: (object["additions"] as? NSNumber)?.intValue ?? 0,
+      deletions: (object["deletions"] as? NSNumber)?.intValue ?? 0,
+      patch: object["patch"] as? String,
+      previousFilename: object["previous_filename"] as? String
     )
   }
 

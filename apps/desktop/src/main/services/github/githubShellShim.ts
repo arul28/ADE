@@ -73,6 +73,14 @@ export const GH_SHIM_OWNER_ENV = "ADE_GH_SHIM_OWNER";
  */
 export const GH_TOKEN_USE_UPLOAD = "upload";
 /**
+ * The endpoint's `use` for git HTTPS credentials (`git-credential-ade-github`).
+ * Unlike `gh` (where read rights are enough for read commands), git pushes need
+ * `contents: write` on the owner's App installation, else the account's `gh`
+ * login copy or saved PAT.
+ */
+export const GH_TOKEN_USE_GIT = "git";
+export type GithubShellTokenUse = typeof GH_TOKEN_USE_UPLOAD | typeof GH_TOKEN_USE_GIT;
+/**
  * `gh auth` commands the shims run without ADE's token:
  * gh refuses to save, switch or remove a login while `GH_TOKEN` is set, and
  * `gh auth login` is what ADE tells a person to run when the App token
@@ -172,6 +180,7 @@ ade_tok=$(curl -q -sf --noproxy '*' --max-time ${SHIM_CLIENT_TIMEOUT_SEC} --unix
 # A sandbox that blocks the endpoint (Codex plan mode, for one) would leave
 # only gh's own "run gh auth login" message, which is the wrong fix.
 [ -n "$ade_unreached" ] && printf '%s\\n' "gh: DAEX could not reach its GitHub token from here (this command's sandbox may block it); running gh without it. Do not run gh auth login." >&2
+[ -z "$ade_unreached" ] && [ -n "$ade_use" ] && [ -z "$ade_tok" ] && printf '%s\\n' "gh: DAEX has no GitHub CLI or token sign-in for --attach uploads (GitHub refuses --attach with DAEX's GitHub App). Use \`daex proof publish\`, \`daex prs create\`, or \`daex prs body\` instead, or connect GitHub CLI / a token in Settings › Integrations › GitHub (ade://settings/integrations.github)." >&2
 case $ade_tok in ''|*[!A-Za-z0-9_.-]*) ade_step_aside "$@" ;; esac
 GH_TOKEN=$ade_tok
 ADE_GH_TOKEN_SOURCE=account_app
@@ -193,11 +202,13 @@ export function renderGitCredentialShimSh(args: { nodeExecPath: string }): strin
 case $0 in */*) ade_dir=\${0%/*} ;; *) ade_dir=. ;; esac
 ade_protocol=
 ade_host=
+ade_path=
 while IFS= read -r ade_line; do
   [ -n "$ade_line" ] || break
   case $ade_line in
     protocol=*) ade_protocol=\${ade_line#protocol=} ;;
     host=*) ade_host=\${ade_line#host=} ;;
+    path=*) ade_path=\${ade_line#path=} ;;
   esac
 done
 [ "\${1:-}" = get ] || exit 0
@@ -219,12 +230,16 @@ if [ -f "$ade_cfg/hosts.yml" ]; then
   done < "$ade_cfg/hosts.yml"
 fi
 [ -n "\${${GH_TOKEN_ENDPOINT_ENV}:-}" ] || exit 0
-if ! command -v curl >/dev/null 2>&1; then
-  ELECTRON_RUN_AS_NODE=1 exec ${shSingleQuote(args.nodeExecPath)} "$ade_dir/gh-shim.cjs" git-credential-answer
-fi
 ade_owner=\${${GH_SHIM_OWNER_ENV}:-}
+if [ -z "$ade_owner" ] && [ -n "$ade_path" ]; then
+  ade_p=\${ade_path#/}
+  ade_owner=\${ade_p%%/*}
+fi
 case $ade_owner in *[!A-Za-z0-9-]*) ade_owner= ;; esac
-ade_tok=$(curl -q -sf --noproxy '*' --max-time ${SHIM_CLIENT_TIMEOUT_SEC} --unix-socket "$${GH_TOKEN_ENDPOINT_ENV}" "http://localhost/v1/token?owner=$ade_owner" </dev/null 2>/dev/null) || exit 0
+if ! command -v curl >/dev/null 2>&1; then
+  ELECTRON_RUN_AS_NODE=1 exec ${shSingleQuote(args.nodeExecPath)} "$ade_dir/gh-shim.cjs" git-credential-answer "$ade_owner"
+fi
+ade_tok=$(curl -q -sf --noproxy '*' --max-time ${SHIM_CLIENT_TIMEOUT_SEC} --unix-socket "$${GH_TOKEN_ENDPOINT_ENV}" "http://localhost/v1/token?owner=$ade_owner&use=${GH_TOKEN_USE_GIT}" </dev/null 2>/dev/null) || exit 0
 case $ade_tok in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
 printf 'username=x-access-token\\npassword=%s\\n' "$ade_tok"
 `;
@@ -342,10 +357,10 @@ function hasOwnGhLogin() {
 
 const UNREACHED = { unreached: true };
 
-function askToken(use) {
+function askToken(use, ownerOverride) {
   const endpoint = (envValue(ENDPOINT_ENV) || "").trim();
   if (!endpoint) return Promise.resolve(null);
-  const ownerValue = (envValue(OWNER_ENV) || "").trim();
+  const ownerValue = (envValue(OWNER_ENV) || ownerOverride || "").trim();
   const owner = OWNER.test(ownerValue) ? ownerValue : "";
   const query = "/v1/token?owner=" + owner + (use ? "&use=" + use : "");
   return new Promise((resolve) => {
@@ -416,6 +431,8 @@ async function ghMode(args) {
     // A sandbox that blocks the endpoint (Codex plan mode, for one) would
     // leave only gh's own "run gh auth login" message, which is the wrong fix.
     process.stderr.write("gh: DAEX could not reach its GitHub token from here (this command's sandbox may block it); running gh without it. Do not run gh auth login.\\n");
+  } else if (wantsUpload && typeof token !== "string") {
+    process.stderr.write("gh: DAEX has no GitHub CLI or token sign-in for --attach uploads (GitHub refuses --attach with DAEX's GitHub App). Use \`daex proof publish\`, \`daex prs create\`, or \`daex prs body\` instead, or connect GitHub CLI / a token in Settings › Integrations › GitHub (ade://settings/integrations.github).\\n");
   }
   if (typeof token !== "string") return runGh(real, args, env);
   runGh(real, args, Object.assign({}, env, { GH_TOKEN: token, ADE_GH_TOKEN_SOURCE: "account_app" }));
@@ -431,9 +448,9 @@ function readStdin() {
   });
 }
 
-async function answerGit() {
+async function answerGit(ownerOverride) {
   if (hasOwnToken() || hasOwnGhLogin()) return;
-  const token = await askToken("");
+  const token = await askToken(${JSON.stringify(GH_TOKEN_USE_GIT)}, ownerOverride);
   if (typeof token === "string") process.stdout.write("username=x-access-token\\npassword=" + token + "\\n");
 }
 
@@ -446,13 +463,14 @@ async function gitCredentialMode(action) {
     if (at > 0) fields[line.slice(0, at)] = line.slice(at + 1);
   }
   if (fields.protocol !== "https" || fields.host !== "github.com") return;
-  await answerGit();
+  const pathOwner = typeof fields.path === "string" ? fields.path.replace(/^\\/+/, "").split("/")[0] || "" : "";
+  await answerGit(pathOwner);
 }
 
 const mode = process.argv[2];
 if (mode === "gh") ghMode(process.argv.slice(3));
 else if (mode === "git-credential") gitCredentialMode(process.argv[3]);
-else if (mode === "git-credential-answer") answerGit();
+else if (mode === "git-credential-answer") answerGit(process.argv[3] || "");
 else process.exit(2);
 `;
 }
@@ -552,7 +570,7 @@ export function installGithubShellShim(args: {
  * Answers the shims: the token for `owner`, or null to make them step aside.
  * With `use: "upload"`, only a token that can upload files, or null.
  */
-export type GithubShellTokenAnswer = (owner: string | null, options?: { use?: typeof GH_TOKEN_USE_UPLOAD }) => Promise<string | null>;
+export type GithubShellTokenAnswer = (owner: string | null, options?: { use?: GithubShellTokenUse }) => Promise<string | null>;
 
 /** This process's endpoint: a Unix socket in the ADE sock folder, or a named pipe. */
 export function githubShellTokenEndpointPath(args: {
@@ -622,7 +640,12 @@ export function createGithubShellTokenServer(args: {
     if (url.pathname !== "/v1/token") return finish(404);
     const rawOwner = url.searchParams.get("owner")?.trim() ?? "";
     const owner = OWNER_PATTERN.test(rawOwner) ? rawOwner : null;
-    const use = url.searchParams.get("use") === GH_TOKEN_USE_UPLOAD ? GH_TOKEN_USE_UPLOAD : undefined;
+    const rawUse = url.searchParams.get("use");
+    const use: GithubShellTokenUse | undefined = rawUse === GH_TOKEN_USE_UPLOAD
+      ? GH_TOKEN_USE_UPLOAD
+      : rawUse === GH_TOKEN_USE_GIT
+        ? GH_TOKEN_USE_GIT
+        : undefined;
     const answer = args.answer();
     if (!answer) return finish(204);
     let token: string | null = null;
@@ -808,11 +831,12 @@ function splitPath(value: string | undefined, platform: NodeJS.Platform): string
  * ADE shim folder from PATH and reuses an earlier helper slot, so a session
  * started from a session does not stack them.
  */
-export function githubShellShimEnv(env: NodeJS.ProcessEnv, owner: string, platform: NodeJS.Platform = process.platform): Record<string, string> | null {
+export function githubShellShimEnv(env: NodeJS.ProcessEnv, owner: string | null, platform: NodeJS.Platform = process.platform): Record<string, string> | null {
   const state = shimState;
   // Not listening (yet, or the endpoint failed): a shim would find no answer, so
   // the caller uses the frozen token instead.
-  if (!state || !state.server.isListening() || !OWNER_PATTERN.test(owner)) return null;
+  const cleanOwner = owner?.trim() ?? "";
+  if (!state || !state.server.isListening() || (cleanOwner.length > 0 && !OWNER_PATTERN.test(cleanOwner))) return null;
   const delimiter = platform === "win32" ? ";" : ":";
   const pathKey = getPathEnvKey(env);
   const current = env[pathKey] ?? "";
@@ -828,7 +852,7 @@ export function githubShellShimEnv(env: NodeJS.ProcessEnv, owner: string, platfo
   const result: Record<string, string> = {
     [pathKey]: [state.install.dir, ...keptEntries].join(delimiter),
     [GH_TOKEN_ENDPOINT_ENV]: state.server.endpoint,
-    [GH_SHIM_OWNER_ENV]: owner,
+    [GH_SHIM_OWNER_ENV]: cleanOwner,
   };
   // git's config environment: each entry reuses the slot an earlier ADE shim
   // took for it, else appends, so a session started from a session does not

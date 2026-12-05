@@ -152,7 +152,7 @@ fix it. So:
   credential helper, or change git config to get around it.
 - If the `daex` command still fails to sign in, DAEX has no credential that can
   write to the repository. Tell the user; the fix is `gh auth login` or a
-  personal access token in Settings → GitHub (DAEX shows a banner for it).
+  personal access token in Settings › Integrations › GitHub (`ade://settings/integrations.github`; DAEX shows a banner for it).
 - `daex github issue …` and `daex prs …` use DAEX's GitHub connection the same
   way, so prefer them over `gh` when `gh` is not signed in.
 

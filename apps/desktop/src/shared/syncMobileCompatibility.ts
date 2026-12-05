@@ -280,6 +280,9 @@ export const MOBILE_SYNC_OPTIONAL_REMOTE_COMMAND_ACTIONS = [
   "providerLogins.setOnComputer",
   "providerLogins.chooseComputers",
   "providerLogins.signOutEverywhere",
+  // Per-computer opt-out of account-shared GitHub credentials (gh / PAT).
+  // Optional: an older brain omits it and clients say "Update DAEX there to change this".
+  "github.setAccountCredentialOnComputer",
   // The ADE Cloud iPhone's pane on the phone and in ADE Web, through the
   // chat's brain. Optional so an older brain simply omits the pane.
   "cloudPhone.status",

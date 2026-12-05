@@ -34,7 +34,7 @@ import {
   type ProviderLoginsCloudSetting,
 } from "../../../shared/providerLoginsCloudSetting";
 import { isRecord } from "../shared/utils";
-import { ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY, decodeAccountGithubToken } from "../github/accountGithubTokenItem";
+import { ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY, GITHUB_PAT_VAULT_KEY, decodeAccountGithubToken } from "../github/accountGithubTokenItem";
 import { ROTATING_OWNER_RELEASED, type RotatingCredentialVault, type RotatingRenewalVerdict } from "../account/rotatingCredentialOwner";
 import { WHERE_AS_BEFORE_KEY, whereAllowsMachine, type WhereScope } from "../../../shared/whereScope";
 import type { CodexAccountJobs, CodexAccountStore } from "./providerLoginCodexAccounts";
@@ -178,6 +178,13 @@ export const GITHUB_LOGIN_KEY_ID = "github-login";
 export function accountGithubLogin(vault: Pick<ProviderLoginVault, "get">): string | null {
   const token = decodeAccountGithubToken(vault.get(ACCOUNT_SCOPE_ALL, ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY));
   return token && !token.startsWith("ghp_") ? token : null;
+}
+
+/** Whether the account vault holds a GitHub CLI login or a saved personal access token. */
+export function accountGithubVaultSummary(vault: Pick<ProviderLoginVault, "get">): { ghCli: boolean; pat: boolean } {
+  const ghCli = Boolean(decodeAccountGithubToken(vault.get(ACCOUNT_SCOPE_ALL, ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY)));
+  const pat = Boolean(decodeAccountGithubToken(vault.get(ACCOUNT_SCOPE_ALL, ACCOUNT_GITHUB_VAULT_KIND, GITHUB_PAT_VAULT_KEY)));
+  return { ghCli, pat };
 }
 
 /** The vault key a saved ADE Cloud key lives under (kind `integration`). */

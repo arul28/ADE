@@ -1,6 +1,7 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { verifyCallerToken } from "../src/callerToken";
-import { handleRequest, type Env } from "../src/directory";
+import { handleRequest, machineRemovalStatusMessage, type Env } from "../src/directory";
 import worker from "../src/index";
 import { handleCloudRequest } from "../src/cloud/routes";
 import { runMachineGrantRevokes } from "../src/machineGrants";
@@ -1792,5 +1793,114 @@ describe("Remove signs the computer out, Forget hides it", () => {
     const bootAfter = await sendCloud("/cloud/bootstrap?instances=0", { "if-none-match": bootEtag! });
     expect(bootAfter.status).toBe(200);
     expect(bootAfter.headers.get("etag")).not.toBe(bootEtag);
+  });
+
+  it("reports removed machines in list and peer heartbeats, and clears them once re-added", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-a", { deviceId: "device-a" })).status).toBe(200);
+    expect((await h.registerAs(token, "machine-b", { deviceId: "device-b" })).status).toBe(200);
+
+    expect((await h.send("DELETE", "/account/machines/machine-a", token)).status).toBe(200);
+
+    // GET /account/machines hides machine-a and advertises it under removed.
+    const listedAfterRemove = await (await h.send("GET", "/account/machines", token)).json() as {
+      machines: Array<{ machineKey: string }>;
+      removed?: Array<{ machineKey: string; deviceId: string | null; revokedAt: number }>;
+    };
+    expect(listedAfterRemove.machines.map((m) => m.machineKey)).toEqual(["machine-b"]);
+    expect(listedAfterRemove.removed).toEqual([
+      expect.objectContaining({ machineKey: "machine-a", deviceId: "device-a" }),
+    ]);
+
+    // Peer machine-b's heartbeat receives device-a in removedDeviceIds so it drops its DPoP pairing.
+    const peerHeartbeat = await (await h.registerAs(token, "machine-b", { deviceId: "device-b" })).json() as {
+      removedDeviceIds?: string[];
+    };
+    expect(peerHeartbeat.removedDeviceIds).toEqual(["device-a"]);
+
+    // Deliberately re-adding machine-a restores it to machines and excludes it from removed / removedDeviceIds.
+    const freshToken = await mintFreshAuthToken("user_1");
+    expect((await h.registerAs(freshToken, "machine-a", { deviceId: "device-a", pairing: true })).status).toBe(200);
+    const listedAfterReAdd = await (await h.send("GET", "/account/machines", token)).json() as {
+      machines: Array<{ machineKey: string }>;
+      removed?: Array<{ machineKey: string; deviceId: string | null }>;
+    };
+    expect(listedAfterReAdd.machines.map((m) => m.machineKey).sort()).toEqual(["machine-a", "machine-b"]);
+    expect(listedAfterReAdd.removed ?? []).toEqual([]);
+
+    const peerAfterReAdd = await (await h.registerAs(token, "machine-b", { deviceId: "device-b" })).json() as {
+      removedDeviceIds?: string[];
+    };
+    expect(peerAfterReAdd.removedDeviceIds ?? []).toEqual([]);
+  });
+
+  it("verifies Ed25519 removal-status after direct or forget-then-remove, and fails closed otherwise", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    const makeKeyPair = () => {
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const spki = publicKey.export({ format: "der", type: "spki" });
+      return {
+        pubkey: `ed25519:${Buffer.from(spki.subarray(spki.length - 32)).toString("base64")}`,
+        privateKey,
+      };
+    };
+    const machineKeyPair = makeKeyPair();
+    const attackerKeyPair = makeKeyPair();
+    const postRemovalStatus = (machineKey: string, userId: string, timestamp: number, signingKey: typeof machineKeyPair.privateKey, rawSig?: string) => {
+      const signature = rawSig ?? sign(
+        null,
+        Buffer.from(machineRemovalStatusMessage(machineKey, userId, timestamp), "utf8"),
+        signingKey,
+      ).toString("base64");
+      return handleRequest(
+        new Request(`https://directory.test/account/machines/${encodeURIComponent(machineKey)}/removal-status`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ userId, timestamp, signature }),
+        }),
+        h.env,
+        h.relay.options,
+      );
+    };
+
+    expect((await h.registerAs(token, "machine-offline", {
+      deviceId: "device-offline",
+      pubkey: machineKeyPair.pubkey,
+    })).status).toBe(200);
+
+    // Active machine fails closed.
+    const now = Date.now();
+    expect(await (await postRemovalStatus("machine-offline", "user_1", now, machineKeyPair.privateKey)).json()).toEqual({ removed: false });
+
+    // Forget first, then remove: pubkey must survive through forgotten_machines into revoked_machines.
+    expect((await h.send("POST", "/account/machines/machine-offline/forget", token)).status).toBe(200);
+    expect((await h.send("DELETE", "/account/machines/machine-offline", token)).status).toBe(200);
+
+    // Valid Ed25519 signature from the removed machine returns { removed: true, signOut: true, revokedAt }.
+    const confirmed = await postRemovalStatus("machine-offline", "user_1", now, machineKeyPair.privateKey);
+    expect(confirmed.status).toBe(200);
+    expect(await confirmed.json()).toEqual({
+      removed: true,
+      signOut: true,
+      revokedAt: expect.any(Number),
+    });
+
+    // Wrong signing key, tampered signature, wrong userId, stale timestamp, and unknown machine all fail closed.
+    expect(await (await postRemovalStatus("machine-offline", "user_1", now, attackerKeyPair.privateKey)).json()).toEqual({ removed: false });
+    expect(await (await postRemovalStatus("machine-offline", "user_1", now, machineKeyPair.privateKey, Buffer.alloc(64, 7).toString("base64"))).json()).toEqual({ removed: false });
+    expect(await (await postRemovalStatus("machine-offline", "user_other", now, machineKeyPair.privateKey)).json()).toEqual({ removed: false });
+    expect(await (await postRemovalStatus("machine-offline", "user_1", now - 10 * 60_000, machineKeyPair.privateKey)).json()).toEqual({ removed: false });
+    expect(await (await postRemovalStatus("unknown-machine", "user_1", now, machineKeyPair.privateKey)).json()).toEqual({ removed: false });
+
+    // Deliberately re-pairing makes removal-status fail closed again.
+    const freshToken = await mintFreshAuthToken("user_1");
+    expect((await h.registerAs(freshToken, "machine-offline", {
+      deviceId: "device-offline",
+      pubkey: machineKeyPair.pubkey,
+      pairing: true,
+    })).status).toBe(200);
+    expect(await (await postRemovalStatus("machine-offline", "user_1", now, machineKeyPair.privateKey)).json()).toEqual({ removed: false });
   });
 });

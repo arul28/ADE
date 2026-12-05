@@ -1753,4 +1753,36 @@ describe("DesktopPairedMachineStore", () => {
       "wss://relay-one.example/connect/machine-connect-cancel",
     ]);
   });
+
+  it("removes stored paired machine credentials by machineKey case-insensitively", () => {
+    const adeHome = fs.mkdtempSync(path.join(os.tmpdir(), "ade-desktop-paired-remove-case-"));
+    process.env.ADE_HOME = adeHome;
+    const store = new DesktopPairedMachineStore();
+    const nowIso = new Date().toISOString();
+    store.save({
+      version: 1,
+      hostIdentity: {
+        deviceId: "host-case-1",
+        siteId: "site-case-1",
+        name: "Case PC",
+        platform: "windows",
+        deviceType: "desktop",
+      },
+      machineKey: "MK-CaseSensitive-42",
+      accountOwnerUserId: "user_1",
+      deviceId: "client-1",
+      siteId: "client-site-1",
+      deviceName: "Laptop",
+      secret: "secret-1",
+      dpopPrivateKey: "priv",
+      dpopPublicKey: "pub",
+      relayUrl: "wss://relay.example/ws",
+      endpoints: ["wss://relay.example/ws"],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    expect(store.remove("mk-casesensitive-42")).toBe(true);
+    expect(store.list()).toEqual([]);
+  });
 });

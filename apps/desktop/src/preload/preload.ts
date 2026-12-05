@@ -15151,6 +15151,22 @@ const adeBridge = {
             ipcRenderer.invoke(IPC.githubSetGhAccountSharing, args),
           ),
       ),
+    // Opts this computer out of adopting the account's shared `gh` login or PAT,
+    // or opts it back in. Runs on the pinned machine.
+    setAccountCredentialOnComputer: async (
+      args: { kind: "gh" | "pat"; enabled: boolean },
+      pin?: OpenProjectBinding | null,
+    ): Promise<GitHubStatus> =>
+      clearAround(
+        () => {
+          githubStatusCache.clear();
+          githubRemoteStatusCache.clear();
+        },
+        () =>
+          callPinnedOrBoundRuntimeActionOr(pin, "github", "setAccountCredentialOnComputer", { args }, () =>
+            ipcRenderer.invoke(IPC.githubSetAccountCredentialOnComputer, args),
+          ),
+      ),
     getAppUserAuthStatus: async (pin?: OpenProjectBinding | null): Promise<GitHubAppUserAuthStatus> =>
       callPinnedOrBoundRuntimeActionOr(pin, "github", "getAppUserAuthStatus", {}, () =>
         ipcRenderer.invoke(IPC.githubGetAppUserAuthStatus),
@@ -16853,7 +16869,13 @@ const adeBridge = {
      * No plain-IPC fallback: only a brain holds the account vault.
      */
     adoptAccountCopy: async (args: CtoAdoptAccountCopyArgs, pin: OpenProjectBinding | null): Promise<CtoAdoptAccountCopyResult> =>
-      callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "adoptAccountCopy", { args: { home: args?.home ?? null } }, async () => ({ restored: false, fromName: null, savedAt: null })),
+      callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "cto_state",
+        "adoptAccountCopy",
+        { args: { home: args?.home ?? null, ...(args?.fromHome ? { fromHome: args.fromHome } : {}) } },
+        async () => ({ restored: false, fromName: null, savedAt: null }),
+      ),
     getAccountCopyStatus: async (pin: OpenProjectBinding | null): Promise<CtoAccountCopyStatus> =>
       callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "getAccountCopyStatus", {}, async () => ({
         available: false,

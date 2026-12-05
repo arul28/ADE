@@ -1,3 +1,4 @@
+import type { AccountAppState } from "./accountAppTokenClient";
 import type {
   GitHubAppIssuePermission,
   GitHubCredentialSource,
@@ -48,6 +49,8 @@ export type AppInstallationGrant = {
   accountType: "User" | "Organization" | null;
   permissions: Record<string, AppPermissionLevel>;
   repositorySelection: "all" | "selected" | null;
+  /** True when GitHub reports `suspended_at` on the installation. */
+  suspended: boolean;
   /** Where an owner reviews and approves the App's permission request. */
   manageUrl: string | null;
 };
@@ -62,6 +65,7 @@ const NOT_INSTALLED: AppInstallationGrant = {
   accountType: null,
   permissions: {},
   repositorySelection: null,
+  suspended: false,
   manageUrl: null,
 };
 
@@ -88,6 +92,7 @@ export function appInstallationGrantForOwner(data: unknown, owner: string): AppI
     }
     const accountType = account?.type === "Organization" ? "Organization" : account?.type === "User" ? "User" : null;
     const selection = installation?.repository_selection;
+    const suspended = typeof installation?.suspended_at === "string" && installation.suspended_at.trim().length > 0;
     const manageUrl = id == null
       ? null
       : accountType === "Organization"
@@ -100,6 +105,7 @@ export function appInstallationGrantForOwner(data: unknown, owner: string): AppI
       accountType,
       permissions,
       repositorySelection: selection === "all" || selection === "selected" ? selection : null,
+      suspended,
       manageUrl,
     };
   }
@@ -112,14 +118,14 @@ export function appGrantAllows(
   permission: string,
   level: AppPermissionLevel,
 ): boolean {
-  if (!grant?.installed) return false;
-  const granted = grant.permissions[permission];
+  if (!grant?.installed || grant.suspended) return false;
+  const granted = grant.permissions?.[permission];
   return level === "read" ? granted === "read" || granted === "write" : granted === "write";
 }
 
 /** The required rights the installation does not grant yet, by GitHub's names. */
 export function appGrantMissingPermissions(grant: AppInstallationGrant | null | undefined): string[] {
-  if (!grant?.installed) return [];
+  if (!grant?.installed || grant.suspended) return [];
   return Object.entries(APP_REQUIRED_PERMISSIONS)
     .filter(([permission, level]) => !appGrantAllows(grant, permission, level))
     .map(([permission]) => permission);
@@ -262,6 +268,35 @@ export async function gateAppCandidates<T extends { source: GitHubCredentialSour
   }
   if (accountAppWithoutOwner) out.push(accountAppWithoutOwner);
   return out;
+}
+
+export type GitTransportMissingReason =
+  | { kind: "app_not_installed"; owner: string }
+  | { kind: "app_write_not_approved"; owner: string }
+  | { kind: "app_needs_reauth" }
+  | { kind: "cli_only" };
+
+/**
+ * Explains why a git transport token lookup produced nothing, from the state
+ * already cached by the lookup itself (no network call, no git subprocess).
+ */
+export function diagnoseGitTransportMissingReason(args: {
+  cliOnly: boolean;
+  owner: string | null;
+  accountAppState: AccountAppState | null;
+  accountAppToken: string | null;
+  readGrant: AppGrantReader | null;
+}): GitTransportMissingReason | null {
+  if (args.cliOnly) return { kind: "cli_only" };
+  if (args.accountAppState === "needs_reauth") return { kind: "app_needs_reauth" };
+  if (args.accountAppState === "active" && args.owner && args.accountAppToken && args.readGrant?.peek) {
+    const cached = args.readGrant.peek(args.owner, "account_app", args.accountAppToken);
+    if (cached?.grant) {
+      if (!cached.grant.installed) return { kind: "app_not_installed", owner: args.owner };
+      if (!appGrantAllowsCapability(cached.grant, "git")) return { kind: "app_write_not_approved", owner: args.owner };
+    }
+  }
+  return null;
 }
 
 /** What the renderer needs to enable controls and word the permission banner. */

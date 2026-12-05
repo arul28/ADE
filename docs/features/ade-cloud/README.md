@@ -1690,13 +1690,57 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
 ### Git on a cloud computer
 
 - `cloudGitPreflight` (`cloudGitCredential.ts`) requires a usable GitHub sign-in
-  (`integration/github`, `integration/github-cli`) for a private repository
-  before the computer is made; the composer reads the same check.
+  (`integration/github`, `integration/github-cli`, or the account GitHub App)
+  for a private repository before the computer is made; the composer reads the
+  same check.
 - Clones pass auth through Git's config environment (no token in `.git/config`).
-  On a cloud computer only, a credential helper points at the DAEX launcher, so
-  a plain `git push` there signs in.
+  On a cloud computer only, `daex git credential` (`gitCredentialHelper.ts`) is
+  recorded in each clone's local config and in the computer's global Git config
+  (never over a person's own helper, and stale local helper paths from a moved
+  computer are repaired at boot), so plain `git push` / `git fetch` work in
+  cloned lanes, scout workspaces, manual clones, and provider environments that
+  strip session env vars. `daex git credential` resolves the account's GitHub
+  App token (gated on `contents: write` for the repo owner), `gh` login copy,
+  and saved PAT, and explains the exact missing setup on stderr when none can
+  push. Cloud computers also hydrate account GitHub credentials from the vault
+  at boot and sign-in even with no project open (such as a scout's computer).
 - Commits use the account's GitHub noreply identity, else `NEUTRAL_GIT_IDENTITY`
   (`cloudGitIdentity.ts`), never over a person's value.
+- **Sign-ins on DAEX Cloud** (`CloudSignIns.tsx`, `WebAccountCloudCards.tsx`,
+  `CloudSignInsCard.swift`) includes a **GitHub** row showing the account's real
+  GitHub sign-in state (DAEX for GitHub App, shared `gh` CLI login, or saved PAT)
+  and links to **Settings › Integrations › GitHub**
+  (`ade://settings/integrations.github`), which opens directly on desktop, web,
+  and iPhone. The AI-provider sharing switch does not turn off GitHub.
+- **Per-computer GitHub sharing opt-out** (`githubGhAccountSync.ts`,
+  `githubPatAccountSync.ts`, `github.setAccountCredentialOnComputer`): shared
+  account `gh` CLI sign-ins and saved PATs are on by default for every computer
+  without replacing a computer's own local `gh` login or locally pasted token
+  (the account-wide DAEX GitHub App never counts as a local connection). Any
+  non-cloud computer can opt out of adopting the account's `gh` login or PAT in
+  **Settings › Integrations › GitHub** (desktop, web, and iPhone); that choice
+  persists across restarts, updates, and new sign-ins on other computers, while
+  DAEX Cloud computers always use the account's GitHub sign-in. Removing a `gh`
+  login or PAT from the account still stops every computer that adopted it,
+  DAEX Cloud computers included.
+- **GitHub App repository-permission diagnostics** (`directClient.ts`,
+  `GitHubDirectClient.swift`, `GitHubAppRepoDiagnostics.tsx`,
+  `SettingsIntegrationsPage.swift`): when the DAEX GitHub App is connected,
+  opening **Settings › Integrations › GitHub** checks the person's DAEX project
+  repositories across all computers and DAEX Cloud (reusing ETag and 5-minute
+  caches, with no background poll) for all five GitHub-detectable blockers
+  (App not installed on owner/org, repo excluded from a selected-repositories
+  installation including public repos, read-only/missing write permissions,
+  pending organization approval, and suspended installations). Each problem
+  repository shows the plain-word cause, a direct GitHub fix link, and whether
+  another sign-in (`gh` or PAT) may still cover it. Nothing renders when every
+  repository is fine; a failed or rate-limited check always shows an honest
+  retryable error.
+- Hosted PR proof fallback (`POST /cloud/pr-proof`) covers both CLI proof
+  commands (`daex prs create`, `daex prs body`, `daex proof publish`, including
+  ownerless shells, stripped shells like Pi, and `gh < 2.99.0`) and brain-side
+  PR body repair (`prShellBodyRepair.ts`) when only the DAEX GitHub App is
+  connected.
 
 ### Metadata, request ids and launch records
 
@@ -1774,22 +1818,50 @@ brain can read it.
 
 **Who may start one.**
 
-- **The CTO** (`createLane`, `spawnChat` with `machine: "cloud"`) calls
-  `cloud.lane_launch` on its home brain; the card shows in the CTO chat.
+- **Scouts and the CTO** (`createLane`, `spawnChat` with `machine: "cloud"`,
+  `runMachineAction`, or `daex cloud` / `daex apple` in their shell) go through
+  the same cloud approval gate as any other agent (saved always-allow rules,
+  limits, or a single approval card in their chat — never skipping approval and
+  never asking twice via `confirmDestructive`).
 - **Automations** with `execution.cloud` run each run as a launch under the agent
   limits.
-- **Asking first**: `lane_launch` asks with the same `approve()` as
+- **Asking first**: `lane_launch`, `wake` (when the computer is asleep/stopped),
+  and `cloud_phone` (once per session start) ask with the same `approve()` as
   `cloud.create`: a card in an attended chat, the agent limits (daily count,
-  largest size, credits) in a full-auto chat or automation.
+  largest size, credits) in a full-auto chat or automation. When a full-auto
+  chat (or scout) hits a limit or has unattended spending off, DAEX shows the
+  approval card in that chat; when nobody is watching (an automation run, a
+  DAEX MCP app, or a chatless caller), DAEX declines cleanly with no card. On a
+  cloud approval card (Linux lane, Mac lane, wake, or DAEX Cloud iPhone), the
+  one-time start stays the default action beside `Not now`, with the three
+  always-allow choices tucked behind one compact menu control: this agent (a
+  scout on every machine, or this chat; child chats do not inherit), any agent
+  in this project (by git repository, on all machines), or all agents in DAEX.
+  Only a person's own click on the card can save an always-allow (agents,
+  automations, DAEX MCP apps and CLI callers can never grant or widen one).
+  Saved rules live on the account in `CloudAgentLimits.alwaysAllow` (`GET/PUT
+  /cloud/limits`), keep Linux, Mac, and Cloud iPhone separate (both Mac and
+  Cloud iPhone use 5 credits a minute, 4 with ads, and both ask even in
+  full-auto chats unless explicitly allowed), never apply to outside DAEX MCP
+  apps, and still enforce credits, the daily count, largest size (Linux) and
+  plan limits (when a limit blocks an always-allowed start in a chat, DAEX asks
+  on a card instead of silently failing). The DAEX Cloud iPhone asks once when
+  starting a new session and never per tap, screenshot, or follow-up action
+  while that session is running. Every cloud approval card links directly to
+  Settings › DAEX Cloud › What agents may do (`#cloud-agent-limits` on
+  desktop/web, `CloudLimitsScreen` on iPhone), where every saved rule can be
+  viewed and removed. Older apps that don't know `adeCloudLaneApproval` still
+  render the one-time start and Decline via standard question options.
 - **"May they start a Mac?"** (`CloudAgentLimits.allowMacStart`, default
   false in every preset): with "make or change computers" also on, a
   full-auto chat or an automation may start a DAEX Cloud Mac with no card,
-  within the daily count; otherwise a Mac start always shows the card. Turning
-  it on is loosening the limits, so it needs the person. Desktop and web
-  Settings show it under Largest size (`CloudAgentLimitsCard`), the phone in
-  `CloudLimitsScreen`, the CLI as `daex cloud limits --allow-mac-start on|off`.
-  `PUT /cloud/limits` keeps it through a save of any other field, and the
-  `saveLimits` account call passes it on.
+  within the daily count; otherwise a Mac start shows the card unless a saved
+  Mac always-allow rule covers the caller. Turning `allowMacStart` on is
+  loosening the limits, so it needs the person. Desktop and web Settings show it
+  under Largest size (`CloudAgentLimitsCard`), the phone in `CloudLimitsScreen`,
+  the CLI as `daex cloud limits --allow-mac-start on|off`. `PUT /cloud/limits`
+  keeps both `allowMacStart` and `alwaysAllow` through a save of any other
+  field, and the `saveLimits` account call passes them on.
 - **A computer with no lane** (`create`, `copy`, `move`) carries `makesComputer`:
   always a card in the agent's chat, refused when nobody can answer
   (`CLOUD_AGENT_NO_COMPUTER_MESSAGE`).

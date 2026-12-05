@@ -18,17 +18,27 @@ import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import type { AccountVaultBridge } from "../account/accountVaultBridge";
 import { readAccountVaultItem, safeVault } from "../account/accountVaultRead";
 import { describeVaultFailure, fireAndForgetVaultWrite } from "../account/vaultWrite";
-import { ACCOUNT_GITHUB_VAULT_KIND, GITHUB_PAT_VAULT_KEY, decodeAccountGithubToken } from "./accountGithubTokenItem";
+import {
+  ACCOUNT_GITHUB_VAULT_KIND,
+  GITHUB_PAT_VAULT_KEY,
+  decodeAccountGithubToken,
+  decodeOffHereUserIds,
+  encodeUpdatedOffHereUserIds,
+  isCloudComputerRuntime,
+} from "./accountGithubTokenItem";
 import {
   describeIntegrationCredentialStorage,
   type IntegrationCredentialStorage,
 } from "../account/integrationCredentialStorage";
+import { BRAND } from "../../../shared/brand";
 
 const GITHUB_PAT_MACHINE_KEY = "github.token.v1";
 /** "account" when the machine's token was copied from the vault. */
 const GITHUB_PAT_SOURCE_KEY = "github.token.source.v1";
 /** The account user id an account copy came from. A copy from before this key has none. */
 const GITHUB_PAT_OWNER_KEY = "github.token.owner.v1";
+/** JSON list of account user ids whose shared PAT this computer opted out of using. */
+const GITHUB_PAT_OFF_HERE_KEY = "github.token.offHere.v1";
 
 type Logger = {
   info?(event: string, meta?: Record<string, unknown>): void;
@@ -42,18 +52,47 @@ export type GithubPatAccountSyncArgs = {
   logger?: Logger;
   /** Told when the machine's token changed underneath the service (adopted or dropped). */
   onTokenChanged?: () => void;
+  /** True on a DAEX Cloud computer (which always adopts account GitHub credentials and cannot opt out). */
+  isCloudComputer?: () => boolean;
 };
 
 export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
   const accountUserId = (): string | null => args.getAccountUserId?.()?.trim() || null;
+  const cloudComputer = (): boolean => (args.isCloudComputer ?? isCloudComputerRuntime)();
   const logFailure = (operation: string, detail: unknown): void => {
     args.logger?.warn?.("github.account_vault_sync_failed", { operation, error: describeVaultFailure(detail) });
   };
   const resolveVault = (): AccountVaultBridge | null =>
     safeVault(args.getAccountVault, (error) => logFailure("resolve_vault", error));
   const store = args.credentialStore ?? null;
+  let lastAccountPatState: { userId: string; present: boolean } | null = null;
+  const safeGet = (key: string): string | null => {
+    try {
+      return store?.getSync(key)?.trim() || null;
+    } catch (error) {
+      logFailure("read_store", error);
+      return null;
+    }
+  };
   const readLocal = (): string | null => store?.getSync(GITHUB_PAT_MACHINE_KEY)?.trim() || null;
   const localIsFromAccount = (): boolean => store?.getSync(GITHUB_PAT_SOURCE_KEY) === "account";
+  const isOffHere = (userId: string | null): boolean => {
+    if (!userId || cloudComputer()) return false;
+    return decodeOffHereUserIds(safeGet(GITHUB_PAT_OFF_HERE_KEY)).includes(userId);
+  };
+  const writeOffHere = (userId: string, off: boolean): void => {
+    if (!store) return;
+    const encoded = encodeUpdatedOffHereUserIds(safeGet(GITHUB_PAT_OFF_HERE_KEY), userId, off);
+    if (encoded) store.setSync(GITHUB_PAT_OFF_HERE_KEY, encoded);
+    else store.deleteSync(GITHUB_PAT_OFF_HERE_KEY);
+  };
+  const notifyChanged = (): void => {
+    try {
+      args.onTokenChanged?.();
+    } catch {
+      // A cache reset is best effort.
+    }
+  };
   const writeLocal = (token: string | null, fromAccount: boolean): void => {
     if (!store) return;
     if (token) {
@@ -126,6 +165,82 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
     })();
   };
 
+  const hydrate = async (): Promise<void> => {
+    const userId = accountUserId();
+    if (!userId || !store) return;
+    // A copy from another account (signed in while no ADE ran, so no switch
+    // was seen) is not this account's, whatever the vault says. A copy with
+    // no recorded owner predates the owner key and stays: dropping it when
+    // the vault cannot be read would lose a token nothing can restore.
+    try {
+      const owner = store.getSync(GITHUB_PAT_OWNER_KEY);
+      if (owner && owner !== userId && readLocal() && localIsFromAccount()) {
+        writeLocal(null, false);
+        args.logger?.info?.("github.account_vault_foreign_copy_dropped", {});
+      }
+    } catch (error) {
+      logFailure("owner_check", error);
+    }
+    const vault = resolveVault();
+    if (!vault) return;
+    const read = await readAccountVaultItem(vault, vaultRef, decodeAccountGithubToken, logFailure);
+    if (!read) return;
+    if (accountUserId() !== userId) return;
+    const deleted = read.item?.deleted === true;
+    const present = Boolean(read.item) && !deleted;
+    const remoteRaw = read.raw;
+    const remote = read.value;
+    const prevForUser = lastAccountPatState?.userId === userId ? lastAccountPatState.present : null;
+    const nextPresent = Boolean(!deleted && remote);
+    lastAccountPatState = { userId, present: nextPresent };
+    if (prevForUser !== nextPresent) notifyChanged();
+    try {
+      const local = readLocal();
+      const fromAccount = local ? localIsFromAccount() : false;
+      if (deleted) {
+        if (local && fromAccount) writeLocal(null, false);
+        return;
+      }
+      if (!remote) {
+        if (present && remoteRaw !== null) return;
+        if (local && !fromAccount) void publishToAccount(local, read.revision);
+        return;
+      }
+      if (isOffHere(userId)) {
+        // Opted out on this computer: drop any adopted copy, never touch a locally pasted PAT.
+        if (local && fromAccount) writeLocal(null, false);
+        return;
+      }
+      if (!local) {
+        writeLocal(remote, true);
+        args.logger?.info?.("github.account_vault_adopted", {});
+        return;
+      }
+      if (local === remote) {
+        // An older copy that matches this account's token gets its owner now.
+        if (fromAccount && !store.getSync(GITHUB_PAT_OWNER_KEY)) store.setSync(GITHUB_PAT_OWNER_KEY, userId);
+        return;
+      }
+      if (fromAccount) {
+        writeLocal(remote, true);
+        args.logger?.info?.("github.account_vault_adopted", {});
+        return;
+      }
+      args.logger?.warn?.("github.account_vault_collision", {});
+    } catch (error) {
+      logFailure("hydrate", error);
+    }
+  };
+
+  const isFromAccount = (): boolean => {
+    try {
+      return Boolean(readLocal()) && localIsFromAccount();
+    } catch (error) {
+      args.logger?.warn?.("github.pat_account_read_failed", { error: (error as NodeJS.ErrnoException | null)?.code ?? "unknown" });
+      return false;
+    }
+  };
+
   return {
     /** Mark a token pasted here as this machine's own; the caller stored it. */
     markLocal(): void {
@@ -141,12 +256,52 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
     unpublish,
 
     /** Whether the machine's stored token is the account's copy, not one pasted here. */
-    isFromAccount(): boolean {
-      try {
-        return Boolean(readLocal()) && localIsFromAccount();
-      } catch (error) {
-        args.logger?.warn?.("github.pat_account_read_failed", { error: (error as NodeJS.ErrnoException | null)?.code ?? "unknown" });
-        return false;
+    isFromAccount,
+
+    /** Per-computer opt-out and account availability state for the PAT slot. */
+    state() {
+      const userId = accountUserId();
+      const patFromAccount = isFromAccount();
+      const patOffHere = isOffHere(userId);
+      const isCloud = cloudComputer();
+      const knownForUser = userId && lastAccountPatState?.userId === userId ? lastAccountPatState.present : null;
+      // When opted out and vault sync has not yet confirmed the PAT was removed,
+      // keep the opted-out row visible so restarting offline never creates a one-way door.
+      const patAvailableInAccount = Boolean(
+        userId && (patFromAccount || knownForUser === true || (patOffHere && knownForUser === null)),
+      );
+      return {
+        patFromAccount,
+        patOffHere,
+        patAvailableInAccount,
+        isCloudComputer: isCloud,
+      };
+    },
+
+    /**
+     * Opt this computer out of adopting the account's shared PAT (`off: true`),
+     * or opt back in (`off: false`) and reconcile right away. Never touches a
+     * locally pasted PAT, and never allowed on DAEX Cloud computers.
+     */
+    async setOffHere(off: boolean): Promise<void> {
+      const userId = accountUserId();
+      if (!userId) throw new Error(`Sign in to your ${BRAND.NAME} account to change this.`);
+      if (!store) throw new Error(`${BRAND.NAME}'s background service isn't running on this computer, so this can't be changed right now.`);
+      if (off && cloudComputer()) {
+        throw new Error(`${BRAND.CLOUD_NAME} computers always use your account's GitHub sign-in.`);
+      }
+      writeOffHere(userId, off);
+      if (off) {
+        if (readLocal() && localIsFromAccount()) {
+          writeLocal(null, false);
+        } else {
+          notifyChanged();
+        }
+        args.logger?.info?.("github.pat_account_opted_out_here", {});
+      } else {
+        args.logger?.info?.("github.pat_account_opted_in_here", {});
+        notifyChanged();
+        await hydrate();
       }
     },
 
@@ -156,66 +311,11 @@ export function createGithubPatAccountSync(args: GithubPatAccountSyncArgs) {
      * overwritten (a differing one is logged as a collision, without values),
      * and is published when the account has none yet.
      */
-    async hydrate(): Promise<void> {
-      const userId = accountUserId();
-      if (!userId || !store) return;
-      // A copy from another account (signed in while no ADE ran, so no switch
-      // was seen) is not this account's, whatever the vault says. A copy with
-      // no recorded owner predates the owner key and stays: dropping it when
-      // the vault cannot be read would lose a token nothing can restore.
-      try {
-        const owner = store.getSync(GITHUB_PAT_OWNER_KEY);
-        if (owner && owner !== userId && readLocal() && localIsFromAccount()) {
-          writeLocal(null, false);
-          args.logger?.info?.("github.account_vault_foreign_copy_dropped", {});
-        }
-      } catch (error) {
-        logFailure("owner_check", error);
-      }
-      const vault = resolveVault();
-      if (!vault) return;
-      const read = await readAccountVaultItem(vault, vaultRef, decodeAccountGithubToken, logFailure);
-      if (!read) return;
-      if (accountUserId() !== userId) return;
-      const deleted = read.item?.deleted === true;
-      const present = Boolean(read.item) && !deleted;
-      const remoteRaw = read.raw;
-      const remote = read.value;
-      try {
-        const local = readLocal();
-        const fromAccount = local ? localIsFromAccount() : false;
-        if (deleted) {
-          if (local && fromAccount) writeLocal(null, false);
-          return;
-        }
-        if (!remote) {
-          if (present && remoteRaw !== null) return;
-          if (local && !fromAccount) void publishToAccount(local, read.revision);
-          return;
-        }
-        if (!local) {
-          writeLocal(remote, true);
-          args.logger?.info?.("github.account_vault_adopted", {});
-          return;
-        }
-        if (local === remote) {
-          // An older copy that matches this account's token gets its owner now.
-          if (fromAccount && !store.getSync(GITHUB_PAT_OWNER_KEY)) store.setSync(GITHUB_PAT_OWNER_KEY, userId);
-          return;
-        }
-        if (fromAccount) {
-          writeLocal(remote, true);
-          args.logger?.info?.("github.account_vault_adopted", {});
-          return;
-        }
-        args.logger?.warn?.("github.account_vault_collision", {});
-      } catch (error) {
-        logFailure("hydrate", error);
-      }
-    },
+    hydrate,
 
     /** At sign-out: drop a token copied from the account, keep one pasted here. */
     purgeAccountCredentials(): void {
+      lastAccountPatState = null;
       if (readLocal() && localIsFromAccount()) writeLocal(null, false);
     },
 

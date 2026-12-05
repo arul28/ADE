@@ -1316,6 +1316,11 @@ struct WorkStructuredQuestionCard: View {
   /// sits *inside* the transcript, so `workInlinePendingInputMaxHeight` budgets
   /// it from the viewport with no such feedback path.
   var maxCardHeight: CGFloat = 0
+  /// Optional override for opening "What agents may do" (used by previews);
+  /// defaults to presenting `CloudLimitsSheet` backed by `SyncService.shared`.
+  var onOpenCloudLimits: (() -> Void)? = nil
+
+  @State private var showingCloudLimits = false
 
   /// In a scout's chat the card is the scout's: its face and its name.
   @Environment(\.ctoBotAvatar) private var scoutAvatar
@@ -1396,7 +1401,43 @@ struct WorkStructuredQuestionCard: View {
     return max(1, min(measured, cap))
   }
 
+  private func openCloudLimits() {
+    if let onOpenCloudLimits {
+      onOpenCloudLimits()
+    } else {
+      showingCloudLimits = true
+    }
+  }
+
   var body: some View {
+    Group {
+      if let cloudCard = question.cloudLaneApproval {
+        WorkCloudLaneApprovalCard(
+          card: cloudCard,
+          askerLine: askerLine,
+          resolvedProvider: resolvedProvider,
+          providerAccent: providerAccent,
+          busy: busy,
+          onPick: { value in
+            let option = activeQuestion.options.first { $0.value == value }
+              ?? WorkPendingQuestionOption(label: value, value: value, description: nil)
+            _ = await onSelectOption(option, nil)
+          },
+          onDecline: {
+            _ = await onDecline()
+          },
+          onOpenLimits: openCloudLimits
+        )
+      } else {
+        standardQuestionBody
+      }
+    }
+    .sheet(isPresented: $showingCloudLimits) {
+      CloudLimitsSheet(syncService: SyncService.shared ?? SyncService())
+    }
+  }
+
+  private var standardQuestionBody: some View {
     VStack(alignment: .leading, spacing: Self.cardStackSpacing) {
       topChrome
         .background(chromeHeightReader(WorkQuestionTopChromeHeightKey.self))
@@ -1431,6 +1472,21 @@ struct WorkStructuredQuestionCard: View {
       if !answersByTap {
         bottomChrome
           .background(chromeHeightReader(WorkQuestionBottomChromeHeightKey.self))
+      }
+      if question.isCloudApproval {
+        Button {
+          ADEHaptics.light()
+          openCloudLimits()
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "gearshape")
+              .font(.caption2)
+            Text("What agents may do")
+              .font(.caption.weight(.medium))
+          }
+          .foregroundStyle(ADEColor.textSecondary)
+        }
+        .buttonStyle(.plain)
       }
     }
     .adeGlassCard(cornerRadius: 18, padding: Self.cardPadding)
@@ -2422,5 +2478,224 @@ struct WorkPermissionCard: View {
       }
     }
     .adeGlassCard(cornerRadius: 18, padding: 14)
+  }
+}
+
+/// Calm two-tier approval card for starting a DAEX Cloud lane computer (Linux or Mac).
+/// One-time start is primary; always-allow options sit quietly beneath a divider,
+/// with a plain note explaining what is covered and pointing to Settings › DAEX Cloud.
+/// Compact, iPhone Duo–adaptive approval card for starting a DAEX Cloud lane
+/// computer (Linux or Mac) or the DAEX Cloud iPhone.
+///
+/// Primary one-time start + "Not now" stay front and center. The three
+/// always-allow choices sit inside a native SwiftUI `Menu` (which automatically
+/// repositions around iPhone Duo's fold and reserved regions), beside a direct
+/// link that opens `CloudLimitsScreen` ("What agents may do").
+struct WorkCloudLaneApprovalCard: View {
+  let card: WorkCloudLaneApprovalCardModel
+  let askerLine: String
+  let resolvedProvider: String?
+  let providerAccent: Color
+  let busy: Bool
+  let onPick: @MainActor (String) async -> Void
+  let onDecline: @MainActor () async -> Void
+  let onOpenLimits: () -> Void
+
+  @Environment(\.ctoBotAvatar) private var scoutAvatar
+
+  private var cardTint: Color {
+    if card.isMac { return ADEColor.warning }
+    if card.isIphone { return Color.indigo }
+    return ADEColor.accent
+  }
+
+  private var osSymbol: String {
+    if card.isMac { return "desktopcomputer" }
+    if card.isIphone { return "iphone" }
+    return "cloud.fill"
+  }
+
+  private var alwaysMenuHeading: String {
+    if card.isMac { return "Always allow \(Brand.cloudName) Macs" }
+    if card.isIphone { return "Always allow \(Brand.cloudName) iPhone" }
+    return "Always allow Linux lanes"
+  }
+
+  private func optionSymbol(for value: String) -> String {
+    switch value {
+    case "always_agent": return scoutAvatar != nil ? "cpu" : "bubble.left"
+    case "always_project": return "point.3.connected.trianglepath.dotted"
+    default: return "globe"
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 7) {
+        if let scoutAvatar {
+          BotAvatarView(look: scoutAvatar.look, size: 20, state: .still)
+        } else {
+          WorkProviderBareLogo(
+            provider: resolvedProvider,
+            fallbackSymbol: providerIcon(resolvedProvider ?? ""),
+            tint: providerAccent,
+            size: 15
+          )
+        }
+        Text(askerLine)
+          .font(.caption.weight(.medium))
+          .foregroundStyle(ADEColor.textSecondary)
+        Spacer(minLength: 0)
+        Button {
+          ADEHaptics.light()
+          onOpenLimits()
+        } label: {
+          Image(systemName: "gearshape")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(ADEColor.textMuted)
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open What agents may do in Settings")
+      }
+
+      HStack(alignment: .top, spacing: 10) {
+        Image(systemName: osSymbol)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(cardTint)
+          .frame(width: 28, height: 28)
+          .background(cardTint.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+        VStack(alignment: .leading, spacing: 3) {
+          Text(card.question)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(ADEColor.textPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+
+          if !card.specsLine.isEmpty {
+            Text(card.specsLine)
+              .font(.caption)
+              .foregroundStyle(ADEColor.textSecondary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+
+          if let detailLine = card.detailLine, !detailLine.isEmpty {
+            Text(detailLine)
+              .font(.caption2)
+              .foregroundStyle(ADEColor.textMuted)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+
+      if let notice = card.limitNotice, !notice.isEmpty {
+        HStack(alignment: .top, spacing: 7) {
+          Image(systemName: "exclamationmark.circle.fill")
+            .font(.caption)
+            .foregroundStyle(ADEColor.warning)
+            .padding(.top, 1)
+          Text(notice)
+            .font(.caption)
+            .foregroundStyle(ADEColor.textPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .background(ADEColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      }
+
+      HStack(spacing: 8) {
+        Button {
+          ADEHaptics.light()
+          Task { await onPick("yes") }
+        } label: {
+          Text(card.confirmLabel)
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(cardTint)
+        .disabled(busy)
+
+        Button("Not now") {
+          ADEHaptics.light()
+          Task { await onDecline() }
+        }
+        .buttonStyle(.glass)
+        .tint(ADEColor.textSecondary)
+        .disabled(busy)
+      }
+
+      HStack(spacing: 10) {
+        if !card.alwaysAllowOptions.isEmpty {
+          ADEMenu {
+            Section(alwaysMenuHeading) {
+              ForEach(card.alwaysAllowOptions) { option in
+                Button {
+                  ADEHaptics.light()
+                  Task { await onPick(option.value) }
+                } label: {
+                  Label(option.label, systemImage: optionSymbol(for: option.value))
+                }
+              }
+            }
+            if !card.alwaysAllowNote.isEmpty {
+              Section {
+                Text(card.alwaysAllowNote)
+              }
+            }
+            Section {
+              Button {
+                ADEHaptics.light()
+                onOpenLimits()
+              } label: {
+                Label("What agents may do", systemImage: "gearshape")
+              }
+            }
+          } label: {
+            HStack(spacing: 4) {
+              Text("Always allow")
+                .font(.caption.weight(.medium))
+              Image(systemName: "chevron.down")
+                .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(cardTint)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+          }
+          .disabled(busy)
+          .accessibilityLabel("Always allow options")
+        }
+
+        Spacer(minLength: 4)
+
+        Button {
+          ADEHaptics.light()
+          onOpenLimits()
+        } label: {
+          HStack(spacing: 3) {
+            Text("What agents may do")
+              .font(.caption)
+            Image(systemName: "chevron.right")
+              .font(.caption2.weight(.semibold))
+          }
+          .foregroundStyle(ADEColor.textMuted)
+          .padding(.vertical, 4)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .adeGlassCard(cornerRadius: 16, padding: 13)
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .stroke(cardTint.opacity(0.30), lineWidth: 1)
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("\(askerLine). \(card.question)")
   }
 }

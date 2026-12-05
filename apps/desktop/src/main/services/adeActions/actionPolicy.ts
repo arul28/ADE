@@ -89,6 +89,8 @@ const USER_SETTING_WRITES = {
   // A provider sign-in kept for new cloud machines is the person's; no agent
   // saves a key or signs a provider in for them.
   cloud: { actions: CLOUD_SIGN_IN_WRITES, entryId: "integrations.ade-cloud-sign-ins" },
+  // Sharing a gh login with the account or opting a computer out is changed in Settings › Integrations › GitHub.
+  github: { actions: ["setGhAccountSharing", "setAccountCredentialOnComputer"], entryId: "integrations.github" },
   remote_mcp: {
     actions: ["setEnabled", "setMachineIncluded", "createToken", "updateConnection", "removeConnection"],
     entryId: "ade-mcp.server",
@@ -175,7 +177,7 @@ export const ADE_ACTION_CTO_ONLY: Partial<Record<AdeActionDomain, CtoOnlyRule>> 
   // Installing or removing the ADE agent, or changing who runs unrouted
   // delegations, changes a Linear workspace for everyone in it.
   linear_agent: { only: ["startInstall", "uninstall", "updateSettings"] },
-  github: { only: ["setToken", "clearToken", "setGhAccountSharing", "startAppUserDeviceAuth", "pollAppUserDeviceAuth", "clearAppUserAuth"] },
+  github: { only: ["setToken", "clearToken", "setGhAccountSharing", "setAccountCredentialOnComputer", "startAppUserDeviceAuth", "pollAppUserDeviceAuth", "clearAppUserAuth"] },
   // Jira credentials are machine-wide and never belong in an agent's hands.
   jira: { only: ["connect", "disconnect"] },
   // Connected app permissions, disconnects, and approval resolutions are strictly
@@ -448,9 +450,9 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
   // agents use logins through `ade browser signin` and never read a value.
   // `answerLoginWithSaved` answers the sign-in card with a saved login.
   passwords: ["answerLoginWithSaved", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "importLaneEnv", "previewLaneEnv", "exportSecrets", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "recordUse", "revealValue", "passkeysForRp", "savePasskey"],
-  // Sharing a gh sign-in with the account hands it to every computer the
-  // person signs in to; only the person decides, from Settings › GitHub.
-  github: ["setGhAccountSharing"],
+  // Sharing a gh sign-in with the account or opting a computer out is the
+  // person's choice, from Settings › GitHub.
+  github: ["setGhAccountSharing", "setAccountCredentialOnComputer"],
   // App connections, permissions, per-bot overrides, and approval answers are
   // strictly the person's call: no agent can approve its own card or widen rules.
   composio_apps: ["connect", "update", "disconnect", "setChatPolicy", "resolveApproval"],
@@ -734,13 +736,14 @@ export const BOTS_CALL_READ_METHODS = [
 
 /** `bots.call` methods only the person's own client may send. */
 export const BOTS_CALL_PERSON_ONLY_METHODS = [
-  "adoptAccountCopy", "updateNotes", "writeSkill", "deleteSkill", "undoLearned", "recallArchivedNote",
+  "adoptAccountCopy", "flushAccountCopy", "updateNotes", "writeSkill", "deleteSkill", "undoLearned", "recallArchivedNote",
   // A scout's cards and its chat's lifetime are the person's: no agent answers or deletes for them.
   "chat.approve", "chat.respondToInput", "chat.dismissPendingInput", "chat.archive", "chat.unarchive", "chat.delete",
   // A new scout's first message is the person's own words: no agent sends it as them.
   "chat.startScout",
-  // ...and while this brain still keeps it, only the person's own page reads it back (`chat.heldStart`).
+  // ...and while this brain still keeps it, only the person's own page reads or cancels it.
   "chat.heldStart",
+  "chat.cancelStart",
   // Which accounts and models a scout may fall back to, and spending another
   // account's limit now, are the person's choices. So is a reaction: it is shown as theirs.
   "chat.setFallbackChain", "chat.continueUsageLimitOnAlternate", "chat.resumeUsageLimitNow", "chat.reactToMessage",
@@ -1628,6 +1631,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "pollAppUserDeviceAuth",
     "publishCurrentProject",
     "setGhAccountSharing",
+    "setAccountCredentialOnComputer",
     "setToken",
     "startAppUserDeviceAuth",
   ],

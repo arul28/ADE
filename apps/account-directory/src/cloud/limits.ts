@@ -1,7 +1,14 @@
-import type { CloudAgentLimitsState, CloudAgentLimitsValue } from "./contract";
+import {
+  CLOUD_ALWAYS_ALLOW_MAX_RULES,
+  type CloudAgentAlwaysAllowRule,
+  type CloudAgentLimitsState,
+  type CloudAgentLimitsValue,
+} from "./contract";
 import {
   AGENT_LIMITS_KEY,
   DEFAULT_AGENT_LIMITS,
+  alwaysAllowRuleOf,
+  alwaysAllowRulesOf,
   extraDiskCentsOf,
   limitsOf,
   readVaultItem,
@@ -63,7 +70,21 @@ function valueOf(limits: typeof DEFAULT_AGENT_LIMITS): CloudAgentLimitsValue {
     maxShape: (SHAPES.has(limits.maxShape) ? limits.maxShape : DEFAULT_AGENT_LIMITS.maxShape) as CloudAgentLimitsValue["maxShape"],
     extraDiskMonthCents: extraDiskCentsOf(limits.extraDiskMonthCents),
     allowMacStart: limits.allowMacStart === true,
+    alwaysAllow: alwaysAllowRulesOf(limits.alwaysAllow),
   };
+}
+
+/** Strict validator for a PUT `/cloud/limits` alwaysAllow array. */
+function parseAlwaysAllowUpdate(raw: unknown): CloudAgentAlwaysAllowRule[] | string {
+  if (!Array.isArray(raw)) return "alwaysAllow must be a list of rules.";
+  if (raw.length > CLOUD_ALWAYS_ALLOW_MAX_RULES) return `alwaysAllow may hold at most ${CLOUD_ALWAYS_ALLOW_MAX_RULES} rules.`;
+  const byId = new Map<string, CloudAgentAlwaysAllowRule>();
+  for (const item of raw) {
+    const parsed = alwaysAllowRuleOf(item);
+    if (!parsed) return "Each alwaysAllow rule must name a valid scope, os, and target.";
+    byId.set(parsed.id, parsed);
+  }
+  return Array.from(byId.values());
 }
 
 /** The fields a write changes, or a sentence saying which one is wrong. */
@@ -92,6 +113,11 @@ function changesOf(raw: unknown): Partial<CloudAgentLimitsValue> | string {
   if ("allowMacStart" in input) {
     if (typeof input.allowMacStart !== "boolean") return "allowMacStart must be true or false.";
     out.allowMacStart = input.allowMacStart;
+  }
+  if ("alwaysAllow" in input) {
+    const parsed = parseAlwaysAllowUpdate(input.alwaysAllow);
+    if (typeof parsed === "string") return parsed;
+    out.alwaysAllow = parsed;
   }
   return Object.keys(out).length ? out : "Send at least one limit to change.";
 }

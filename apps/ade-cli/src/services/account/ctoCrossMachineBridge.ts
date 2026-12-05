@@ -379,7 +379,7 @@ export function createCtoCrossMachineBridge(
     const label = `${call.domain}.${call.action}`;
     const timeoutMs = clampMachineCallTimeout(call.timeoutMs);
     const value = await withTimeout(
-      caller("run_ade_action", runActionArguments(call)),
+      caller("run_ade_action", runActionArguments(call), { chatSessionId: call.callerChatSessionId ?? null }),
       timeoutMs,
       `${label} did not finish within ${Math.round(timeoutMs / 1000)}s on this machine. It may still be running.`,
     );

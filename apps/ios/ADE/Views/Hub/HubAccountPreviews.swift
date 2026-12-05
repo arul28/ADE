@@ -556,6 +556,16 @@ struct GitHubDirectPreviewAnswers {
   var checks: GitHubDirectChecks
   var reviews: [GitHubDirectReview]
   var comments: [GitHubDirectComment]
+  var files: [PrFile] = [
+    PrFile(
+      filename: "apps/ios/ADE/Views/Hub/ProjectLocationScreen.swift",
+      status: "modified",
+      additions: 24,
+      deletions: 6,
+      patch: "@@ -230,7 +230,9 @@ struct ProjectLocationScreen {\n-  Text(path)\n+  Text(path)\n+    .lineLimit(1)\n+    .truncationMode(.middle)\n }",
+      previousFilename: nil
+    )
+  ]
 
   func listPulls() -> Result<(pulls: [GitHubDirectPull], truncated: Bool), GitHubDirectError> {
     if let error { return .failure(error) }

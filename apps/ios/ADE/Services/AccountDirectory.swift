@@ -326,6 +326,9 @@ private struct AccountMachinesResponse: Decodable {
   /// Machines someone chose Forget for, newest first. A server that has none
   /// (or sends something unreadable) leaves this empty, never the list.
   let forgotten: [AccountForgottenMachine]
+  /// Machines removed from the account (`sign_out = 1`), newest first. Used to
+  /// drop stale local pairings for machines removed on another client.
+  let removed: [AccountRemovedMachine]
 
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -336,11 +339,17 @@ private struct AccountMachinesResponse: Decodable {
       guard let machine = wire.machine, seen.insert(machine.machineKey).inserted else { return nil }
       return machine
     }
+    let rawRemoved = (try? container.decodeIfPresent([AccountRemovedMachineWire].self, forKey: .removed)) ?? nil
+    var seenRemoved = Set<String>()
+    removed = (rawRemoved ?? []).prefix(accountForgottenMachinesMax).compactMap { wire -> AccountRemovedMachine? in
+      guard let machine = wire.machine, seenRemoved.insert(machine.machineKey).inserted else { return nil }
+      return machine
+    }
     wipes = (try? container.decodeIfPresent([AccountMachineWipe].self, forKey: .wipes)) ?? []
   }
 
   private enum CodingKeys: String, CodingKey {
-    case machines, forgotten, wipes
+    case machines, forgotten, removed, wipes
   }
 }
 
@@ -402,6 +411,7 @@ let accountForgottenMachinesMax = 100
 /// again" lists it once more. Tracks `AdeAccountForgottenMachine` on desktop.
 struct AccountForgottenMachine: Equatable, Identifiable, Hashable {
   let machineKey: String
+  var deviceId: String? = nil
   let name: String?
   /// Epoch milliseconds.
   let forgottenAt: Double
@@ -423,6 +433,8 @@ private struct AccountForgottenMachineWire: Decodable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let key = ((try? container.decodeIfPresent(String.self, forKey: .machineKey)) ?? nil)?
       .trimmingCharacters(in: .whitespacesAndNewlines)
+    let deviceId = ((try? container.decodeIfPresent(String.self, forKey: .deviceId)) ?? nil)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     let name = ((try? container.decodeIfPresent(String.self, forKey: .name)) ?? nil)?
       .trimmingCharacters(in: .whitespacesAndNewlines)
     let forgottenAt = (try? container.decodeIfPresent(Double.self, forKey: .forgottenAt)) ?? nil
@@ -432,20 +444,60 @@ private struct AccountForgottenMachineWire: Decodable {
     }
     machine = AccountForgottenMachine(
       machineKey: key,
+      deviceId: deviceId.flatMap { !$0.isEmpty && $0.count <= 200 ? $0 : nil },
       name: name.flatMap { !$0.isEmpty && $0.count <= 120 ? $0 : nil },
       forgottenAt: forgottenAt
     )
   }
 
   private enum CodingKeys: String, CodingKey {
-    case machineKey, name, forgottenAt
+    case machineKey, deviceId, name, forgottenAt
   }
 }
 
-/// The machine list's two halves: the listed machines and the forgotten ones.
+/// A computer removed from the account (`GET /account/machines` `removed`).
+/// Tracks `AdeAccountRemovedMachine` on desktop.
+struct AccountRemovedMachine: Equatable, Identifiable, Hashable {
+  let machineKey: String
+  let deviceId: String?
+  /// Epoch milliseconds.
+  let revokedAt: Double
+
+  var id: String { machineKey }
+}
+
+private struct AccountRemovedMachineWire: Decodable {
+  let machine: AccountRemovedMachine?
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let key = ((try? container.decodeIfPresent(String.self, forKey: .machineKey)) ?? nil)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let deviceId = ((try? container.decodeIfPresent(String.self, forKey: .deviceId)) ?? nil)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let revokedAt = (try? container.decodeIfPresent(Double.self, forKey: .revokedAt)) ?? nil
+    guard let key, !key.isEmpty, key.count <= 200, let revokedAt, revokedAt.isFinite else {
+      machine = nil
+      return
+    }
+    machine = AccountRemovedMachine(
+      machineKey: key,
+      deviceId: deviceId.flatMap { !$0.isEmpty && $0.count <= 200 ? $0 : nil },
+      revokedAt: revokedAt
+    )
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case machineKey, deviceId, revokedAt
+  }
+}
+
+/// The machine list returned by the directory.
 struct AccountMachineList: Equatable {
   let machines: [AccountMachine]
   let forgotten: [AccountForgottenMachine]
+  /// Computers removed from the account (`sign_out = 1`), newest first.
+  var removed: [AccountRemovedMachine] = []
   /// Computers this account signed out and wiped lately.
   var wipes: [AccountMachineWipe] = []
 }
@@ -462,14 +514,17 @@ enum AccountMachineActionCopy {
     "Remove \(subject(name)) from your \(Brand.name) account?"
   }
 
-  /// What a Remove does, then whether the machine is online right now.
-  static func removeConfirmBody(_ name: String?, online: Bool) -> String {
-    [
-      "\(capitalized(subject(name))) will be signed out of \(Brand.name) and disappear from your machine list on every device. Chats, terminals and files on it stay on that computer. To use it with \(Brand.name) again, someone has to sign in on it.",
-      online
-        ? "It's online now and will be signed out within a minute."
-        : "It's offline. It will be signed out as soon as it connects.",
-    ].joined(separator: "\n\n")
+  /// One short line saying what happens when a computer is removed.
+  static func removeConfirmBody(_ name: String?, online _: Bool) -> String {
+    "Removes \(subject(name)) from your \(Brand.name) account on every device, signs it out, and clears your account data there — your repos and local logins stay."
+  }
+
+  static func localRemoveConfirmTitle(_ name: String?) -> String {
+    "Remove \(subject(name))?"
+  }
+
+  static func localRemoveConfirmBody(_ name: String?) -> String {
+    "Removes \(subject(name)) from your list of computers here — nothing on that server is deleted."
   }
 
   static let removeConfirmLabel = "Remove and sign out"
@@ -705,7 +760,12 @@ struct AccountDirectoryClient {
     case 200:
       do {
         let decoded = try JSONDecoder().decode(AccountMachinesResponse.self, from: data)
-        return AccountMachineList(machines: decoded.machines, forgotten: decoded.forgotten, wipes: decoded.wipes)
+        return AccountMachineList(
+          machines: decoded.machines,
+          forgotten: decoded.forgotten,
+          removed: decoded.removed,
+          wipes: decoded.wipes
+        )
       } catch {
         throw DirectoryError.transport("The directory returned unreadable data.")
       }
