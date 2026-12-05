@@ -2348,7 +2348,10 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
   });
   const listSelectGuestSession = useLatestCallback((grantId: string, sessionId: string | null) => {
     selectLaneShareInWork(grantId, sessionId);
-    if (scoutOpen) work.navigate("/work");
+    if (!scoutOpen) return;
+    if (work.workViewMode === "board") work.setWorkViewMode("list");
+    if (work.workFocusGrid) work.setWorkFocusGrid(false);
+    work.navigate("/work");
   });
   const listClearSelection = useLatestCallback(() => {
     setSelectedSessionIds(keepEmptySet);
