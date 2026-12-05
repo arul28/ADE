@@ -35,7 +35,7 @@ To see each visitor locally, run `npm run dev` and open `/pricing?offer=us`, `?o
 
 ## Product analytics
 
-The marketing site sends only manual, allowlisted PostHog capture events. It does not load the PostHog browser SDK, so autocapture, automatic pageviews, session replay, surveys, feature flags, and person profiles are not present. Conversion CTAs use `ade_marketing_cta_clicked` and are not duplicated as feature events. URLs, query strings, fragments, referrers, link destinations, visible text, and raw errors are excluded.
+The marketing site sends only manual, allowlisted PostHog capture events. It loads posthog-js on demand for public-page session replay and heatmaps only (`marketingReplay.ts` sends `$snapshot` and `$$heatmap`); autocapture, automatic pageviews, surveys, feature flags, and person profiles stay off. Conversion CTAs use `ade_marketing_cta_clicked` and are not duplicated as feature events. URLs, query strings, fragments, referrers, link destinations, visible text, and raw errors are excluded.
 
 The transport follows PostHog's public [single-event capture API](https://posthog.com/docs/api/capture) and marks every event with `$process_person_profile: false`.
 
@@ -47,9 +47,9 @@ VITE_POSTHOG_HOST=https://us.i.posthog.com \
 npm run build
 ```
 
-Use `https://eu.i.posthog.com` for an EU Cloud project. With no project token or an invalid/non-HTTPS host, analytics is a no-op. The site applies a 40-event daily cap per browser, including at most 12 CTA clicks and 16 other feature clicks, plus lower event/key caps, burst deduplication, and one prior-day budget rollup. Analytics starts only after the visitor explicitly opts in through the consent prompt. Visitors can later withdraw consent on `/privacy` or through `window.adeAnalytics.setEnabled(false)`; the preference is stored locally.
+Use `https://eu.i.posthog.com` for an EU Cloud project. With no project token or an invalid/non-HTTPS host, analytics is a no-op. Nothing is sent until the page sees human activity (several trusted pointer moves, a touch, a key press or a scroll wheel), so link scanners and preview bots send nothing. The site applies a 40-event daily cap per browser, including at most 12 CTA clicks and 16 other feature clicks, plus lower event/key caps, burst deduplication, and one prior-day budget rollup. Analytics is on unless the visitor opts out on `/privacy` or through `window.adeAnalytics.setEnabled(false)`; the preference is stored locally.
 
-Never put a personal `phx_` API key in either `VITE_` variable. Personal keys are server-side management credentials used only by `scripts/posthog/provision.mjs`; Vite variables are bundled into the public site. Analytics is default-off until the visitor consents and remains network-inert after opt-out.
+Never put a personal `phx_` API key in either `VITE_` variable. Personal keys are server-side management credentials used only by `scripts/posthog/provision.mjs`; Vite variables are bundled into the public site. Analytics remains network-inert after an opt-out.
 
 Run the focused tests with:
 
