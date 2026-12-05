@@ -158,5 +158,13 @@ describe("readHeadShaViaFs", () => {
     // Detached HEAD answers `detached` without falling back to git.
     git(path.join(root, "real-wt"), "checkout", "-q", "--detach", "HEAD");
     await expect(readHeadSymbolicRefViaFs(path.join(root, "real-wt"))).resolves.toEqual({ status: "detached" });
+
+    // Chained symbolic ref (`HEAD -> refs/heads/alias -> refs/heads/main`) resolves to the target branch.
+    write("real/.git/refs/heads/alias", "ref: refs/heads/main\n");
+    write("real/.git/HEAD", "ref: refs/heads/alias\n");
+    await expect(readHeadSymbolicRefViaFs(repo)).resolves.toEqual({
+      status: "ok",
+      ref: git(repo, "rev-parse", "--symbolic-full-name", "HEAD"),
+    });
   });
 });

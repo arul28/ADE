@@ -243,10 +243,26 @@ async function readHeadFileViaFs(worktreePath: string): Promise<HeadFileFsResult
  * `GIT_DIR` override, or unexpected layout).
  */
 export async function readHeadSymbolicRefViaFs(worktreePath: string): Promise<HeadSymbolicRefFsResult> {
-  const head = await readHeadFileViaFs(worktreePath);
-  if (head.status === "ref") return { status: "ok", ref: head.ref };
-  if (head.status === "detached") return { status: "detached" };
-  return head;
+  try {
+    const head = await readHeadFileViaFs(worktreePath);
+    if (head.status === "detached") return { status: "detached" };
+    if (head.status !== "ref") return head;
+    let ref = head.ref;
+    for (let hop = 0; hop < MAX_SYMREF_HOPS; hop += 1) {
+      if (!isSafeRefName(ref)) return { status: "fallback", reason: "ref_name_unsafe" };
+      let value = await readLooseRef(path.join(head.dirs.gitDir, ref));
+      if (value === null && head.dirs.commonDir !== head.dirs.gitDir) {
+        value = await readLooseRef(path.join(head.dirs.commonDir, ref));
+      }
+      // Packed refs and unborn branches are never symbolic; an OID ends the chain.
+      if (value === null || OID_RE.test(value)) return { status: "ok", ref };
+      if (!value.startsWith("ref:")) return { status: "fallback", reason: "loose_ref_odd" };
+      ref = value.slice(4).trim();
+    }
+    return { status: "fallback", reason: "symref_too_deep" };
+  } catch (error) {
+    return { status: "fallback", reason: error instanceof FsHeadFallback ? error.reason : "io_error" };
+  }
 }
 
 export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsResult> {
