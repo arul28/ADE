@@ -1495,6 +1495,7 @@ async function noteClaudeCliAuthFailure(
   authGenBeforeAttempt: number,
   recoveryRevBeforeAttempt: number,
   tokenBeforeCli?: string,
+  logger?: Logger,
 ): Promise<ClaudeCliAuthFailureOutcome> {
   if (keychainFailed) return "store_unreadable";
   const secretProbe = await probeClaudeKeychainSecret(configHome)
@@ -1505,8 +1506,14 @@ async function noteClaudeCliAuthFailure(
     observedToken = secretProbe.accessToken;
   } else {
     const fileProbe = await probeClaudeCredentialsFile(configHome)
-      .catch((): ClaudeCredentialsFileProbe => ({ state: "unreadable" }));
-    if (fileProbe.state === "unreadable") return "store_unreadable";
+      .catch((): ClaudeCredentialsFileProbe => ({ state: "unreadable", errorCode: "READ_ERROR" }));
+    if (fileProbe.state === "unreadable") {
+      logger?.warn("usage.poll.claude_credentials_file_unreadable", {
+        operation: "probe_claude_credentials_file",
+        errorCode: fileProbe.errorCode,
+      });
+      return "store_unreadable";
+    }
     observedToken = fileProbe.state === "readable" ? (fileProbe.accessToken ?? null) : null;
   }
   if ((accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRevBeforeAttempt) {
@@ -1581,8 +1588,13 @@ async function refreshClaudeLoginInBackground(
         authGen,
         recoveryRev,
         failedToken,
+        logger,
       );
-      if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+      if (
+        (accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRev
+        || outcome === "superseded_by_recovery"
+        || outcome === "credential_changed"
+      ) {
         return {
           disposition: "preserve_previous",
           windows: [],
@@ -1781,11 +1793,16 @@ async function pollClaudeInstance(
           cliAuthGen,
           cliRecoveryRev,
           login.accessToken,
+          logger,
         );
-        if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
-        if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+        if (
+          (accountRecoveryRevisions.get(accountId) ?? 0) !== cliRecoveryRev
+          || outcome === "superseded_by_recovery"
+          || outcome === "credential_changed"
+        ) {
           return preserveAfterRecovery("cli");
         }
+        if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
       }
       return cliResult;
     }
@@ -1928,11 +1945,16 @@ async function pollClaudeInstance(
             cliAuthGen,
             cliRecoveryRev,
             creds.accessToken,
+            logger,
           );
-          if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
-          if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+          if (
+            (accountRecoveryRevisions.get(accountId) ?? 0) !== cliRecoveryRev
+            || outcome === "superseded_by_recovery"
+            || outcome === "credential_changed"
+          ) {
             return preserveAfterRecovery("cli");
           }
+          if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
         }
       } else if (result.status === 401) {
         // Re-reading the login returns the same rejected token, so it never
@@ -1987,11 +2009,16 @@ async function pollClaudeInstance(
             cliAuthGen,
             cliRecoveryRev,
             creds.accessToken,
+            logger,
           );
-          if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
-          if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+          if (
+            (accountRecoveryRevisions.get(accountId) ?? 0) !== cliRecoveryRev
+            || outcome === "superseded_by_recovery"
+            || outcome === "credential_changed"
+          ) {
             return preserveAfterRecovery("cli");
           }
+          if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
           return fallback;
         }
       }
@@ -2027,11 +2054,16 @@ async function pollClaudeInstance(
           cliAuthGen,
           cliRecoveryRev,
           creds.accessToken,
+          logger,
         );
-        if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
-        if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+        if (
+          (accountRecoveryRevisions.get(accountId) ?? 0) !== cliRecoveryRev
+          || outcome === "superseded_by_recovery"
+          || outcome === "credential_changed"
+        ) {
           return preserveAfterRecovery("cli");
         }
+        if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
       }
     }
     return {

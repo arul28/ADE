@@ -7933,6 +7933,7 @@ describe("per-account quota attribution", () => {
       const origGet = store.get.bind(store);
       const origSetBroken = store.setLoginBroken.bind(store);
       let brokenFlag = true;
+      let onSetWorkBroken: ((broken: boolean) => void) | null = null;
       const listSpy = vi.spyOn(store, "list").mockImplementation((provider?: string) => (
         provider === "claude" ? [{ ...work, loginBroken: brokenFlag }] : origList(provider as never)
       ));
@@ -7940,8 +7941,12 @@ describe("per-account quota attribution", () => {
         id === "work" ? { ...work, loginBroken: brokenFlag } : origGet(id)
       ));
       const setBrokenSpy = vi.spyOn(store, "setLoginBroken").mockImplementation((id: string, broken: boolean) => {
-        if (id === "work") brokenFlag = broken;
-        else origSetBroken(id, broken);
+        if (id === "work") {
+          brokenFlag = broken;
+          onSetWorkBroken?.(broken);
+        } else {
+          origSetBroken(id, broken);
+        }
       });
       try {
         const svcA = makeSvc();
@@ -8395,20 +8400,25 @@ describe("per-account quota attribution", () => {
         expect(restoredAfterNoBaseline).toEqual(["work"]);
         expect(brokenFlag).toBe(false);
 
-        // L. Windows/Linux parity: an unreadable `.credentials.json` (`EACCES`) during post-CLI
-        // verification MUST stay inconclusive (`store_unreadable` / `unavailable`), never `signed_out`.
+        // L. Windows/Linux parity: an unreadable (`EACCES`) or malformed/partial `.credentials.json`
+        // during post-CLI verification MUST stay inconclusive (`store_unreadable` / `unavailable`),
+        // log only sanitized operation + errorCode (no paths/secrets), and never record `signed_out`.
         _testing.resetAccountRateLimitsForTest();
         clearClaudeCredentialCache();
         brokenFlag = false;
+        logger.warn.mockClear();
         Object.defineProperty(process, "platform", { value: "win32" });
         writeJson(path.join(workHome, ".credentials.json"), {
           claudeAiOauth: { accessToken: "win-expired-token", refreshToken: "ref-win", expiresAt: Date.now() - 60_000 },
         });
         const realReadFile = fs.promises.readFile.bind(fs.promises);
-        let failCredsFileNext = false;
+        let credFileFailureMode: "none" | "eacces" | "malformed" = "none";
         const winReadSpy = vi.spyOn(fs.promises, "readFile").mockImplementation(async (filePath, ...rest) => {
-          if (failCredsFileNext && String(filePath).endsWith(".credentials.json")) {
-            throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+          if (credFileFailureMode !== "none" && String(filePath).endsWith(".credentials.json")) {
+            if (credFileFailureMode === "eacces") {
+              throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+            }
+            return '{"claudeAiOauth":{"accessToken":"partial-write' as never;
           }
           return await (realReadFile as (...a: unknown[]) => Promise<unknown>)(filePath, ...rest) as never;
         });
@@ -8416,7 +8426,7 @@ describe("per-account quota attribution", () => {
           mockState.ptySpawn.mockReset();
           mockState.ptySpawn.mockImplementation(() => {
             // Credentials file becomes unreadable (e.g., locked/EACCES) before post-CLI verification.
-            failCredsFileNext = true;
+            credFileFailureMode = "eacces";
             throw new Error("Claude CLI sign-in is required.");
           });
           const svcL = makeSvc();
@@ -8428,13 +8438,43 @@ describe("per-account quota attribution", () => {
             state: "error",
             errorKind: "unavailable",
           });
+          expect(logger.warn).toHaveBeenCalledWith("usage.poll.claude_credentials_file_unreadable", {
+            operation: "probe_claude_credentials_file",
+            errorCode: "EACCES",
+          });
+
+          // Partially written / malformed JSON during post-CLI verification also stays inconclusive.
+          _testing.resetAccountRateLimitsForTest();
+          clearClaudeCredentialCache();
+          logger.warn.mockClear();
+          credFileFailureMode = "none";
+          mockState.ptySpawn.mockReset();
+          mockState.ptySpawn.mockImplementation(() => {
+            credFileFailureMode = "malformed";
+            throw new Error("Claude CLI sign-in is required.");
+          });
+          const svcLMalformed = makeSvc();
+          services.push(svcLMalformed);
+          await svcLMalformed.forceRefresh({ allowInteractiveAuth: false });
+          expect(brokenFlag).toBe(false);
+          expect(svcLMalformed.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
+          expect(svcLMalformed.getUsageSnapshot().providerStatus?.claude).toMatchObject({
+            state: "error",
+            errorKind: "unavailable",
+          });
+          expect(logger.warn).toHaveBeenCalledWith("usage.poll.claude_credentials_file_unreadable", {
+            operation: "probe_claude_credentials_file",
+            errorCode: "INVALID_JSON",
+          });
         } finally {
           winReadSpy.mockRestore();
           Object.defineProperty(process, "platform", { value: "darwin" });
         }
 
         // M. Confirmed background CLI sign-out on an expired token MUST publish `unauthed`
-        // alongside `signed_out` rather than leaving `providerStatus.claude` stuck at `ok`.
+        // alongside `signed_out` rather than leaving `providerStatus.claude` stuck at `ok` —
+        // UNLESS a live recovery landed after `noteClaudeCliAuthFailure` ran, in which case
+        // `refreshClaudeLoginInBackground` rechecks `accountRecoveryRevisions` and preserves `ok`.
         _testing.resetAccountRateLimitsForTest();
         clearClaudeCredentialCache();
         brokenFlag = false;
@@ -8453,14 +8493,36 @@ describe("per-account quota attribution", () => {
         services.push(svcM);
         await svcM.forceRefresh({ allowInteractiveAuth: false });
         expect(svcM.getUsageSnapshot().providerStatus?.claude?.state).toBe("ok");
-        // Token expires and background CLI refresh confirms sign-out.
+        // Sub-case M1: Live recovery lands right as `noteClaudeCliAuthFailure` marks `signed_out`
+        // and before `refreshClaudeLoginInBackground` resumes -> must preserve `ok`, never `unauthed`.
         clearClaudeCredentialCache();
         writeJson(path.join(workHome, ".credentials.json"), {
-          claudeAiOauth: { accessToken: "expired-bg-signed-out", refreshToken: "ref-exp", expiresAt: Date.now() - 60_000 },
+          claudeAiOauth: { accessToken: "expired-bg-raced-recovery", refreshToken: "ref-exp", expiresAt: Date.now() - 60_000 },
         });
         mockState.ptySpawn.mockReset();
         mockState.ptySpawn.mockImplementation(() => {
           throw new Error("Claude CLI sign-in is required.");
+        });
+        onSetWorkBroken = (broken) => {
+          if (broken) {
+            onSetWorkBroken = null;
+            reportProviderAccountAuthRestored("claude", "work");
+          }
+        };
+        try {
+          await svcM.forceRefresh({ allowInteractiveAuth: false });
+        } finally {
+          onSetWorkBroken = null;
+        }
+        expect(brokenFlag).toBe(false);
+        expect(svcM.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
+        expect(svcM.getUsageSnapshot().providerStatus?.claude?.state).toBe("ok");
+
+        // Sub-case M2: Without a concurrent recovery, confirmed background CLI sign-out publishes `unauthed`.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "expired-bg-signed-out", refreshToken: "ref-exp", expiresAt: Date.now() - 60_000 },
         });
         await svcM.forceRefresh({ allowInteractiveAuth: false });
         expect(brokenFlag).toBe(true);

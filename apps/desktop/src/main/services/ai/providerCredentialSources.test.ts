@@ -406,7 +406,7 @@ describe("readClaudeLogin", () => {
     await expect(probeClaudeKeychainSecret()).resolves.toEqual({ state: "readable", accessToken: "secret-probe-tok" });
   });
 
-  it("probeClaudeCredentialsFile distinguishes absent, unreadable (EACCES/EBUSY), and readable files", async () => {
+  it("probeClaudeCredentialsFile distinguishes absent, unreadable (EACCES/EBUSY/malformed), and readable files", async () => {
     const configHome = path.join(os.tmpdir(), "ade-claude-file-probe");
     const readSpy = vi.spyOn(fs.promises, "readFile");
     try {
@@ -414,10 +414,22 @@ describe("readClaudeLogin", () => {
       await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "absent" });
 
       readSpy.mockRejectedValueOnce(Object.assign(new Error("permission denied"), { code: "EACCES" }));
-      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "unreadable" });
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "unreadable", errorCode: "EACCES" });
 
       readSpy.mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EBUSY" }));
-      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "unreadable" });
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "unreadable", errorCode: "EBUSY" });
+
+      readSpy.mockResolvedValueOnce('{"claudeAiOauth":{"accessToken":"truncated');
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({
+        state: "unreadable",
+        errorCode: "INVALID_JSON",
+      });
+
+      readSpy.mockResolvedValueOnce("[]");
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({
+        state: "unreadable",
+        errorCode: "INVALID_JSON",
+      });
 
       readSpy.mockResolvedValueOnce(JSON.stringify({ claudeAiOauth: { accessToken: "file-probe-tok" } }));
       await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({
