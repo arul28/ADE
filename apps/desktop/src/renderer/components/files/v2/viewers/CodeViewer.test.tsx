@@ -49,6 +49,7 @@ vi.mock("../../../../lib/monacoLoader", () => {
   const editor = fakeEditor();
   return {
     adeMonacoTheme: () => "ade-dark",
+    observeMonacoContainerLayout: () => () => undefined,
     loadMonaco: async () => ({
       editor: { create: () => editor, setTheme: vi.fn() },
       KeyMod: { CtrlCmd: 1 },

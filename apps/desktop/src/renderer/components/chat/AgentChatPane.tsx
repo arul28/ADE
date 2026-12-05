@@ -6129,6 +6129,7 @@ export function AgentChatPane({
   const companionHydrationKeyRef = useRef<string | null>(initialCompanionStateKey);
   const composerDraftHydratingRef = useRef(false);
   const composerDraftHydratingTextRef = useRef<string | null>(null);
+  const hydratedComposerDraftStorageKeyRef = useRef<string | null>(null);
   const [hydratedComposerDraftStorageKey, setHydratedComposerDraftStorageKey] = useStateSkippingSameValue<string | null>(null);
   const [sessionDelta, setSessionDelta] = useState<{ insertions: number; deletions: number } | null>(null);
   const [sessionMutationKind, setSessionMutationKind] = useState<"model" | "permission" | "computer-use" | null>(null);
@@ -13940,7 +13941,7 @@ export function AgentChatPane({
     // Before the saved draft is read, or while a submit/launch is still using
     // this composer, wait so neither clears or overwrites what arrives.
     if (
-      hydratedComposerDraftStorageKey !== composerDraftStorageKeyValue
+      hydratedComposerDraftStorageKeyRef.current !== composerDraftStorageKeyValue
       || selectedChatCold
       || submitInFlightRef.current
       || parallelLaunchBusy
@@ -14919,6 +14920,7 @@ export function AgentChatPane({
         // person's pick is remembered.
         draftKeepsMachineDefaultsRef.current = saved.keepsMachineDefaults === true;
       }
+      hydratedComposerDraftStorageKeyRef.current = composerDraftStorageKeyValue;
       setHydratedComposerDraftStorageKey(
         isWorkDraftComposer || forceDraft ? composerDraftStorageKeyValue : null,
       );
@@ -14939,6 +14941,7 @@ export function AgentChatPane({
     setBuiltInBrowserContextItems(remembered?.builtInBrowserContextItems?.length ? remembered.builtInBrowserContextItems : keepEmptyArray);
     setDraftLaunchTargetId(null);
     if (!sameDraftReload) clearNewLaneConfig();
+    hydratedComposerDraftStorageKeyRef.current = composerDraftStorageKeyValue;
     setHydratedComposerDraftStorageKey(
       isWorkDraftComposer || forceDraft ? composerDraftStorageKeyValue : null,
     );
