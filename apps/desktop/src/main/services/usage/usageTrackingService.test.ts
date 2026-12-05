@@ -29,6 +29,7 @@ const mockState = vi.hoisted(() => ({
   resolveCodexExecutable: vi.fn(),
   ptySpawn: vi.fn(),
   securityExitCode: 44,
+  keychainUnlockState: "unlocked" as "unlocked" | "locked" | "unreadable",
 }));
 
 const requireForTest = createRequire(path.join(process.cwd(), "usage-test.cjs"));
@@ -38,8 +39,8 @@ vi.mock("node:child_process", async () => {
   return {
     spawn: (...args: unknown[]) => {
       // Claude's keychain login read: exit 44 by default (no such item, so the
-      // file login is used), or a test-configured code (e.g. 36 = locked/unreadable).
-      // No pid, so the reaper signals no real process group.
+      // file login is used), or a test-configured code (e.g. 0 = metadata present,
+      // 36 = unreadable). No pid, so the reaper signals no real process group.
       if (args[0] === "/usr/bin/security") {
         const code = mockState.securityExitCode;
         const stream = () => Object.assign(new EventEmitter(), { destroy: () => undefined });
@@ -47,6 +48,18 @@ vi.mock("node:child_process", async () => {
         queueMicrotask(() => {
           child.emit("exit", code);
           child.emit("close", code);
+        });
+        return child;
+      }
+      if (args[0] === "/usr/bin/osascript") {
+        const verdict = mockState.keychainUnlockState;
+        const stdout = Object.assign(new EventEmitter(), { destroy: () => undefined });
+        const stderr = Object.assign(new EventEmitter(), { destroy: () => undefined });
+        const child = Object.assign(new EventEmitter(), { stdout, stderr, pid: undefined, kill: () => true });
+        queueMicrotask(() => {
+          stdout.emit("data", Buffer.from(`${verdict}\n`));
+          child.emit("exit", 0);
+          child.emit("close", 0);
         });
         return child;
       }
@@ -7555,11 +7568,13 @@ describe("per-account quota attribution", () => {
       expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
       expect(snap.balanceIssues ?? []).toEqual([]);
 
-      // 2. Unreadable/locked macOS Keychain during CLI auth fallback: must NOT mark signed_out.
+      // 2. Locked macOS Keychain (metadata exits 0, SecKeychainGetStatus reports "locked")
+      // during CLI auth fallback: must NOT mark signed_out.
       _testing.resetAccountRateLimitsForTest();
       clearClaudeCredentialCache();
       Object.defineProperty(process, "platform", { value: "darwin" });
-      mockState.securityExitCode = 36; // errSecInteractionNotAllowed (locked Keychain)
+      mockState.securityExitCode = 0;
+      mockState.keychainUnlockState = "locked";
       writeJson(path.join(workHome, ".credentials.json"), {
         claudeAiOauth: { accessToken: "expired-token", refreshToken: "ref", expiresAt: Date.now() - 60_000 },
       });
@@ -7573,6 +7588,7 @@ describe("per-account quota attribution", () => {
     } finally {
       Object.defineProperty(process, "platform", { value: realPlatform });
       mockState.securityExitCode = 44;
+      mockState.keychainUnlockState = "unlocked";
       _testing.resetAccountRateLimitsForTest();
       clearClaudeCredentialCache();
       service.dispose();

@@ -57014,7 +57014,10 @@ export function createAgentChatService(args: {
         if (!isUsageLimit && isClaudeRuntimeAuthError(error)) {
           // Never turn an unreadable/locked Keychain during prewarm into a confirmed sign-out.
           const keychainUnreadable = (
-            await probeClaudeKeychainLogin(sessionConfigHome(managed) ?? undefined).catch(() => "unreadable" as const)
+            await probeClaudeKeychainLogin(
+              sessionConfigHome(managed) ?? undefined,
+              { bypassCache: true, checkUnlocked: true },
+            ).catch(() => "unreadable" as const)
           ) === "unreadable";
           if (warmupStopped()) return;
           if (keychainUnreadable) {

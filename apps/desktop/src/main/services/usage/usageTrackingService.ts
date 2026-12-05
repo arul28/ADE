@@ -1433,7 +1433,10 @@ async function noteClaudeCliAuthFailure(
   instanceId: string,
   configHome: string | undefined,
 ): Promise<void> {
-  const storeState = await probeClaudeKeychainLogin(configHome).catch(() => "unreadable" as const);
+  const storeState = await probeClaudeKeychainLogin(
+    configHome,
+    { bypassCache: true, checkUnlocked: true },
+  ).catch(() => "unreadable" as const);
   if (storeState === "unreadable") return;
   noteAccountLogin(accountId, instanceId, "signed_out");
 }
