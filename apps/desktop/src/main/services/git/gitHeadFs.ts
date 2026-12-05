@@ -198,24 +198,27 @@ export type HeadSymbolicRefFsResult =
   | { status: "missing" }
   | { status: "fallback"; reason: string };
 
-/**
- * Read the symbolic ref `HEAD` points to (matching `git rev-parse --symbolic-full-name HEAD`)
- * purely from `.git/HEAD` — zero git spawns. Returns `detached` when `HEAD`
- * holds a literal commit SHA, `missing` when the worktree folder does not exist,
- * and `fallback` whenever git itself should answer (reftable, symlinked HEAD,
- * `GIT_DIR` override, or unexpected layout).
- */
-export async function readHeadSymbolicRefViaFs(worktreePath: string): Promise<HeadSymbolicRefFsResult> {
+type HeadFileFsResult =
+  | { status: "ref"; ref: string; dirs: GitDirs }
+  | { status: "detached"; sha: string }
+  | { status: "missing" }
+  | { status: "fallback"; reason: string };
+
+async function readHeadFileViaFs(worktreePath: string): Promise<HeadFileFsResult> {
   if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) {
     return { status: "fallback", reason: "git_env_redirect" };
   }
   try {
     const dirs = await resolveGitDirs(worktreePath);
-    if ("status" in dirs) return dirs.status === "missing" ? { status: "missing" } : dirs;
+    if ("status" in dirs) {
+      return dirs.status === "missing"
+        ? { status: "missing" }
+        : { status: "fallback", reason: dirs.status === "fallback" ? dirs.reason : dirs.status };
+    }
     const { gitDir, commonDir } = dirs;
     const head = await readLooseRef(path.join(gitDir, "HEAD"));
-    if (head === null) return { status: "fallback", reason: "head_missing" };
-    if (OID_RE.test(head)) return { status: "detached" };
+    if (head === null) return { status: "fallback", reason: "head_unreadable" };
+    if (OID_RE.test(head)) return { status: "detached", sha: head };
     if (!head.startsWith("ref:")) return { status: "fallback", reason: "head_odd" };
     const ref = head.slice(4).trim();
     if (ref === "refs/heads/.invalid") return { status: "fallback", reason: "reftable" };
@@ -226,40 +229,32 @@ export async function readHeadSymbolicRefViaFs(worktreePath: string): Promise<He
       // Files backend.
     }
     if (!isSafeRefName(ref)) return { status: "fallback", reason: "ref_name_unsafe" };
-    return { status: "ok", ref };
+    return { status: "ref", ref, dirs };
   } catch (error) {
     return { status: "fallback", reason: error instanceof FsHeadFallback ? error.reason : "io_error" };
   }
 }
 
+/**
+ * Read the symbolic ref `HEAD` points to (matching `git rev-parse --symbolic-full-name HEAD`)
+ * purely from `.git/HEAD` — zero git spawns. Returns `detached` when `HEAD`
+ * holds a literal commit SHA, `missing` when the worktree folder does not exist,
+ * and `fallback` whenever git itself should answer (reftable, symlinked HEAD,
+ * `GIT_DIR` override, or unexpected layout).
+ */
+export async function readHeadSymbolicRefViaFs(worktreePath: string): Promise<HeadSymbolicRefFsResult> {
+  const head = await readHeadFileViaFs(worktreePath);
+  if (head.status === "ref") return { status: "ok", ref: head.ref };
+  if (head.status === "detached") return { status: "detached" };
+  return head;
+}
+
 export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsResult> {
-  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) {
-    return { status: "fallback", reason: "git_env_redirect" };
-  }
   try {
-    const dirs = await resolveGitDirs(worktreePath);
-    if ("status" in dirs) return dirs;
-    const { gitDir, commonDir } = dirs;
-
-    let head: string;
-    try {
-      head = firstLine(await readSmallFile(path.join(gitDir, "HEAD")));
-    } catch {
-      return { status: "fallback", reason: "head_unreadable" };
-    }
-    if (OID_RE.test(head)) return { status: "ok", sha: head };
-    if (!head.startsWith("ref:")) return { status: "fallback", reason: "head_odd" };
-
-    const ref = head.slice(4).trim();
-    if (ref === "refs/heads/.invalid") return { status: "fallback", reason: "reftable" };
-    try {
-      await fs.promises.access(path.join(commonDir, "reftable"));
-      return { status: "fallback", reason: "reftable" };
-    } catch {
-      // Files backend.
-    }
-
-    const resolved = await resolveSingleRefInGitDirs(dirs, ref);
+    const head = await readHeadFileViaFs(worktreePath);
+    if (head.status === "detached") return { status: "ok", sha: head.sha };
+    if (head.status !== "ref") return head;
+    const resolved = await resolveSingleRefInGitDirs(head.dirs, head.ref);
     if (resolved.status === "missing") return { status: "unborn" };
     return resolved;
   } catch (error) {

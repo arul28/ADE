@@ -1973,7 +1973,7 @@ export function createGitOperationsService({
       if (!(await isGitWorktreeRoot(lane.worktreePath))) {
         return { remoteUrl: null, branch: lane.branchRef?.trim() || null };
       }
-      const [remoteRes, branchRes] = await Promise.all([
+      const [remoteRes, detectedBranch] = await Promise.all([
         // Worktree-keyed for the same reason as the identity read above:
         // `extensions.worktreeConfig` lets a lane override `remote.origin.url`.
         runGitRepoCached(
@@ -1984,12 +1984,21 @@ export function createGitOperationsService({
           { key: `remote-url:${lane.worktreePath}:origin`, cacheClass: "volatile" },
         ).catch(() => null),
         lane.branchRef?.trim()
-          ? Promise.resolve(null)
-          : (async () => {
+          ? Promise.resolve<string | null>(null)
+          : (async (): Promise<string | null> => {
               const fsHead = await readHeadSymbolicRefViaFs(lane.worktreePath);
-              if (fsHead.status === "ok") return { exitCode: 0, stdout: `${fsHead.ref}\n`, stderr: "" };
-              if (fsHead.status === "detached") return { exitCode: 0, stdout: "HEAD\n", stderr: "" };
-              return runGit(["rev-parse", "--symbolic-full-name", "HEAD"], { cwd: lane.worktreePath, timeoutMs: 8_000 }).catch(() => null);
+              if (fsHead.status === "ok") {
+                const out = branchNameFromHeadRef(fsHead.ref);
+                return out && out !== "HEAD" ? out : null;
+              }
+              if (fsHead.status === "detached") return null;
+              const branchRes = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], {
+                cwd: lane.worktreePath,
+                timeoutMs: 8_000,
+              }).catch(() => null);
+              if (branchRes?.exitCode !== 0) return null;
+              const out = branchNameFromHeadRef(branchRes.stdout);
+              return out && out !== "HEAD" ? out : null;
             })(),
       ]);
       const rawRemote = remoteRes?.exitCode === 0 ? remoteRes.stdout.trim() || null : null;
@@ -2008,11 +2017,7 @@ export function createGitOperationsService({
           return rawRemote;
         }
       })();
-      let branch = lane.branchRef?.trim() || null;
-      if (!branch && branchRes?.exitCode === 0) {
-        const out = branchNameFromHeadRef(branchRes.stdout);
-        branch = out && out !== "HEAD" ? out : null;
-      }
+      const branch = lane.branchRef?.trim() || detectedBranch || null;
       return { remoteUrl, branch };
     },
 

@@ -876,8 +876,12 @@ export function createFileService({
         // NUL-terminated source path if git config ever emits one.
         if (x === "R" || x === "C") i += 1;
         if (!relPath) continue;
+        // Unmerged codes (`UD`, `DD`, etc.) may still exist on disk (e.g. `UD`
+        // modify/delete conflict keeps our working-tree file) and stay verified
+        // through `ls-files --stage` (`stage !== "0"` -> `addUnverified`).
+        const isUnmerged = x === "U" || y === "U" || (x === "D" && y === "D") || (x === "A" && y === "A");
         if (x === "?" && y === "?") addUnverified(relPath);
-        else if (y === "D") deletedPaths.add(relPath);
+        else if (!isUnmerged && y === "D") deletedPaths.add(relPath);
         else if (y === "M" || y === "T") modifiedPaths.add(relPath);
       }
     } else {
@@ -927,6 +931,12 @@ export function createFileService({
     } catch {
       return false;
     }
+  };
+
+  const releaseIdleCaches = (): void => {
+    indexService.dispose();
+    ignoreCache.clear();
+    ignoredPrefixCache.clear();
   };
 
   const emitLaneMutation = (workspaceId: string, reason: string) => {
@@ -1834,17 +1844,11 @@ export function createFileService({
       });
     },
 
-    releaseIdleCaches(): void {
-      indexService.dispose();
-      ignoreCache.clear();
-      ignoredPrefixCache.clear();
-    },
+    releaseIdleCaches,
 
     dispose(): void {
       watcherService.disposeAll();
-      indexService.dispose();
-      ignoreCache.clear();
-      ignoredPrefixCache.clear();
+      releaseIdleCaches();
     }
   };
 }

@@ -25887,7 +25887,8 @@ export function createAgentChatService(args: {
    * scope lives only for that call, so the first read of a call is as fresh as
    * a row's own read was.
    */
-  const createSummaryCallScope = () => {
+  const createSummaryCallScope = (options?: { batchClaudePointers?: boolean }) => {
+    const batchClaudePointers = options?.batchClaudePointers === true;
     let config: ReturnType<typeof projectConfigService.get> | null = null;
     let accounts: ReturnType<ReturnType<typeof getMachineProviderInstanceStore>["list"]> | null = null;
     const ownerDecisions = new Map<string, ChatRuntimeOwnershipDecision>();
@@ -25899,26 +25900,29 @@ export function createAgentChatService(args: {
     let movedSessionIds: ReadonlySet<string> | null | undefined;
     return {
       // A row's state and its summary both read the chat's Claude pointer.
-      // Load the table in one query per listing call instead of N+1 SQLite joins.
+      // Multi-row listings load the table in one query instead of N+1 joins;
+      // single-chat summaries keep the single-row indexed lookup.
       claudePointer: (sessionId: string) => {
         const trimmed = typeof sessionId === "string" ? sessionId.trim() : "";
         if (!trimmed) return null;
-        if (claudePointersBatch === undefined) {
-          if (typeof sessionService.listClaudeSessionPointersByChatSessionId === "function") {
-            try {
-              claudePointersBatch = sessionService.listClaudeSessionPointersByChatSessionId();
-            } catch (error) {
-              logger.warn("agent_chat.claude_pointer_batch_read_failed", {
-                error: error instanceof Error ? error.message : String(error),
-              });
+        if (batchClaudePointers) {
+          if (claudePointersBatch === undefined) {
+            if (typeof sessionService.listClaudeSessionPointersByChatSessionId === "function") {
+              try {
+                claudePointersBatch = sessionService.listClaudeSessionPointersByChatSessionId();
+              } catch (error) {
+                logger.warn("agent_chat.claude_pointer_batch_read_failed", {
+                  error: error instanceof Error ? error.message : String(error),
+                });
+                claudePointersBatch = null;
+              }
+            } else {
               claudePointersBatch = null;
             }
-          } else {
-            claudePointersBatch = null;
           }
-        }
-        if (claudePointersBatch !== null) {
-          return claudePointersBatch.get(trimmed) ?? null;
+          if (claudePointersBatch !== null) {
+            return claudePointersBatch.get(trimmed) ?? null;
+          }
         }
         if (!claudePointers.has(trimmed)) claudePointers.set(trimmed, getClaudeSessionPointerForChat(trimmed));
         return claudePointers.get(trimmed) ?? null;
@@ -82418,7 +82422,7 @@ export function createAgentChatService(args: {
     const includeSideChats = options?.includeSideChats === true;
 
     // One scope for the whole call: the config, the accounts and each owner are read once, not per row.
-    const scope = createSummaryCallScope();
+    const scope = createSummaryCallScope({ batchClaudePointers: summarizedRows.length > 1 });
     return (await Promise.all(summarizedRows.map((row) => summarizeSessionRow(row, scope))))
       .filter((summary) => includeIdentity || !summary.identityKey)
       .filter((summary) => includeSideChats || !summary.sideChatParentSessionId)

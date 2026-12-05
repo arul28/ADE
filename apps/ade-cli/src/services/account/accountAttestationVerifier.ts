@@ -1,15 +1,32 @@
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import type { createRemoteJWKSet as CreateRemoteJWKSetFn, JWTPayload } from "jose";
 import type { AccountAttestationConfig } from "./sharedAccountAuthService";
 
 type JoseModule = typeof import("jose");
 
 let joseModulePromise: Promise<JoseModule> | null = null;
+function isModuleNotFoundError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND";
+}
+
 function loadJose(): Promise<JoseModule> {
   if (!joseModulePromise) {
-    joseModulePromise = import("jose").catch((error) => {
-      joseModulePromise = null;
-      throw error;
-    });
+    joseModulePromise = import("jose")
+      .catch((error) => {
+        // Packaged Electron (`app.asar/node_modules`) and standalone Node SEA
+        // resolve external dependencies through `NODE_PATH` and CJS `require`,
+        // which ESM `import()` ignores. Fall back to `createRequire` so
+        // `NODE_PATH`, `app.asar`, and SEA patches all apply.
+        if (!isModuleNotFoundError(error)) throw error;
+        const req = createRequire(typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url));
+        return req("jose") as JoseModule;
+      })
+      .catch((error) => {
+        joseModulePromise = null;
+        throw error;
+      });
   }
   return joseModulePromise;
 }
@@ -115,9 +132,18 @@ export async function verifyClerkAccountAttestation(args: {
     throw new AccountAttestationError("configuration_error", "Clerk account attestation is not configured");
   }
 
+  let jose: JoseModule;
+  try {
+    jose = await loadJose();
+  } catch (error) {
+    throw new AccountAttestationError("verification_unavailable", "Account attestation verifier could not load", {
+      cause: error,
+    });
+  }
+
   let payload: JWTPayload;
   try {
-    const { createRemoteJWKSet, jwtVerify } = await loadJose();
+    const { createRemoteJWKSet, jwtVerify } = jose;
     ({ payload } = await jwtVerify(token, getRemoteJwks(jwksUrl, createRemoteJWKSet), {
       issuer,
       algorithms: ["RS256"],

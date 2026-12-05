@@ -58,7 +58,6 @@ import {
   storageUnreadableMessage,
 } from "../../desktop/src/main/services/storage/cloudPlaceholder";
 import { detectDefaultBaseRef, toProjectInfo, upsertProjectRow } from "../../desktop/src/main/services/projects/projectService";
-import { cleanupLegacyAdeSkills } from "../../desktop/src/main/services/skills/legacySkillCleanupService";
 import {
   createAdeProjectService,
   initializeOrRepairAdeProject,
@@ -458,8 +457,6 @@ import {
   resolveAdeCliShimBrain,
   type AdeCliShimBrain,
 } from "./services/runtime/adeCliShim";
-import { isEmbeddedAdeRuntime } from "../../desktop/src/main/services/shared/processExecution";
-import { installedDesktopAppNativeDirs } from "../../desktop/src/main/services/native/nativeHelperPaths";
 import { createEventBuffer, type BufferedEvent, type EventBuffer } from "./eventBuffer";
 import { isHighVolumeRuntimeEvent } from "./runtimeEventVolume";
 import { appControlEventsFromRuntimeBuffer } from "./services/sync/appControlSyncStream";

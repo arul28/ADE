@@ -1,6 +1,8 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import type { ZodTypeAny } from "zod";
 
 export type LocalHttpMcpTool = {
@@ -29,23 +31,47 @@ type McpSdkModules = {
   StreamableHTTPServerTransport: typeof import("@modelcontextprotocol/sdk/server/streamableHttp.js").StreamableHTTPServerTransport;
 };
 
+class HttpRequestError extends Error {
+  constructor(readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
+
 const MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
 const JSONRPC_VERSION = "2.0";
 
 let cachedMcpSdkPromise: Promise<McpSdkModules> | null = null;
+
+function isModuleNotFoundError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND";
+}
 
 function loadMcpSdk(): Promise<McpSdkModules> {
   if (!cachedMcpSdkPromise) {
     cachedMcpSdkPromise = Promise.all([
       import("@modelcontextprotocol/sdk/server/mcp.js"),
       import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
-    ]).then(([mcpMod, httpMod]) => ({
-      McpServer: mcpMod.McpServer,
-      StreamableHTTPServerTransport: httpMod.StreamableHTTPServerTransport,
-    })).catch((error) => {
-      cachedMcpSdkPromise = null;
-      throw error;
-    });
+    ])
+      .catch((error) => {
+        // Packaged Electron (`app.asar.unpacked/node_modules`) and standalone
+        // Node SEA resolve external packages via `NODE_PATH` and CJS `require`,
+        // which ESM `import()` ignores. Fall back to `createRequire`.
+        if (!isModuleNotFoundError(error)) throw error;
+        const req = createRequire(typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url));
+        return [
+          req("@modelcontextprotocol/sdk/server/mcp.js") as typeof import("@modelcontextprotocol/sdk/server/mcp.js"),
+          req("@modelcontextprotocol/sdk/server/streamableHttp.js") as typeof import("@modelcontextprotocol/sdk/server/streamableHttp.js"),
+        ] as const;
+      })
+      .then(([mcpMod, httpMod]) => ({
+        McpServer: mcpMod.McpServer,
+        StreamableHTTPServerTransport: httpMod.StreamableHTTPServerTransport,
+      }))
+      .catch((error) => {
+        cachedMcpSdkPromise = null;
+        throw error;
+      });
   }
   return cachedMcpSdkPromise;
 }
@@ -78,17 +104,21 @@ async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     totalBytes += buf.length;
     if (totalBytes > MAX_REQUEST_BODY_BYTES) {
-      const error = new Error("MCP request body exceeded size limit");
-      (error as Error & { statusCode?: number }).statusCode = 413;
-      throw error;
+      throw new HttpRequestError(413, "MCP request body exceeded size limit");
     }
     chunks.push(buf);
   }
   if (chunks.length === 0) return undefined;
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function statusCodeForRequestError(error: unknown): number {
+  if (error instanceof HttpRequestError) return error.statusCode;
+  if (error instanceof SyntaxError) return 400;
+  return 500;
 }
 
 /**
@@ -107,22 +137,13 @@ export function createLocalHttpMcpServer(options: {
   const serverVersion = options.version ?? "1.0.0";
   const tools = options.tools;
 
-  let httpServer: http.Server | null = null;
-  let url: string | null = null;
-  let token: string | null = null;
-  let mcpSdk: McpSdkModules | null = null;
+  let active: {
+    server: http.Server;
+    config: LocalHttpMcpServerConfig;
+    token: string;
+    sdk: McpSdkModules;
+  } | null = null;
   let startingPromise: Promise<LocalHttpMcpServerConfig> | null = null;
-
-  const currentConfig = (): LocalHttpMcpServerConfig | null => {
-    if (!url || !token) return null;
-    return {
-      type: "http",
-      name: serverName,
-      url,
-      oauth: false,
-      headers: [{ name: "Authorization", value: `Bearer ${token}` }],
-    };
-  };
 
   const handleRequest = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     if (req.url !== "/mcp") {
@@ -133,76 +154,84 @@ export function createLocalHttpMcpServer(options: {
       res.writeHead(405).end();
       return;
     }
-    if (!token || !hasValidBearerToken(req.headers.authorization, token)) {
+    const state = active;
+    if (!state || !hasValidBearerToken(req.headers.authorization, state.token)) {
       writeJsonError(res, 401, "Unauthorized", { "www-authenticate": "Bearer" });
       return;
     }
-    const sdk = mcpSdk ?? (mcpSdk = await loadMcpSdk());
-    const server = new sdk.McpServer({ name: serverName, version: serverVersion });
-    for (const sdkTool of tools) {
-      server.registerTool(
-        sdkTool.name,
-        {
-          description: sdkTool.description,
-          // `@modelcontextprotocol/sdk` 1.29 accepts Zod v4 shapes natively.
-          ...(sdkTool.inputSchema ? { inputSchema: sdkTool.inputSchema as never } : {}),
-        },
-        async (input: Record<string, unknown>) => {
-          const text = await sdkTool.handler(input);
-          return { content: [{ type: "text" as const, text: String(text) }] };
-        },
-      );
-    }
-    const transport = new sdk.StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => {
-      void transport.close();
-      void server.close();
-    });
+    let server: InstanceType<McpSdkModules["McpServer"]> | null = null;
+    let transport: InstanceType<McpSdkModules["StreamableHTTPServerTransport"]> | null = null;
+    const closeRequestResources = (): Promise<void> =>
+      Promise.allSettled([transport?.close(), server?.close()]).then(() => {});
     try {
+      server = new state.sdk.McpServer({ name: serverName, version: serverVersion });
+      for (const sdkTool of tools) {
+        server.registerTool(
+          sdkTool.name,
+          {
+            description: sdkTool.description,
+            // Always pass an inputSchema shape (`{}` when omitted) so MCP SDK
+            // invokes `(args, extra)` rather than `(extra)` with no args.
+            inputSchema: (sdkTool.inputSchema ?? {}) as Record<string, ZodTypeAny>,
+          },
+          async (input: Record<string, unknown>) => {
+            const text = await sdkTool.handler(input);
+            return { content: [{ type: "text" as const, text: String(text) }] };
+          },
+        );
+      }
+      transport = new state.sdk.StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      res.on("close", () => {
+        void closeRequestResources();
+      });
       const body = await readJsonBody(req);
       await server.connect(transport);
       await transport.handleRequest(req, res, body);
     } catch (error) {
-      const statusCode = typeof (error as { statusCode?: unknown })?.statusCode === "number"
-        ? (error as { statusCode: number }).statusCode
-        : error instanceof SyntaxError
-          ? 400
-          : 500;
-      writeJsonError(res, statusCode, error instanceof Error ? error.message : "Internal server error");
-      await transport.close();
-      await server.close();
+      writeJsonError(
+        res,
+        statusCodeForRequestError(error),
+        error instanceof Error ? error.message : "Internal server error",
+      );
+      await closeRequestResources();
     }
   };
 
   return {
     get config() {
-      return currentConfig();
+      return active?.config ?? null;
     },
     async start(): Promise<LocalHttpMcpServerConfig> {
-      const existing = currentConfig();
-      if (existing) return existing;
+      if (active) return active.config;
       if (startingPromise) return startingPromise;
       startingPromise = (async () => {
-        mcpSdk = await loadMcpSdk();
-        const nextToken = randomBytes(32).toString("base64url");
-        const nextServer = http.createServer((req, res) => {
-          void handleRequest(req, res);
+        const sdk = await loadMcpSdk();
+        const token = randomBytes(32).toString("base64url");
+        const server = http.createServer((req, res) => {
+          void handleRequest(req, res).catch((error) => {
+            writeJsonError(
+              res,
+              statusCodeForRequestError(error),
+              error instanceof Error ? error.message : "Internal server error",
+            );
+          });
         });
-        nextServer.listen(0, "127.0.0.1");
-        await once(nextServer, "listening");
-        const address = nextServer.address();
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const address = server.address();
         if (!address || typeof address === "string") {
-          nextServer.close();
+          server.close();
           throw new Error("Unable to determine local HTTP MCP server address");
         }
-        httpServer = nextServer;
-        token = nextToken;
-        url = `http://127.0.0.1:${address.port}/mcp`;
-        const started = currentConfig();
-        if (!started) {
-          throw new Error("Unable to start local HTTP MCP server");
-        }
-        return started;
+        const config: LocalHttpMcpServerConfig = {
+          type: "http",
+          name: serverName,
+          url: `http://127.0.0.1:${address.port}/mcp`,
+          oauth: false,
+          headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+        };
+        active = { server, config, token, sdk };
+        return config;
       })().finally(() => {
         startingPromise = null;
       });
@@ -212,14 +241,12 @@ export function createLocalHttpMcpServer(options: {
       if (startingPromise) {
         await startingPromise.catch(() => {});
       }
-      const server = httpServer;
-      httpServer = null;
-      url = null;
-      token = null;
-      if (!server) return;
-      server.closeAllConnections?.();
-      server.close();
-      await once(server, "close");
+      const state = active;
+      active = null;
+      if (!state) return;
+      state.server.closeAllConnections?.();
+      state.server.close();
+      await once(state.server, "close");
     },
   };
 }

@@ -319,10 +319,6 @@ function runtimeEnvironment(entry?: string): Record<string, string> | undefined 
   return Object.keys(env).length > 0 ? withDaexEnvAliases({ ...env }) as Record<string, string> : undefined;
 }
 
-function fileSha256(filePath: string): string | null {
-  return computeRuntimeBuildHash(filePath);
-}
-
 function resolveCliPackageRoot(entryPath: string): string | null {
   const seen = new Set<string>();
   const starts = entryPath ? [path.dirname(entryPath)] : [process.cwd()];
@@ -364,13 +360,13 @@ export function resolveAdeServiceCommandBuildHash(command: AdeServiceCommand): s
       ? path.resolve(process.argv[1])
       : "";
     const distPath = resolveCliDistPath(entry);
-    return distPath ? fileSha256(distPath) : null;
+    return distPath ? computeRuntimeBuildHash(distPath) : null;
   }
   if (runsThisNode && firstArg && fs.existsSync(firstArg)) {
-    return fileSha256(firstArg);
+    return computeRuntimeBuildHash(firstArg);
   }
   if (!runsThisNode && fs.existsSync(command.command)) {
-    return fileSha256(path.resolve(command.command));
+    return computeRuntimeBuildHash(path.resolve(command.command));
   }
   return null;
 }

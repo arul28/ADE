@@ -2,12 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSdkWorkerModule } from "./sdkWorkerLoader";
 
 describe("loadSdkWorkerModule", () => {
-  const originalExecArgv = process.execArgv;
   const originalGetBuiltinModule = (process as NodeJS.Process & { getBuiltinModule?: unknown }).getBuiltinModule;
 
   afterEach(() => {
     vi.restoreAllMocks();
-    Object.defineProperty(process, "execArgv", { value: originalExecArgv, configurable: true });
     Object.defineProperty(process, "getBuiltinModule", {
       value: originalGetBuiltinModule,
       configurable: true,

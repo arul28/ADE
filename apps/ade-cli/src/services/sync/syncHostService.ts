@@ -40,6 +40,8 @@ import {
 import { resolveReadableHistoryPath } from "../../../../desktop/src/main/services/storage/historyCompression";
 import { createRepeatedFailureGate } from "../../../../desktop/src/main/services/logging/repeatedFailure";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import type { Bonjour as BonjourClient, Service as BonjourService } from "bonjour-service";
 import { WebSocketServer, WebSocket } from "ws";
 
@@ -47,10 +49,19 @@ type BonjourModule = typeof import("bonjour-service");
 let bonjourModulePromise: Promise<BonjourModule> | null = null;
 function loadBonjourModule(): Promise<BonjourModule> {
   if (!bonjourModulePromise) {
-    bonjourModulePromise = import("bonjour-service").catch((error) => {
-      bonjourModulePromise = null;
-      throw error;
-    });
+    bonjourModulePromise = import("bonjour-service")
+      .catch((error) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw error;
+        // Packaged Electron and standalone Node SEA resolve external packages
+        // through `NODE_PATH` and CJS `require`, which ESM `import()` ignores.
+        const req = createRequire(typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url));
+        return req("bonjour-service") as BonjourModule;
+      })
+      .catch((error) => {
+        bonjourModulePromise = null;
+        throw error;
+      });
   }
   return bonjourModulePromise;
 }
@@ -3469,6 +3480,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   let nativeLanDiscoveryFallbackUntilMs = 0;
   let bonjourPort: number | null = null;
   let bonjourSignature: string | null = null;
+  let lanDiscoveryGeneration = 0;
   let bonjourProjectTxt: { projects: string; projectNames: string; projectCount: string } = {
     projects: typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : "",
     projectNames: typeof args.projectId === "string" && args.projectId.trim() ? "Current project" : "",
@@ -4514,7 +4526,11 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     nativeBonjourRecoveryTimer = setTimeout(() => {
       nativeBonjourRecoveryTimer = null;
       if (disposed || !discoveryEnabled || bonjourPort !== port) return;
-      publishLanDiscovery(port);
+      void publishLanDiscovery(port).catch((error) => {
+        args.logger.warn("sync_host.discovery_error", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     }, NATIVE_LAN_DISCOVERY_RECOVERY_DELAY_MS);
     if (
       typeof nativeBonjourRecoveryTimer === "object"
@@ -4589,6 +4605,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     && Date.now() >= nativeLanDiscoveryFallbackUntilMs;
 
   const publishLanDiscovery = async (port: number, options?: { force?: boolean }): Promise<void> => {
+    const generation = ++lanDiscoveryGeneration;
     if (disposed) return;
     // Loopback-bound hosts are intentionally not advertised on the LAN; remote reachability is handled by explicit/tailnet paths.
     if (SYNC_HOST_BIND_LOOPBACK_ONLY) {
@@ -4660,7 +4677,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         });
         return;
       }
-      if (disposed || !discoveryEnabled || shouldUseNativeLanDiscovery()) return;
+      if (generation !== lanDiscoveryGeneration || disposed || !discoveryEnabled || shouldUseNativeLanDiscovery()) return;
       if (!bonjourInstance) {
         bonjourInstance = new BonjourCtor(undefined, (error: unknown) => {
           args.logger.warn("sync_host.discovery_error", {
@@ -4716,7 +4733,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         }
         bonjourProjectTxt = next;
         if (bonjourPort === port) {
-          publishLanDiscovery(port);
+          return publishLanDiscovery(port);
         }
       })
       .catch((error) => {
@@ -4730,6 +4747,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   };
 
   const unpublishLanDiscovery = (): void => {
+    lanDiscoveryGeneration += 1;
     stopNativeLanDiscovery();
     stopBonjourAnnouncement();
     bonjourPort = null;

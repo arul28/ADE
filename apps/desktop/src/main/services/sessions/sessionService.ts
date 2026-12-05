@@ -1791,7 +1791,7 @@ export function createSessionService({
       );
       const byChatSessionId = new Map<string, ClaudeSessionPointer>();
       for (const row of rows) {
-        const chatSessionId = row.chat_session_id;
+        const chatSessionId = row.chatSessionId;
         if (!chatSessionId || byChatSessionId.has(chatSessionId)) continue;
         byChatSessionId.set(chatSessionId, mapClaudeSessionRow(row));
       }

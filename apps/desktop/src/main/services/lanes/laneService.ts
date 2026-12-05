@@ -916,18 +916,19 @@ function toLaneSummary(args: {
   };
 }
 
+async function readHeadSymbolicRef(worktreePath: string): Promise<string | null> {
+  const fsHead = await readHeadSymbolicRefViaFs(worktreePath);
+  if (fsHead.status === "ok") return fsHead.ref;
+  if (fsHead.status === "detached") return "HEAD";
+  const branchRes = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], { cwd: worktreePath, timeoutMs: 8_000 });
+  return branchRes.exitCode === 0 ? branchRes.stdout : null;
+}
+
 async function detectBranchRef(worktreePath: string, fallback: string): Promise<string> {
   if (!(await isExpectedGitWorktreeRoot(worktreePath))) return fallback;
-  const fsHead = await readHeadSymbolicRefViaFs(worktreePath);
-  if (fsHead.status === "ok") {
-    const value = branchNameFromHeadRef(fsHead.ref);
-    if (value && value !== "HEAD") return value;
-    return fallback;
-  }
-  if (fsHead.status === "detached") return fallback;
-  const branchRes = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], { cwd: worktreePath, timeoutMs: 8_000 });
-  if (branchRes.exitCode === 0) {
-    const value = branchNameFromHeadRef(branchRes.stdout);
+  const symbolicRef = await readHeadSymbolicRef(worktreePath);
+  if (symbolicRef !== null) {
+    const value = branchNameFromHeadRef(symbolicRef);
     if (value && value !== "HEAD") return value;
   }
   return fallback;
@@ -3881,23 +3882,10 @@ export function createLaneService({
     const headKey = primaryHeadFileKey(primary.worktree_path);
     const seenKey = headKey ? `${primary.worktree_path}|${primary.branch_ref}|${headKey}` : null;
     if (seenKey && seenKey === primaryHeadSeenKey) return;
-    let detectedBranchRef: string | null = null;
-    const fsHead = await readHeadSymbolicRefViaFs(primary.worktree_path);
-    if (fsHead.status === "ok") {
-      primaryHeadSeenKey = seenKey;
-      detectedBranchRef = branchNameFromHeadRef(fsHead.ref);
-    } else if (fsHead.status === "detached") {
-      primaryHeadSeenKey = seenKey;
-      return;
-    } else {
-      const branchRes = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], {
-        cwd: primary.worktree_path,
-        timeoutMs: 8_000
-      });
-      if (branchRes.exitCode !== 0) return;
-      primaryHeadSeenKey = seenKey;
-      detectedBranchRef = branchNameFromHeadRef(branchRes.stdout);
-    }
+    const symbolicRef = await readHeadSymbolicRef(primary.worktree_path);
+    if (symbolicRef === null) return;
+    primaryHeadSeenKey = seenKey;
+    const detectedBranchRef = branchNameFromHeadRef(symbolicRef);
     if (!detectedBranchRef || detectedBranchRef === "HEAD" || detectedBranchRef === primary.branch_ref) return;
 
     db.run(

@@ -2,8 +2,9 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
 import { isEmbeddedAdeRuntime } from "../../../desktop/src/main/services/shared/processExecution";
-import type { SdkWorkerName } from "../../../desktop/src/main/services/chat/sdkWorkerRuntime";
+import type { SdkWorkerName } from "../../../desktop/src/main/services/chat/sdkWorkerProcess";
 
 const SDK_WORKER_BUNDLE_FILES: Record<SdkWorkerName, string> = {
   copilot: "copilotSdkWorker.cjs",
@@ -21,13 +22,9 @@ const SDK_WORKER_SOURCE_FILES: Record<SdkWorkerName, string> = {
 
 function readSeaWorkerAsset(assetName: string): string | null {
   try {
-    const sea = (process as NodeJS.Process & {
-      getBuiltinModule?: (id: string) => unknown;
-    }).getBuiltinModule?.("node:sea") as {
-      isSea?: () => boolean;
+    const sea = process.getBuiltinModule?.("node:sea") as {
       getAsset?: (key: string, encoding: string) => string;
     } | undefined;
-    if (sea?.isSea && !sea.isSea()) return null;
     return sea?.getAsset?.(assetName, "utf8") ?? null;
   } catch {
     return null;
@@ -38,21 +35,12 @@ function executeCjsBundleSource(source: string, assetName: string, bundleRequire
   const filename = path.join(path.dirname(process.execPath), assetName);
   const dirname = path.dirname(filename);
   const mod: { exports: Record<string, unknown> } = { exports: {} };
-  const wrapper = new Function(
-    "exports",
-    "require",
-    "module",
-    "__filename",
-    "__dirname",
+  const compiled = vm.compileFunction(
     source,
-  ) as (
-    exports: Record<string, unknown>,
-    req: NodeRequire,
-    moduleObj: { exports: Record<string, unknown> },
-    file: string,
-    dir: string,
-  ) => void;
-  wrapper(mod.exports, bundleRequire, mod, filename, dirname);
+    ["exports", "require", "module", "__filename", "__dirname"],
+    { filename },
+  );
+  compiled.call(mod.exports, mod.exports, bundleRequire, mod, filename, dirname);
   return mod.exports;
 }
 
@@ -106,21 +94,6 @@ export async function loadSdkWorkerModule(worker: SdkWorkerName, bundleRequire?:
   );
   if (fs.existsSync(sourcePath)) {
     return await import(pathToFileURL(sourcePath).href);
-  }
-  // Fallback when invoked from `apps/ade-cli/src/cli.ts` directly.
-  const cliSiblingSourcePath = path.resolve(
-    currentDir,
-    "..",
-    "..",
-    "desktop",
-    "src",
-    "main",
-    "services",
-    "chat",
-    SDK_WORKER_SOURCE_FILES[worker],
-  );
-  if (fs.existsSync(cliSiblingSourcePath)) {
-    return await import(pathToFileURL(cliSiblingSourcePath).href);
   }
   throw new Error(`Unable to locate '${worker}' SDK worker bundle ('${assetName}').`);
 }

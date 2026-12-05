@@ -47389,7 +47389,8 @@ async function runParsedCli(
       // Before the worker opens any connection: a SEA spawn takes no Node flags.
       extendSdkWorkerConnectAttemptTimeout();
       // Each worker module serves its IPC channel as soon as it loads.
-      await SDK_WORKER_MODULES[plan.worker]();
+      const { loadSdkWorkerModule } = await import("./lib/sdkWorkerLoader");
+      await loadSdkWorkerModule(plan.worker, typeof require === "function" ? require : undefined);
       await new Promise<void>((resolve) => {
         if (typeof process.send !== "function") {
           resolve();
@@ -47726,14 +47727,6 @@ async function writeProcessOutput(
     stream.write(output, () => resolve());
   });
 }
-
-/** The module each hidden `__ade-*-sdk-worker` command loads (`SDK_WORKER_COMMANDS`). */
-const SDK_WORKER_MODULES: Record<SdkWorkerName, () => Promise<unknown>> = {
-  copilot: async () => (await import("./lib/sdkWorkerLoader")).loadSdkWorkerModule("copilot", typeof require === "function" ? require : undefined),
-  cursor: async () => (await import("./lib/sdkWorkerLoader")).loadSdkWorkerModule("cursor", typeof require === "function" ? require : undefined),
-  droid: async () => (await import("./lib/sdkWorkerLoader")).loadSdkWorkerModule("droid", typeof require === "function" ? require : undefined),
-  pi: async () => (await import("./lib/sdkWorkerLoader")).loadSdkWorkerModule("pi", typeof require === "function" ? require : undefined),
-};
 
 /**
  * A network setup failure (an unusable proxy setting, an unreadable OS trust
