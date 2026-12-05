@@ -7829,8 +7829,13 @@ describe("per-account quota attribution", () => {
       await unlockedUnreadableSecretService.forceRefresh({ allowInteractiveAuth: true });
       expect(mockState.securityCalls.some((argv) => argv.includes("-w"))).toBe(true);
       snap = unlockedUnreadableSecretService.getUsageSnapshot();
-      expect(snap.accounts?.find((a) => a.id === "claude:claude")?.login).not.toBe("signed_out");
-      expect(snap.providerStatus?.claude?.state).not.toBe("unauthed");
+      const defaultAcct = snap.accounts?.find((a) => a.id === "claude:claude");
+      expect(defaultAcct).toBeDefined();
+      expect(defaultAcct?.login).not.toBe("signed_out");
+      expect(snap.providerStatus?.claude).toMatchObject({
+        state: "error",
+        errorKind: "unavailable",
+      });
 
       // 9. Confirmed CLI sign-out on an expired login MUST stay `signed_out` on subsequent
       // polls that re-read the same expired credentials (even when background refresh is on cooldown
@@ -8009,8 +8014,13 @@ describe("per-account quota attribution", () => {
         let release401!: () => void;
         let markFetchStarted!: () => void;
         const fetchStarted = new Promise<void>((resolve) => { markFetchStarted = resolve; });
+        let caseCFetchNum = 0;
         vi.stubGlobal("fetch", vi.fn(async (url: string) => {
           if (url.endsWith("/api/oauth/usage")) {
+            caseCFetchNum += 1;
+            if (caseCFetchNum === 1) {
+              return { ok: true, status: 200, headers: { get: () => null }, json: async () => claudeUsageBody(15) };
+            }
             const wait = new Promise<void>((resolve) => { release401 = resolve; });
             markFetchStarted();
             await wait;
@@ -8020,6 +8030,9 @@ describe("per-account quota attribution", () => {
         }));
         const svcC = makeSvc();
         services.push(svcC);
+        // Seed initial snapshot so `claude:work` is present before the race.
+        await svcC.forceRefresh({ allowInteractiveAuth: false });
+        expect(svcC.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
         const pollA = svcC.forceRefresh({ allowInteractiveAuth: false });
         await fetchStarted;
         // While token-A's usage HTTP request is in flight, token-B arrives, recheck sees it,
@@ -8035,7 +8048,178 @@ describe("per-account quota attribution", () => {
         // Recheck seeing the SAME still-rejected token-B must NOT mistake token-B for a replacement!
         const falseRestored = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
         expect(falseRestored).toEqual([]);
+        expect(brokenFlag).toBe(true);
         expect(svcC.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+
+        // D. Recheck must NOT clear a confirmed sign-out with an inconclusive file fallback
+        // (`keychainFailed: true`), even if the file holds a token differing from the rejected one.
+        mockState.securityExitCode = 36;
+        mockState.securitySecretExitCode = 36;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "stale-differing-file-token", refreshToken: "ref-stale", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        const inconclusiveRestored = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
+        expect(inconclusiveRestored).toEqual([]);
+        expect(brokenFlag).toBe(true);
+        expect(svcC.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+
+        // E. A conclusive recheck that accepts a replacement token advances `accountRecoveryRevisions`,
+        // invalidating a pending CLI auth probe so the older probe cannot overwrite the replacement.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        mockState.securityExitCode = 44;
+        mockState.securitySecretExitCode = 44;
+        brokenFlag = true;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "expired-before-replacement", refreshToken: "ref", expiresAt: Date.now() - 60_000 },
+        });
+        reportProviderAccountAuthFailure("claude", "work");
+        mockState.ptySpawn.mockReset();
+        mockState.ptySpawn.mockImplementation(() => {
+          throw new Error("Claude CLI sign-in is required.");
+        });
+        const svcE = makeSvc();
+        services.push(svcE);
+        // Seed initial snapshot so `claude:work` is present before `oldCliPoll` runs.
+        await svcE.forceRefresh({ allowInteractiveAuth: false });
+        expect(svcE.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+        let releaseRecheckRaceProbe!: () => void;
+        let markRecheckRaceProbeStarted!: () => void;
+        const recheckRaceProbeStarted = new Promise<void>((resolve) => { markRecheckRaceProbeStarted = resolve; });
+        mockState.onSecuritySpawn = (argv, finish) => {
+          if (!argv.includes("-w")) {
+            releaseRecheckRaceProbe = finish;
+            markRecheckRaceProbeStarted();
+            return;
+          }
+          queueMicrotask(finish);
+        };
+        const oldCliPoll = svcE.forceRefresh({ allowInteractiveAuth: true });
+        await recheckRaceProbeStarted;
+        // User signs in with a brand-new token and recheck confirms it while old CLI probe is pending.
+        mockState.onSecuritySpawn = null;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "fresh-replacement-token", refreshToken: "ref-fresh", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        const verifiedRestored = await recheckSignedOutLogins({ provider: "claude", instanceId: "work", afterLogin: true });
+        expect(verifiedRestored).toEqual(["work"]);
+        expect(brokenFlag).toBe(false);
+        releaseRecheckRaceProbe();
+        await oldCliPoll;
+        expect(brokenFlag).toBe(false);
+        expect(svcE.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
+
+        // F. If the store credential changes from token-A to token-B between HTTP 401 and CLI auth
+        // failure, noteClaudeCliAuthFailure leaves the result inconclusive instead of binding token-A.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "http-token-A", refreshToken: "ref-A", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        let caseFFetchNum = 0;
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+          if (url.endsWith("/api/oauth/usage")) {
+            caseFFetchNum += 1;
+            if (caseFFetchNum === 1) {
+              return { ok: true, status: 200, headers: { get: () => null }, json: async () => claudeUsageBody(18) };
+            }
+          }
+          return { ok: false, status: 401, headers: { get: () => null }, json: async () => ({}) };
+        }));
+        mockState.ptySpawn.mockReset();
+        mockState.ptySpawn.mockImplementation(() => {
+          // Store credential swapped to token-B before/during CLI attempt.
+          writeJson(path.join(workHome, ".credentials.json"), {
+            claudeAiOauth: { accessToken: "store-token-B", refreshToken: "ref-B", expiresAt: Date.now() + 60 * 60_000 },
+          });
+          throw new Error("Claude CLI sign-in is required.");
+        });
+        const svcF = makeSvc();
+        services.push(svcF);
+        await svcF.forceRefresh({ allowInteractiveAuth: false });
+        expect(svcF.getUsageSnapshot().providerStatus?.claude?.state).toBe("ok");
+        await svcF.forceRefresh({ allowInteractiveAuth: true });
+        expect(brokenFlag).toBe(false);
+        expect(svcF.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
+        expect(svcF.getUsageSnapshot().providerStatus?.claude?.state).not.toBe("unauthed");
+
+        // G. HTTP 200 with unrecognized windows whose CLI fallback reports sign-in required
+        // MUST mark signed_out and publish unauthed (not invalid_response / ok).
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "unrecognized-200-token", refreshToken: "ref-200", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        vi.stubGlobal("fetch", vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({ unexpected: true }),
+        })));
+        mockState.ptySpawn.mockReset();
+        mockState.ptySpawn.mockImplementation(() => {
+          throw new Error("Claude CLI sign-in is required.");
+        });
+        const svcG = makeSvc();
+        services.push(svcG);
+        await svcG.forceRefresh({ allowInteractiveAuth: true });
+        expect(brokenFlag).toBe(true);
+        expect(svcG.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+        expect(svcG.getUsageSnapshot().providerStatus?.claude?.state).toBe("unauthed");
+
+        // H. Background refresh after HTTP 401 whose Keychain probe is pending when a live recovery
+        // lands MUST propagate preserve_previous rather than falling through to publish the earlier 401 (`unauthed`).
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        mockState.securityExitCode = 44;
+        mockState.securitySecretExitCode = 44;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "bg-401-token", refreshToken: "ref-bg", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        let caseHFetchNum = 0;
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+          if (url.endsWith("/api/oauth/usage")) {
+            caseHFetchNum += 1;
+            if (caseHFetchNum === 1) {
+              return { ok: true, status: 200, headers: { get: () => null }, json: async () => claudeUsageBody(22) };
+            }
+          }
+          return { ok: false, status: 401, headers: { get: () => null }, json: async () => ({}) };
+        }));
+        mockState.ptySpawn.mockReset();
+        mockState.ptySpawn.mockImplementation(() => {
+          throw new Error("Claude CLI sign-in is required.");
+        });
+        const svcH = makeSvc();
+        services.push(svcH);
+        // Seed initial working snapshot before the background 401 + probe race.
+        await svcH.forceRefresh({ allowInteractiveAuth: false });
+        expect(svcH.getUsageSnapshot().providerStatus?.claude?.state).toBe("ok");
+        expect(svcH.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
+        let releaseBgProbe!: () => void;
+        let markBgProbeStarted!: () => void;
+        const bgProbeStarted = new Promise<void>((resolve) => { markBgProbeStarted = resolve; });
+        mockState.onSecuritySpawn = (argv, finish) => {
+          if (!argv.includes("-w")) {
+            releaseBgProbe = finish;
+            markBgProbeStarted();
+            return;
+          }
+          queueMicrotask(finish);
+        };
+        const bgPoll = svcH.forceRefresh({ allowInteractiveAuth: false });
+        await bgProbeStarted;
+        expect(mockState.ptySpawn).toHaveBeenCalledTimes(1);
+        reportProviderAccountAuthRestored("claude", "work");
+        mockState.onSecuritySpawn = null;
+        releaseBgProbe();
+        await bgPoll;
+        expect(brokenFlag).toBe(false);
+        expect(svcH.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
+        expect(svcH.getUsageSnapshot().providerStatus?.claude?.state).toBe("ok");
       } finally {
         listSpy.mockRestore();
         getSpy.mockRestore();

@@ -202,28 +202,33 @@ function extractClaudeKeychainOverflowPointer(parsed: Record<string, unknown>): 
 function decryptClaudeOverflowSections(key: Buffer, sealedText: string): Record<string, unknown> | null {
   const trimmed = sealedText.trim();
   if (!trimmed) return null;
-  // `security -w` prints printable ASCII base64 directly; decode hex only if an
-  // unexpected byte caused hex output.
-  const base64Text = /^[A-Za-z0-9+/=\s]+$/.test(trimmed)
-    ? trimmed
-    : /^(?:[0-9a-fA-F]{2})+$/.test(trimmed)
-      ? Buffer.from(trimmed, "hex").toString("utf8").trim()
-      : "";
-  if (!base64Text) return null;
-  try {
-    const sealed = Buffer.from(base64Text, "base64");
-    if (sealed.length < CLAUDE_OVERFLOW_IV_BYTES + CLAUDE_OVERFLOW_AUTH_TAG_BYTES) return null;
-    const iv = sealed.subarray(0, CLAUDE_OVERFLOW_IV_BYTES);
-    const authTag = sealed.subarray(sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
-    const ciphertext = sealed.subarray(CLAUDE_OVERFLOW_IV_BYTES, sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
-    const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: CLAUDE_OVERFLOW_AUTH_TAG_BYTES });
-    decipher.setAuthTag(authTag);
-    const plaintext = decipher.update(ciphertext, undefined, "utf8") + decipher.final("utf8");
-    const parsed = JSON.parse(plaintext) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
+  // `security -w` prints plain base64 for printable ASCII, OR hex when the
+  // stored bytes contain a trailing newline or non-ASCII byte. Because hex
+  // digits are a subset of base64 characters, try both representations and
+  // accept ONLY a candidate that passes AES-256-GCM authentication.
+  const candidates: string[] = [];
+  if (/^[A-Za-z0-9+/=\s]+$/.test(trimmed)) candidates.push(trimmed);
+  if (/^(?:[0-9a-fA-F]{2})+$/.test(trimmed)) {
+    const unhexed = Buffer.from(trimmed, "hex").toString("utf8").trim();
+    if (/^[A-Za-z0-9+/=\s]+$/.test(unhexed)) candidates.push(unhexed);
   }
+  for (const base64Text of candidates) {
+    try {
+      const sealed = Buffer.from(base64Text, "base64");
+      if (sealed.length < CLAUDE_OVERFLOW_IV_BYTES + CLAUDE_OVERFLOW_AUTH_TAG_BYTES) continue;
+      const iv = sealed.subarray(0, CLAUDE_OVERFLOW_IV_BYTES);
+      const authTag = sealed.subarray(sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
+      const ciphertext = sealed.subarray(CLAUDE_OVERFLOW_IV_BYTES, sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
+      const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: CLAUDE_OVERFLOW_AUTH_TAG_BYTES });
+      decipher.setAuthTag(authTag);
+      const plaintext = decipher.update(ciphertext, undefined, "utf8") + decipher.final("utf8");
+      const parsed = JSON.parse(plaintext) as unknown;
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      // Try next candidate representation.
+    }
+  }
+  return null;
 }
 
 async function resolveClaudeKeychainOverflowCredentials(

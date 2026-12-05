@@ -243,17 +243,22 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     service: string,
     account: string,
     secret: Buffer,
-    mainStillExpected?: () => boolean,
+    options: { mainStillExpected?: () => boolean; onCreated?: () => void } = {},
   ): boolean => {
-    if (mainStillExpected && !mainStillExpected()) return false;
+    if (options.mainStillExpected && !options.mainStillExpected()) return false;
     if (!tryAdd(service, account, secret)) {
       // `SecItemAdd` fails atomically (`errSecDuplicateItem`) if a concurrent
-      // writer created the slot first; preserve destination bytes untouched.
-      if (mainStillExpected && !mainStillExpected()) return false;
+      // writer created the slot first; never mark duplicate adds as owned by
+      // this run and preserve destination bytes untouched.
+      if (options.mainStillExpected && !options.mainStillExpected()) return false;
       const racedRaw = readRaw(service, account);
       if (racedRaw !== null) return false;
       throw new KeychainDidNotAnswer();
     }
+    // Confirmed new item created by this run: record ownership immediately
+    // BEFORE read-back verification so a timeout/mismatch during read-back can
+    // still clean it up under the bounded rollback budget when safe.
+    options.onCreated?.();
     const verifyRaw = readRaw(service, account);
     if (verifyRaw === null || Buffer.compare(verifyRaw, secret) !== 0) {
       throw new KeychainDidNotAnswer();
@@ -337,6 +342,8 @@ function mainItemMayReferenceStagedOverflow(
   return false;
 }
 
+type RollbackOutcome = "cleaned" | "preserved" | "failed";
+
 /**
  * Reverts newly created overflow slots staged by an aborted or timed-out carry,
  * running under its own bounded cleanup budget so an expired forward deadline
@@ -348,28 +355,33 @@ function mainItemMayReferenceStagedOverflow(
  * reference them (e.g., `writeAndVerifyJson`'s write landed before read-back
  * timed out, or another process installed `oldSecret`). Only removes a slot
  * that still holds the exact bytes we wrote.
+ *
+ * Returns `"failed"` whenever a Keychain read or delete during cleanup fails
+ * so callers can report the cleanup failure (sanitized counts only) instead of
+ * conflating it with a clean rollback.
  */
 function rollbackOverflowSlotsIfMainUnused(
   newService: string,
   oldSecret: Buffer,
   account: string,
   writtenSlots: readonly WrittenOverflowSlot[],
-  options: { keychainPath?: string; expectedBrokenRaw?: Buffer } = {},
-): void {
-  if (writtenSlots.length === 0) return;
+  options: { keychainPath?: string; expectedBrokenRaw?: Buffer; onRollbackFailed?: () => void } = {},
+): RollbackOutcome {
+  if (writtenSlots.length === 0) return "cleaned";
   const rollbackKeychain = keychainForRun(Date.now() + ROLLBACK_BUDGET_MS, options.keychainPath);
   let currentMainRaw: Buffer | null;
   try {
     currentMainRaw = rollbackKeychain.read(newService, account);
   } catch (error) {
     if (error instanceof KeychainDidNotAnswer) {
-      // Inconclusive cleanup read: preserve already-verified overflow slots.
-      return;
+      // Inconclusive cleanup read: preserve staged slots and report cleanup failure.
+      options.onRollbackFailed?.();
+      return "failed";
     }
     throw error;
   }
   if (mainItemMayReferenceStagedOverflow(currentMainRaw, oldSecret, options.expectedBrokenRaw)) {
-    return;
+    return "preserved";
   }
   for (let i = writtenSlots.length - 1; i >= 0; i -= 1) {
     const slot = writtenSlots[i]!;
@@ -378,10 +390,14 @@ function rollbackOverflowSlotsIfMainUnused(
       if (current === null || Buffer.compare(current, slot.written) !== 0) continue;
       rollbackKeychain.remove(slot.service, account);
     } catch (error) {
-      if (error instanceof KeychainDidNotAnswer) return;
+      if (error instanceof KeychainDidNotAnswer) {
+        options.onRollbackFailed?.();
+        return "failed";
+      }
       throw error;
     }
   }
+  return "cleaned";
 }
 
 function copyOverflowSlots(
@@ -391,7 +407,7 @@ function copyOverflowSlots(
   oldSecret: Buffer,
   account: string,
   mainStillExpected: () => boolean,
-  rollbackOptions: { keychainPath?: string; expectedBrokenRaw?: Buffer } = {},
+  rollbackOptions: { keychainPath?: string; expectedBrokenRaw?: Buffer; onRollbackFailed?: () => void } = {},
 ): { wroteAny: boolean; aborted: boolean; writtenSlots: WrittenOverflowSlot[] } {
   const writtenSlots: WrittenOverflowSlot[] = [];
   try {
@@ -414,12 +430,16 @@ function copyOverflowSlots(
         rollbackOverflowSlotsIfMainUnused(newService, oldSecret, account, writtenSlots, rollbackOptions);
         return { wroteAny: false, aborted: true, writtenSlots: [] };
       }
-      const wrote = keychain.createAndVerifyRaw(to, account, expected, mainStillExpected);
+      const wrote = keychain.createAndVerifyRaw(to, account, expected, {
+        mainStillExpected,
+        onCreated: () => {
+          writtenSlots.push({ service: to, written: expected });
+        },
+      });
       if (!wrote) {
         rollbackOverflowSlotsIfMainUnused(newService, oldSecret, account, writtenSlots, rollbackOptions);
         return { wroteAny: false, aborted: true, writtenSlots: [] };
       }
-      writtenSlots.push({ service: to, written: expected });
     }
     if (writtenSlots.length > 0 && !mainStillExpected()) {
       rollbackOverflowSlotsIfMainUnused(newService, oldSecret, account, writtenSlots, rollbackOptions);
@@ -449,7 +469,13 @@ function hasDirectClaudeAccessToken(jsonBuf: Buffer): boolean {
 }
 
 /** `failed`: the run stopped at a call that failed; what it copied before that stays. No paths: this goes to logs. */
-export type ClaudeKeychainCarryResult = { carried: number; repaired: number; failed: boolean };
+export type ClaudeKeychainCarryResult = {
+  carried: number;
+  repaired: number;
+  failed: boolean;
+  /** Number of rollback cleanup attempts that failed to complete due to a Keychain error/timeout. */
+  rollbackFailed?: number;
+};
 
 /**
  * After the home moved from `oldHome` to `newHome`: copies each DAEX Claude
@@ -470,6 +496,9 @@ export function carryClaudeKeychainLogins(
   if (process.platform !== "darwin") return result;
   const keychain = keychainForRun(deadline, options.keychainPath);
   const account = claudeKeychainAccountName();
+  const noteRollbackFailed = (): void => {
+    result.rollbackFailed = (result.rollbackFailed ?? 0) + 1;
+  };
   try {
     for (const folder of candidateFolders(path.join(newHome, "provider-homes"))) {
       const oldService = claudeKeychainServiceName(path.join(oldHome, path.relative(newHome, folder)));
@@ -503,7 +532,7 @@ export function carryClaudeKeychainLogins(
           oldSecret,
           account,
           mainStillMatchesOld,
-          { keychainPath: options.keychainPath },
+          { keychainPath: options.keychainPath, onRollbackFailed: noteRollbackFailed },
         );
         if (!overflow.aborted && overflow.wroteAny) {
           result.carried += 1;
@@ -522,6 +551,7 @@ export function carryClaudeKeychainLogins(
       const rollbackOptions = {
         keychainPath: options.keychainPath,
         ...(existingNewRaw !== null ? { expectedBrokenRaw: existingNewRaw } : {}),
+        onRollbackFailed: noteRollbackFailed,
       };
       const mainStillExpected = (): boolean => {
         const current = keychain.read(newService, account);
@@ -614,6 +644,7 @@ export type ClaudeKeychainCarryOnce = {
   repaired: number;
   state: CarryMarker["state"];
   attempts: number;
+  rollbackFailed?: number;
 };
 
 /**
@@ -647,5 +678,11 @@ export function carryClaudeKeychainLoginsOnce(
     carried: result.carried,
     ...(result.repaired ? { repaired: result.repaired } : {}),
   });
-  return { carried: result.carried, repaired: result.repaired, state, attempts };
+  return {
+    carried: result.carried,
+    repaired: result.repaired,
+    state,
+    attempts,
+    ...(result.rollbackFailed ? { rollbackFailed: result.rollbackFailed } : {}),
+  };
 }

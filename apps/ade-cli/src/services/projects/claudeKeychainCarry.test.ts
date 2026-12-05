@@ -90,17 +90,24 @@ function readItemGStderr(keychainPath: string, service: string, account: string)
 }
 
 describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychain)", () => {
-  const dirs: string[] = [];
+  const fixtures: Array<{ dir: string; keychainPath?: string }> = [];
 
   afterEach(() => {
     const cleanupErrors: Error[] = [];
-    for (const dir of dirs.splice(0)) {
+    for (const fixture of fixtures.splice(0)) {
       try {
-        runFixtureCmd("/usr/bin/security", ["delete-keychain", path.join(dir, "throwaway.keychain-db")]);
+        if (fixture.keychainPath) {
+          const del = runFixtureCmd("/usr/bin/security", ["delete-keychain", fixture.keychainPath], { encoding: "utf8" });
+          if (del.status !== 0) {
+            cleanupErrors.push(
+              new Error(`delete-keychain exited ${del.status}: ${String(del.stderr ?? "").trim()}`),
+            );
+          }
+        }
       } catch (error) {
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
       } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(fixture.dir, { recursive: true, force: true });
       }
     }
     if (cleanupErrors.length > 0) throw cleanupErrors[0];
@@ -108,8 +115,10 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
 
   it("carries a >12 KB login, repairs a truncated v1 item, preserves working logins, and keeps /usr/bin/security ACL", () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "daex-real-kc-")));
-    dirs.push(dir);
+    const fixture: { dir: string; keychainPath?: string } = { dir };
+    fixtures.push(fixture);
     const keychainPath = createThrowawayKeychain(dir);
+    fixture.keychainPath = keychainPath;
     const oldHome = path.join(dir, ".ade");
     const newHome = path.join(dir, ".daex");
     const account = claudeKeychainAccountName();

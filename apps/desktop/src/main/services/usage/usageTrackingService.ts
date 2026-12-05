@@ -117,6 +117,7 @@ import {
   isClaudeTokenExpiredOrExpiring,
   isCodexTokenStale,
   probeClaudeKeychainSecret,
+  readClaudeCredentials,
   type ClaudeKeychainSecretProbe,
   readClaudeLogin,
   readCodexCredentials,
@@ -1092,13 +1093,15 @@ export function reportProviderAccountAuthRestored(
   // turn succeeded cannot overwrite the recovered state when it settles later.
   accountRecoveryRevisions.set(accountId, (accountRecoveryRevisions.get(accountId) ?? 0) + 1);
   runtimeAuthFailedTokens.delete(accountId);
+  rejectedClaudeTokens.delete(accountId);
   let brokenInStore = false;
   try {
     brokenInStore = getMachineProviderInstanceStore().get(trimmedId)?.loginBroken === true;
   } catch {
     // ignore
   }
-  if (accountLogins.get(accountId) !== "signed_out" && !brokenInStore) return;
+  const currentLogin = accountLogins.get(accountId);
+  if (currentLogin !== "signed_out" && currentLogin !== "expired" && !brokenInStore) return;
   noteAccountLogin(accountId, trimmedId, "ok");
 }
 
@@ -1135,9 +1138,13 @@ export async function recheckSignedOutLogins(
       ...(configHome ? { configHome } : {}),
     }).catch((): ClaudeLoginRead => ({ state: "unreadable" }));
     if (login.state === "unreadable") return;
+    // An inconclusive file fallback after a Keychain read failure must never
+    // clear a confirmed sign-out or publish `ok` without a conclusive read.
+    if ((login.state === "ok" || login.state === "expired") && login.keychainFailed === true) return;
     if ((runtimeAuthFailureGenerations.get(accountId) ?? 0) !== authGen) return;
     if ((accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRev) return;
     if (login.state === "ok") lastSeenClaudeTokens.set(accountId, login.credentials.accessToken);
+    let confirmedRecovery = false;
     if (runtimeAuthFailedTokens.has(accountId)) {
       const rejectedToken = runtimeAuthFailedTokens.get(accountId) ?? null;
       // Keep confirmed runtime auth failure unless a genuinely new token
@@ -1151,6 +1158,15 @@ export async function recheckSignedOutLogins(
         }
         return;
       }
+      confirmedRecovery = true;
+    } else if (login.state === "ok" && (accountLogins.get(accountId) === "signed_out" || instance.loginBroken === true)) {
+      confirmedRecovery = true;
+    }
+    if (confirmedRecovery) {
+      // Advance recovery revision BEFORE clearing failure and publishing `ok`
+      // so any pending CLI auth probe that started earlier cannot stamp
+      // `signed_out` over this verified replacement.
+      accountRecoveryRevisions.set(accountId, (accountRecoveryRevisions.get(accountId) ?? 0) + 1);
       runtimeAuthFailedTokens.delete(accountId);
     }
     noteAccountLogin(accountId, instance.id, login.state);
@@ -1452,19 +1468,23 @@ async function pollQuotaInstances(
 type ClaudeCliAuthFailureOutcome =
   | "confirmed_signed_out"
   | "store_unreadable"
-  | "superseded_by_recovery";
+  | "superseded_by_recovery"
+  | "credential_changed";
 
 /**
  * Only records `signed_out` from a Claude CLI auth error when:
  * 1. A current secret-read result succeeded or confirmed the item is missing
  *    (an unlocked Keychain whose `-w` secret read fails or an unresolvable
  *    overflow pointer stays inconclusive and never marks `signed_out`).
- * 2. No live recovery landed since the CLI attempt started.
+ * 2. No live recovery or verified replacement landed since the CLI attempt started.
+ * 3. The stored credential did not change relative to `tokenBeforeCli` during
+ *    the attempt (otherwise the CLI failure cannot be safely attributed to the
+ *    current store credential, so the result stays inconclusive).
  *
- * When confirmed, records the failure in `runtimeAuthFailedTokens` and bumps
- * `runtimeAuthFailureGenerations` so subsequent unverified credential reads
- * (such as re-reading the same expired token) preserve `loginBroken` until a
- * live request succeeds or a verified replacement login is observed.
+ * When confirmed, records the failure in `runtimeAuthFailedTokens` bound to the
+ * actually observed post-CLI store credential (never an unverified earlier HTTP
+ * token) and bumps `runtimeAuthFailureGenerations` so subsequent unverified
+ * credential reads preserve `loginBroken` until recovery is verified.
  */
 async function noteClaudeCliAuthFailure(
   accountId: string,
@@ -1472,22 +1492,26 @@ async function noteClaudeCliAuthFailure(
   configHome: string | undefined,
   keychainFailed: boolean,
   recoveryRevBeforeAttempt: number,
-  failedToken?: string,
+  tokenBeforeCli?: string,
 ): Promise<ClaudeCliAuthFailureOutcome> {
   if (keychainFailed) return "store_unreadable";
   const secretProbe = await probeClaudeKeychainSecret(configHome)
     .catch((): ClaudeKeychainSecretProbe => ({ state: "unreadable" }));
   if (secretProbe.state === "unreadable") return "store_unreadable";
+  const observedToken = (secretProbe.state === "readable" && secretProbe.accessToken)
+    ? secretProbe.accessToken
+    : (await readClaudeCredentials({ allowKeychain: false, configHome }).catch(() => null))?.accessToken ?? null;
   if ((accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRevBeforeAttempt) {
     return "superseded_by_recovery";
   }
-  const boundToken = failedToken
-    ?? (secretProbe.state === "readable" ? secretProbe.accessToken : undefined)
-    ?? lastSeenClaudeTokens.get(accountId)
-    ?? null;
+  if (tokenBeforeCli !== undefined && observedToken !== null && observedToken !== tokenBeforeCli) {
+    // Store credential changed between the pre-CLI read and the post-CLI probe;
+    // leave inconclusive rather than attributing the CLI failure to the wrong token.
+    return "credential_changed";
+  }
   runtimeAuthFailureGenerations.set(accountId, (runtimeAuthFailureGenerations.get(accountId) ?? 0) + 1);
   if (!runtimeAuthFailedTokens.has(accountId) || runtimeAuthFailedTokens.get(accountId) === null) {
-    runtimeAuthFailedTokens.set(accountId, boundToken);
+    runtimeAuthFailedTokens.set(accountId, observedToken);
   }
   noteAccountLogin(accountId, instanceId, "signed_out");
   return "confirmed_signed_out";
@@ -1512,7 +1536,7 @@ async function refreshClaudeLoginInBackground(
   configHome: string | undefined,
   keychainFailed = false,
   failedToken?: string,
-): Promise<FreshUsageProviderPollResult | null> {
+): Promise<UsageProviderPollResult | null> {
   if (context.reason === "user") return null;
   if (configHome === undefined && process.platform === "darwin" && !defaultClaudeKeychainRead) return null;
   if (!claimClaudeBackgroundRefresh(accountId)) return null;
@@ -1525,7 +1549,39 @@ async function refreshClaudeLoginInBackground(
   );
   if (refreshed.windows.length === 0) {
     if (refreshed.errorKind === "auth") {
-      await noteClaudeCliAuthFailure(accountId, instanceId, configHome, keychainFailed, recoveryRev, failedToken);
+      const outcome = await noteClaudeCliAuthFailure(
+        accountId,
+        instanceId,
+        configHome,
+        keychainFailed,
+        recoveryRev,
+        failedToken,
+      );
+      if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+        return {
+          disposition: "preserve_previous",
+          windows: [],
+          errors: [],
+          source: "cli",
+        };
+      }
+      if (outcome === "store_unreadable") {
+        return {
+          windows: [],
+          source: "cli",
+          extraUsage: null,
+          errors: ["claude: Keychain could not be read"],
+          errorKind: "unavailable",
+        };
+      }
+    }
+    if ((accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRev) {
+      return {
+        disposition: "preserve_previous",
+        windows: [],
+        errors: [],
+        source: "cli",
+      };
     }
     logger.warn("usage.poll.claude_background_refresh_failed", {
       instanceId,
@@ -1686,7 +1742,9 @@ async function pollClaudeInstance(
       } else if (cliResult.errorKind === "auth") {
         const outcome = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed, cliRecoveryRev);
         if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
-        if (outcome === "superseded_by_recovery") return preserveAfterRecovery("cli");
+        if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+          return preserveAfterRecovery("cli");
+        }
       }
       return cliResult;
     }
@@ -1819,7 +1877,9 @@ async function pollClaudeInstance(
             creds.accessToken,
           );
           if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
-          if (outcome === "superseded_by_recovery") return preserveAfterRecovery("cli");
+          if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+            return preserveAfterRecovery("cli");
+          }
         }
       } else if (result.status === 401) {
         // Re-reading the login returns the same rejected token, so it never
@@ -1855,6 +1915,7 @@ async function pollClaudeInstance(
       });
       if (allowInteractiveSources) {
         const cliAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
+        const cliRecoveryRev = accountRecoveryRevisions.get(accountId) ?? 0;
         const fallback = await measureUsagePhase(
           logger,
           { provider: "claude", phase: "cli_fallback", reason: context.reason },
@@ -1862,6 +1923,21 @@ async function pollClaudeInstance(
         );
         if (fallback.windows.length > 0) {
           markLiveLoginWorked(cliAuthGen);
+          return fallback;
+        }
+        if (fallback.errorKind === "auth") {
+          const outcome = await noteClaudeCliAuthFailure(
+            accountId,
+            instance.id,
+            configHome,
+            keychainFailed,
+            cliRecoveryRev,
+            creds.accessToken,
+          );
+          if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
+          if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+            return preserveAfterRecovery("cli");
+          }
           return fallback;
         }
       }
@@ -1898,7 +1974,9 @@ async function pollClaudeInstance(
           creds.accessToken,
         );
         if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
-        if (outcome === "superseded_by_recovery") return preserveAfterRecovery("cli");
+        if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
+          return preserveAfterRecovery("cli");
+        }
       }
     }
     return {

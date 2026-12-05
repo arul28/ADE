@@ -320,8 +320,61 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     };
     const res = carryClaudeKeychainLogins(path.join(home, ".ade"), path.join(home, ".daex"), Date.now() + 10_000);
     expect(res.failed).toBe(true);
+    expect(res.rollbackFailed).toBe(1);
     expect(keychain.get(newName("inconclusive-cleanup"))).toBe(pointerMain);
     expect(keychain.get(`${newName("inconclusive-cleanup")}-overflow-a`)).toBe("sealed-inconclusive-a");
+  });
+
+  it("tracks a newly created overflow slot before read-back verification so a read-back timeout rolls it back cleanly", () => {
+    movedHome(["overflow-readback-timeout"]);
+    keychain.set(oldName("overflow-readback-timeout"), login("old"));
+    keychain.set(`${oldName("overflow-readback-timeout")}-overflow-a`, "staged-before-verify-a");
+    let nowMs = 3_000_000;
+    const deadline = nowMs + 500;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    try {
+      // Expire the forward deadline immediately after SecItemAdd creates overflow-a,
+      // BEFORE createAndVerifyRaw's read-back verification runs.
+      onWriteService = (service) => {
+        if (service === `${newName("overflow-readback-timeout")}-overflow-a`) {
+          nowMs = deadline + 50;
+          onWriteService = null;
+        }
+      };
+      const res = carryClaudeKeychainLogins(path.join(home, ".ade"), path.join(home, ".daex"), deadline);
+      expect(res.failed).toBe(true);
+      expect(res.rollbackFailed).toBeUndefined();
+      // Ownership was recorded right after SecItemAdd succeeded, so bounded rollback removed overflow-a.
+      expect(keychain.has(`${newName("overflow-readback-timeout")}-overflow-a`)).toBe(false);
+      expect(keychain.has(newName("overflow-readback-timeout"))).toBe(false);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("reports sanitized rollback failure when conflict cleanup cannot remove a staged overflow slot", async () => {
+    movedHome(["rollback-fail-log"]);
+    keychain.set(oldName("rollback-fail-log"), login("old"));
+    keychain.set(`${oldName("rollback-fail-log")}-overflow-a`, "staged-a");
+    keychain.set(`${oldName("rollback-fail-log")}-overflow-b`, "old-b");
+    keychain.set(`${newName("rollback-fail-log")}-overflow-b`, "conflicting-b");
+    // Once overflow-a is staged and conflict on overflow-b triggers rollback, fail rollback's delete of overflow-a.
+    onReadService = (service) => {
+      if (service === `${newName("rollback-fail-log")}-overflow-b`) {
+        failing.add(`${newName("rollback-fail-log")}-overflow-a`);
+        onReadService = null;
+      }
+    };
+    const warn = vi.fn();
+    await migrateMachineHomeAtStart({ env: {}, logger: { info: vi.fn(), warn } });
+    expect(warn).toHaveBeenCalledWith(
+      "daex_dir.claude_keychain_carry_rollback_failed",
+      expect.objectContaining({
+        operation: "rollback_overflow_slot",
+        outcome: "keychain_did_not_answer",
+        rollbackFailed: 1,
+      }),
+    );
   });
 
   it("preserves verified overflow slots if writeAndVerifyJson returns false because a peer already installed the same main pointer", async () => {

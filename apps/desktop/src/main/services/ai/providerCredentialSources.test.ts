@@ -308,6 +308,26 @@ describe("readClaudeLogin", () => {
       }),
     });
 
+    // Hex-rendered overflow bytes (e.g. `security -w` when stored payload has a trailing newline)
+    // must still decode and pass AES-256-GCM authentication instead of failing as base64.
+    clearClaudeCredentialCache();
+    const hexRenderedOverflow = Buffer.from(`${sealedLogin}\n`, "utf8").toString("hex");
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd !== "/usr/bin/security") return fakeSecurityChild("", 1);
+      const svc = args[args.indexOf("-s") + 1];
+      if (svc === service) return fakeSecurityChild(mainPointer, 0);
+      if (svc === `${service}-overflow-a`) return fakeSecurityChild(hexRenderedOverflow, 0);
+      return fakeSecurityChild("", 44);
+    });
+    await expect(readClaudeLogin()).resolves.toEqual({
+      state: "ok",
+      credentials: expect.objectContaining({
+        accessToken: "overflow-access-token",
+        refreshToken: "overflow-refresh-token",
+        source: "macos-keychain",
+      }),
+    });
+
     // Missing overflow part must stay `unreadable`, never `signed_out`.
     clearClaudeCredentialCache();
     mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
