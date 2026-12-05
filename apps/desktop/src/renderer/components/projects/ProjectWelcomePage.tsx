@@ -51,7 +51,7 @@ import { BotsTabBadge } from "../bots/BotsTabBadge";
 import { HomeWidgetGrid, useHomeGridMetrics } from "../home/HomeWidgetGrid";
 import { gridMetrics } from "../home/homeGridPack";
 import { HomeDataContext, HomeRenderWidgetContext } from "../home/homeData";
-import { useHomeLayoutStore } from "../home/homeLayout";
+import { homeCardAppearanceStyle, useHomeLayoutStore } from "../home/homeLayout";
 import { useHomePageWiring } from "../home/useHomePageWiring";
 import { useBackgroundContextMenu } from "../../scene/BackgroundContextMenu";
 import {
@@ -690,16 +690,7 @@ export function ProjectWelcomePage() {
 
   // The page's own card look, when the user set one in edit mode. Scoped to
   // this page: the same tokens drive every other kit card in the app.
-  const appearanceStyle = useMemo((): CSSProperties | undefined => {
-    const style: Record<string, string> = {};
-    if (homeAppearance.cardOpacity != null) {
-      style["--kit-card-bg"] = `color-mix(in srgb, var(--color-bg) ${homeAppearance.cardOpacity}%, transparent)`;
-    }
-    if (homeAppearance.cardBlur != null) {
-      style["--kit-card-blur"] = homeAppearance.cardBlur > 0 ? `blur(${homeAppearance.cardBlur}px) saturate(1.25)` : "none";
-    }
-    return Object.keys(style).length > 0 ? (style as CSSProperties) : undefined;
-  }, [homeAppearance.cardBlur, homeAppearance.cardOpacity]);
+  const appearanceStyle = useMemo(() => homeCardAppearanceStyle(homeAppearance), [homeAppearance]);
   // Memoized, so the widget renderer (and the gallery's previews) stay stable between page renders.
   const projectsCard = useCallback((preview: boolean) => (
     <ProjectsCard

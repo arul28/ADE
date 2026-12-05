@@ -43,6 +43,7 @@ import { ProjectSidebarHold, ProjectSidebarSlotProvider } from "./projectSidebar
 import { useAppBannerAnchorRef } from "../ui/notice/appBannerAnchor";
 // Home loads when a window has no project, not with every launch (its tool
 // logos alone are a few hundred KB).
+const ProjectHomePage = React.lazy(() => import("../projects/ProjectHomePage").then((module) => ({ default: module.ProjectHomePage })));
 const ProjectWelcomePage = React.lazy(() => import("../projects/ProjectWelcomePage").then((module) => ({ default: module.ProjectWelcomePage })));
 // Modals, overlays, and desktop-only hosts load on demand so the initial
 // signed-in bundle stays lean.
@@ -377,11 +378,11 @@ function isLanesRoutePath(pathname: string): boolean {
 }
 
 /**
- * CTO and History open over the page you were on: they fill the main area,
+ * Project Home, CTO and History open over the page you were on: they fill the main area,
  * and that page stays mounted behind them with its list still in the sidebar.
  */
 function isOverlayRoutePath(pathname: string): boolean {
-  return pathname === "/cto" || pathname.startsWith("/cto/")
+  return pathname === "/home" || pathname === "/cto" || pathname.startsWith("/cto/")
     || pathname === "/history" || pathname.startsWith("/history/");
 }
 
@@ -816,6 +817,11 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
             {active && overlayOpen && !isCtoRoute ? (
               <div className="ade-project-page h-full min-h-0 w-full">
                 <Routes location={route}>
+                  <Route path="/home" element={
+                    <PageErrorBoundary>
+                      <React.Suspense fallback={LazyFallback}><ProjectHomePage active={active} /></React.Suspense>
+                    </PageErrorBoundary>
+                  } />
                   <Route path="/history" element={
                     <PageErrorBoundary>
                       <React.Suspense fallback={LazyFallback}><HistoryPage active={active} /></React.Suspense>

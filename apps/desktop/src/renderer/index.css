@@ -388,6 +388,31 @@ h6 {
   transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
 }
 
+.ade-project-home-button {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  height: 26px;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ade-home-miniature {
+  display: grid;
+  grid-template: repeat(2, 1fr) / 16px 6px;
+  align-items: stretch;
+  gap: 2px;
+  padding: 2px;
+  color: var(--shell-control-fg);
+  border-radius: 3px;
+  background: linear-gradient(125deg, color-mix(in srgb, var(--color-accent) 35%, transparent), var(--shell-control-bg));
+}
+.ade-home-miniature svg { grid-row: span 2; align-self: center; justify-self: center; }
+.ade-home-miniature i { border-radius: 1px; background: currentColor; opacity: .45; }
+
 .ade-shell-control:hover {
   color: var(--shell-control-hover-fg);
   background: var(--shell-control-hover-bg);

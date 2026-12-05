@@ -805,6 +805,13 @@ export function CommandPalette({
         run: () => navigate("/files"),
       },
       {
+        id: "go-project-home",
+        title: "Go to Project Home",
+        hint: "See work, issues, and copies of this project",
+        group: "Navigation",
+        run: () => navigate("/home"),
+      },
+      {
         id: "go-work",
         title: "Go to Work",
         hint: "Chats, shells, and tools",

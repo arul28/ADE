@@ -17,6 +17,7 @@ import {
   Folder,
   FolderOpen,
   GearSix,
+  House,
   Plus,
   Plugs,
   TextT,
@@ -702,6 +703,7 @@ export function TopBar({
   hubRouteActive = false,
   sharedLaneGrantId = null,
   settingsRouteActive = false,
+  projectHomeActive = false,
   projectSidebarLocked = false,
   onOpenActivityPane,
   onNavigate,
@@ -720,6 +722,7 @@ export function TopBar({
   sharedLaneGrantId?: string | null;
   /** The `#/settings` route is in front. Drives the standalone Settings tab. */
   settingsRouteActive?: boolean;
+  projectHomeActive?: boolean;
   /** Settings is in front and holds the project sidebar open, so its toggle is disabled. */
   projectSidebarLocked?: boolean;
   onNavigate?: (path: string, opts?: { replace?: boolean }) => void;
@@ -3445,6 +3448,17 @@ export function TopBar({
           them, so it clips instead. Feedback, help, and zoom live in the
           settings sidebar. */}
       <div ref={trailingControlsRef} tabIndex={-1} className="flex min-w-0 items-center gap-2 overflow-hidden">
+        {projectSurfaceVisible ? (
+          <button type="button" className="ade-shell-control ade-project-home-button"
+            data-state={projectHomeActive ? "open" : undefined}
+            aria-label="Project Home" aria-current={projectHomeActive ? "page" : undefined}
+            title="Project Home" onClick={() => onNavigate?.("/home")}>
+            <span className="ade-home-miniature" aria-hidden="true">
+              <House size={13} weight="fill" /><i /><i />
+            </span>
+            <span className="hidden lg:inline">Home</span>
+          </button>
+        ) : null}
         {!webMode ? <AutoUpdateControl /> : null}
         {!webMode ? <AccountBalanceIndicator /> : null}
         {!webMode ? (

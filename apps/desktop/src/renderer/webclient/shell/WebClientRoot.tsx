@@ -180,6 +180,7 @@ function handoffSignupSurface(search: string): "desktop" | "cli" | null {
 /** Retired routes that must not survive a reload. */
 const LEGACY_PATHS = new Set(["/pair", "/hub"]);
 const APP_ROUTE_ROOTS = [
+  "/home",
   "/work",
   // Activity is a modal, but its pathname is a real deep link the shell turns
   // back into one. Without these two a hard reload on the hosted client drops

@@ -48,6 +48,7 @@ export function isCssZoomedBrowserSurface(): boolean {
  * them regardless of what the nav shows.
  */
 export const WEB_CLIENT_TAB_PATHS = new Set([
+  "/home",
   "/work",
   "/lanes",
   "/files",

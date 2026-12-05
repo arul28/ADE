@@ -861,7 +861,11 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       // Plain words for a resting home: the account's queue keeps them and
       // wakes the computer, which sends them. Only the chat and the text go
       // (anything more needs the computer itself, which a send then wakes).
-      const result = await call<unknown>("send", { sessionId: home.sessionId, text });
+      const result = await call<unknown>("send", {
+        sessionId: home.sessionId,
+        text,
+        ...(typeof args.clientSendId === "string" ? { clientSendId: args.clientSendId } : {}),
+      });
       if (isBotQueuedSend(result)) {
         noteBotSendQueued(botId);
         noteAdeCloudQueuedSend(

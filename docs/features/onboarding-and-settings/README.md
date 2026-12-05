@@ -9,6 +9,25 @@
   desktop-install preferences (automatic update installs) save in the Electron
   user-data `ade-state.json`.
 
+## Project Home
+
+Choose **Home** in the project’s top bar, before the machine indicators, to see
+work from its checkout copies. The sidebar keeps the list you were browsing.
+The Issues card searches linked issues by title, identifier or assignee and filters by tracker status.
+**Browse Linear issues** opens the full Linear browser. **New Linear issue** opens the issue form.
+**New chat** opens the project’s editable Work composer. DAEX remembers the last page for each open project. Home
+starts with **All machines** and marks which machines reported so an offline
+checkout does not look idle. The machine menu scopes chat and lane activity.
+Issues linked to lanes and pull requests appear once across copies. The issue
+list and read-only board show the latest status reported by the tracker. **Browse
+Linear issues** opens the workspace browser with its status and assignee filters.
+**New Linear issue** opens the issue form for review and submission.
+
+**Connected workspaces and copies** shows trackers found in linked work and
+lists physical checkout paths separately. The CTO card reads the project's
+conversation and sends quick replies to that same thread. A resting Cloud
+conversation uses its saved copy for reads. Hide the card with **Customize**.
+
 Every client (desktop, CLI, hosted web, iOS) asks for a DAEX account on a fresh
 launch. A lost or unreadable session is reported as its real state, never as a
 guest. The CLI is `daex`; `ade` is a permanent alias (both are `bin` entries in

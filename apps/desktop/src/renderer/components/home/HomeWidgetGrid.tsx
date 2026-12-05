@@ -39,6 +39,7 @@ import {
 import { WelcomeCardHead } from "../projects/ProjectWelcomeSidePanels";
 import { toLayoutPx } from "../../lib/webZoom";
 import { Banner } from "../ui/notice";
+import { Dialog } from "../ui/dialog";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 
 /**
@@ -327,13 +328,20 @@ function cardMinRowPx(item: HomeLayoutItem, sizeClass: HomeSizeClass | undefined
 export function HomeWidgetGrid({
   style,
   renderWidget,
+  fixedItems,
+  minColumnWidth,
+  onPackedWidth,
 }: {
   /** The page's card-look overrides (opacity and blur tokens), scoped to the widgets. */
   style?: React.CSSProperties;
   renderWidget: (ctx: WidgetRenderContext) => ReactNode;
+  /** A project supplies its own cards and keeps the account dashboard's layout separate. */
+  fixedItems?: readonly HomeLayoutItem[];
+  minColumnWidth?: number;
+  onPackedWidth?: (width: number | null) => void;
 }) {
   const layout = useHomeLayoutStore((s) => s.layout);
-  const editing = useHomeLayoutStore((s) => s.editing);
+  const editing = useHomeLayoutStore((s) => !fixedItems && s.editing);
   const setEditing = useHomeLayoutStore((s) => s.setEditing);
   const moveCell = useHomeLayoutStore((s) => s.moveCell);
   const nudgeCell = useHomeLayoutStore((s) => s.nudgeCell);
@@ -345,6 +353,8 @@ export function HomeWidgetGrid({
   const landingKey = useRef("");
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  const fixed = fixedItems != null;
 
   useLayoutEffect(() => {
     const element = hostRef.current;
@@ -367,13 +377,14 @@ export function HomeWidgetGrid({
   // engine at all): pack for the shipped page's size until it has one.
   const metrics = useMemo(() => {
     if (!box) return null;
-    return box.width < 1 || box.height < 1 ? gridMetrics(1120, 640) : gridMetrics(box.width, box.height);
-  }, [box]);
+    return box.width < 1 || box.height < 1 ? gridMetrics(1120, 640, minColumnWidth) : gridMetrics(box.width, box.height, minColumnWidth);
+  }, [box, minColumnWidth]);
   useEffect(() => {
-    if (metrics) setMetrics(metrics);
-  }, [metrics, setMetrics]);
+    if (!fixed && metrics) setMetrics(metrics);
+  }, [fixed, metrics, setMetrics]);
 
-  const cells = useMemo(() => layoutCells(layout.items), [layout.items]);
+  const items = fixedItems ?? layout.items;
+  const cells = useMemo(() => layoutCells(items), [items]);
   const packed: PackResult | null = useMemo(
     () => (metrics ? packLayout(cells, metrics, widgetShape) : null),
     [cells, metrics],
@@ -396,17 +407,16 @@ export function HomeWidgetGrid({
     landingKey.current = "";
     setDragId(id);
   }, []);
-  const items = layout.items;
-
   // The packer can step down to fewer, narrower-centred columns on a wide
   // window; render the columns and width it chose, not the page's maximum.
   const columns = packed?.columns ?? metrics?.columns ?? 3;
   const gridWidth = packed?.width ?? metrics?.width;
   const setPackedWidth = useHomeGridMetrics((s) => s.setPackedWidth);
   useEffect(() => {
-    setPackedWidth(gridWidth ?? null);
-    return () => setPackedWidth(null);
-  }, [gridWidth, setPackedWidth]);
+    const publishWidth = fixed ? onPackedWidth : setPackedWidth;
+    publishWidth?.(gridWidth ?? null);
+    return () => publishWidth?.(null);
+  }, [fixed, gridWidth, onPackedWidth, setPackedWidth]);
   const rows = packed?.rows ?? 2;
   // The height each row is drawn at: the rows share the grid's height evenly.
   const drawnRowPx = metrics && packed ? (metrics.height - (rows - 1) * GRID_GAP) / rows : 0;
@@ -579,11 +589,20 @@ export function HomeWidgetGrid({
             type="button"
             className="ade-home-hidden-note"
             title={hidden.map((cell) => HOME_WIDGET_CATALOG[cell.host.type].title).join(", ")}
-            onClick={() => setEditing(true)}
+            onClick={() => fixed ? setShowHidden(true) : setEditing(true)}
           >
             <EyeSlash size={12} aria-hidden />
-            <span>{hidden.length} hidden · <u className="ade-home-hidden-link">Edit layout</u></span>
+            <span>{hidden.length} hidden · <u className="ade-home-hidden-link">{fixed ? "Show widgets" : "Edit layout"}</u></span>
           </button>
+        ) : null}
+        {fixed && showHidden && hidden.length > 0 ? (
+          <Dialog open onOpenChange={setShowHidden} title="Project Home widgets" size="lg">
+            {hidden.flatMap(({ host, stacked }) => [host, ...stacked]).map((item) => (
+              <div key={item.id} className="ade-home-overflow-widget">
+                {renderWidget({ item, stacked: false, editing: false })}
+              </div>
+            ))}
+          </Dialog>
         ) : null}
       </div>
     </MotionConfig>
