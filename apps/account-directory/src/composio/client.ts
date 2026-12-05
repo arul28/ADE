@@ -219,16 +219,73 @@ function extractAccountHint(item: Record<string, unknown>): string | null {
 
 export type ComposioAccountStatus = { id: string; hint: string | null };
 
-/** The accounts a tool search names, by the id it gives agents. */
+function nonEmptyId(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * The accounts a tool search names, by the id it gives agents (`word_id` or
+ * `connected_account_id`). Handles both multi-account `accounts[]` entries and
+ * single-account `current_user_info` + `connection_details` responses (which
+ * Gmail and other single-connection toolkits return when `accounts` omits
+ * `user_info` or is absent).
+ */
 export function searchedAccounts(connectionStatuses: unknown): ComposioAccountStatus[] {
   if (!Array.isArray(connectionStatuses)) return [];
-  return connectionStatuses.flatMap((status) => {
-    const accounts = asRecord(status)?.accounts;
-    return Array.isArray(accounts) ? accounts : [];
-  }).flatMap((account) => {
-    const id = asRecord(account)?.id;
-    return typeof id === "string" && id ? [{ id, hint: accountHintFrom(asRecord(account)?.user_info) }] : [];
-  });
+  const out: ComposioAccountStatus[] = [];
+  for (const rawStatus of connectionStatuses) {
+    const status = asRecord(rawStatus);
+    if (!status) continue;
+    const statusUserInfo = asRecord(status.current_user_info);
+    const details = asRecord(status.connection_details);
+    const statusIds = [
+      nonEmptyId(status.connected_account_id),
+      nonEmptyId(details?.connected_account_id),
+      nonEmptyId(details?.id),
+      nonEmptyId(details?.word_id),
+    ].filter((id): id is string => id != null);
+
+    const accounts = Array.isArray(status.accounts) ? status.accounts : [];
+    if (accounts.length > 0) {
+      const single = accounts.length === 1;
+      for (const rawAccount of accounts) {
+        const account = asRecord(rawAccount);
+        if (!account) continue;
+        const primaryId = nonEmptyId(account.id) ?? nonEmptyId(account.connected_account_id);
+        if (!primaryId) continue;
+        const hint = accountHintFrom(
+          asRecord(account.user_info),
+          single ? statusUserInfo : null,
+        );
+        out.push({ id: primaryId, hint });
+        const altId = nonEmptyId(account.connected_account_id);
+        if (altId && altId !== primaryId && hint) {
+          out.push({ id: altId, hint });
+        }
+        if (single && hint) {
+          for (const extraId of statusIds) {
+            if (extraId !== primaryId && extraId !== altId) {
+              out.push({ id: extraId, hint });
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    // Single-account toolkit response without `accounts[]`: resolve from
+    // `current_user_info` + `connected_account_id` / `connection_details`.
+    const hint = accountHintFrom(statusUserInfo, details);
+    if (hint && statusIds.length > 0) {
+      const seen = new Set<string>();
+      for (const id of statusIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, hint });
+      }
+    }
+  }
+  return out;
 }
 
 /** One tool search takes this many queries. */

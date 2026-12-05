@@ -375,9 +375,14 @@ A written reply, a reaction, or nothing:
 Both reach Claude in-process and other providers through the internal `daex-cto`
 MCP server, landing in `endCtoTurnQuietly()` / `reactToCtoMessage()`. After either,
 the turn's later text is dropped (👀 excepted: it promises an answer). Quiet ends at
-`done`, the next turn, or when the turn reads a new message. A turn that read no
-person message may only swap a standing 👀 (`ctoLookingReactTarget()`). Refusals
-return `success: false` with a note.
+`done`, the next turn, or when the turn reads a new message. When a mid-task person
+message landed right as the previous turn ended and is handled in the immediately
+following turn, `noteCtoSteerStarted()` / `ctoPendingMidTaskReactTarget()` lets
+`react` target it; any other turn that read no person message may only swap a
+standing 👀 (`ctoLookingReactTarget()`). Refusals return `success: false` with a
+note. Non-person wakes (child reports, routines, background completions) clear any
+stale `replyTarget` once the previous person turn ended or was answered, so late
+notices stand on their own without attaching a `replyTo` link to an old message.
 
 The person can react to CTO replies — either the whole message or a specific
 paragraph, list item, or block — using 24 emojis (`CHAT_REACTION_EMOJIS`,
@@ -407,18 +412,24 @@ started a helper.
 
 ### How the CTO delegates
 
-Inline for a call or two; a background helper for multi-step work that changes no
-repository; a lane via `spawnChat` for anything that changes a repository. Claude
-uses `Agent` with `run_in_background`, OpenCode `subagent`; Codex, Cursor and
-Copilot have no helper that wakes the CTO, so they use a `spawnChat` helper
-(`permissionMode "plan"` on the CTO's lane). Proof goes in replies as
+Inline for a call or two; a background helper for small checks and multi-step work
+that changes no repository; steer a running agent on closely related work when one
+is already active; a new lane via `spawnChat` for independent work that changes a
+repository. Claude uses `Agent` with `run_in_background`, OpenCode `subagent`;
+Codex, Cursor and Copilot have no helper that wakes the CTO, so they use a
+`spawnChat` helper (`permissionMode "plan"` with `laneId` and `project` omitted,
+running locally on the scout's own lane/workspace without creating a new lane —
+works for both project-backed and projectless scouts). Proof goes in replies as
 `![…](ade-proof://<id>)` lines; for remote children `getChatProof` copies files
 home ([Proof in the CTO's answer](../proof.md#proof-in-the-ctos-answer)).
 
 ### Where CTO-launched work runs
 
 `spawnChat` without a `laneId` creates a fresh lane (`createCtoExecutionLaneResolver`,
-shared by the in-process CTO and the MCP bridge); an explicit `laneId` is honoured.
+shared by the in-process CTO and the MCP bridge), except a local `permissionMode:
+"plan"` helper, which reuses the scout's own workspace/primary lane (including for
+projectless scouts in the bots scope, whose local helper chats are isolated per
+scout and purged when the scout is deleted); an explicit `laneId` is honoured.
 A local spawn onto the main checkout is refused unless `permissionMode` is `plan`.
 With no `permissionMode` a `subagent` child starts at the CTO's own level (full
 access), and a peer or a remote chat at its machine's default (full access unless

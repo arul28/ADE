@@ -159,6 +159,17 @@ export class MachineUnreachableError extends Error {
   readonly code = "machine_unreachable";
 }
 
+/** The live account directory answered and no machine matched the selector (removed/deleted). */
+export class MachineNotFoundError extends Error {
+  readonly code = "machine_not_found";
+  readonly query: string;
+  constructor(query: string, message: string) {
+    super(message);
+    this.name = "MachineNotFoundError";
+    this.query = query;
+  }
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -733,7 +744,8 @@ export function createMachineConnectionPool(options: MachineConnectionPoolOption
     if (fresh) return fresh;
     if (cached) return cached;
     const known = machines.map((candidate) => `${machineName(candidate)} (${candidate.machineKey})`);
-    throw new Error(
+    throw new MachineNotFoundError(
+      trimmed,
       `No machine on your ${BRAND.NAME} account matches "${trimmed}".${known.length ? ` Machines: ${known.join(", ")}.` : ""}`,
     );
   };

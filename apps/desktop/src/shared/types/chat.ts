@@ -6965,7 +6965,7 @@ export const CTO_REACTION_LEGEND = CTO_REACTION_EMOJIS.map((emoji) => `${emoji} 
 /** The CTO's `react` tool description, for the in-process tool and the ADE MCP bridge alike. */
 export const CTO_REACT_TOOL_DESCRIPTION =
   "Put an emoji on the person's newest message instead of replying, when they wrote and need no words back "
-  + `(an "ok", a thanks, a go-ahead). ${CTO_REACTION_LEGEND}. `
+  + `(an "ok", a thanks, a go-ahead, or an instruction/preference that needs only confirmation — react 👍 instead of writing "Got it." or "Noted."). ${CTO_REACTION_LEGEND}. `
   + "A newer reaction replaces the old one. In a turn the person did not start (a helper's report, a wake), "
   + "it swaps the newest 👀 you left on one of their messages, so 👀 can become ✅ once the look is done. "
   + "Any reaction but 👀 ends the turn with no reply: write nothing after it. "

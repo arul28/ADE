@@ -6,6 +6,7 @@ import {
   projectsAllowsProject,
   whereAllowsMachine,
 } from "../src/composio/contract";
+import { searchedAccounts } from "../src/composio/client";
 import { safeComposioReturnUrl } from "../src/composio/pages";
 import { handleComposioRequest, type ComposioEnv } from "../src/composio/routes";
 import { computeApprovalDedupKey, deleteComposioAccount, upsertInitializingConnection } from "../src/composio/store";
@@ -441,5 +442,41 @@ describe("Composio connections security and MCP gateway contract", () => {
     expect(d1.rows("SELECT 1 FROM composio_connections WHERE user_id = ?", userId)).toHaveLength(0);
     expect(d1.rows("SELECT 1 FROM composio_approvals WHERE user_id = ?", userId)).toHaveLength(0);
     expect(d1.rows("SELECT 1 FROM composio_usage_days WHERE user_id = ?", userId)).toHaveLength(0);
+  });
+
+  it("extracts Gmail account hints from both single-account current_user_info and multi-account statuses", () => {
+    // Single-account response without `accounts[]` (current_user_info + connection_details).
+    expect(searchedAccounts([{
+      toolkit: "gmail",
+      current_user_info: { emailAddress: "solo@gmail.com" },
+      connection_details: { id: "ca_solo", word_id: "gmail_gold-pine" },
+    }])).toEqual([
+      { id: "ca_solo", hint: "solo@gmail.com" },
+      { id: "gmail_gold-pine", hint: "solo@gmail.com" },
+    ]);
+
+    // Single-account response where `accounts[0]` omits `user_info` and the email lives on `current_user_info`.
+    expect(searchedAccounts([{
+      toolkit: "gmail",
+      current_user_info: { email: "fallback@gmail.com" },
+      connected_account_id: "ca_fallback",
+      accounts: [{ id: "gmail_silver-oak" }],
+    }])).toEqual([
+      { id: "gmail_silver-oak", hint: "fallback@gmail.com" },
+      { id: "ca_fallback", hint: "fallback@gmail.com" },
+    ]);
+
+    // Multi-account response never leaks status.current_user_info onto another account.
+    expect(searchedAccounts([{
+      toolkit: "gmail",
+      current_user_info: { email: "default@gmail.com" },
+      accounts: [
+        { id: "gmail_one", user_info: { email: "one@gmail.com" } },
+        { id: "gmail_two" },
+      ],
+    }])).toEqual([
+      { id: "gmail_one", hint: "one@gmail.com" },
+      { id: "gmail_two", hint: null },
+    ]);
   });
 });

@@ -181,6 +181,38 @@ export function startCtoQuietTurn(state: CtoQuietTurnState): void {
   state.silentWakePending = false;
 }
 
+/**
+ * Records a person-authored steer that the provider just started executing
+ * (for example Claude's `command_lifecycle: started` on an idle follow-up turn
+ * after the previous turn ended right as the mid-task message arrived).
+ */
+export function noteCtoSteerStarted(
+  state: CtoQuietTurnState,
+  target: { targetKey: string; preview: string },
+): void {
+  const key = target.targetKey.trim();
+  if (!key) return;
+  state.reactTarget = key;
+  state.quiet = null;
+  state.reviewPending = false;
+  state.silentWake = false;
+  state.silentWakePending = false;
+  state.personWroteInTurn = true;
+  state.personRespondedInTurn = false;
+  const preview = target.preview.trim();
+  if (preview) {
+    const replyTarget: AgentChatReplyTo = { targetKey: key, preview };
+    if (state.replyTarget && state.replyTarget.targetKey !== key) {
+      state.midTaskTargets = [
+        ...state.midTaskTargets.filter((entry) => entry.targetKey !== key),
+        replyTarget,
+      ];
+    } else {
+      state.replyTarget = replyTarget;
+    }
+  }
+}
+
 const NO_REPLY_TOOL_RE = /(?:^|__|[./:])noReply$/;
 
 function isNoReplyToolName(tool: string | null | undefined): boolean {
@@ -307,7 +339,25 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     }
     // The turn read something new (the person, or a child reporting with its
     // proof mid-turn): what comes next may answer it.
-    if (ctoTurnReadsNewMessage(event, provider)) state.quiet = null;
+    if (ctoTurnReadsNewMessage(event, provider)) {
+      // A non-person wake (child report, schedule, follow, stall nudge) arriving
+      // after the previous person message was already answered — or on a fresh
+      // wake turn after a turn that ended without `done` — must not inherit an
+      // old person message as `replyTo` for a late notice.
+      if (
+        !ctoTurnReadsPersonMessage(event, provider)
+        && (state.personRespondedInTurn || !state.personWroteInTurn || state.reactTarget === null)
+      ) {
+        state.replyTarget = null;
+        state.explicitReplyTo = null;
+        state.midTaskTargets = [];
+        state.answeredMidTaskKeys.clear();
+        state.personWroteInTurn = false;
+        state.personRespondedInTurn = false;
+        state.delegatedInTurn = false;
+      }
+      state.quiet = null;
+    }
     return false;
   }
   if (event.type === "user_message_reaction") {
@@ -359,6 +409,49 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     if (state.personWroteInTurn) state.personRespondedInTurn = true;
   }
   return false;
+}
+
+/**
+ * Recovers the target key of a person's mid-task message that landed right
+ * before the previous turn ended and is now being processed in the immediately
+ * following turn (for example a Claude inline steer consumed by the idle reader
+ * after the prior turn already emitted `done`). Refuses if a non-person wake,
+ * schedule, background subagent completion, or a second `done` intervened.
+ */
+export function ctoPendingMidTaskReactTarget(
+  events: readonly AgentChatEvent[],
+  provider: AgentChatProvider,
+): string | null {
+  let doneCount = 0;
+  const answeredByReplyNow = new Set<string>();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (event.type === "done") {
+      doneCount += 1;
+      if (doneCount > 1) return null;
+      continue;
+    }
+    if (doneCount === 0) {
+      if (event.type === "scheduled_work_update" || event.type === "subagent_result") return null;
+      if (event.type === "user_message" && ctoTurnReadsNewMessage(event, provider)) {
+        return ctoTurnReadsPersonMessage(event, provider) ? userMessageReactionKey(event) : null;
+      }
+      continue;
+    }
+    if (event.type === "text" && event.phase === "partial_answer" && event.replyTo?.targetKey) {
+      answeredByReplyNow.add(event.replyTo.targetKey);
+      continue;
+    }
+    if (event.type === "user_message" && ctoTurnReadsPersonMessage(event, provider)) {
+      const isMidTaskSteer = event.metadata?.ctoMidTask === true
+        || event.deliveryState === "inline"
+        || (Boolean(event.steerId) && event.deliveryState === "accepted");
+      if (!isMidTaskSteer) return null;
+      const key = userMessageReactionKey(event);
+      return key && !answeredByReplyNow.has(key) ? key : null;
+    }
+  }
+  return null;
 }
 
 /**

@@ -1644,7 +1644,7 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "replyTo",
-    description: "Mark which earlier person message your next reply answers, when you are not simply answering their newest message. Pass the message key or a short phrase from their message; shows a faint ↩ preview above your reply.",
+    description: "Mark which earlier person message your next reply directly answers, when another message landed in between. Pass the message key or a short phrase from their message; shows a faint ↩ preview above your reply. Never use replyTo for late notices, child reports, routine updates, or background completions.",
     inputSchema: {
       type: "object",
       required: ["target"],
