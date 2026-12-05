@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import { withDaexEnvAliases } from "../../../desktop/src/shared/envAliases";
 import os from "node:os";
-import { createHash } from "node:crypto";
 import path from "node:path";
+import { computeRuntimeBuildHash } from "../services/runtime/runtimeBuildIdentity";
 import { execFile, spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { resolveTrustedWindowsTool } from "../lib/trustedWindowsTools";
 import {
@@ -320,24 +320,7 @@ function runtimeEnvironment(entry?: string): Record<string, string> | undefined 
 }
 
 function fileSha256(filePath: string): string | null {
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const hash = createHash("sha256");
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
-    for (;;) {
-      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
-      hash.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
-    }
-    return hash.digest("hex");
-  } catch {
-    return null;
-  } finally {
-    if (fd != null) {
-      try { fs.closeSync(fd); } catch {}
-    }
-  }
+  return computeRuntimeBuildHash(filePath);
 }
 
 function resolveCliPackageRoot(entryPath: string): string | null {

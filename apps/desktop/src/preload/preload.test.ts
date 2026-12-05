@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC } from "../shared/ipc";
-import { LOCAL_RUNTIME_EVENT_KEEPALIVE_POLL_MS } from "./pinnedRuntimeEvents";
+import {
+  LOCAL_RUNTIME_EVENT_KEEPALIVE_POLL_MS,
+  REMOTE_RUNTIME_EVENT_IDLE_POLL_MS,
+  REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS,
+} from "./pinnedRuntimeEvents";
 import { BUILT_IN_BROWSER_REMOTE_REQUEST_EVENT } from "../shared/types/builtInBrowserRemote";
 
 describe("preload Activity bridge", () => {
@@ -8426,6 +8430,57 @@ describe("per-chat runtime routing", () => {
       expect(streamAttempt).toBe(9);
     } finally {
       warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("polls background remote browser subscriptions at passive keepalive cadence and wakes immediately for interactive listeners", async () => {
+    vi.useFakeTimers();
+    try {
+      let remotePolls = 0;
+      const { bridge, invoke } = await mountBridge();
+      const baseInvoke = invoke.getMockImplementation();
+      invoke.mockImplementation(async (channel: string, arg?: unknown) => {
+        if (channel === IPC.remoteRuntimeGetConnectionSnapshot) {
+          return { connections: [], connectedCount: 0, updatedAt: 1 };
+        }
+        if (channel === IPC.remoteRuntimeStreamEvents) {
+          remotePolls += 1;
+          return { nextCursor: 1, events: [], hasMore: false, eventEpoch: "epoch-b" };
+        }
+        if (channel === IPC.runtimeEventsRelease) {
+          return { ok: true };
+        }
+        return baseInvoke ? baseInvoke(channel, arg) : undefined;
+      });
+
+      const unsubBrowser = bridge.builtInBrowser.onRemoteCall(() => {}, machineB);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remotePolls).toBe(1);
+
+      // No active interactive listener: idle polls wait 45 s instead of 5 s.
+      await vi.advanceTimersByTimeAsync(REMOTE_RUNTIME_EVENT_IDLE_POLL_MS);
+      expect(remotePolls).toBe(1);
+      await vi.advanceTimersByTimeAsync(REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS - REMOTE_RUNTIME_EVENT_IDLE_POLL_MS - 1);
+      expect(remotePolls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(remotePolls).toBe(2);
+
+      // Joining an interactive listener on the same remote pin wakes the shared pump
+      // immediately and resumes the 5 s active idle cadence.
+      const unsubInteractive = bridge.agentChat.onEvent(() => {}, machineB);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remotePolls).toBe(3);
+      await vi.advanceTimersByTimeAsync(REMOTE_RUNTIME_EVENT_IDLE_POLL_MS - 1);
+      expect(remotePolls).toBe(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(remotePolls).toBe(4);
+
+      unsubInteractive();
+      unsubBrowser();
+      await vi.runOnlyPendingTimersAsync();
+      expect(remotePolls).toBe(4);
+    } finally {
       vi.useRealTimers();
     }
   });

@@ -192,6 +192,46 @@ async function resolveSingleRefInGitDirs(dirs: GitDirs, candidate: string): Prom
   return { status: "fallback", reason: "symref_too_deep" };
 }
 
+export type HeadSymbolicRefFsResult =
+  | { status: "ok"; ref: string }
+  | { status: "detached" }
+  | { status: "missing" }
+  | { status: "fallback"; reason: string };
+
+/**
+ * Read the symbolic ref `HEAD` points to (matching `git rev-parse --symbolic-full-name HEAD`)
+ * purely from `.git/HEAD` — zero git spawns. Returns `detached` when `HEAD`
+ * holds a literal commit SHA, `missing` when the worktree folder does not exist,
+ * and `fallback` whenever git itself should answer (reftable, symlinked HEAD,
+ * `GIT_DIR` override, or unexpected layout).
+ */
+export async function readHeadSymbolicRefViaFs(worktreePath: string): Promise<HeadSymbolicRefFsResult> {
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) {
+    return { status: "fallback", reason: "git_env_redirect" };
+  }
+  try {
+    const dirs = await resolveGitDirs(worktreePath);
+    if ("status" in dirs) return dirs.status === "missing" ? { status: "missing" } : dirs;
+    const { gitDir, commonDir } = dirs;
+    const head = await readLooseRef(path.join(gitDir, "HEAD"));
+    if (head === null) return { status: "fallback", reason: "head_missing" };
+    if (OID_RE.test(head)) return { status: "detached" };
+    if (!head.startsWith("ref:")) return { status: "fallback", reason: "head_odd" };
+    const ref = head.slice(4).trim();
+    if (ref === "refs/heads/.invalid") return { status: "fallback", reason: "reftable" };
+    try {
+      await fs.promises.access(path.join(commonDir, "reftable"));
+      return { status: "fallback", reason: "reftable" };
+    } catch {
+      // Files backend.
+    }
+    if (!isSafeRefName(ref)) return { status: "fallback", reason: "ref_name_unsafe" };
+    return { status: "ok", ref };
+  } catch (error) {
+    return { status: "fallback", reason: error instanceof FsHeadFallback ? error.reason : "io_error" };
+  }
+}
+
 export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsResult> {
   if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) {
     return { status: "fallback", reason: "git_env_redirect" };

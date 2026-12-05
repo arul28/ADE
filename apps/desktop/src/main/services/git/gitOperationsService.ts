@@ -3,7 +3,7 @@ import { lookupOpenPrForBranch } from "./ghOpenPrLookup";
 import { resolveGithubSshAliasUrl } from "../github/githubSshAlias";
 import { runGitPushOrThrow } from "./gitPushFailure";
 import { branchNameFromHeadRef, getHeadSha, gitBranchRefsIdentity, gitStdoutOrThrow, resolveGitCommit, runGit, runGitOrThrow, runGitRepoCached } from "./git";
-import { resolveGitDirViaFs } from "./gitHeadFs";
+import { readHeadSymbolicRefViaFs, resolveGitDirViaFs } from "./gitHeadFs";
 import { isGitWorktreeRoot } from "./gitWorktreeRoot";
 import { detectConflictKind } from "./gitConflictState";
 import { runGitWithGithubAuthFallbackOrThrow } from "./gitTransportAuth";
@@ -1985,7 +1985,12 @@ export function createGitOperationsService({
         ).catch(() => null),
         lane.branchRef?.trim()
           ? Promise.resolve(null)
-          : runGit(["rev-parse", "--symbolic-full-name", "HEAD"], { cwd: lane.worktreePath, timeoutMs: 8_000 }).catch(() => null),
+          : (async () => {
+              const fsHead = await readHeadSymbolicRefViaFs(lane.worktreePath);
+              if (fsHead.status === "ok") return { exitCode: 0, stdout: `${fsHead.ref}\n`, stderr: "" };
+              if (fsHead.status === "detached") return { exitCode: 0, stdout: "HEAD\n", stderr: "" };
+              return runGit(["rev-parse", "--symbolic-full-name", "HEAD"], { cwd: lane.worktreePath, timeoutMs: 8_000 }).catch(() => null);
+            })(),
       ]);
       const rawRemote = remoteRes?.exitCode === 0 ? remoteRes.stdout.trim() || null : null;
       const githubAliasUrl = rawRemote ? await resolveGithubSshAliasUrl(rawRemote) : null;

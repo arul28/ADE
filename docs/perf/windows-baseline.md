@@ -1266,3 +1266,33 @@ Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v
 | Files quick-open index build (11,431 files) | `file-index.bench.mts` | 452 ms | **438 ms** (lookup 1.2–7.6 ms) |
 | Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | 634.4 / 438.0 ms | 645.3 / 446.8 ms |
 | Roster rebuild (16 projects, cold / warm) | `roster.bench.mts` | — | **22.4 ms cold / 1.7–2.0 ms warm** |
+
+## Brain bundle diet, startup, V8 heap audit, and NTFS hot paths (2026-12-04)
+
+Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v24.13.1), comparing `main` (`8abb6d5b7e`) against `perf/perf-brain-bundle-windows-mem` in the same synced worktree with `no-github.cjs` and `no-agents.cjs` loaded. Ceilings are unchanged.
+
+### Installed (packaged) `ADE.exe` memory vs dev baseline
+
+Direct process working-set sample of the installed packaged desktop on `windows` (`Get-Process`):
+- **GPU:** `116.6 MB` WS (vs `192 MB` dev, **under the 150 MB ceiling**).
+- **Utility:** `66.4 MB` WS (**under the 80 MB ceiling**).
+- **Main:** `229.0 MB` WS (vs `216 MB` dev, ceiling 200 MB).
+- **Main renderer:** `536.2 MB` WS (plus 3 auxiliary renderers at `114–119 MB`; ceiling 300 MB — tracked in Renderer lane).
+- **Installed brain (`cli.cjs serve`, multiple projects open):** `367.2 MB` WS (ceiling 250 MB).
+
+### Isolated brain V8 heap snapshot, startup, SEA binary, and NTFS benches
+
+| Metric | How | Before (`8abb6d5b7e`) | After (`perf/perf-brain-bundle-windows-mem`) |
+| --- | --- | ---: | ---: |
+| `apps/ade-cli/dist/cli.cjs` / `bootstrap.cjs` | `npm --prefix apps/ade-cli run build` | 18.04 MB / 14.09 MB | **16.15 MB (-10.5%) / 12.70 MB (-9.9%)** |
+| Real Windows SEA binary (`ade-win32-x64.exe`) | `build-static.mjs --skip-native-deps` + smoke | — | **111.1 MB**, `--version`/`--help` + all 4 embedded SEA SDK workers (`pi`, `droid`, `cursor`, `copilot`) load with 0 errors |
+| Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | 623.0 / 433.2 ms (`stopMs` ~98 ms) | **441.5 / 232.9 ms (-29.1% / -46.2%, `stopMs` ~71 ms)** |
+| Brain boot compile-cache modules / size | same | 200 files / 5.45 MB | **17 files / 4.43 MB (-91.5% files)** |
+| Isolated brain OS Working Set / RSS (no project) | V8 heap snapshot (`cli.cjs serve`) | 161.6 MB WS / 162.5 MB RSS | **144.3 MB WS (-17.3 MB) / 141.8 MB RSS (-20.7 MB / -12.7%)** |
+| Isolated brain V8 `heapTotal` / `heapUsed` / `old_space` | same | 90.8 / 56.5 / 29.0 MB | **79.9 / 45.3 (-19.8%) / 21.8 MB (-24.8%)** |
+| Isolated brain V8 `string` / `large_object_space` | same | 27.9 / 21.4 MB (`@xterm/headless`, `zod` v4, 18.5 MB `cli.cjs`) | **22.7 / 18.6 MB** (0 eager `@xterm`/`zod`/`jose`/`bonjour`/`droid-sdk` strings; `cli.cjs` 16.5 MB) |
+| Files quick-open index build | `file-index.bench.mts` | 365 ms (prev baseline 438 ms) | **162 ms (-55.6% vs before, 2.7× faster vs 438 ms baseline)** |
+| `sessions.list` (`unscoped` / `lane` / `chat` / `allRows`) | `session-list.bench.mts` | 168.52 / 17.28 / 0.07 / 51.47 ms | **152.91 (-9.3%) / 15.18 (-12.2%) / 0.07 / 42.58 ms (-17.3%)** |
+| Transcript `at-count-cap` (58,650 events) `worstStepMs` | `chat-transcript.bench.mts` (`mismatches: 0`) | 115.2 ms | **9.0 ms (12.8× faster)** |
+| Transcript `5eac6a04` (27k events) `worstStepMs` / `stepsOverFrame` | same | 120–130 ms open | **3.8 ms worstStepMs / 0 stepsOverFrame** (`openMs` remaining hot path is `chatTranscriptRows.ts` `withLocalhostUrls`/`mergeWorkLogEntries`, owned by Renderer lane) |
+| Roster rebuild (16–17 projects, cold / warm) | `roster.bench.mts` | 22.3 ms / 1.7–2.0 ms | 24.6 ms / 1.9–2.4 ms |

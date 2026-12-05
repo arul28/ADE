@@ -30,6 +30,7 @@ import {
   type GitCheckoutProgress,
 } from "../git/git";
 import { runGitWithGithubAuthFallback, runGitWithGithubAuthFallbackOrThrow } from "../git/gitTransportAuth";
+import { readHeadSymbolicRefViaFs, readRefShaViaFs, resolveGitDirViaFs } from "../git/gitHeadFs";
 import { markFeatureFound } from "../onboarding/featureFound";
 import { describeUnsavedWorktreeWork, describeWorkInOtherRepos, readWorktreeDirty, UNCOMMITTED_CHANGES_REASON } from "../git/worktreeState";
 import {
@@ -917,6 +918,13 @@ function toLaneSummary(args: {
 
 async function detectBranchRef(worktreePath: string, fallback: string): Promise<string> {
   if (!(await isExpectedGitWorktreeRoot(worktreePath))) return fallback;
+  const fsHead = await readHeadSymbolicRefViaFs(worktreePath);
+  if (fsHead.status === "ok") {
+    const value = branchNameFromHeadRef(fsHead.ref);
+    if (value && value !== "HEAD") return value;
+    return fallback;
+  }
+  if (fsHead.status === "detached") return fallback;
   const branchRes = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], { cwd: worktreePath, timeoutMs: 8_000 });
   if (branchRes.exitCode === 0) {
     const value = branchNameFromHeadRef(branchRes.stdout);
@@ -1362,14 +1370,20 @@ async function computeLaneStatus(
   // Detect stuck rebase state
   let rebaseInProgress = false;
   try {
-    // A worktree's git dir never moves, so one answer serves every refresh.
-    const gitDirRes = await runGitRepoCached(
-      ["rev-parse", "--path-format=absolute", "--git-dir"],
-      { cwd: worktreePath, timeoutMs: 5_000 },
-      { key: `git-dir:${worktreePath}`, cacheClass: "stable" },
-    );
-    if (gitDirRes.exitCode === 0) {
-      const gitDir = gitDirRes.stdout.trim();
+    // Pure-fs resolution avoids spawning git on standard repos and linked worktrees.
+    let gitDir = await resolveGitDirViaFs(worktreePath);
+    if (!gitDir) {
+      // A worktree's git dir never moves, so one answer serves every refresh.
+      const gitDirRes = await runGitRepoCached(
+        ["rev-parse", "--path-format=absolute", "--git-dir"],
+        { cwd: worktreePath, timeoutMs: 5_000 },
+        { key: `git-dir:${worktreePath}`, cacheClass: "stable" },
+      );
+      if (gitDirRes.exitCode === 0) {
+        gitDir = gitDirRes.stdout.trim() || null;
+      }
+    }
+    if (gitDir) {
       const kind = detectConflictKind(gitDir);
       rebaseInProgress = kind === "rebase";
     }
@@ -3867,19 +3881,30 @@ export function createLaneService({
     const headKey = primaryHeadFileKey(primary.worktree_path);
     const seenKey = headKey ? `${primary.worktree_path}|${primary.branch_ref}|${headKey}` : null;
     if (seenKey && seenKey === primaryHeadSeenKey) return;
-    const branchRes = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], {
-      cwd: primary.worktree_path,
-      timeoutMs: 8_000
-    });
-    if (branchRes.exitCode !== 0) return;
-    primaryHeadSeenKey = seenKey;
-    const detectedBranchRef = branchNameFromHeadRef(branchRes.stdout);
+    let detectedBranchRef: string | null = null;
+    const fsHead = await readHeadSymbolicRefViaFs(primary.worktree_path);
+    if (fsHead.status === "ok") {
+      primaryHeadSeenKey = seenKey;
+      detectedBranchRef = branchNameFromHeadRef(fsHead.ref);
+    } else if (fsHead.status === "detached") {
+      primaryHeadSeenKey = seenKey;
+      return;
+    } else {
+      const branchRes = await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], {
+        cwd: primary.worktree_path,
+        timeoutMs: 8_000
+      });
+      if (branchRes.exitCode !== 0) return;
+      primaryHeadSeenKey = seenKey;
+      detectedBranchRef = branchNameFromHeadRef(branchRes.stdout);
+    }
     if (!detectedBranchRef || detectedBranchRef === "HEAD" || detectedBranchRef === primary.branch_ref) return;
 
     db.run(
       "update lanes set branch_ref = ? where id = ? and project_id = ?",
       [detectedBranchRef, primary.id, projectId]
     );
+    primaryHeadSeenKey = headKey ? `${primary.worktree_path}|${detectedBranchRef}|${headKey}` : null;
     const row = getLaneRow(primary.id);
     if (row) {
       upsertBranchProfileForRow(row, {
@@ -4050,13 +4075,19 @@ export function createLaneService({
           baseRef = upstreamRes.stdout.trim();
           compareBaseName = branchNameFromLaneRef(row.branch_ref);
         } else {
-          const originRes = await runGit(
-            ["rev-parse", "--verify", `origin/${row.branch_ref}`],
-            { cwd: row.worktree_path, timeoutMs: 5_000 }
-          );
-          if (originRes.exitCode === 0 && originRes.stdout.trim()) {
-            baseRef = originRes.stdout.trim();
+          const originSha = await readRefShaViaFs(row.worktree_path, `origin/${row.branch_ref}`);
+          if (originSha) {
+            baseRef = originSha;
             compareBaseName = branchNameFromLaneRef(row.branch_ref);
+          } else {
+            const originRes = await runGit(
+              ["rev-parse", "--verify", `origin/${row.branch_ref}`],
+              { cwd: row.worktree_path, timeoutMs: 5_000 }
+            );
+            if (originRes.exitCode === 0 && originRes.stdout.trim()) {
+              baseRef = originRes.stdout.trim();
+              compareBaseName = branchNameFromLaneRef(row.branch_ref);
+            }
           }
         }
       }

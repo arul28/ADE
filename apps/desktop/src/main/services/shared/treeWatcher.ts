@@ -1,7 +1,20 @@
 import type fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
-import chokidar, { type ChokidarOptions } from "chokidar";
+import { fileURLToPath } from "node:url";
+import type chokidarNs from "chokidar";
+import type { ChokidarOptions } from "chokidar";
 import { nonAsarFs } from "./nonAsarFs";
+
+let cachedChokidar: typeof chokidarNs | null = null;
+function loadChokidar(): typeof chokidarNs {
+  if (!cachedChokidar) {
+    const req = createRequire(typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url));
+    const mod = req("chokidar") as typeof chokidarNs & { default?: typeof chokidarNs };
+    cachedChokidar = mod.default ?? mod;
+  }
+  return cachedChokidar;
+}
 
 /**
  * Watches a directory tree and reports `add`, `change`, `unlink`, `addDir` and
@@ -49,7 +62,7 @@ const SCAN_CONCURRENCY = 32;
 
 export function watchTree(rootPath: string, options: TreeWatcherOptions = {}): TreeWatcher {
   if (process.platform !== "darwin" && process.platform !== "win32") {
-    return chokidar.watch(rootPath, {
+    return loadChokidar().watch(rootPath, {
       ignoreInitial: true,
       ...(options.awaitWriteFinish ? { awaitWriteFinish: options.awaitWriteFinish } : {}),
       ...(options.ignored ? { ignored: options.ignored } : {}),

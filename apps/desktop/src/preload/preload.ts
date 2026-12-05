@@ -5255,6 +5255,7 @@ function subscribePinnedProjectRuntimeEvents<T>(
   label: string,
   onPayload?: () => void,
   onResync?: () => void,
+  options?: { passiveKeepalive?: boolean },
 ): (() => void) | null {
   if (!pin || pin.key === currentProjectBinding?.key) return null;
   return startPinnedRuntimeEventPump({
@@ -5262,6 +5263,7 @@ function subscribePinnedProjectRuntimeEvents<T>(
     label,
     suppressReplay: true,
     ...(onResync ? { onResync } : {}),
+    ...(options?.passiveKeepalive ? { passiveKeepalive: true } : {}),
     dispatch: (event) => {
       const payload = decode(event.payload);
       if (!payload) return;
@@ -5656,6 +5658,9 @@ function subscribePinnedBuiltInBrowserEvents<T>(
     (payload) => toWrappedEvent<T>(payload, eventType),
     cb,
     label,
+    undefined,
+    undefined,
+    { passiveKeepalive: true },
   );
   if (removePinned) return removePinned;
   /*

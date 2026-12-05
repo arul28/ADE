@@ -10,11 +10,13 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import type { IPty, IWindowsPtyForkOptions } from "node-pty";
 import type * as ptyNs from "node-pty";
-import * as HeadlessXterm from "@xterm/headless";
+import type * as HeadlessXterm from "@xterm/headless";
 import type { IBufferCell } from "@xterm/headless";
-import * as XtermSerialize from "@xterm/addon-serialize";
+import type * as XtermSerialize from "@xterm/addon-serialize";
 import type { Logger } from "../logging/logger";
 import type { JevService } from "../jev/jevService";
 import type { createLaneService } from "../lanes/laneService";
@@ -344,13 +346,24 @@ import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames
 
 type HeadlessXtermModule = typeof HeadlessXterm;
 type XtermSerializeModule = typeof XtermSerialize;
+type HeadlessTerminalCtor = HeadlessXtermModule["Terminal"];
+type SerializeAddonCtor = XtermSerializeModule["SerializeAddon"];
 
-const headlessXtermModule = ((HeadlessXterm as unknown as { default?: HeadlessXtermModule }).default
-  ?? HeadlessXterm) as HeadlessXtermModule;
-const xtermSerializeModule = ((XtermSerialize as unknown as { default?: XtermSerializeModule }).default
-  ?? XtermSerialize) as XtermSerializeModule;
-const { Terminal: HeadlessTerminal } = headlessXtermModule;
-const { SerializeAddon } = xtermSerializeModule;
+let cachedHeadlessXterm: { HeadlessTerminal: HeadlessTerminalCtor; SerializeAddon: SerializeAddonCtor } | null = null;
+function loadHeadlessXterm(): { HeadlessTerminal: HeadlessTerminalCtor; SerializeAddon: SerializeAddonCtor } {
+  if (!cachedHeadlessXterm) {
+    const req = createRequire(typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url));
+    const rawHeadless = req("@xterm/headless") as HeadlessXtermModule & { default?: HeadlessXtermModule };
+    const rawSerialize = req("@xterm/addon-serialize") as XtermSerializeModule & { default?: XtermSerializeModule };
+    const headlessMod = rawHeadless.default ?? rawHeadless;
+    const serializeMod = rawSerialize.default ?? rawSerialize;
+    cachedHeadlessXterm = {
+      HeadlessTerminal: headlessMod.Terminal,
+      SerializeAddon: serializeMod.SerializeAddon,
+    };
+  }
+  return cachedHeadlessXterm;
+}
 
 /** Delay before auto-generating a title from CLI output; keep in sync with tests. */
 export const PTY_AI_TITLE_DEBOUNCE_MS = 6000;
@@ -1568,8 +1581,8 @@ type PtyExitListener = (event: PtyExitEvent & { laneId: string }) => void;
 
 type ShellSpec = { file: string; args: string[]; env?: Record<string, string> };
 
-type HeadlessTerminalInstance = InstanceType<typeof HeadlessTerminal>;
-type SerializeAddonInstance = InstanceType<typeof SerializeAddon>;
+type HeadlessTerminalInstance = InstanceType<HeadlessTerminalCtor>;
+type SerializeAddonInstance = InstanceType<SerializeAddonCtor>;
 
 type TerminalSnapshotMirror = {
   terminal: HeadlessTerminalInstance;
@@ -3970,6 +3983,7 @@ export function createPtyService({
 
   const createTerminalSnapshotMirror = (cols: number, rows: number): TerminalSnapshotMirror | null => {
     try {
+      const { HeadlessTerminal, SerializeAddon } = loadHeadlessXterm();
       const safe = clampDims(cols, rows);
       const terminal = new HeadlessTerminal({
         allowProposedApi: true,

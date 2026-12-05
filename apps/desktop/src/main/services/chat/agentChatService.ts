@@ -90,10 +90,9 @@ import { fileURLToPath } from "node:url";
 // The Claude Agent SDK loads on first use (`claudeSdkLoader`), not with this
 // module: every brain loads this module at start, chat or no chat.
 import { claudeSdkIfLoaded, loadClaudeSdk, loadedClaudeSdk, type ClaudeSdkModule } from "../ai/claudeSdkLoader";
-// Types only: the SDK (and the libsodium WebAssembly heap it starts) loads on
-// the first HTTP MCP lease through `loadDroidSdk`, not with this module.
-import type { DroidTool as DroidSdkTool } from "@factory/droid-sdk/node";
-import { loadDroidSdk } from "../ai/droidSdkLoader";
+// Lightweight loopback HTTP MCP server (lazy-loads `@modelcontextprotocol/sdk`
+// on first HTTP MCP lease; never pulls `@factory/droid-sdk` or `libsodium-sumo`).
+import { createLocalHttpMcpServer, type LocalHttpMcpTool } from "./localHttpMcpServer";
 import type {
   SDKSessionInfo,
   SessionMessage as ClaudeSdkSessionMessage,
@@ -25893,15 +25892,36 @@ export function createAgentChatService(args: {
     let accounts: ReturnType<ReturnType<typeof getMachineProviderInstanceStore>["list"]> | null = null;
     const ownerDecisions = new Map<string, ChatRuntimeOwnershipDecision>();
     let batchApprovals: Map<string, AgentChatCrossMachineBatchMoveApproval> | null = null;
+    let claudePointersBatch: Map<string, NonNullable<ReturnType<typeof getClaudeSessionPointerForChat>>> | null | undefined;
     const claudePointers = new Map<string, ReturnType<typeof getClaudeSessionPointerForChat>>();
     const parentsPresent = new Map<string, boolean>();
     let activePrWatches: ReadonlyMap<string, SessionActivePrWatch> | null = null;
     let movedSessionIds: ReadonlySet<string> | null | undefined;
     return {
       // A row's state and its summary both read the chat's Claude pointer.
+      // Load the table in one query per listing call instead of N+1 SQLite joins.
       claudePointer: (sessionId: string) => {
-        if (!claudePointers.has(sessionId)) claudePointers.set(sessionId, getClaudeSessionPointerForChat(sessionId));
-        return claudePointers.get(sessionId) ?? null;
+        const trimmed = typeof sessionId === "string" ? sessionId.trim() : "";
+        if (!trimmed) return null;
+        if (claudePointersBatch === undefined) {
+          if (typeof sessionService.listClaudeSessionPointersByChatSessionId === "function") {
+            try {
+              claudePointersBatch = sessionService.listClaudeSessionPointersByChatSessionId();
+            } catch (error) {
+              logger.warn("agent_chat.claude_pointer_batch_read_failed", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              claudePointersBatch = null;
+            }
+          } else {
+            claudePointersBatch = null;
+          }
+        }
+        if (claudePointersBatch !== null) {
+          return claudePointersBatch.get(trimmed) ?? null;
+        }
+        if (!claudePointers.has(trimmed)) claudePointers.set(trimmed, getClaudeSessionPointerForChat(trimmed));
+        return claudePointers.get(trimmed) ?? null;
       },
       // Siblings share a parent, and each summary asks about it twice.
       parentChatExists: (parentSessionId: string): boolean => {
@@ -34126,19 +34146,13 @@ export function createAgentChatService(args: {
     if (existing) return existing;
     const tools = HTTP_MCP_TOOL_SETS[toolSet].buildTools(managed);
     if (!tools) return null;
-    const { createSdkMcpServer: createDroidSdkMcpServer } = await loadDroidSdk();
-    const server = createDroidSdkMcpServer({
+    const server = createLocalHttpMcpServer({
       name: HTTP_MCP_TOOL_SETS[toolSet].serverName,
       version: appVersion,
-      // A plain `DroidTool`, not the SDK's `tool()` helper: since 0.10 that
-      // helper re-parses input with the SDK's own zod 3, which throws on ADE's
-      // zod 4 shapes (`keyValidator._parse is not a function`). The MCP server
-      // validates the shape itself, and the handler parses with ADE's schema.
-      tools: Object.entries(tools).map(([name, toolDefinition]): DroidSdkTool => ({
+      tools: Object.entries(tools).map(([name, toolDefinition]): LocalHttpMcpTool => ({
         name,
         description: toolDefinition.description,
-        // Typed as a zod 3 shape; the MCP server it reaches reads zod 4 too.
-        inputSchema: droidMcpInputShapeForTool(toolDefinition) as unknown as DroidSdkTool["inputSchema"],
+        inputSchema: droidMcpInputShapeForTool(toolDefinition),
         handler: async (args) => {
           const parsed = await toolDefinition.inputSchema.safeParseAsync(args);
           if (!parsed.success) return parsed.error.message;

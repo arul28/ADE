@@ -40,8 +40,20 @@ import {
 import { resolveReadableHistoryPath } from "../../../../desktop/src/main/services/storage/historyCompression";
 import { createRepeatedFailureGate } from "../../../../desktop/src/main/services/logging/repeatedFailure";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { Bonjour, type Service as BonjourService } from "bonjour-service";
+import type { Bonjour as BonjourClient, Service as BonjourService } from "bonjour-service";
 import { WebSocketServer, WebSocket } from "ws";
+
+type BonjourModule = typeof import("bonjour-service");
+let bonjourModulePromise: Promise<BonjourModule> | null = null;
+function loadBonjourModule(): Promise<BonjourModule> {
+  if (!bonjourModulePromise) {
+    bonjourModulePromise = import("bonjour-service").catch((error) => {
+      bonjourModulePromise = null;
+      throw error;
+    });
+  }
+  return bonjourModulePromise;
+}
 import { resolveAdeLayout } from "../../../../desktop/src/shared/adeLayout";
 import {
   MOBILE_SYNC_COMPATIBILITY_CONTRACT_VERSION,
@@ -3450,7 +3462,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         reason: "The sync host listener has not been validated yet.",
         lastSuccessAt: null,
       };
-  let bonjourInstance: Bonjour | null = null;
+  let bonjourInstance: BonjourClient | null = null;
   let bonjourAnnouncement: BonjourService | null = null;
   let nativeBonjourProcess: ChildProcess | null = null;
   let nativeBonjourRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -4576,7 +4588,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     && typeof process.versions.electron === "string"
     && Date.now() >= nativeLanDiscoveryFallbackUntilMs;
 
-  const publishLanDiscovery = (port: number, options?: { force?: boolean }): void => {
+  const publishLanDiscovery = async (port: number, options?: { force?: boolean }): Promise<void> => {
     if (disposed) return;
     // Loopback-bound hosts are intentionally not advertised on the LAN; remote reachability is handled by explicit/tailnet paths.
     if (SYNC_HOST_BIND_LOOPBACK_ONLY) {
@@ -4639,11 +4651,23 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     }
     stopNativeLanDiscovery();
     if (!bonjourInstance) {
-      bonjourInstance = new Bonjour(undefined, (error: unknown) => {
+      let BonjourCtor: BonjourModule["Bonjour"];
+      try {
+        ({ Bonjour: BonjourCtor } = await loadBonjourModule());
+      } catch (error) {
         args.logger.warn("sync_host.discovery_error", {
           error: error instanceof Error ? error.message : String(error),
         });
-      });
+        return;
+      }
+      if (disposed || !discoveryEnabled || shouldUseNativeLanDiscovery()) return;
+      if (!bonjourInstance) {
+        bonjourInstance = new BonjourCtor(undefined, (error: unknown) => {
+          args.logger.warn("sync_host.discovery_error", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
     }
     stopBonjourAnnouncement();
     bonjourPort = port;
@@ -5147,7 +5171,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     // 127.0.0.1:<port> does not stop LAN. Tailscale Serve forwards to
     // 127.0.0.1:<port>, so only that route waits for loopback to answer as
     // this listener (the shared listener moves off a shadowed port by itself).
-    publishLanDiscovery(port, { force: options?.forceLan });
+    await publishLanDiscovery(port, { force: options?.forceLan });
     // Read the shared listener's live verdict, not a copy: a check that
     // finished for an older port must not unpublish the current one.
     const localRouteReady = sharedListener

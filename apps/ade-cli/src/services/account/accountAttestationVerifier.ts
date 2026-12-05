@@ -1,7 +1,20 @@
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
+import type { createRemoteJWKSet as CreateRemoteJWKSetFn, JWTPayload } from "jose";
 import type { AccountAttestationConfig } from "./sharedAccountAuthService";
 
-const remoteJwksByUrl = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+type JoseModule = typeof import("jose");
+
+let joseModulePromise: Promise<JoseModule> | null = null;
+function loadJose(): Promise<JoseModule> {
+  if (!joseModulePromise) {
+    joseModulePromise = import("jose").catch((error) => {
+      joseModulePromise = null;
+      throw error;
+    });
+  }
+  return joseModulePromise;
+}
+
+const remoteJwksByUrl = new Map<string, ReturnType<typeof CreateRemoteJWKSetFn>>();
 const VERIFIED_ACCOUNT_ATTESTATION = Symbol("verified-account-attestation");
 
 export type AccountAttestationErrorCode =
@@ -56,7 +69,10 @@ export type VerifiedAccountAttestation = {
   readonly [VERIFIED_ACCOUNT_ATTESTATION]: true;
 };
 
-function getRemoteJwks(rawUrl: string): ReturnType<typeof createRemoteJWKSet> {
+function getRemoteJwks(
+  rawUrl: string,
+  createRemoteJWKSet: typeof CreateRemoteJWKSetFn,
+): ReturnType<typeof CreateRemoteJWKSetFn> {
   const url = new URL(rawUrl);
   const cacheKey = url.toString();
   const cached = remoteJwksByUrl.get(cacheKey);
@@ -101,7 +117,8 @@ export async function verifyClerkAccountAttestation(args: {
 
   let payload: JWTPayload;
   try {
-    ({ payload } = await jwtVerify(token, getRemoteJwks(jwksUrl), {
+    const { createRemoteJWKSet, jwtVerify } = await loadJose();
+    ({ payload } = await jwtVerify(token, getRemoteJwks(jwksUrl, createRemoteJWKSet), {
       issuer,
       algorithms: ["RS256"],
       clockTolerance: 5,

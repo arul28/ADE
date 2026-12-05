@@ -1779,6 +1779,25 @@ export function createSessionService({
       return row ? mapClaudeSessionRow(row) : null;
     },
 
+    listClaudeSessionPointersByChatSessionId(): Map<string, ClaudeSessionPointer> {
+      const rows = db.all<ClaudeSessionRow>(
+        `
+          select ${CLAUDE_SESSION_COLUMNS}
+          from claude_sessions c
+          join lanes l on l.id = c.lane_id
+          where c.chat_session_id is not null and c.chat_session_id != ''
+          order by c.updated_at desc
+        `,
+      );
+      const byChatSessionId = new Map<string, ClaudeSessionPointer>();
+      for (const row of rows) {
+        const chatSessionId = row.chat_session_id;
+        if (!chatSessionId || byChatSessionId.has(chatSessionId)) continue;
+        byChatSessionId.set(chatSessionId, mapClaudeSessionRow(row));
+      }
+      return byChatSessionId;
+    },
+
     listClaudeSessionPointers(args: { laneId?: string; limit?: number } = {}): ClaudeSessionPointer[] {
       const params: Array<string | number | null> = [];
       const where: string[] = [];
