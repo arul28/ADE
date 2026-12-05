@@ -154,7 +154,7 @@ export function CloudIphoneBand({ className }: { className?: string }) {
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#fdba74]/25 bg-[#fdba74]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#fde1bd]">
               <Zap className="h-3 w-3 text-[#fdba74]" />
-              On-demand · stops when idle
+              On-demand · auto-stops after 5 min idle
             </span>
           </div>
 
@@ -163,14 +163,14 @@ export function CloudIphoneBand({ className }: { className?: string }) {
           </h3>
 
           <p className="mt-3 text-[15px] leading-[1.6] text-white/65">
-            Agents spin up a real cloud iOS simulator only while they build, tap, and verify—then shut it right down. Because you never burn credits on an idle VM, even Free's{" "}
+            Agents spin up a real cloud iOS simulator only while they build, tap, and verify—then shut it right down. You pay only while it runs, and it stops itself after five minutes without input, so even Free's{" "}
             <span className="font-medium text-white">{formatCount(freeMinutes)} monthly minutes</span>{" "}
             stretch across dozens of full verification runs.
           </p>
 
           <ul className="mt-5 flex flex-col gap-2.5 text-[14px] text-white/78">
             {[
-              { icon: <Zap className="h-4 w-4" />, text: "Billed only while an agent is actively testing—auto-stops when idle" },
+              { icon: <Zap className="h-4 w-4" />, text: "Billed only while the simulator runs—it stops itself after five idle minutes" },
               { icon: <Laptop className="h-4 w-4" />, text: "Build & test iOS apps from Windows, Linux, web, or your phone" },
               { icon: <Clapperboard className="h-4 w-4" />, text: "Live interactive stream beside the chat, with video proof of each run" },
             ].map((point) => (
@@ -208,6 +208,8 @@ export function CloudIphoneBand({ className }: { className?: string }) {
             <img
               src="/images/home/cloud-iphone-live.webp"
               alt={`An agent chat in ${BRAND.NAME} running and checking an app live on the ${BRAND.CLOUD_NAME} iPhone simulator beside it`}
+              width={1600}
+              height={1120}
               loading="lazy"
               decoding="async"
               className="block h-auto w-full"

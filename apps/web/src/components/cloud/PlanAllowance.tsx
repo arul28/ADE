@@ -6,11 +6,11 @@ import type { Machine, PricingView } from "../../lib/pricingView";
 
 /** One-line compact spec so card rows never wrap onto 4-5 lines (full specs live in `#rates` below). */
 function compactSpec(machine: Machine): string {
-  if (machine.kind === "mac") return "6 CPU · 8 GB · Xcode";
+  if (machine.kind === "mac") return "6 CPUs · 8 GB · Xcode";
   if (machine.kind === "iphone") return "On-demand · no Mac";
-  if (machine.id === "medium") return "4 CPU · 8 GB";
-  if (machine.id === "large") return "4 CPU · 8 GB · Docker";
-  if (machine.id === "xlarge") return "4 CPU · 16 GB · Docker";
+  if (machine.id === "medium") return "4 CPUs · 8 GB";
+  if (machine.id === "large") return "4 CPUs · 8 GB · Docker";
+  if (machine.id === "xlarge") return "4 CPUs · 16 GB · Docker";
   return machine.specs;
 }
 
@@ -27,7 +27,7 @@ export function PlanAllowance({ plan, free, view }: { plan: PricingPlan; free: b
           <div className="min-w-0">
             <span className="block truncate text-[13.5px] font-medium text-white">Small Linux</span>
             <span className="block truncate text-[11.5px] text-white/45">
-              {SMALL_SIZE.cpu} CPU · {SMALL_SIZE.memoryGb} GB
+              {SMALL_SIZE.cpu} CPUs · {SMALL_SIZE.memoryGb} GB
             </span>
           </div>
           <div className="shrink-0 text-right">
@@ -51,7 +51,7 @@ export function PlanAllowance({ plan, free, view }: { plan: PricingPlan; free: b
             <AllowanceRow
               key={size.id}
               name={size.label}
-              detail={`${size.cpu} CPU · ${size.memoryGb} GB${size.full ? " · Docker" : ""}`}
+              detail={`${size.cpu} CPUs · ${size.memoryGb} GB${size.full ? " · Docker" : ""}`}
               value={formatCount(hoursOnSize(plan.hours, size) ?? 0)}
               unit="h"
             />

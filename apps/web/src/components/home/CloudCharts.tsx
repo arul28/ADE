@@ -69,7 +69,7 @@ export function CloudSources({ className }: { className?: string }) {
         model use is extra, except that Capy's plans include some model usage and its credits pay for tokens. Values marked ≈ are our
         arithmetic from that page. Free hours count only hours that come back every month, so one-time credits (Replicas, Superconductor)
         count as none. Apps with a cloud but no published price are left out. {BRAND.CLOUD_NAME}: {view.v3 ? smallOfferSentence(view) : UNIT.smallUnlimited}{view.withAds ? ` Its bars marked "with ads" show the ad price, with the full price struck through.` : ""} Each plan has a
-        number of active computers at once ({FREE_PLAN.name} has {cloudComputersPhrase(FREE_PLAN.computerLimit)}). {CLOUD_SMALL_FAIR_USE_SENTENCE} Apps from{" "}
+        number of cloud computers ({FREE_PLAN.name} has {cloudComputersPhrase(FREE_PLAN.computerLimit)}). {CLOUD_SMALL_FAIR_USE_SENTENCE} Apps from{" "}
         <a href="https://ademark.dev" target="_blank" rel="noreferrer" className="underline decoration-white/25 underline-offset-2 hover:text-white/75">
           ademark.dev
         </a>
@@ -97,6 +97,15 @@ function TabbedBenchmarkCard({ className, view }: { className?: string; view: Pr
           role="tablist"
           aria-label="Cloud cost comparisons"
           className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-0.5"
+          onKeyDown={(event) => {
+            const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+            if (!step) return;
+            event.preventDefault();
+            const index = BENCHMARK_TABS.findIndex((entry) => entry.id === tab);
+            const next = BENCHMARK_TABS[(index + step + BENCHMARK_TABS.length) % BENCHMARK_TABS.length]!;
+            setTab(next.id);
+            (event.currentTarget.querySelector(`[data-tab="${next.id}"]`) as HTMLButtonElement | null)?.focus();
+          }}
         >
           {BENCHMARK_TABS.map((entry) => {
             const active = tab === entry.id;
@@ -105,7 +114,11 @@ function TabbedBenchmarkCard({ className, view }: { className?: string; view: Pr
                 key={entry.id}
                 type="button"
                 role="tab"
+                id={`benchmark-tab-${entry.id}`}
+                aria-controls="benchmark-panel"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                data-tab={entry.id}
                 onClick={() => setTab(entry.id)}
                 className={cn(
                   "focus-ring rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors",
@@ -153,12 +166,20 @@ function TabbedBenchmarkCard({ className, view }: { className?: string; view: Pr
         ) : null}
       </div>
 
-      <figcaption className="mt-3 text-[13.5px] text-white/50">{metric}</figcaption>
+      <div
+        role="tabpanel"
+        id="benchmark-panel"
+        aria-labelledby={`benchmark-tab-${tab}`}
+        tabIndex={0}
+        className="focus-ring flex flex-1 flex-col rounded-[10px]"
+      >
+        <p className="mt-3 text-[13.5px] text-white/50">{metric}</p>
 
-      <div className="mt-4 flex flex-1 flex-col justify-center gap-2">
-        {tab === "per-hour" ? <PerHourBars view={view} /> : null}
-        {tab === "monthly" ? <MonthlyBillBars view={view} hours={hours} /> : null}
-        {tab === "free-hours" ? <FreeHoursBars view={view} /> : null}
+        <div className="mt-4 flex flex-1 flex-col justify-center gap-2">
+          {tab === "per-hour" ? <PerHourBars view={view} /> : null}
+          {tab === "monthly" ? <MonthlyBillBars view={view} hours={hours} /> : null}
+          {tab === "free-hours" ? <FreeHoursBars view={view} /> : null}
+        </div>
       </div>
     </figure>
   );
@@ -427,7 +448,7 @@ function NoCloudAndLineupCard({ className, view }: { className?: string; view: P
     {
       icon: <Smartphone className="h-4 w-4" />,
       name: "iOS Cloud Simulators",
-      detail: `${formatCount(freePhoneMin)} active min on Free · stops when idle`,
+      detail: `${formatCount(freePhoneMin)} min on Free · auto-stops after 5 idle min`,
       accent: "text-[#fdba74]",
     },
   ];

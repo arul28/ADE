@@ -232,7 +232,7 @@ function PlanCard({ plan, view }: { plan: PricingPlan; view: PricingView }) {
       </p>
       <PlanAllowance plan={plan} free={free} view={view} />
       <dl className="mt-4 flex flex-1 flex-col border-t border-white/[0.08] pt-2 text-[13.5px]">
-        <PlanRow label="Active computers at once" value={formatCount(plan.computerLimit)} />
+        <PlanRow label="Cloud computers" value={formatCount(plan.computerLimit)} />
         <PlanRow label={UNIT.extraTitle} value={plan.extraHourCents == null ? "None" : (view.extraPrice(plan) ?? `${formatCents(plan.extraHourCents)} each`)} muted={plan.extraHourCents == null} />
       </dl>
       <PlanButton
@@ -337,7 +337,7 @@ function PlanFinder() {
         <div className="flex flex-col gap-8">
           <Slider
             id="finder-computers"
-            label="Active computers at once"
+            label="Cloud computers"
             value={computers}
             min={1}
             max={MOST_COMPUTERS}

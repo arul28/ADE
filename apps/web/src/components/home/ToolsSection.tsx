@@ -114,7 +114,7 @@ export function ToolsSection() {
                 src="/images/home/tools/cloud-mac-daex.webp"
                 alt={`A chat in ${BRAND.NAME} driving a private Mac desktop on ${BRAND.CLOUD_NAME}`}
                 width={1600}
-                height={1000}
+                height={1120}
                 loading="lazy"
                 decoding="async"
                 className="block h-auto w-full"
@@ -152,7 +152,7 @@ export function ToolsSection() {
               src="/images/home/tools/subagents-daex.webp"
               alt={`One chat in ${BRAND.NAME} splitting a job across subagents on multiple models, each reporting back`}
               width={1600}
-              height={1000}
+              height={1120}
               loading="lazy"
               decoding="async"
               className="block h-auto w-full"
@@ -178,7 +178,7 @@ export function ToolsSection() {
               src="/images/home/tools/scouts-daex.webp"
               alt={`${BRAND.NAME} Scouts running persistent background helpers across projects on local machines and ${BRAND.CLOUD_NAME}`}
               width={1600}
-              height={1000}
+              height={1120}
               loading="lazy"
               decoding="async"
               className="block h-auto w-full"
@@ -229,7 +229,7 @@ export function ToolsSection() {
               src="/images/home/tools/slide-browser.webp"
               alt={`${BRAND.NAME}'s Passwords and Secrets vault with synced logins and 2FA codes used by agents in ${BRAND.NAME}'s browser`}
               width={1600}
-              height={1000}
+              height={974}
               loading="lazy"
               decoding="async"
               className="block h-auto w-full"
