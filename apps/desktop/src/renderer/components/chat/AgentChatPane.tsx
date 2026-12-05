@@ -13849,7 +13849,13 @@ export function AgentChatPane({
     // Words a launch is starting a chat with are that chat's message, not a draft.
     const launching = !chatId && (rootAppStoreApi.getState().draftLaunchJobsByScope[draftLaunchJobsScopeKey] ?? EMPTY_DRAFT_LAUNCH_JOBS)
       .some((job) => job.draftKind === "chat" && job.mode === "foreground" && !isDraftLaunchJobTerminal(job.status));
-    if (launching || (chatId != null && sendingChatIds.has(chatId)) || answersQuestion) {
+    if (
+      launching
+      || submitInFlightRef.current
+      || parallelLaunchBusy
+      || (chatId != null && (sendingChatIds.has(chatId) || sendingByChatRef.current.has(chatId)))
+      || answersQuestion
+    ) {
       to.focus();
       return true;
     }
@@ -13894,8 +13900,14 @@ export function AgentChatPane({
     return true;
   });
   const handleTakeDraft = useLatestCallback((content: ComposerDraftContent): boolean | "refused" => {
-    // Before the saved draft is read, its read would replace what arrives.
-    if (hydratedComposerDraftStorageKey !== composerDraftStorageKeyValue || selectedChatCold) return false;
+    // Before the saved draft is read, or while a submit/launch is still using
+    // this composer, wait so neither clears or overwrites what arrives.
+    if (
+      hydratedComposerDraftStorageKey !== composerDraftStorageKeyValue
+      || selectedChatCold
+      || submitInFlightRef.current
+      || parallelLaunchBusy
+    ) return false;
     if (answersQuestion) {
       if (content.text || content.attachments.length || content.contextAttachments.length) {
         setError({ message: "Your prompt stays in the new chat while this question is open.", kind: "status" });

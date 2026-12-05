@@ -630,7 +630,9 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
   }, [active, ctoPin?.key, saved?.key, saved?.summary.sessionId, savedSessionId, session, sessionCacheKey, warm]);
 
   const lockedSessionSummary = useMemo<AgentChatSessionSummary | null>(() => {
-    if (!session) return saved?.key === sessionCacheKey ? saved.summary : null;
+    if (!session) {
+      return saved?.key === sessionCacheKey && saved.summary.sessionId === savedSessionId ? saved.summary : null;
+    }
     return {
       sessionId: session.id,
       laneId: session.laneId,
@@ -654,7 +656,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
       nextWakeAt: null,
       threadId: session.threadId,
     };
-  }, [saved, session, sessionCacheKey]);
+  }, [saved, savedSessionId, session, sessionCacheKey]);
 
   const presentation = useMemo<ChatSurfacePresentation>(() => ({
     mode: "standard",
