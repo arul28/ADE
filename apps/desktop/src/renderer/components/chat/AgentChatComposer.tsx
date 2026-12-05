@@ -207,6 +207,7 @@ import {
   draftAttachmentImageMimeType,
   draftAttachmentPastedLines,
   draftAttachmentSource,
+  attachmentMachine,
   rememberAttachmentMachine,
   rememberDraftAttachmentSource,
 } from "./draftAttachmentSources";
@@ -3353,7 +3354,7 @@ function AgentChatComposerImpl({
     : null;
   const peekThumbnail = useAttachmentThumbnail(
     peekAttachment,
-    composerMachineBinding ?? null,
+    (peekAttachment && attachmentMachine(peekAttachment.path)) ?? composerMachineBinding ?? null,
     peekAttachment ? imagePreviewUrls[peekAttachment.path] ?? null : null,
   );
 
@@ -3637,23 +3638,22 @@ function AgentChatComposerImpl({
     }
     setSmartLinkEditorEnabled(true);
   };
+  const draftNeedsRichEditor = () => (
+    hasChatOutputContext(draft)
+    || hasBrowserTabMention(draft)
+    || parseChatMentions(draft).length > 0
+    || parseModelMentions(draft).length > 0
+    // A restored `[Image #k]` / `[File #k: name]` whose attachment exists is
+    // a chip, and chips live in the rich editor.
+    || parseAttachmentTokens(draft).some((token) => resolveAttachmentToken(attachments, token) != null)
+    // An upload's placeholder is an uploading token (or, once its upload
+    // is gone, nothing); either way the rich editor turns it from text.
+    || hasPendingAttachmentToken(draft)
+  );
   useEffect(() => {
-    // Already rich: the five parses below would only confirm it, per keystroke.
+    // Already rich: the five parses would only confirm it, per keystroke.
     if (smartLinkEditorEnabled) return;
-    if (
-      hasChatOutputContext(draft)
-      || hasBrowserTabMention(draft)
-      || parseChatMentions(draft).length > 0
-      || parseModelMentions(draft).length > 0
-      // A restored `[Image #k]` / `[File #k: name]` whose attachment exists is
-      // a chip, and chips live in the rich editor.
-      || parseAttachmentTokens(draft).some((token) => resolveAttachmentToken(attachments, token) != null)
-      // An upload's placeholder is an uploading token (or, once its upload
-      // is gone, nothing); either way the rich editor turns it from text.
-      || hasPendingAttachmentToken(draft)
-    ) {
-      promoteToRichEditor();
-    }
+    if (draftNeedsRichEditor()) promoteToRichEditor();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- promotion follows the draft and its attachments
   }, [draft, attachments]);
   const pendingDraftEditIntentRef = useRef<ComposerDraftEditIntent | null>(null);
@@ -5224,7 +5224,8 @@ function AgentChatComposerImpl({
   const appliedCaretToEndRequestRef = useRef(caretToEndRequest);
   useEffect(() => {
     if (caretToEndRequest === appliedCaretToEndRequestRef.current) return;
-    if (hasChatOutputContext(draft) && !useRichComposer) return;
+    // The plain box is about to become the rich one: the caret goes there.
+    if (!useRichComposer && draftNeedsRichEditor()) return;
     appliedCaretToEndRequestRef.current = caretToEndRequest;
     if (useRichComposer) {
       const editor = richEditorRef.current;
@@ -7833,8 +7834,8 @@ function AgentChatComposerImpl({
     if (saved === undefined) return;
     draftsSetAsideForQuestion.delete(questionOwnerId);
     // Never over text that is there now (an answer whose delivery failed, or
-    // something new).
-    if (saved.length && !latestDraftRef.current.length) writeAnswerDraft(saved);
+    // something new). The space around a selected element's chip is not text.
+    if (saved.length && !latestDraftRef.current.trim().length) writeAnswerDraft(saved);
   }, [askQuestionActive, questionOwnerId, writeAnswerDraft]);
 
   /**
@@ -9731,7 +9732,7 @@ function AgentChatComposerImpl({
   const attachmentPreviewDialog = useMemo(() => (
     <ChatAttachmentPreviewDialog
       target={attachmentPreviewTarget}
-      pin={composerMachineBinding}
+      pin={(attachmentPreviewTarget && attachmentMachine(attachmentPreviewTarget.path)) ?? composerMachineBinding}
       annotation={attachmentPreviewAnnotation}
       onClose={() => setAttachmentChipPreview(null)}
     />

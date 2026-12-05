@@ -102,7 +102,7 @@ function useRepoOrigin(binding: OpenProjectBinding | null): { loaded: boolean; o
   return { loaded: true, origin: state.origin };
 }
 
-export function useCtoHome(active: boolean): CtoHomeState {
+export function useCtoHome(active: boolean, readOnly = false): CtoHomeState {
   const binding = useAppStore((state) => state.projectBinding);
   const scopeKey = useAppStore(selectActiveProjectStateKey);
   const { machines, thisMachineDeviceName, settled } = useProjectMachines(active);
@@ -142,29 +142,30 @@ export function useCtoHome(active: boolean): CtoHomeState {
       let account = await readAccountCtoHome(keys.accountScope, pin);
       // A machine that has not synced yet reads an empty cache. Ask the account
       // once before concluding that there is no choice at all.
-      if (account.available && !account.value) {
+      if (!readOnly && account.available && !account.value) {
         account = await readAccountCtoHome(keys.accountScope, pin, { syncFirst: true });
       }
       if (generation !== readGeneration.current) return;
       if (account.available && account.value) {
         const record = account.value;
-        if (!local || local.chosenAt !== record.chosenAt) {
+        if (!readOnly && (!local || local.chosenAt !== record.chosenAt)) {
           // Keep the offline copy in step with the account.
           await persistCtoHome({ accountScope: null, pin: null, localKey: keys.localKey, record });
         }
         setStored({ key: storeKey, loaded: true, record, localOnly: false });
         return;
       }
-      if (account.available && local) {
+      if (!readOnly && account.available && local) {
         // The account has no choice but this machine does (made while signed
         // out). Share it, so other machines agree.
         void persistCtoHome({ accountScope: keys.accountScope, pin: pin, localKey: keys.localKey, record: local });
       }
       setStored({ key: storeKey, loaded: true, record: local, localOnly: !account.available });
     })();
+    return () => { readGeneration.current += 1; };
     // `pin` follows the binding's key (`keys`); its object can be rebuilt with the same key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, keys.accountScope, keys.localKey, originLoaded, storeKey, binding?.key]);
+  }, [active, readOnly, keys.accountScope, keys.localKey, originLoaded, storeKey, binding?.key]);
 
   // The home is a computer, and it can hold two folders of this repository:
   // the CTO's own folder there answers, whichever folder the tab has open.

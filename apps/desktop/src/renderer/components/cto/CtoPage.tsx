@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type {
   AgentChatCopilotAutoTier,
@@ -10,8 +10,12 @@ import type {
   CtoIdentity,
   CtoSnapshot,
 } from "../../../shared/types";
+import { captureError } from "../../../shared/sentry/capture";
 import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
-import { AgentChatPane } from "../chat/AgentChatPane";
+import { AgentChatPane, type AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
+import { StartModeSwitch } from "../work/StartModeSwitch";
+import { switchStartModePage, useStartModeArrival } from "../work/startModeCarry";
+import { noteNewDraftRequested } from "../../lib/draftLaunchJobs";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
@@ -34,7 +38,7 @@ import { renameBot, useCtoBot } from "../bots/avatar/botLookRegistry";
 import { scoutRoute, useMainScout } from "../bots/useMainScout";
 import type { BotSummary } from "../../../shared/types/bots";
 import { DEFAULT_CTO_AVATAR_LOOK } from "../../../shared/types/cto";
-import { CtoHeaderPill } from "./CtoHeaderPill";
+import { CtoHeader } from "./CtoHeader";
 import { CtoSidePanel, type CtoPanelTab } from "./CtoSidePanel";
 import { CtoWelcome } from "./CtoWelcome";
 import { useCtoLiveState } from "./useCtoLiveState";
@@ -42,12 +46,9 @@ import { useCtoActivityData } from "./useCtoActivityData";
 import { CtoWaitingOnYou } from "./CtoWaitingOnYou";
 import { useCtoNeedOpener } from "./useCtoNeedOpener";
 import {
-  CTO_PANEL_DOCK_MIN_WIDTH,
   ctoPageStage,
   ctoPageStatusPhrase,
-  readCtoPanelOpen,
   resolveCtoPrimaryLaneId,
-  writeCtoPanelOpen,
 } from "./ctoSessionViewState";
 import { useCtoCloudHome } from "./useCtoCloudHome";
 import { useCloudMachines } from "../remoteTargets/useCloudMachines";
@@ -92,29 +93,9 @@ function readCrossMachineCapability(snapshot: Pick<CtoSnapshot, "capabilities"> 
   return snapshot?.capabilities?.crossMachine === true;
 }
 
-/** Width of the page's own box, for docking the panel. Container width, not the window's. */
-function useContainerWidth(): [React.RefCallback<HTMLDivElement>, number] {
-  const [width, setWidth] = useState(0);
-  const observerRef = useRef<ResizeObserver | null>(null);
-  const ref = useCallback((node: HTMLDivElement | null) => {
-    observerRef.current?.disconnect();
-    observerRef.current = null;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    setWidth(node.getBoundingClientRect().width);
-    const observer = new ResizeObserver((entries) => {
-      const next = entries[0]?.contentRect.width;
-      if (next != null) setWidth((prev) => (Math.abs(prev - next) < 1 ? prev : next));
-    });
-    observer.observe(node);
-    observerRef.current = observer;
-  }, []);
-  useLayoutEffect(() => () => observerRef.current?.disconnect(), []);
-  return [ref, width];
-}
-
-export function CtoPage({ active = true }: { active?: boolean } = {}) {
+export function CtoPage({ active = true, warm = false }: { active?: boolean; warm?: boolean } = {}) {
   const { scout, ctoDeleted } = useMainScout();
-  return ctoDeleted ? <DeletedCtoPage main={scout} /> : <CtoThreadPage active={active} />;
+  return ctoDeleted ? <DeletedCtoPage main={scout} /> : <CtoThreadPage active={active} warm={warm} />;
 }
 
 /** The person deleted this project's CTO: nothing is read or started for it. */
@@ -133,8 +114,14 @@ function DeletedCtoPage({ main }: { main: BotSummary | null }) {
   );
 }
 
-function CtoThreadPage({ active }: { active: boolean }) {
-  const ctoHome = useCtoHome(active);
+function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
+  const navigate = useNavigate();
+  const setWorkViewState = useAppStore((state) => state.setWorkViewState);
+  const pageRootRef = useRef<HTMLDivElement | null>(null);
+  const boxRef = useRef<AgentChatPaneComposerHandle | null>(null);
+  const scopeKey = useAppStore(selectActiveProjectStateKey);
+  useStartModeArrival(scopeKey, "scout", active, pageRootRef, boxRef);
+  const ctoHome = useCtoHome(active || warm, !active);
   const cloudIndex = useAdeCloudLaneComputers();
   /** Every CTO call carries this. Null until the home is reachable: call nothing then. */
   // Held by its key, so a rebuilt pin for the same machine restarts nothing.
@@ -145,7 +132,6 @@ function CtoThreadPage({ active }: { active: boolean }) {
   // sidebar now, not on the union's slow lane cadence. The tab's own copy is
   // followed for every page in `ProjectRouteContent`.
   useMachineLaneListFollowsLifecycle({ active: active && !pinTargetsTab, pin: ctoPin });
-  const scopeKey = useAppStore(selectActiveProjectStateKey);
   const sessionCacheKey = `${scopeKey ?? ""}|${pinKey(ctoPin)}`;
   // The home machine's lanes, not the tab's: the CTO's primary lane is there.
   const lanes = useChatMachineLanes(ctoPin);
@@ -217,13 +203,13 @@ function CtoThreadPage({ active }: { active: boolean }) {
   const [switchingModel, setSwitchingModel] = useState(false);
   /** A model was just picked from the welcome: hold it while the avatar wakes. */
   const [welcomeWaking, setWelcomeWaking] = useState(false);
-  const [panelOpen, setPanelOpenState] = useState(() => readCtoPanelOpen(scopeKey));
+  /** The panel lies over the page: beside it, the prompt box would move off the switch's line. */
+  const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<CtoPanelTab>("activity");
-  const [pageRef, pageWidth] = useContainerWidth();
-
   const wakingRetriesRef = useRef(0);
 
-  const { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings } = useCtoModelOptions(ctoPin);
+  // Model options are only shown on the active welcome/settings views, never while warm in the background.
+  const { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings } = useCtoModelOptions(active ? ctoPin : null);
 
   const primaryLaneId = useMemo(() => resolveCtoPrimaryLaneId(lanes), [lanes]);
 
@@ -245,18 +231,14 @@ function CtoThreadPage({ active }: { active: boolean }) {
   const accent = ctoLookAccent(drawnLook);
   const homeOnCloud = ctoHome.cloudInstanceId != null || ctoBot?.home?.kind === "cloud";
 
-  // The sidebar's CTO entry wears the same look, from the first frame next launch.
+  // The start switch's CTO entry wears the same look, from the first frame next launch.
   useEffect(() => {
-    if (ctoIdentity) rememberCtoLook(scopeKey, look, botLook);
-  }, [ctoIdentity, look, botLook, scopeKey]);
+    if (active && ctoIdentity) rememberCtoLook(scopeKey, look, botLook);
+  }, [active, ctoIdentity, look, botLook, scopeKey]);
 
   useEffect(() => {
-    setPanelOpenState(readCtoPanelOpen(scopeKey));
-  }, [scopeKey]);
-  const setPanelOpen = useCallback((open: boolean) => {
-    setPanelOpenState(open);
-    writeCtoPanelOpen(scopeKey, open);
-  }, [scopeKey]);
+    if (!active) setPanelOpen(false);
+  }, [active, scopeKey]);
 
   const currentModelId = session?.modelId
     ?? ctoIdentity?.modelPreferences?.modelId
@@ -628,8 +610,29 @@ function CtoThreadPage({ active }: { active: boolean }) {
     }
   }, [ctoPin, refreshSession, session, sessionCacheKey, switchingModel]);
 
+  // Behind the new-chat page (`warm`) the chat only gets read: opening a
+  // session, or even the identity, writes on its machine and can start work.
+  const savedSessionId = ctoBot?.status?.sessionId ?? null;
+  const [saved, setSaved] = useState<{ key: string; summary: AgentChatSessionSummary } | null>(null);
+  useEffect(() => {
+    if (!warm || active || session || !savedSessionId || !ctoPin) return undefined;
+    if (saved?.key === sessionCacheKey && saved.summary.sessionId === savedSessionId) return undefined;
+    let cancelled = false;
+    void window.ade?.agentChat?.getSummary?.({ sessionId: savedSessionId }, ctoPin)
+      .then((summary) => {
+        if (!cancelled && summary?.identityKey === "cto") setSaved({ key: sessionCacheKey, summary });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) captureError(error, { level: "warning", handled: true, fingerprint: ["cto", "warm-summary"] });
+      });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the pin's key
+  }, [active, ctoPin?.key, saved?.key, saved?.summary.sessionId, savedSessionId, session, sessionCacheKey, warm]);
+
   const lockedSessionSummary = useMemo<AgentChatSessionSummary | null>(() => {
-    if (!session) return null;
+    if (!session) {
+      return saved?.key === sessionCacheKey && saved.summary.sessionId === savedSessionId ? saved.summary : null;
+    }
     return {
       sessionId: session.id,
       laneId: session.laneId,
@@ -653,7 +656,7 @@ function CtoThreadPage({ active }: { active: boolean }) {
       nextWakeAt: null,
       threadId: session.threadId,
     };
-  }, [session]);
+  }, [saved, savedSessionId, session, sessionCacheKey]);
 
   const presentation = useMemo<ChatSurfacePresentation>(() => ({
     mode: "standard",
@@ -669,13 +672,12 @@ function CtoThreadPage({ active }: { active: boolean }) {
 
   /* ── Live state: avatar, status phrase, panel ── */
 
-  const sessionReady = Boolean(session) && Boolean(primaryLaneId);
-  const ctoSessionId = session?.id ?? null;
+  const sessionReady = Boolean(lockedSessionSummary) && Boolean(primaryLaneId);
+  const ctoSessionId = lockedSessionSummary?.sessionId ?? null;
   const live = useCtoLiveState(ctoSessionId, ctoPin, active);
   const ctoAttentionWaiting = useAppStore((state) => state.ctoAttention.awaitingInput);
   const awaitingInput = live.awaitingInput || ctoAttentionWaiting;
   const offline = ctoHome.status === "offline";
-  const docked = pageWidth === 0 || pageWidth >= CTO_PANEL_DOCK_MIN_WIDTH;
   const panelAvailable = sessionReady && homeReady && !settingsOpen;
   const panelShown = panelAvailable && panelOpen;
   const activity = useCtoActivityData({
@@ -796,7 +798,7 @@ function CtoThreadPage({ active }: { active: boolean }) {
     failed: Boolean(error),
   });
 
-  const panel = (sheet: boolean) => (
+  const panel = (
     <CtoSidePanel
       look={drawnLook}
       name={ctoDisplayName}
@@ -814,11 +816,11 @@ function CtoThreadPage({ active }: { active: boolean }) {
       tab={panelTab}
       onTabChange={setPanelTab}
       onOpenSettings={(section) => {
-        if (sheet) setPanelOpen(false);
+        setPanelOpen(false);
         openSettings(section ?? "look");
       }}
       onClose={() => setPanelOpen(false)}
-      sheet={sheet}
+      sheet
     />
   );
 
@@ -923,7 +925,7 @@ function CtoThreadPage({ active }: { active: boolean }) {
             // The CTO's thread lives on its home machine; send, history and the
             // drawer must stay there rather than follow the tab's binding.
             runtimePin={ctoPin}
-            lockSessionId={session?.id ?? null}
+            lockSessionId={lockedSessionSummary.sessionId}
             lockSessionProvider={lockedSessionSummary.provider ?? null}
             initialSessionSummary={lockedSessionSummary}
             hideSessionTabs
@@ -935,6 +937,9 @@ function CtoThreadPage({ active }: { active: boolean }) {
             // The chip that says where this chat runs is where the CTO's home
             // machine is changed; the header does not repeat it.
             machineChipAction={machineChipAction}
+            composerHandleRef={boxRef}
+            isTileActive={active}
+            preloadHistory={warm && !session}
             emptyTranscript={greeting}
             aboveComposer={waitingOnYou}
           />
@@ -967,17 +972,15 @@ function CtoThreadPage({ active }: { active: boolean }) {
   return (
     <CtoLookProvider look={look} botLook={botLook} cloudHome={homeOnCloud} homeOffline={offline}>
     <div
-      ref={pageRef}
+      ref={pageRootRef}
       className="ade-cto-page"
       style={{ "--cto-accent": accent } as React.CSSProperties}
       data-testid="cto-page"
     >
       <div className="ade-cto-main">
-        <CtoHeaderPill
-          look={drawnLook}
+        <CtoHeader
           name={ctoDisplayName}
           statusPhrase={statusPhrase}
-          avatarState={avatarState}
           panelOpen={panelShown}
           settingsOpen={settingsVisible}
           controlsDisabled={!homeReady}
@@ -989,7 +992,22 @@ function CtoThreadPage({ active }: { active: boolean }) {
             if (settingsOpen) setSettingsOpen(false);
             else openSettings("look");
           }}
-        />
+        >
+          <StartModeSwitch
+            mode="scout"
+            visible={active}
+            scoutState={avatarState}
+            onPickScout={() => {}}
+            onPickDraft={(kind) => {
+              if (!scopeKey) return;
+              switchStartModePage(scopeKey, "draft", pageRootRef.current, boxRef.current, () => {
+                noteNewDraftRequested(scopeKey);
+                setWorkViewState(scopeKey, (prev) => ({ ...prev, draftKind: kind, activeItemId: null, selectedItemId: null, workSidebarOpen: false }));
+                navigate("/work");
+              });
+            }}
+          />
+        </CtoHeader>
 
         {settingsVisible ? (
           <div className="ade-cto-settings">
@@ -1032,8 +1050,7 @@ function CtoThreadPage({ active }: { active: boolean }) {
         </div>
       </div>
 
-      {panelShown && docked ? panel(false) : null}
-      {panelAvailable && !docked ? (
+      {panelAvailable ? (
         <Dialog
           open={panelOpen}
           onOpenChange={setPanelOpen}
@@ -1045,7 +1062,7 @@ function CtoThreadPage({ active }: { active: boolean }) {
           title={`${ctoDisplayName} profile`}
           testId="cto-side-sheet"
         >
-          {panel(true)}
+          {panel}
         </Dialog>
       ) : null}
     </div>

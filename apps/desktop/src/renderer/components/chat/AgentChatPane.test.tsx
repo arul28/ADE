@@ -78,6 +78,7 @@ import {
 } from "../shared/ModelPicker/runtimeCatalogCache";
 import {
   AgentChatPane,
+  type AgentChatPaneComposerHandle,
   activeTurnSessionSummaryPatch,
   buildParallelLaunchPrompt,
   cleanupChatActionsAutoOpenStorage,
@@ -1247,6 +1248,47 @@ async function findBackgroundLaunchRow(container?: HTMLElement): Promise<HTMLBut
   }
   return (await screen.findByRole("menuitem", { name: /in background/i })) as HTMLButtonElement;
 }
+
+describe("AgentChatPane draft handoff", () => {
+  it("moves the full prompt once and keeps a draft when its destination has closed", async () => {
+    const source = buildSession("handoff-source", { status: "idle" });
+    const destination = buildSession("handoff-destination", { status: "idle" });
+    installAdeMocks({ sessions: [source, destination] });
+    const mount = (session: AgentChatSessionSummary) => {
+      const handle = React.createRef<AgentChatPaneComposerHandle>();
+      const view = render(
+        <MemoryRouter>
+          <AgentChatPane
+            laneId={session.laneId}
+            lockSessionId={session.sessionId}
+            initialSessionSummary={session}
+            composerHandleRef={handle}
+          />
+        </MemoryRouter>,
+      );
+      return { handle, view, textbox: within(view.container).findByRole<HTMLTextAreaElement>("textbox") };
+    };
+    const from = mount(source);
+    const to = mount(destination);
+    const sourceText = await from.textbox;
+    const destinationText = await to.textbox;
+    const prompt = "  Preserve indentation and trailing space.  ";
+    fireEvent.change(sourceText, { target: { value: prompt } });
+    fireEvent.change(destinationText, { target: { value: "Already here." } });
+
+    const receiver = to.handle.current!;
+    await waitFor(() => {
+      act(() => { expect(from.handle.current?.moveDraftTo(receiver)).toBe(true); });
+    });
+    expect(sourceText.value).toBe("");
+    expect(destinationText.value).toBe(`Already here.\n\n${prompt}`);
+
+    to.view.unmount();
+    fireEvent.change(sourceText, { target: { value: "Keep this when the other pane closes." } });
+    act(() => { from.handle.current?.moveDraftTo(receiver); });
+    expect(sourceText.value).toBe("Keep this when the other pane closes.");
+  });
+});
 
 describe("AgentChatPane remote startup", () => {
   afterEach(() => {

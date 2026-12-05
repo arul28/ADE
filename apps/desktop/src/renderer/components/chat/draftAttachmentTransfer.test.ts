@@ -16,7 +16,7 @@ import {
   shouldTransferDraftAttachments,
   useDraftAttachmentTransfer,
 } from "./draftAttachmentTransfer";
-import { rememberDraftAttachmentSource } from "./draftAttachmentSources";
+import { rememberAttachmentMachine, rememberDraftAttachmentSource } from "./draftAttachmentSources";
 
 describe("draft attachment transfer", () => {
   const localBinding: OpenProjectBinding = {
@@ -72,6 +72,30 @@ describe("draft attachment transfer", () => {
     }]);
   });
 
+  it("copies a restored image from the machine that owns its path after a scout handoff", async () => {
+    const attachment = { path: "/Volumes/original/.ade/attachments/restored.png", type: "image" as const };
+    const originalBinding = {
+      ...remoteBinding,
+      key: "remote:original:project-a",
+      targetId: "original",
+      rootPath: "/Volumes/original",
+    };
+    rememberAttachmentMachine(attachment.path, originalBinding);
+
+    await copyDraftAttachmentsToMachine({
+      attachments: [attachment],
+      sourceBinding: remoteBinding,
+      targetBinding: localBinding,
+    });
+
+    expect(window.ade.agentChat.getImageDataUrl).toHaveBeenCalledTimes(1);
+    expect(window.ade.agentChat.getImageDataUrl).toHaveBeenCalledWith(attachment.path, originalBinding);
+    expect(window.ade.agentChat.saveTempAttachment).toHaveBeenCalledWith({
+      data: "aW1hZ2U=",
+      filename: "restored.png",
+    }, localBinding);
+  });
+
   it("keeps portable URLs, pasted images and pasted text while excluding linked visual context", () => {
     rememberDraftAttachmentSource("/tmp/pasted.txt", { kind: "bytes", data: "aGk=", filename: "pasted.txt" });
     expect(partitionDraftMachineAttachments([
@@ -80,17 +104,25 @@ describe("draft attachment transfer", () => {
       { path: "/tmp/ios.png", type: "image" },
       { path: "/tmp/pasted.txt", type: "file", intent: "user_prompt" },
       { path: "/tmp/spec.md", type: "file" },
+      { path: "ade-held:upload/screenshot.png", type: "image" },
+      { path: "src/checkout.ts", type: "file" },
+      { path: "C:\\work\\release.md", type: "file" },
+      { path: "\\\\host\\share\\release.md", type: "file" },
     ], new Set(["/tmp/ios.png"]))).toEqual({
-      portableAttachments: [{
-        path: "https://example.com/image.png",
-        type: "image-url",
-        url: "https://example.com/image.png",
-      }],
+      portableAttachments: [
+        { path: "https://example.com/image.png", type: "image-url", url: "https://example.com/image.png" },
+        { path: "ade-held:upload/screenshot.png", type: "image" },
+        { path: "src/checkout.ts", type: "file" },
+      ],
       movableAttachments: [
         { path: "/tmp/clipboard.png", type: "image" },
         { path: "/tmp/pasted.txt", type: "file", intent: "user_prompt" },
       ],
-      removedAttachments: [{ path: "/tmp/spec.md", type: "file" }],
+      removedAttachments: [
+        { path: "/tmp/spec.md", type: "file" },
+        { path: "C:\\work\\release.md", type: "file" },
+        { path: "\\\\host\\share\\release.md", type: "file" },
+      ],
       linkedAttachments: [{ path: "/tmp/ios.png", type: "image" }],
     });
   });

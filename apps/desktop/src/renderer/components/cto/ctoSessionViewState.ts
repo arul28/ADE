@@ -44,27 +44,6 @@ export function ctoStatusPhrase(facts: CtoLiveFacts): string {
   return "Idle";
 }
 
-const PANEL_STORAGE_PREFIX = "ade.cto.panelOpen.v1:";
-
-/** The side panel's open state for one project; open unless the person closed it. */
-export function readCtoPanelOpen(scopeKey: string | null | undefined): boolean {
-  if (!scopeKey) return true;
-  try {
-    return window.localStorage.getItem(`${PANEL_STORAGE_PREFIX}${scopeKey}`) !== "closed";
-  } catch {
-    return true;
-  }
-}
-
-export function writeCtoPanelOpen(scopeKey: string | null | undefined, open: boolean): void {
-  if (!scopeKey) return;
-  try {
-    window.localStorage.setItem(`${PANEL_STORAGE_PREFIX}${scopeKey}`, open ? "open" : "closed");
-  } catch {
-    // Storage blocked: the panel still toggles for this session.
-  }
-}
-
 /** Below this container width the panel stops docking and opens as a sheet. */
 export const CTO_PANEL_DOCK_MIN_WIDTH = 960;
 

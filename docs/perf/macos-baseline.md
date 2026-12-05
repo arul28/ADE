@@ -4082,3 +4082,27 @@ Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.
 | PR GitHub requests (`a` cold / `c1` 15 PRs / `e0` warm) | `pr-github-requests.bench.mts` | 16 (768 ms) / 212 (5,451 ms) / 6 (303 ms) | 16 (776 ms) / 212 (5,454 ms) / 6 (304 ms) |
 
 Key changes: single-RTT backwards-compatible `chat.openBundle` runtime action + renderer cache seeders and resting-pin guards in `AgentChatPane`/`cloudSavedChats`; 1 KB `CONDITIONAL_ACTION_RESULT_MIN_CHARS` + 96-entry `ConditionalActionCache` + non-blocking initial latency probe in `RemoteConnectionPool`; shared `readLaneRecentCommitsShared` SWR cache (eliminating duplicate `listRecentCommits` + up to 20 serial `git.getCommitMessage` IPCs per lane open) and overlapped `rev-parse @{upstream}` in `gitOperationsService`; optional `headSha` fast-path in `pr.getActionRunsByGithub` and parallel `listSnapshots` in `PrDetailPane`/`PrsContext`; `conflictService` fast-forward `merge-tree` skip, identical-ref `diff` short-circuit, per-sweep SHA memo, and 4-way concurrency; `fileService`/`fileSearchIndexService` `git ls-files --stage` + `-t --deleted --modified --others` avoiding 11k `lstatSync`s + early-exit ancestor directory builder; `agentChatService` `persistedReadOnlyStateFacts` + `repairOrphanedChildren` skip for summarized rows + single-read `isSessionHiddenFromList`; `apps/ade-cli` sync double-encode/double-compress elimination, shared periodic account-lease memo, persisted-only command ledger writes, unchanged periodic `brain_status` dedup, and live-DB schema cache in `rosterBuilder`; cost-reducing Cloudflare Worker optimizations across `account-directory` (`GET /cloud/bootstrap`, parallelized `/account/machines` and `buildAccountState`, `seal.ts` key derivation cache, 6-way R2 part decrypt in `handleGetChat`, shared `projectKeys` in `handleProjectOverview`, `ETag`/`304` + client `If-None-Match` in `cloudApiClient.ts`), `push-relay` (parallelized `handleSnapshot` skipping item/tombstone queries at head + `ETag`/`304`, pre-filtered `deliverAttentionNotifications`, device-first `deliverAccountLiveActivity`), `tunnel-relay` (cached DO secret, idle-expiry alarm scheduling, parallel `mcpAccountObject` reads), and `webhook-relay` (parallel duplicate + mapping read).
+
+### Work start switch and the hidden scout (2026-12-04)
+
+Measured at `4f789350e6` on a Mac in an isolated Electron rig with the built
+renderer and synthetic Work and scout data. The two arms use the same build
+and fixture with the warm timer disabled or enabled. These are three
+alternating passes after one warm-up per arm, with a settled idle window
+after garbage collection. No perf run or agent turn was active, and the
+rig blocked GitHub requests. Other jobs on this Mac made switch timing
+variable, so these measurements describe the rig and do not establish a
+switch latency ceiling.
+
+| Row | Warm-up disabled | Warm-up enabled | Ceiling |
+| --- | ---: | ---: | ---: |
+| Work new-chat idle main-thread work, median (range) | 6.3 (3.7–7.5) ms/s | 4.7 (4.5–4.9) ms/s | 30 ms/s |
+| Work new-chat renderer heap after collection, median | 36 MB | 39 MB | 220 MB |
+| Work new-chat DOM elements | 771 | 1,110 | 3,000 |
+| Scout composer appears after pressing the switch, median (range) | 158 (107–187) ms | 164 (91–430) ms | — |
+| Additional reads during warm-up | — | One home setting read and one saved transcript read | — |
+
+The hidden route made zero calls to `cto.ensureSession`, `cto.getState`,
+`cto.getIdentity`, or to save the scout home. A displayed scout adopts its
+live event stream on arrival. The hidden page reads from the saved chat once
+and reuses the transcript if it is already in memory.

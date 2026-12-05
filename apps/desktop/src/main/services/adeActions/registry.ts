@@ -1124,8 +1124,11 @@ function agentChatImageRoots(runtime: AdeRuntime): string[] {
 function resolveAgentChatImagePath(runtime: AdeRuntime, rawPath: unknown): string {
   const value = typeof rawPath === "string" ? rawPath.trim() : "";
   if (!value) throw new Error("Image path is required.");
-  // A relative path names a file in the project.
-  const candidate = path.isAbsolute(value) ? value : path.resolve(runtime.projectRoot, value);
+  // A relative path names a file in the project; normalize backslashes so
+  // Windows-authored relative paths resolve on POSIX destinations too.
+  const candidate = path.isAbsolute(value)
+    ? value
+    : path.resolve(runtime.projectRoot, value.replace(/\\/g, "/"));
   return resolveWithinAllowedRoots(agentChatImageRoots(runtime), candidate, AGENT_CHAT_IMAGE_PATH_REFUSAL);
 }
 

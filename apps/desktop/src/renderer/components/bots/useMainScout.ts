@@ -23,7 +23,7 @@ function useOpenProjectNote(): BotProjectNote {
   }, [deviceId, name, origin]);
 }
 
-/** The open project's main scout: what its sidebar shows at the bottom left. */
+/** The open project's main scout: what the start switch shows beside Chat and CLI. */
 export function useMainScout(): ReturnType<typeof useProjectMainScout> {
   return useProjectMainScout(useOpenProjectNote());
 }

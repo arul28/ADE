@@ -1,0 +1,121 @@
+/* The motion between the new-chat page and the scout's page (startModeCarry).
+ * Transforms and opacity move, so the GPU draws it without page work. */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(ade-start-scout),
+::view-transition-group(ade-start-talk),
+::view-transition-group(ade-start-draft),
+::view-transition-group(ade-start-box),
+::view-transition-group(ade-start-switch),
+::view-transition-group(ade-start-notices) {
+  animation: none;
+}
+
+/* Everything follows the prompt box: down to the scout, up to a new chat.
+ * The scout's page is a sheet that dissolves over the window's background. */
+::view-transition-old(ade-start-scout) {
+  animation: ade-start-out 300ms ease-in-out both;
+}
+
+::view-transition-new(ade-start-scout) {
+  animation: ade-start-in 300ms ease-in-out both;
+}
+
+::view-transition-old(ade-start-talk) {
+  animation: ade-start-out 150ms ease-in both, ade-start-up 150ms ease-in both;
+}
+
+::view-transition-new(ade-start-talk) {
+  animation: ade-start-in 240ms 80ms ease-out both, ade-start-settle 300ms 80ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+/* The new-chat page's cards, one after the other. */
+::view-transition-old(.ade-start-card) {
+  animation: ade-start-out 130ms linear both, ade-start-down 160ms ease-in both;
+}
+
+::view-transition-new(.ade-start-card) {
+  animation: ade-start-in 200ms ease-out both, ade-start-rise 300ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation-delay: 80ms;
+}
+
+::view-transition-new(ade-start-card-2) { animation-delay: 110ms; }
+::view-transition-new(ade-start-card-3) { animation-delay: 140ms; }
+::view-transition-new(ade-start-card-4) { animation-delay: 170ms; }
+::view-transition-new(ade-start-card-5) { animation-delay: 200ms; }
+
+/* The rest of that page. */
+::view-transition-old(ade-start-draft) {
+  animation: ade-start-out 110ms ease-out both;
+}
+
+::view-transition-new(ade-start-draft) {
+  animation: ade-start-in 200ms 90ms ease-out both;
+}
+
+/* The prompt box (`glideBox`). */
+::view-transition-old(ade-start-box),
+::view-transition-new(ade-start-box) {
+  inset: 0 auto auto 0;
+  animation-duration: 160ms;
+  animation-fill-mode: both;
+}
+
+/* The switch stays put: its highlight slides and its frost crossfades. */
+::view-transition-old(ade-start-switch),
+::view-transition-new(ade-start-switch) {
+  animation-duration: 160ms;
+  animation-fill-mode: both;
+}
+
+/* Notices stay as they are. */
+::view-transition-old(ade-start-notices) {
+  display: none;
+}
+
+::view-transition-new(ade-start-notices) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+@keyframes ade-start-out {
+  to { opacity: 0; }
+}
+
+@keyframes ade-start-in {
+  from { opacity: 0; }
+}
+
+@keyframes ade-start-up {
+  to { transform: translateY(-16px); }
+}
+
+@keyframes ade-start-settle {
+  from { transform: translateY(-16px); }
+}
+
+@keyframes ade-start-down {
+  to { transform: translateY(20px); }
+}
+
+@keyframes ade-start-rise {
+  from { transform: translateY(20px); }
+}
+
+/* Over both pages, in this order. */
+::view-transition-group(.ade-start-card),
+::view-transition-group(ade-start-talk) { z-index: 1; }
+::view-transition-group(ade-start-box) { z-index: 2; }
+::view-transition-group(ade-start-switch) { z-index: 3; }
+::view-transition-group(ade-start-notices) { z-index: 4; }
+
+/* The rehearsal shows the page as it is, through the same drawing steps. */
+:root:active-view-transition-type(ade-start-rehearsal)::view-transition-old(ade-start-draft),
+:root:active-view-transition-type(ade-start-rehearsal)::view-transition-new(ade-start-draft) {
+  animation-duration: 120ms;
+  animation-delay: 0s;
+  animation-timing-function: linear;
+  mix-blend-mode: plus-lighter;
+}

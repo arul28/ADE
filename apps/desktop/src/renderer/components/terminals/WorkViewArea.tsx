@@ -2,14 +2,13 @@ import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { SponsoredTerminalViewer } from "../chat/sponsored/SponsoredTerminalViewer";
 import { lazy, Suspense, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { RemoteMachineUpdateGate } from "../remoteTargets/RemoteMachineUpdateGate";
+import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { STANDARD_EASE } from "../../lib/motion";
 import { previewRowsFromTranscript, transcriptUsesAlternateScreen } from "./terminalPreviewRows";
 import {
   ArrowClockwise,
   ArrowUp,
-  Chats,
-  Code,
   SpinnerGap,
 } from "@phosphor-icons/react";
 import type {
@@ -25,7 +24,7 @@ import type {
   TerminalSnapshotCell,
   TerminalSnapshotRow,
 } from "../../../shared/types";
-import { useAppStore, type WorkDraftKind, type WorkGridSet } from "../../state/appStore";
+import { selectActiveProjectStateKey, useAppStore, type WorkDraftKind, type WorkGridSet } from "../../state/appStore";
 import { findGridSetForSession } from "../../lib/workGrid";
 import type { DropEdge } from "../ui/paneTreeOps";
 import { WorkGridView, SingleSessionGridDropZone } from "./WorkGridView";
@@ -35,7 +34,7 @@ const EMPTY_GRID_SETS: WorkGridSet[] = [];
 // xterm loads with the first terminal, not with the Work page (LazyTerminalView).
 import { scheduleTerminalViewPreload, TerminalView } from "./LazyTerminalView";
 import { ToolLogo } from "./ToolLogos";
-import { AgentChatPane, type AgentChatSessionCreatedOptions } from "../chat/AgentChatPane";
+import { AgentChatPane, type AgentChatPaneComposerHandle, type AgentChatSessionCreatedOptions } from "../chat/AgentChatPane";
 const SavedTerminalCopyView = lazy(() =>
   import("./SavedTerminalCopy").then((m) => ({ default: m.SavedTerminalCopyView })),
 );
@@ -50,10 +49,11 @@ import {
 import { ChatComposerShell } from "../chat/ChatComposerShell";
 import { CliLaunchChips } from "./CliLaunchChips";
 import { WorkStartSurface } from "./WorkStartSurface";
+import { StartModeSwitch } from "../work/StartModeSwitch";
+import { switchStartModePage, useStartModeArrival } from "../work/startModeCarry";
 import { useRemoteConnectionMark } from "../../state/projectMachines";
 import { hasPendingComposerDock, onSendHandoffSettle, startedWithSendHandoff } from "../chat/launch/chatLaunchDock";
 import { WorkToolPickerBackdrop } from "./WorkToolPickerBackdrop";
-import { SceneFrost } from "../../scene/SceneFrost";
 import { useBackgroundContextMenu } from "../../scene/BackgroundContextMenu";
 import { CliSessionWorkSurfaceHeader } from "./CliSessionWorkSurfaceHeader";
 import { SessionCloudLaneButton } from "../cloudLane/CloudLaneHeaderButton";
@@ -68,7 +68,6 @@ import {
 } from "./cliInputBoxState";
 import { useWorkSidebarTool } from "./useWorkSidebarTool";
 import { isChatToolType, primarySessionLabel, providerFromChatToolType, stripTerminalLabelControls, formatToolTypeLabel } from "../../lib/sessions";
-import { SmartTooltip } from "../ui/SmartTooltip";
 import { cn } from "../ui/cn";
 import {
   launchProfileForTerminalSession,
@@ -1243,64 +1242,6 @@ function WorkAreaModeLayer({ dock, children }: { dock: boolean; children: React.
   );
 }
 
-const MODE_OPTIONS: Array<{
-  kind: WorkDraftKind;
-  label: string;
-  description: string;
-  Icon: typeof Chats;
-}> = [
-  { kind: "chat", label: "Chat", description: `Compose a new ${BRAND.NAME} chat in this lane.`, Icon: Chats },
-  { kind: "cli", label: "CLI", description: "Start a tracked agent CLI session.", Icon: Code },
-];
-
-
-function ModeSwitcherPills({
-  draftKind,
-  onShowDraftKind,
-}: {
-  draftKind: WorkDraftKind;
-  onShowDraftKind: (kind: WorkDraftKind) => void;
-}) {
-  return (
-    <div className="ade-liquid-glass-pill inline-flex items-center gap-1 rounded-full p-1" data-onboarding-anchor="draft-mode-switch">
-      {/* On the page, over the scene picture: frosted without a live blur. */}
-      <SceneFrost />
-      {MODE_OPTIONS.map((opt) => {
-        const active = draftKind === opt.kind;
-        const Icon = opt.Icon;
-        return (
-          <SmartTooltip
-            key={opt.kind}
-            content={{
-              label: opt.label,
-              description: opt.description,
-              effect: active ? "This start mode is selected." : undefined,
-            }}
-          >
-            <button
-              type="button"
-              className={cn(
-                "inline-flex min-h-[36px] items-center gap-2 rounded-full px-4 py-2 text-[12px] font-medium transition-all",
-                active && "ade-work-tab-active",
-              )}
-              style={{
-                background: active ? undefined : "transparent",
-                color: active ? "var(--color-fg)" : "var(--color-muted-fg)",
-                cursor: "pointer",
-                border: "none",
-              }}
-              onClick={() => onShowDraftKind(opt.kind)}
-            >
-              <Icon size={14} weight="regular" className="shrink-0 opacity-80" />
-              {opt.label}
-            </button>
-          </SmartTooltip>
-        );
-      })}
-    </div>
-  );
-}
-
 export function WorkViewArea({
   pageActive = true,
   lanes,
@@ -1424,6 +1365,10 @@ export function WorkViewArea({
   );
 
   const showingDraft = activeItemId == null;
+  const projectKey = useAppStore(selectActiveProjectStateKey);
+  const navigate = useNavigate();
+  const draftRootRef = useRef<HTMLDivElement | null>(null);
+  const draftBoxRef = useRef<AgentChatPaneComposerHandle | null>(null);
   // Stable, so the draft pane's launch callback keeps its identity across renders.
   const showChatDraft = useCallback(() => onShowDraftKind("chat"), [onShowDraftKind]);
   const listedActiveSession = showingDraft ? null : sessionsById.get(activeItemId) ?? null;
@@ -1548,6 +1493,7 @@ export function WorkViewArea({
     ) : (
       <div
         className="relative flex h-full min-h-0 flex-col overflow-hidden"
+        ref={draftRootRef}
         data-work-draft-surface=""
         onContextMenu={draftBackgroundMenu.onContextMenu}
         onInputCapture={claimDraftWhileChatLoads}
@@ -1559,11 +1505,20 @@ export function WorkViewArea({
         <WorkToolPickerBackdrop theme={theme} playing={pageActive} field="window" />
         <div className="relative z-10 flex shrink-0 items-center justify-center pb-8 pt-6">
           {/* Flies up off screen when a sent chat opens (`chatLaunchDock`). */}
-          <div data-draft-depart="rise">
-            <ModeSwitcherPills draftKind={draftKind} onShowDraftKind={onShowDraftKind} />
+          <div className="min-w-0 max-w-full" data-draft-depart="rise">
+            <StartModeSwitch
+              mode={draftKind}
+              visible={pageActive}
+              onPickDraft={onShowDraftKind}
+              onPickScout={(route) => {
+                // Another main scout lives on the Scouts tab, which has no prompt box to glide to.
+                if (route !== "/cto") navigate(route);
+                else switchStartModePage(projectKey, "scout", draftRootRef.current, draftBoxRef.current, () => navigate(route));
+              }}
+            />
           </div>
         </div>
-        <div className="relative z-10 min-h-0 flex-1">
+        <div className="relative z-10 min-h-0 flex-1" data-start-content="">
           <WorkStartSurface
             draftKind={draftKind}
             draftLaneId={draftLaneId}
@@ -1582,6 +1537,7 @@ export function WorkViewArea({
             initialModelId={initialModelId}
             onInitialLinearIssueContextConsumed={onInitialLinearIssueContextConsumed}
             suppressDraftLaunchNavigation={suppressDraftLaunchNavigation}
+            composerHandleRef={draftBoxRef}
           />
         </div>
       </div>
@@ -1591,6 +1547,7 @@ export function WorkViewArea({
   // still on screen. That one switch skips the blur dissolve: the chat's own
   // composer glides down from the draft's position (`chatLaunchDock`), so the
   // surface underneath just swaps quickly instead of blurring the glide away.
+  useStartModeArrival(projectKey, "draft", pageActive && workAreaMode === "empty", draftRootRef, draftBoxRef);
   const composerDockTransition = workAreaMode === "single" && hasPendingComposerDock(activeSession?.id);
   // From a chat to a new draft, the same quick swap: the person asked for a
   // fresh prompt box and types at once, so it shows at once (no blur over the

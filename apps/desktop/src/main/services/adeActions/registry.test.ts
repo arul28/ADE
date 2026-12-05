@@ -887,13 +887,13 @@ describe("runtime domain services behind the allowlist", () => {
       } & Record<string, unknown>;
 
       expect(listAllowedAdeActionNames("chat", chat)).toContain("getImageDataUrl");
-      for (const allowed of [attachment, ".ade/attachments/image.png", lane, temp, desktop]) {
+      for (const allowed of [attachment, ".ade/attachments/image.png", ".ade\\attachments\\image.png", lane, temp, desktop]) {
         await expect(chat.getImageDataUrl({ path: allowed }), allowed).resolves.toEqual(
           expect.objectContaining({ dataUrl: expect.stringMatching(/^data:image\/png;base64,/) }),
         );
       }
       await expect(chat.getImageDataUrl({ path: textPath })).rejects.toThrow(/not an image/i);
-      for (const refused of [outside, homeSecret]) {
+      for (const refused of [outside, homeSecret, "..\\outside\\secret.png"]) {
         await expect(chat.getImageDataUrl({ path: refused }), refused).rejects.toThrow(/outside the folders DAEX shows chat images from/);
       }
     } finally {

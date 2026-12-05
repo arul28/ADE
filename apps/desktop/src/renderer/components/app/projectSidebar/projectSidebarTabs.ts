@@ -37,7 +37,6 @@ export const PROJECT_SIDEBAR_TABS: ProjectSidebarTab[] = [
 ];
 
 export const PROJECT_SIDEBAR_FOOTER_TABS: ProjectSidebarTab[] = [
-  { to: "/cto", label: "CTO", icon: Robot },
   { to: "/history", label: "History", icon: HourglassSimple },
   // DAEX Scouts: drawn as the person's own scouts (`BotsCluster`), not this icon.
   { to: "/bots", label: BRAND.BOTS_TAB_LABEL, icon: Robot },
@@ -45,8 +44,15 @@ export const PROJECT_SIDEBAR_FOOTER_TABS: ProjectSidebarTab[] = [
 
 export const PROJECT_SIDEBAR_TOGGLE_KEYBINDING = { id: "shell.sidebar.toggle", fallback: "Mod+B" };
 
+/** Whether `pathname` is `/cto` or a descendant `/cto/...` route. */
+export function isCtoPathname(pathname: string): boolean {
+  return pathname === "/cto" || pathname.startsWith("/cto/");
+}
+
 /** The tab whose path owns `pathname`, e.g. `/prs/123` belongs to `/prs`. */
 export function projectSidebarTabForPath(pathname: string): string | null {
+  // The CTO is a start mode of Work (the switch above the prompt box).
+  if (isCtoPathname(pathname)) return "/work";
   const all = [...PROJECT_SIDEBAR_TABS, ...PROJECT_SIDEBAR_FOOTER_TABS];
   const match = all.find((tab) => pathname === tab.to || pathname.startsWith(`${tab.to}/`));
   return match?.to ?? null;

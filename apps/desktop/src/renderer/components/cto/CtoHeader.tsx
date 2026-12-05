@@ -1,46 +1,35 @@
-import React from "react";
+import type { ReactNode } from "react";
 import { GearSix, SidebarSimple } from "@phosphor-icons/react";
-import type { CtoAvatarState } from "../../../shared/types";
-import type { CtoDrawnLook } from "./ctoLook";
-import { CtoAvatar } from "./avatar/CtoAvatar";
 
 /**
- * The CTO page's header: a centred floating pill with the CTO's live avatar,
- * its name and one status phrase; the panel toggle and settings on the right.
+ * The CTO page's header: its status word, the start switch (which names the
+ * CTO) where the new-chat page has it, and the panel and settings buttons.
  */
-export function CtoHeaderPill({
-  look,
+export function CtoHeader({
   name,
   statusPhrase,
-  avatarState,
   panelOpen,
   settingsOpen,
   controlsDisabled,
   onTogglePanel,
   onOpenSettings,
+  children,
 }: {
-  look: CtoDrawnLook;
   name: string;
   statusPhrase: string | null;
-  avatarState: CtoAvatarState;
   panelOpen: boolean;
   settingsOpen: boolean;
   controlsDisabled: boolean;
   onTogglePanel: () => void;
   onOpenSettings: () => void;
+  children: ReactNode;
 }) {
   return (
-    <div className="ade-cto-header" data-testid="cto-header">
-      <div className="ade-cto-pill" aria-live="polite" title={statusPhrase ? `${name}, ${statusPhrase.toLowerCase()}` : name}>
-        <CtoAvatar look={look} state={avatarState} size={22} motion="lazy" />
-        <span className="ade-cto-pill-name">{name}</span>
-        {statusPhrase ? (
-          <>
-            <span className="ade-cto-pill-sep" aria-hidden>·</span>
-            <span className="ade-cto-pill-status">{statusPhrase}</span>
-          </>
-        ) : null}
-      </div>
+    <div className="ade-cto-header ade-cto-header-switch" data-testid="cto-header">
+      <span className="ade-cto-pill-status" aria-live="polite" title={statusPhrase ? `${name}, ${statusPhrase.toLowerCase()}` : undefined}>
+        {statusPhrase}
+      </span>
+      {children}
       <div className="ade-cto-header-actions">
         <button
           type="button"

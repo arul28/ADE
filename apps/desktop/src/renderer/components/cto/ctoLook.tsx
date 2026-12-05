@@ -11,14 +11,14 @@ import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
  *
  * Two readers sit outside the CTO page's own state: the calm chat rows inside
  * the CTO thread (the working line draws the avatar), which get it from the
- * context the page provides, and the project sidebar's CTO entry, which reads
- * the last look the page saw for that project. The sidebar copy is kept in
+ * context the page provides, and the start switch (Chat, CLI, CTO), which reads
+ * the last look the page saw for that project. That copy is kept in
  * localStorage so the entry wears the person's look from the first frame
  * after a restart, without a CTO read of its own.
  *
  * A CTO carried over to a scout has an animal look (`BotLook`, from the
  * account's scout registry); it wins over the old shape look wherever both
- * are known. The animal part of the sidebar copy is account data: dropped on
+ * are known. The animal part of that copy is account data: dropped on
  * a change of account, and kept in memory only on the hosted web client.
  */
 

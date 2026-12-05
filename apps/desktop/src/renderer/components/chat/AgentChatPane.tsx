@@ -137,6 +137,7 @@ import {
 import { providerDisplayLabel, providerDisplayName } from "../../../shared/pendingInputLabels";
 import {
   PENDING_INPUT_SEND_BLOCKED_MESSAGE,
+  isAskQuestionRequest,
   isDismissiblePendingRequest,
   isNonBlockingPendingRequest,
   isRedirectablePendingRequest,
@@ -513,6 +514,7 @@ import {
   buildChatMachineRoutingState,
   collectOpenProjectBindings,
   createChatMachineRouter,
+  effectiveRuntimeBinding,
   isLivePinnedBinding,
   workRuntimeScopeKey,
   type LaneBindingSource,
@@ -600,7 +602,8 @@ import {
   type AttachmentOrdinalIds,
 } from "../../../shared/attachmentLabels";
 import { parsePendingAttachmentTokens, stripPendingAttachmentTokens } from "./composerPendingAttachmentChip";
-import { clearDraftAttachmentOriginal } from "./draftAttachmentSources";
+import { attachmentMachine, clearDraftAttachmentOriginal, rememberAttachmentMachine } from "./draftAttachmentSources";
+import { carriedMachineFiles, draftContentFor, isSameMachine, type ComposerDraftContent, type ComposerFileRoom } from "./composerDraftCarry";
 import { useDraftAttachmentAnnotation } from "./draftAttachmentAnnotation";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
@@ -1749,6 +1752,20 @@ function describeDraftLaneRow(row: { isAutoCreate: boolean; isPrimary: boolean }
  * typing.
  */
 export type AgentChatPaneComposerHandle = {
+  /**
+   * Moves all this box holds (words, files, issues, selections) into `to`,
+   * under what is there. False when `to` can't take it yet: it all stays here.
+   * A box that is the answer field of a question gives nothing and takes nothing.
+   * A file still uploading follows once it is ready, until `keepLateFiles`.
+   */
+  moveDraftTo: (to: AgentChatPaneComposerHandle) => boolean;
+  /** This box is in front again: a file that becomes ready stays in it. */
+  keepLateFiles: () => void;
+  /** Which files on `machine` this box can take. */
+  roomForFiles: (machine: OpenProjectBinding | null) => ComposerFileRoom;
+  /** The receiving end of `moveDraftTo`: false for not yet, "refused" for not at all. */
+  takeDraft: (content: ComposerDraftContent) => boolean | "refused";
+  focus: () => void;
   /** Replace the draft. */
   setDraft: (text: string) => void;
   /** Add to the draft, on its own paragraph after anything already there. */
@@ -4967,6 +4984,7 @@ export function AgentChatPane({
   layoutVariant = "standard",
   isTileActive = true,
   isTileVisible = isTileActive,
+  preloadHistory = false,
   shouldAutofocusComposer = false,
   draftContextTargetId = null,
   personalDraftKey = PERSONAL_DRAFT_COMPANION_STATE_KEY,
@@ -5059,6 +5077,11 @@ export function AgentChatPane({
   isTileActive?: boolean;
   /** Visible grid tiles hydrate transcripts even when they are not the focused tile. */
   isTileVisible?: boolean;
+  /**
+   * Read the transcript while the pane is hidden, so showing it draws at once.
+   * A read only: the pane still counts as unseen (no warmup, card or meter).
+   */
+  preloadHistory?: boolean;
   shouldAutofocusComposer?: boolean;
   /** Stable Work-sidebar target id for an unsaved draft composer. */
   draftContextTargetId?: string | null;
@@ -8786,8 +8809,8 @@ export function AgentChatPane({
     sessionsRef.current = sessions;
   }, [sessions]);
 
-  useEffect(() => {
-    // Set again on mount: an effect re-run (a hot reload, a remount) ran the cleanup below first.
+  useLayoutEffect(() => {
+    // Reject old composer handles as soon as this pane leaves the tree.
     paneMountedRef.current = true;
     return () => {
       paneMountedRef.current = false;
@@ -12262,7 +12285,7 @@ export function AgentChatPane({
   }, [handoffFormActive, handoffModelId, handoffTargetDescriptor]);
 
   useEffect(() => {
-    if (!isTileVisible) return;
+    if (!isTileVisible && !preloadHistory) return;
     // Null while there is no chat to read (or a launching chat has no
     // transcript yet); this re-runs, and loads it, the moment it has one.
     if (!readableSessionId) return;
@@ -12271,8 +12294,11 @@ export function AgentChatPane({
     // while this pane was hidden, so the reconcile below is gap insurance
     // against the remote pump's epoch resets / `replay:false` rebinds rather
     // than the primary catch-up — fire it immediately and only once.
-    const adopted = adoptRetainedSession(readableSessionId);
+    const adopted = isTileVisible && adoptRetainedSession(readableSessionId);
     const restoredFromCache = applyCachedSessionView(readableSessionId);
+    // A hidden scout needs at most the first transcript read. Leave a retained
+    // stream in place until the pane is visible and can take over its events.
+    if (!isTileVisible && restoredFromCache) return;
     // When `adopted` is true alongside a cached view, run one forced reconcile
     // immediately instead of two back-to-back history reads on the same tick.
     const singleForceReconcile = restoredFromCache && adopted;
@@ -12311,7 +12337,7 @@ export function AgentChatPane({
       window.clearTimeout(handle);
       if (refreshHandle != null) window.clearTimeout(refreshHandle);
     };
-  }, [applyCachedSessionView, isTileActive, isTileVisible, loadHistory, lockedSingleSessionMode, readableSessionId]);
+  }, [applyCachedSessionView, isTileActive, isTileVisible, loadHistory, lockedSingleSessionMode, preloadHistory, readableSessionId]);
 
   // A new connection to the chat's computer (an ADE Cloud computer's new brain
   // after a wake, or a reconnect) starts with no feed for this chat: the brain
@@ -13800,17 +13826,171 @@ export function AgentChatPane({
   const handleAddBuiltInBrowserContext = useLatestCallback((item: unknown) => {
     void addBuiltInBrowserContext(item);
   });
-  useImperativeHandle(composerHandleRef, () => ({
-    setDraft: handleSetDraft,
-    insertDraft: handleInsertDraft,
-    addAttachment: handleAddAttachment,
-    attachFiles: (files) => {
-      const transfer = new DataTransfer();
-      for (const file of files) transfer.items.add(file);
-      chatPaneDropTargetRef.current?.handle(transfer);
-    },
-    addBuiltInBrowserContext: handleAddBuiltInBrowserContext,
-  }), [handleAddAttachment, handleAddBuiltInBrowserContext, handleInsertDraft, handleSetDraft]);
+  const composerMachine = () => effectiveRuntimeBinding(
+    selectedSessionIdRef.current ? chatRuntimePinRef.current : draftExecutionBindingRef.current,
+    projectBinding,
+  );
+  const lateFilesToRef = useRef<{ to: AgentChatPaneComposerHandle; sourceKey: string } | null>(null);
+  // The composer is then the question's answer field, and its text is the answer.
+  const answersQuestion = pendingInput != null && isAskQuestionRequest(pendingInput.request) && pendingInput.request.questions.length > 0;
+  const handleRoomForFiles = useLatestCallback((machine: OpenProjectBinding | null): ComposerFileRoom => {
+    const destination = composerMachine();
+    const hasChat = Boolean(selectedSessionIdRef.current);
+    const holdsFiles = carriedMachineFiles(attachmentsRef.current).length
+      + iosElementContextItems.length + appControlContextItems.length + builtInBrowserContextItems.length > 0;
+    const owner = hasChat || !holdsFiles ? destination : draftAttachmentOwnerBindingRef.current ?? destination;
+    if (isSameMachine(machine, owner) && isSameMachine(owner, destination)) return "all";
+    return hasChat || !holdsFiles ? "copies" : "none";
+  });
+  const handleMoveDraftTo = useLatestCallback((to: AgentChatPaneComposerHandle): boolean => {
+    const chatId = selectedSessionIdRef.current;
+    const draftText = draftStore.get();
+    const words = stripPendingAttachmentTokens(draftText);
+    // Words a launch is starting a chat with are that chat's message, not a draft.
+    const launching = !chatId && (rootAppStoreApi.getState().draftLaunchJobsByScope[draftLaunchJobsScopeKey] ?? EMPTY_DRAFT_LAUNCH_JOBS)
+      .some((job) => job.draftKind === "chat" && job.mode === "foreground" && !isDraftLaunchJobTerminal(job.status));
+    if (
+      launching
+      || submitInFlightRef.current
+      || parallelLaunchBusy
+      || (chatId != null && (sendingChatIds.has(chatId) || sendingByChatRef.current.has(chatId)))
+      || answersQuestion
+    ) {
+      to.focus();
+      return true;
+    }
+    const paneMachine = (chatId ? null : draftAttachmentOwnerBindingRef.current) ?? composerMachine();
+    const paths = carriedMachineFiles(attachmentsRef.current);
+    const [firstPath] = paths;
+    const firstOwner = (firstPath ? attachmentMachine(firstPath) : null) ?? paneMachine;
+    const hasSelections = iosElementContextItems.length || appControlContextItems.length || builtInBrowserContextItems.length;
+    // A file can still be on the computer that staged it after moving into a chat.
+    // Use that owner when the draft holds one group of files and no device selections.
+    const machine = !hasSelections && paths.every((path) => isSameMachine(attachmentMachine(path) ?? paneMachine, firstOwner))
+      ? firstOwner
+      : paneMachine;
+    const content = draftContentFor(to.roomForFiles(machine), {
+      text: words,
+      mentionLabels,
+      attachments: attachmentsRef.current,
+      attachmentDraftIds: attachmentDraftIdsRef.current,
+      contextAttachments,
+      iosContextItems: iosElementContextItems,
+      appControlContextItems: appControlContextItems,
+      builtInBrowserContextItems: builtInBrowserContextItems,
+      machine,
+    }, getLinkedDraftVisualAttachmentPaths());
+    const taken = to.takeDraft(content);
+    if (taken !== true) return taken === "refused";
+    lateFilesToRef.current = { to, sourceKey: composerDraftStorageKeyValue };
+    const moved = <T,>(items: readonly T[]) => (current: T[]) => (items.length ? current.filter((item) => !items.includes(item)) : current);
+    const left = attachmentsRef.current.filter((attachment) => !content.attachments.includes(attachment));
+    const leftIds = attachmentDraftIdsRef.current.filter((_, index) => !content.attachments.includes(attachmentsRef.current[index]!));
+    if (content.attachments.length) setAttachmentsWithIds(left, leftIds);
+    for (const path of carriedMachineFiles(content.attachments)) {
+      linkedIosAttachmentPathsRef.current.delete(path);
+      linkedAppControlAttachmentPathsRef.current.delete(path);
+      linkedBuiltInBrowserAttachmentPathsRef.current.delete(path);
+    }
+    setContextAttachments(moved(content.contextAttachments));
+    setIosElementContextItems(moved(content.iosContextItems));
+    setAppControlContextItems(moved(content.appControlContextItems));
+    setBuiltInBrowserContextItems(moved(content.builtInBrowserContextItems));
+    if (draftText) updateComposerDraft(draftTextLeftAfterSend(draftText, words));
+    return true;
+  });
+  const handleTakeDraft = useLatestCallback((content: ComposerDraftContent): boolean | "refused" => {
+    // Before the saved draft is read, or while a submit/launch is still using
+    // this composer, wait so neither clears or overwrites what arrives.
+    if (
+      hydratedComposerDraftStorageKey !== composerDraftStorageKeyValue
+      || selectedChatCold
+      || submitInFlightRef.current
+      || parallelLaunchBusy
+    ) return false;
+    if (answersQuestion) {
+      if (content.text || content.attachments.length || content.contextAttachments.length) {
+        setError({ message: "Your prompt stays in the new chat while this question is open.", kind: "status" });
+      }
+      return "refused";
+    }
+    const files = carriedMachineFiles(content.attachments);
+    if (selectedSessionIdRef.current) {
+      // The send copies them when this chat is on another machine.
+      for (const path of files) if (!attachmentMachine(path)) rememberAttachmentMachine(path, content.machine);
+    } else if (files.length) {
+      // Until the copy completes, a new draft can persist only one file owner.
+      if (files.some((path) => !isSameMachine(attachmentMachine(path) ?? content.machine, content.machine))) {
+        setError({ message: "The prompt stayed in the other box because its files are on different computers.", kind: "status" });
+        return "refused";
+      }
+      // The draft copies them to its own machine (`useDraftAttachmentTransfer`).
+      const target = composerMachine();
+      draftAttachmentOwnerBindingRef.current = isSameMachine(content.machine, target) ? target : content.machine;
+    }
+    setMentionLabels((current) => (Object.keys(content.mentionLabels).length ? { ...current, ...content.mentionLabels } : current));
+    let text = content.text;
+    mergeRestoredIntoComposer({
+      ...content,
+      combine: (current, arriving) => {
+        text = arriving;
+        return current;
+      },
+    });
+    if (text.trim()) insertComposerDraft(text);
+    else setComposerFocusRequest((current) => current + 1);
+    if (content.contextAttachments.length) setContextAttachments((current) => mergeChatContextAttachments(current, content.contextAttachments));
+    const put = <T,>(items: T[]) => (current: T[]) => (items.length ? [...items, ...current] : current);
+    setIosElementContextItems(put(content.iosContextItems));
+    setAppControlContextItems(put(content.appControlContextItems));
+    setBuiltInBrowserContextItems(put(content.builtInBrowserContextItems));
+    if (content.leftBehind > 0) {
+      setError({
+        message: `${content.leftBehind === 1 ? "1 attachment" : `${content.leftBehind} attachments`} stayed in the other prompt box, because it is on another computer.`,
+        kind: "status",
+      });
+    }
+    return true;
+  });
+  /** A file that was still uploading when the draft moved on goes after it. */
+  const addComposerAttachment = useLatestCallback((attachment: AgentChatFileRef) => {
+    const carry = lateFilesToRef.current;
+    if (carry?.sourceKey === composerDraftStorageKeyRef.current) {
+      const machine = attachmentMachine(attachment.path) ?? composerMachine();
+      const content = draftContentFor(carry.to.roomForFiles(machine), {
+        text: "",
+        mentionLabels: {},
+        attachments: [attachment],
+        attachmentDraftIds: [],
+        contextAttachments: [],
+        iosContextItems: [],
+        appControlContextItems: [],
+        builtInBrowserContextItems: [],
+        machine,
+      }, new Set());
+      if (content.attachments.length && !answersQuestion && carry.to.takeDraft(content) === true) return;
+    }
+    addAttachment(attachment);
+  });
+  useImperativeHandle(composerHandleRef, () => {
+    const ownsDraft = () => paneMountedRef.current && composerDraftStorageKeyRef.current === composerDraftStorageKeyValue;
+    return {
+      moveDraftTo: (to) => !ownsDraft() || handleMoveDraftTo(to),
+      keepLateFiles: () => { lateFilesToRef.current = null; },
+      roomForFiles: handleRoomForFiles,
+      takeDraft: (content) => ownsDraft() ? handleTakeDraft(content) : "refused",
+      focus: () => setComposerFocusRequest((current) => current + 1),
+      setDraft: handleSetDraft,
+      insertDraft: handleInsertDraft,
+      addAttachment: handleAddAttachment,
+      attachFiles: (files) => {
+        const transfer = new DataTransfer();
+        for (const file of files) transfer.items.add(file);
+        chatPaneDropTargetRef.current?.handle(transfer);
+      },
+      addBuiltInBrowserContext: handleAddBuiltInBrowserContext,
+    };
+  }, [composerDraftStorageKeyValue, handleAddAttachment, handleAddBuiltInBrowserContext, handleInsertDraft, handleMoveDraftTo, handleRoomForFiles, handleSetDraft, handleTakeDraft]);
 
   useEffect(() => {
     const matchesThisChat = (sessionId: unknown): boolean => (
@@ -24937,7 +25117,7 @@ export function AgentChatPane({
             onApproval={(decision, responseText, answers) => approve(decision, responseText, answers)}
             onImplementPlanInNewChat={planHandoffAvailable ? implementPlanInNewChat : undefined}
             planHandoffResponding={planHandoffStartingFor === `${selectedSessionId}\u0000${pendingInput?.itemId}`}
-            onAddAttachment={addAttachment}
+            onAddAttachment={addComposerAttachment}
             onRegisterDropTarget={registerChatPaneDropTarget}
             onRemoveAttachment={removeAttachment}
             onAddContextAttachment={addContextAttachment}

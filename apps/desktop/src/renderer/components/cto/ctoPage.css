@@ -127,6 +127,28 @@
   cursor: default;
 }
 
+/* The start switch (Chat | CLI | scout) sits where the new-chat page has it:
+ * the side columns are equal until the window is too narrow for that. */
+.ade-cto-header-switch {
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  gap: 8px;
+  height: 80px;
+  padding-top: 12px;
+  container-type: inline-size;
+}
+
+.ade-cto-header-switch > .ade-cto-pill-status {
+  padding-left: 8px;
+  white-space: nowrap;
+}
+
+/* No room for a whole word beside the switch; the face still shows the state. */
+@container (max-width: 560px) {
+  .ade-cto-header-switch > .ade-cto-pill-status {
+    visibility: hidden;
+  }
+}
+
 /* ── Side panel ── */
 
 .ade-cto-panel {
