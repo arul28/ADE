@@ -2542,23 +2542,37 @@ export function registerRuntimeBridge({
       const requestedRootPath = normalizeLocalRuntimeRootPath(arg?.rootPath);
       if (binding?.kind === "local" || requestedRootPath) {
         const bindingKey = localRuntimeEventBindingKey(binding, rootPath);
-        const subscribe = (
+        const carriesPtyData = request.category === undefined || request.category === "pty";
+        const sender = event.sender;
+        const subscribe = async (
           onEvent: (event: RemoteRuntimeBufferedEvent, eventEpoch?: string | null) => void,
           onEnded: () => void,
           onSubscribed?: (result: RuntimeEventSubscriptionInit) => void,
-        ) =>
-          localRuntimeConnectionPool.subscribeEventsForRoot(
-            rootPath,
-            {
-              cursor: request.cursor,
-              limit: request.limit,
-              category: request.category,
-              replay: request.replay,
-            },
-            onEvent,
-            onEnded,
-            onSubscribed,
-          );
+        ) => {
+          const ptyFilter = carriesPtyData ? openRemotePtyDataFilter(sender, bindingKey) : null;
+          try {
+            const cleanup = await localRuntimeConnectionPool.subscribeEventsForRoot(
+              rootPath,
+              {
+                cursor: request.cursor,
+                limit: request.limit,
+                category: request.category,
+                replay: request.replay,
+              },
+              onEvent,
+              onEnded,
+              onSubscribed,
+              ptyFilter ? { ptyDataFilter: ptyFilter.filter } : undefined,
+            );
+            return () => {
+              ptyFilter?.release();
+              cleanup();
+            };
+          } catch (error) {
+            ptyFilter?.release();
+            throw error;
+          }
+        };
         const requestKey = runtimeEventRequestKey(bindingKey, request);
         const subscriptionInit = await ensureRuntimeEventSubscription(
           event.sender,

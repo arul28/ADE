@@ -743,6 +743,7 @@ describe("registerRuntimeBridge", () => {
       expect.any(Function),
       expect.any(Function),
       expect.any(Function),
+      expect.objectContaining({ ptyDataFilter: expect.any(Object) }),
     );
   });
 
@@ -828,6 +829,7 @@ describe("registerRuntimeBridge", () => {
       expect.any(Function),
       expect.any(Function),
       expect.any(Function),
+      expect.objectContaining({ ptyDataFilter: expect.any(Object) }),
     );
   });
 

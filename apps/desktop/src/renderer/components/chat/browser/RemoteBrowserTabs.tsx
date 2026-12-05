@@ -41,6 +41,7 @@ import { browserHostLabel } from "../../../lib/browserUrl";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_LABEL_CLASS, MENU_SEPARATOR_CLASS } from "../../ui/paneMenuTokens";
 import { captureBrowserFact } from "./browserAnalytics";
 import { logRendererDebugEvent } from "../../../lib/debugLog";
+import { isInParkedSurface, observeSurfaceUnparked } from "../../../lib/parkedSurface";
 import { BRAND } from "../../../../shared/brand";
 
 type RemotePin = Extract<OpenProjectBinding, { kind: "remote" }>;
@@ -379,7 +380,8 @@ export function RemoteBrowserTabViewer({
     let hostSupportsDesktopViewport = false;
     const tick = async () => {
       timer = null;
-      if (document.visibilityState === "visible") {
+      const surfaceNode = surfaceRef.current;
+      if (document.visibilityState === "visible" && (!surfaceNode || !isInParkedSurface(surfaceNode))) {
         try {
           const stage = hostSupportsDesktopViewport ? stageSizeRef.current : null;
           // Read now, not cached: moving the window to another display changes it.
@@ -413,9 +415,17 @@ export function RemoteBrowserTabViewer({
       }
       if (!cancelled) timer = window.setTimeout(tick, FRAME_POLL_MS);
     };
+    const stopUnpark = surfaceRef.current
+      ? observeSurfaceUnparked(surfaceRef.current, () => {
+        if (cancelled) return;
+        if (timer != null) window.clearTimeout(timer);
+        void tick();
+      })
+      : () => {};
     void tick();
     return () => {
       cancelled = true;
+      stopUnpark();
       if (timer != null) window.clearTimeout(timer);
     };
   }, [pin.key, tabId]);

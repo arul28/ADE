@@ -1447,6 +1447,10 @@ export function createBuiltInBrowserTabCapabilities(deps: BuiltInBrowserTabCapab
         height: frame.height,
         capturedAt: frame.capturedAt,
       });
+      // Only broadcast preview frames over local Electron IPC when a local
+      // renderer subscriber exists; remote-only watches read `latestPreviewFrames`
+      // directly and should not flood local renderers with base64 JPEGs.
+      if (!previewStreams.hasOtherOwner(frame.tabId, "remote")) return;
       emit({
         type: "preview-frame",
         tabId: frame.tabId,

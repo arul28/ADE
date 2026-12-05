@@ -5061,8 +5061,10 @@ function createBuiltInBrowserWindowService(args: {
           else syncRecordingViewport(tab, parkedRect);
           if (warming) scheduleParkAfterWarming(tab.id);
           tab.view.setVisible(true);
-          // Parked means somebody needs its pixels or input: full speed.
-          setTabBackgroundThrottling(tab, false);
+          // Active parked surfaces (preview watchers, capture holds, recordings)
+          // run at full speed; a grace-only park only preserves the compositor
+          // surface for instant return and can throttle idle background JS.
+          setTabBackgroundThrottling(tab, graceOnly ? detachedTabMayThrottle(tab) : false);
           // Still not the active tab: parked means composited, not attended, so
           // it stays muted like any other background tab.
           applyTabLifecycle(tab, false);
@@ -9747,8 +9749,17 @@ ${ZOOM_HIT_PROBES_SNIPPET}
     overlay.style.height = Math.max(1, Math.round(rect.height)) + "px";
   };
 
+  let moveRaf = null;
+  let pendingMovePoint = null;
   const onMove = (event) => {
-    moveOutline(pointFromEvent(event));
+    pendingMovePoint = pointFromEvent(event);
+    if (moveRaf !== null) return;
+    moveRaf = window.requestAnimationFrame(() => {
+      moveRaf = null;
+      const point = pendingMovePoint;
+      pendingMovePoint = null;
+      if (!disposed && point) moveOutline(point);
+    });
   };
 
   const sendSelection = (point) => {
@@ -9774,7 +9785,6 @@ ${ZOOM_HIT_PROBES_SNIPPET}
   };
 
   document.addEventListener("pointermove", onMove, true);
-  document.addEventListener("mousemove", onMove, true);
   document.addEventListener("pointerdown", onSelect, true);
   document.addEventListener("mousedown", onSelect, true);
   document.addEventListener("click", swallowAfterSelect, true);
@@ -9783,8 +9793,11 @@ ${ZOOM_HIT_PROBES_SNIPPET}
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (moveRaf !== null) {
+        window.cancelAnimationFrame(moveRaf);
+        moveRaf = null;
+      }
       document.removeEventListener("pointermove", onMove, true);
-      document.removeEventListener("mousemove", onMove, true);
       document.removeEventListener("pointerdown", onSelect, true);
       document.removeEventListener("mousedown", onSelect, true);
       document.removeEventListener("click", swallowAfterSelect, true);

@@ -180,7 +180,7 @@ function AndroidDevicePaneOnMachine({
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [bodyWidth, setBodyWidth] = useState(720);
-  const hidden = usePaneOffScreen(bodyRef);
+  const hidden = usePaneOffScreen(bodyRef, { parked: true });
 
   const [status, setStatus] = useState<AndroidEmulatorStatus | null>(null);
   const [statusError, setStatusError] = useState<AndroidErrorDescription | null>(null);

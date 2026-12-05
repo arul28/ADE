@@ -10,6 +10,7 @@ import { planPlainDemo } from "../../../shared/demoVideo/demoPlanner";
 import { resolveExecutableFromKnownLocations } from "../ai/cliExecutableResolver";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
+import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
 import { loadMp4Muxer } from "../shared/lazyPackages";
 import { buildAvcC } from "./androidRecording";
 
@@ -110,6 +111,23 @@ function localJoinFfmpeg(logger: Logger | null): Promise<string | null> {
     const found = resolveExecutableFromKnownLocations("ffmpeg");
     if (!found) {
       resolve(null);
+      return;
+    }
+    if (offThreadSpawnEnabled()) {
+      void execFileOffThread(found.path, ["-hide_banner", "-encoders"], {
+        encoding: "utf8",
+        timeoutMs: 10_000,
+        maxBuffer: 4 * 1024 * 1024,
+      }).then((res) => {
+        if (res.error || res.exitCode !== 0) {
+          logger?.warn("android.recording_join_ffmpeg_probe_failed", {
+            error: res.error ? getErrorMessage(res.error) : `ffmpeg exited with code ${res.exitCode}`,
+          });
+          resolve(null);
+          return;
+        }
+        resolve(/\blibx264\b/u.test(res.stdout) ? found.path : null);
+      });
       return;
     }
     execFile(found.path, ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {

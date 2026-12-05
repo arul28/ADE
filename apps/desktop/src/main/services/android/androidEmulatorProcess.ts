@@ -182,6 +182,9 @@ export class AdeStartedEmulators {
     private readonly onFileError?: (op: "load" | "save", error: unknown) => void,
   ) {}
 
+  /** Stat-memoized cache of `statePath` so repeated `owns()` checks avoid NTFS/Defender `readFileSync` churn. */
+  private loadCache: { mtimeMs: number; size: number; records: AdeStartRecord[] } | null = null;
+
   /** The current list: the file's, read now, or the in-memory one. */
   private read(): AdeStartRecord[] {
     return this.statePath ? this.load() : this.records;
@@ -190,12 +193,24 @@ export class AdeStartedEmulators {
   private load(): AdeStartRecord[] {
     if (!this.statePath) return [];
     try {
+      const stat = fs.statSync(this.statePath);
+      if (
+        this.loadCache
+        && this.loadCache.mtimeMs === stat.mtimeMs
+        && this.loadCache.size === stat.size
+      ) {
+        return this.loadCache.records.map((entry) => ({ ...entry }));
+      }
       const parsed = JSON.parse(fs.readFileSync(this.statePath, "utf8")) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((entry): entry is AdeStartRecord =>
-        Boolean(entry) && typeof entry.avdName === "string" && typeof entry.consolePort === "number" && typeof entry.launcherPid === "number");
+      const records = Array.isArray(parsed)
+        ? parsed.filter((entry): entry is AdeStartRecord =>
+          Boolean(entry) && typeof entry.avdName === "string" && typeof entry.consolePort === "number" && typeof entry.launcherPid === "number")
+        : [];
+      this.loadCache = { mtimeMs: stat.mtimeMs, size: stat.size, records };
+      return records.map((entry) => ({ ...entry }));
     } catch (error) {
       // An unreadable list makes every emulator ADE started look foreign.
+      this.loadCache = null;
       if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") this.onFileError?.("load", error);
       return [];
     }
@@ -210,7 +225,14 @@ export class AdeStartedEmulators {
       const temp = `${this.statePath}.${process.pid}.tmp`;
       fs.writeFileSync(temp, JSON.stringify(records, null, 2));
       fs.renameSync(temp, this.statePath);
+      try {
+        const stat = fs.statSync(this.statePath);
+        this.loadCache = { mtimeMs: stat.mtimeMs, size: stat.size, records: records.map((entry) => ({ ...entry })) };
+      } catch {
+        this.loadCache = null;
+      }
     } catch (error) {
+      this.loadCache = null;
       this.onFileError?.("save", error);
     }
   }

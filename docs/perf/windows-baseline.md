@@ -1352,3 +1352,31 @@ Platform-independent Cloudflare Workers (`account-directory`, `tunnel-relay`) an
 - **Wake-to-connect handoff (`connectWokenMachine` → `?ready=2&waitMs=25000`):** replaces 1.5 s polling loops (10–30 Worker/DO calls over a 15–45 s wake + up to 1.5 s tail delay) with a single hibernatable WebSocket paired immediately on host connect (~0 ms tail delay, immediate cancellation on Disconnect).
 - **Cloud iPhone (`GET`/`POST /cloud/phone`) & Linux create (`POST /cloud/computers`):** D1 round trips reduced `-50%` (`10 → 5`), `-44%` (`18 → 10`), and `-21%` (`14 → 11`) with zero extra Cloudflare ops.
 - **Rest-save / lane backup / fork capsule:** server commit `-59%` to `-67%`, brain upload `-63.3%`, unchanged-chat scan `-86.0%` (`7.2×`). Ceilings unchanged.
+
+## Tools & streaming performance pass (2026-12-05)
+
+Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v24.13.1), comparing branch base `main` (`cf8bfbda19`) against `perf/perf-tools-streaming` in the same synced worktree with `no-github.cjs` and `no-agents.cjs` loaded. Ceilings are unchanged.
+
+### PTY, Built-in Browser, Simulators & App Control (`scripts/perf/service/`)
+
+| Metric | How | Before (`cf8bfbda19`) | After (`perf/perf-tools-streaming`) |
+| --- | --- | ---: | ---: |
+| `SupervisedPtyHost` 4 MB ConPTY flood: IPC chunks / wall time | `pty-streaming.bench.mts` | 8,523 chunks / 1,592.56 ms | **134 chunks (-98.4%, 63.6× fewer) / 1,577.97 ms** |
+| `SupervisedPtyHost` interactive single-keystroke echo (p50 / p95) | same | 0.31 / 0.54 ms | **0.34 / 0.57 ms** (0 ms added echo delay) |
+| `derivePreviewFromChunk` 4 MB ANSI flood | same | 123.13 ms | **20.37 ms (6.0× faster, -83.5%)** |
+| `detectDevServersInChunk` + OSC 133 scan (4 MB flood) | same | 12.15 ms | **1.06 ms (11.5× faster, -91.3%)** |
+| Static built-in browser preview stream (12 FPS × 3 s): emitted frames / payload | `browser-simulator-hotpaths.bench.mts` | 18 frames / 844.2 KB | **1 frame / 46.9 KB (-94.4%)** |
+| `AGENT_DOM_COLLECTOR_FUNCTION` `readyState` (200 calls): time / DOM queries | same | 26.60 ms / 600 queries | **0.02 ms / 0 queries (1,330× faster)** |
+| `splitAppleStreamRecords` (30,000 frames) | same | 42.21 ms | **39.73 ms (-5.9%)** |
+| `AdeStartedEmulators.owns()` (500 lookups on NTFS/Defender) | same | 160.97 ms | **17.67 ms (9.1× faster, -89.0%)** |
+
+### Remote cross-machine PTY streaming across simulated WAN RTT (`scripts/perf/net/tools-streaming-rtt.bench.mts`, AFTER)
+
+Isolated `sync: on` host brain on Windows (`measure-brain.mjs`, `no-github.cjs`, `no-agents.cjs`, `guard-sync-port.cjs`) through `slow-proxy.mjs`:
+
+| Profile | Concurrent `session.get` RPC p50 during 2 MB flood | Interactive echo p50 |
+| --- | ---: | ---: |
+| `local0` (0 ms RTT) | **2.9 ms** | **11.0 ms** |
+| `lan40` (40 ms RTT) | **43.6 ms** | **51.3 ms** |
+| `relay120` (120 ms RTT) | **123.4 ms** | **131.3 ms** |
+| `cloud220` (220 ms RTT) | **223.1 ms** | **231.7 ms** |

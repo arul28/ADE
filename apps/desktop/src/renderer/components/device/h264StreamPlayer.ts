@@ -225,6 +225,28 @@ async function* readSocket(
   let notify: (() => void) | null = null;
   let ended: Error | null | undefined;
   let received = 0;
+  let lastAcked = 0;
+  let lastAckAt = 0;
+  let ackTimer: ReturnType<typeof setTimeout> | null = null;
+  const ACK_BATCH_FRAMES = 4;
+  const ACK_MAX_DELAY_MS = 40;
+  const clearAckTimer = (): void => {
+    if (ackTimer != null) {
+      clearTimeout(ackTimer);
+      ackTimer = null;
+    }
+  };
+  const sendAckNow = (): void => {
+    clearAckTimer();
+    if (received <= lastAcked || socket.readyState !== WebSocket.OPEN) return;
+    lastAcked = received;
+    lastAckAt = performance.now();
+    try {
+      socket.send(JSON.stringify({ t: "ack", n: lastAcked }));
+    } catch {
+      // A lost ack only makes the relay think this viewer is a little behind.
+    }
+  };
   const wake = (): void => {
     const resume = notify;
     notify = null;
@@ -232,12 +254,23 @@ async function* readSocket(
   };
   socket.onmessage = (event: MessageEvent) => {
     if (typeof event.data === "string") return;
-    queue.push(new Uint8Array(event.data as ArrayBuffer));
+    const bytes = new Uint8Array(event.data as ArrayBuffer);
+    queue.push(bytes);
     received += 1;
-    try {
-      socket.send(JSON.stringify({ t: "ack", n: received }));
-    } catch {
-      // A lost ack only makes the relay think this viewer is a little behind.
+    // Coalesce upstream ACKs over WAN (every 4 frames or 40 ms) while acking
+    // immediately on the opening frames (for fast RTT lock) and on keyframes
+    // (header byte 5 bit 0) so pacing stays accurate with ~75% fewer frames.
+    const isKeyframe = bytes.byteLength >= 6 && (bytes[5]! & 1) !== 0;
+    const now = performance.now();
+    if (
+      received <= ACK_BATCH_FRAMES
+      || isKeyframe
+      || received - lastAcked >= ACK_BATCH_FRAMES
+      || now - lastAckAt >= ACK_MAX_DELAY_MS
+    ) {
+      sendAckNow();
+    } else if (ackTimer == null) {
+      ackTimer = setTimeout(sendAckNow, ACK_MAX_DELAY_MS);
     }
     wake();
   };
@@ -257,6 +290,7 @@ async function* readSocket(
     wake();
   };
   socket.onclose = (event: CloseEvent) => {
+    clearAckTimer();
     if (ended === undefined) {
       ended = event.code === 4401 ? new Error(`The ${name} refused this ticket.`) : null;
     }
@@ -282,6 +316,7 @@ async function* readSocket(
       });
     }
   } finally {
+    clearAckTimer();
     signal.removeEventListener("abort", onAbort);
     try {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "hidden" }));

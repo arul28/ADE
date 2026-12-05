@@ -63,8 +63,9 @@ export type AppleStreamViewerPacer = {
 };
 
 export function createAppleStreamViewerPacer(now: () => number): AppleStreamViewerPacer {
-  /** Sent and not yet acked, oldest first. */
+  /** Sent and not yet acked, oldest at `inflightHead`. */
   let inflight: Array<{ seq: number; at: number }> = [];
+  let inflightHead = 0;
   let sent = 0;
   let acked = 0;
   let acking = false;
@@ -78,6 +79,17 @@ export function createAppleStreamViewerPacer(now: () => number): AppleStreamView
   let skipped = 0;
   let lastStatsAt = now();
 
+  const compactInflight = (): void => {
+    if (inflightHead === 0) return;
+    if (inflightHead >= inflight.length) {
+      inflight = [];
+      inflightHead = 0;
+    } else if (inflightHead >= 64 && inflightHead * 2 >= inflight.length) {
+      inflight = inflight.slice(inflightHead);
+      inflightHead = 0;
+    }
+  };
+
   const rttFloor = (): number | null => {
     if (rttMin == null) return rttPrevMin;
     if (rttPrevMin == null) return rttMin;
@@ -85,7 +97,7 @@ export function createAppleStreamViewerPacer(now: () => number): AppleStreamView
   };
 
   const lag = (): number => {
-    const oldest = inflight[0];
+    const oldest = inflight[inflightHead];
     if (!oldest) return 0;
     return Math.max(0, now() - oldest.at - (rttFloor() ?? 0));
   };
@@ -94,7 +106,10 @@ export function createAppleStreamViewerPacer(now: () => number): AppleStreamView
     recordSent() {
       sent += 1;
       inflight.push({ seq: sent, at: now() });
-      if (inflight.length > MAX_INFLIGHT_RECORDS) inflight.shift();
+      if (inflight.length - inflightHead > MAX_INFLIGHT_RECORDS) {
+        inflightHead += 1;
+        compactInflight();
+      }
     },
 
     ack(received) {
@@ -104,11 +119,11 @@ export function createAppleStreamViewerPacer(now: () => number): AppleStreamView
       acked = received;
       const at = now();
       let newest: { seq: number; at: number } | undefined;
-      let head = inflight[0];
-      while (head && head.seq <= received) {
-        newest = inflight.shift();
-        head = inflight[0];
+      while (inflightHead < inflight.length && inflight[inflightHead]!.seq <= received) {
+        newest = inflight[inflightHead];
+        inflightHead += 1;
       }
+      compactInflight();
       if (!newest) return true;
       const rtt = at - newest.at;
       lastRttMs = rtt;
@@ -167,6 +182,7 @@ export function createAppleStreamViewerPacer(now: () => number): AppleStreamView
 
     reset() {
       inflight = [];
+      inflightHead = 0;
       skipping = false;
     },
   };

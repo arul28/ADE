@@ -611,6 +611,58 @@ export class CaptureHelper {
       });
       return;
     }
+    const source = this.pendingSource;
+    const selfPid = this.options.selfPid ?? process.pid;
+    const finishShot = (pngBase64: string): void => {
+      const capturedAt = new Date();
+      this.options.onShot({
+        pngBase64,
+        filename: captureAttachmentFilename(capturedAt),
+        capturedAt: capturedAt.toISOString(),
+        source,
+        appName: output.appName,
+        windowTitle: output.windowTitle,
+        bounds: output.bounds,
+        isAdeWindow: output.ownerPid != null && output.ownerPid === selfPid,
+      });
+    };
+    const failShot = (error: unknown): void => {
+      this.options.logger.warn("capture.helper_read_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.options.onFailure({
+        reason: "capture-failed",
+        source,
+        message: `${BRAND.NAME} couldn’t read the captured image.`,
+      });
+    };
+    // Read and remove asynchronously off the Electron main thread so large
+    // (up to 48 MiB) Retina captures never stall UI or IPC event handling.
+    if (
+      typeof fs.promises?.stat === "function"
+      && typeof fs.promises?.readFile === "function"
+      && typeof fs.promises?.rm === "function"
+    ) {
+      void (async () => {
+        try {
+          const stat = await fs.promises.stat(resolved);
+          if (!stat.isFile() || stat.size === 0) throw new Error("Capture file is empty.");
+          if (stat.size > MAX_CAPTURE_BYTES) throw new Error("Capture file is too large.");
+          const pngBase64 = (await fs.promises.readFile(resolved)).toString("base64");
+          finishShot(pngBase64);
+        } catch (error) {
+          failShot(error);
+        } finally {
+          try {
+            await fs.promises.rm(resolved, { force: true });
+          } catch {
+            // Best effort: the dispose-time purge is the backstop.
+          }
+        }
+      })();
+      return;
+    }
+
     let pngBase64: string;
     try {
       const stat = fs.statSync(resolved);
@@ -618,14 +670,7 @@ export class CaptureHelper {
       if (stat.size > MAX_CAPTURE_BYTES) throw new Error("Capture file is too large.");
       pngBase64 = fs.readFileSync(resolved).toString("base64");
     } catch (error) {
-      this.options.logger.warn("capture.helper_read_failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      this.options.onFailure({
-        reason: "capture-failed",
-        source: this.pendingSource,
-        message: `${BRAND.NAME} couldn’t read the captured image.`,
-      });
+      failShot(error);
       return;
     } finally {
       try {
@@ -634,19 +679,7 @@ export class CaptureHelper {
         // Best effort: the dispose-time purge is the backstop.
       }
     }
-
-    const capturedAt = new Date();
-    const selfPid = this.options.selfPid ?? process.pid;
-    this.options.onShot({
-      pngBase64,
-      filename: captureAttachmentFilename(capturedAt),
-      capturedAt: capturedAt.toISOString(),
-      source: this.pendingSource,
-      appName: output.appName,
-      windowTitle: output.windowTitle,
-      bounds: output.bounds,
-      isAdeWindow: output.ownerPid != null && output.ownerPid === selfPid,
-    });
+    finishShot(pngBase64);
   }
 
   private purgeOutputDirectory(): void {

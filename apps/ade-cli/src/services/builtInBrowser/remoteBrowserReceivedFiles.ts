@@ -102,23 +102,34 @@ const files = filesFromReply(args.files);
     if ("relativePath" in holder) holder.relativePath = null;
   }
   clearForeignFilePaths(next, writtenPaths);
-  if (wroteAny && args.dir) pruneReceivedFiles(args.dir);
+  if (wroteAny && args.dir) void pruneReceivedFilesAsync(args.dir);
   return next;
 }
 
-function pruneReceivedFiles(root: string): void {
+async function pruneReceivedFilesAsync(root: string): Promise<void> {
   let dirs: Array<{ name: string; at: number }>;
   try {
-    dirs = fs.readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => ({ name: entry.name, at: fs.statSync(path.join(root, entry.name)).mtimeMs }))
+    const entries = await fs.promises.readdir(root, { withFileTypes: true });
+    const dirEntries = entries.filter((entry) => entry.isDirectory());
+    const stats = await Promise.all(
+      dirEntries.map(async (entry) => {
+        try {
+          const stat = await fs.promises.stat(path.join(root, entry.name));
+          return { name: entry.name, at: stat.mtimeMs };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    dirs = stats
+      .filter((entry): entry is { name: string; at: number } => entry !== null)
       .sort((left, right) => right.at - left.at);
   } catch {
     return;
   }
   for (const stale of dirs.slice(RECEIVED_FILE_DIR_CAP)) {
     try {
-      fs.rmSync(path.join(root, stale.name), { recursive: true, force: true, maxRetries: 2 });
+      await fs.promises.rm(path.join(root, stale.name), { recursive: true, force: true, maxRetries: 2 });
     } catch {
       // A directory Windows still holds open is removed by a later prune.
     }

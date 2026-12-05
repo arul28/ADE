@@ -55,6 +55,8 @@ export type AppControlLiveFrameSeed = {
   /** The connected window, or null while nothing is connected. */
   targetId: string | null;
   runtimePinRef: RefObject<OpenProjectBinding | null>;
+  /** True while the panel sits inside a parked (`content-visibility: hidden`) surface. */
+  parked?: boolean;
 };
 
 export function useAppControlLiveFrame(
@@ -73,16 +75,17 @@ export function useAppControlLiveFrame(
   const pendingSrcRef = useRef<string | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastAtRef = useRef<number | null>(null);
+  const parked = seed?.parked === true;
 
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
 
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || parked) return undefined;
     const timer = window.setInterval(() => setHealthTick((value) => value + 1), 2_000);
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [active, parked]);
 
   // Live frames reach this view only while it holds its lane: over the relay
   // on the web client, over IPC from main on the desktop.
@@ -90,7 +93,9 @@ export function useAppControlLiveFrame(
   // would admit every lane's frames. Its first picture comes from the seed.
   // The pin goes with the hold: a lane on another machine has its frames read
   // from there while held. Keyed on the pin's key, never the pin object.
-  const holdLaneId = seed?.laneId ?? null;
+  // Release the hold while parked so background tabs do not keep CDP
+  // screencast encoding or remote WAN frame polling alive.
+  const holdLaneId = parked ? null : (seed?.laneId ?? null);
   const holdPinRef = seed?.runtimePinRef ?? null;
   const holdPinKey = holdPinRef?.current?.key ?? null;
   useEffect(

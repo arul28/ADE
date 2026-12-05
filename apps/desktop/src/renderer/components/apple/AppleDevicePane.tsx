@@ -240,8 +240,8 @@ function AppleDevicePaneOnMachine({
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [screenshotPending, setScreenshotPending] = useState(false);
   const [bodyWidth, setBodyWidth] = useState(720);
-  // The pane stops the stream when the PANE is off screen, not the window.
-  const hidden = usePaneOffScreen(bodyRef);
+  // The pane stops the stream when the PANE is off screen or parked in a hidden tab, not the window.
+  const hidden = usePaneOffScreen(bodyRef, { parked: true });
 
   const {
     status,

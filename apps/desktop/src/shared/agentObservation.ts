@@ -193,8 +193,11 @@ export function keyEventsForAgentInput(input: string): {
 export const AGENT_DOM_COLLECTOR_FUNCTION = String.raw`
 function(inputArg) {
   const input = inputArg && typeof inputArg === "object" ? inputArg : {};
-  const maxElements = Math.max(1, Math.min(200, Number(input.maxElements) || 80));
   const locate = input.locate && typeof input.locate === "object" ? input.locate : null;
+  if (input.readyState === true && !locate) {
+    return { readyState: document.readyState };
+  }
+  const maxElements = Math.max(1, Math.min(200, Number(input.maxElements) || 80));
   const shouldFocus = input.focus === true;
   const shouldSelect = input.select === true;
   const shouldClear = input.clear === true;
@@ -472,14 +475,17 @@ function(inputArg) {
     for (const ctx of contexts) {
       for (const raw of Array.from(ctx.root.querySelectorAll(interactiveSelector))) {
         const node = actionableElement(raw);
-        if (!node || seen.has(node) || !isDisplayed(node, ctx) || !intersectsViewport(node, ctx)) continue;
+        if (!node || seen.has(node) || !isDisplayed(node, ctx)) continue;
+        const rect = rectFor(node, ctx);
+        if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+        if (rect.bottom < 0 || rect.right < 0 || rect.top > window.innerHeight || rect.left > window.innerWidth) continue;
         seen.add(node);
-        elements.push({ node, ctx });
+        elements.push({ node, ctx, rect });
       }
     }
     elements.sort((a, b) => {
-      const ar = rectFor(a.node, a.ctx);
-      const br = rectFor(b.node, b.ctx);
+      const ar = a.rect;
+      const br = b.rect;
       if (!ar || !br) return 0;
       return ar.top - br.top || ar.left - br.left || ar.width * ar.height - br.width * br.height;
     });

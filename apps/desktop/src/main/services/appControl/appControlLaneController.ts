@@ -1638,7 +1638,7 @@ export function createAppControlLaneController(context: AppControlLaneController
       const devicePixelRatio = typeof meta.pageScaleFactor === "number" && meta.pageScaleFactor > 0
         ? meta.pageScaleFactor
         : scaleX || 1;
-      const frame: AppControlScreencastFrame = {
+      const frame: AppControlScreencastFrame = Object.freeze({
         sessionId,
         laneId,
         cdpTargetId: targetId,
@@ -1658,7 +1658,7 @@ export function createAppControlLaneController(context: AppControlLaneController
         capturedAt: typeof meta.timestamp === "number"
           ? new Date(meta.timestamp * 1000).toISOString()
           : nowIso(),
-      };
+      });
       lastScreencastFrame = frame;
       emit({ type: "frame", frame });
       const ack = typeof record.sessionId === "number" ? record.sessionId : null;
@@ -2565,7 +2565,7 @@ export function createAppControlLaneController(context: AppControlLaneController
           const viewportHeight = typeof cssHeight === "number" && cssHeight > 0 ? Math.round(cssHeight) : dimensions.height;
           const scaleX = dimensions.width / viewportWidth;
           const scaleY = dimensions.height / viewportHeight;
-          const frame: AppControlScreencastFrame = {
+          const frame: AppControlScreencastFrame = Object.freeze({
             sessionId: connected.id,
             laneId,
             cdpTargetId: connected.cdpTargetId,
@@ -2580,7 +2580,7 @@ export function createAppControlLaneController(context: AppControlLaneController
             scaleX,
             scaleY,
             capturedAt: nowIso(),
-          };
+          });
           // Kept only while the lane streams: a paused lane's capture would be
           // served to the next screenshot as if it were the app as it is now.
           if (screencastStreaming) lastScreencastFrame = frame;

@@ -4208,3 +4208,35 @@ Measured on macOS (`perf/perf-cloud-lifecycle` vs base `cf8bfbda19`) with the de
 | Tunnel-relay wake-to-connect handoff (`?ready=2&waitMs=25000`) | `relay.workerd.test.ts` + desktop `connectWokenMachine` | 1.5 s polling loop (10–30 Worker/DO calls over 15–45 s wake + up to 1.5 s tail wait) | **1 hibernatable WS + instant push on host connect (~0 ms tail delay)** | 6–15× fewer Worker/DO requests during wake |
 
 Key changes: batched/overlapped D1 and R2 paths across `credits.ts`, `routes.ts`, `idleCleanup.ts`, `macDrives.ts`, `macProvider.ts` (per-account serial, cross-account 4-way), `launches.ts`, `chatMessages.ts` (concurrency-2 attachment copy + stream cancel), `forkCapsules.ts`, `laneBackups.ts`, `chats.ts` (budget-aware batching), `sessionCopies.ts`, `gitSummaries.ts`, `moves.ts`, `cron.ts` (bounded concurrency + memoized `computersInJobs`), `storageSweeps.ts`, `phones.ts`, `phoneNomac.ts`, `phoneRevyl.ts`, and `phoneViewerPage.ts` (250 ms post-non-host ICE settle); shared `runWithConcurrency` + `cachedHmacSha256Key`; eliminated 2–5 s post-approval sleep and overlapped `afterJoin` with clone in `cloudBootLaunch.ts`; bounded concurrency + mtime pre-stat skipping in `cloudLaneBackup.ts`, `cloudChatRestore.ts`, `cloudRestSave.ts`, `cloudChatUploader.ts`, and `cloudSleep.ts`; reduced startup forks/redundant version probes in `ade-entrypoint.sh` and Mac `supervise.sh`/`update.sh`; cached HMAC keys in `relayShared.ts`, batched `storage.get`/`put` in `mcpAccountObject.ts`, race-safe cached DO alarm reads and hibernatable `?ready=2&waitMs=<ms>` wake-handoff in `tunnelDo.ts` wired into desktop `syncRuntimeTransport.ts` / `pairedRuntimeBootstrap.ts` / `remoteConnectionPool.ts` / `remoteConnectionService.ts`.
+
+## Tools & streaming performance pass (2026-12-05)
+
+Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.3.0), comparing branch base `main` (`cf8bfbda19`) against `perf/perf-tools-streaming` under identical isolated conditions (`no-github.cjs` and `no-agents.cjs`). Ceilings are unchanged.
+
+### PTY, Built-in Browser, Simulators & App Control (`scripts/perf/service/`)
+
+| Metric | How | Before (`cf8bfbda19`) | After (`perf/perf-tools-streaming`) |
+| --- | --- | ---: | ---: |
+| `SupervisedPtyHost` 4 MB build flood: IPC chunks / wall time | `pty-streaming.bench.mts` | 4,652 chunks / 146.42 ms | **129 chunks (-97.2%, 36× fewer) / 143.14 ms** |
+| `SupervisedPtyHost` interactive single-keystroke echo (p50 / p95) | same | 0.38 / 0.75 ms | **0.41 / 0.77 ms** (0 ms added echo delay) |
+| `derivePreviewFromChunk` 4 MB ANSI flood | same | 106.73 ms | **29.92 ms (3.6× faster, -72.0%)** |
+| `detectDevServersInChunk` + OSC 133 scan (4 MB flood) | same | 10.37 ms | **0.44 ms (23.6× faster, -95.8%)** |
+| Static built-in browser preview stream (12 FPS × 3 s): emitted frames / payload | `browser-simulator-hotpaths.bench.mts` | 18 frames / 844.2 KB | **1 frame / 46.9 KB (-94.4%)** |
+| `AGENT_DOM_COLLECTOR_FUNCTION` `readyState` (200 calls): time / DOM queries | same | 21.72 ms / 600 queries | **0.02 ms / 0 queries (~1,086× faster)** |
+| `splitAppleStreamRecords` (30,000 frames) | same | 13.77 ms | **12.54 ms (-8.9%)** |
+| `AdeStartedEmulators.owns()` (500 lookups) | same | 6.59 ms | **1.85 ms (3.6× faster, -71.9%)** |
+| Apple stream relay pacing (`1 Mb/s 40 ms` / `5 Mb/s 20 ms` / Wi-Fi stall, 8 s) | `apple-stream-pacing.bench.mts` | — | **p50 51 / 30 / 9 ms; 60.3 / 60.8 fps; 0 undecodable** |
+
+### Remote cross-machine PTY streaming across simulated WAN RTT (`scripts/perf/net/tools-streaming-rtt.bench.mts`)
+
+Isolated `sync: on` host brain (`measure-brain.mjs`, `no-github.cjs`, `no-agents.cjs`, `guard-sync-port.cjs`) through `slow-proxy.mjs` across `0 / 40 / 120 / 220 ms` RTT (2 MB remote PTY flood + concurrent `session.get` RPC + 12-sample interactive keystroke echo):
+
+| Profile | Metric | Before (`cf8bfbda19`) | After (`perf/perf-tools-streaming`) |
+| --- | --- | ---: | ---: |
+| `local0` (0 ms RTT) | Interactive keystroke echo p50 | 11.8 ms | **1.8 ms (-84.7%, -10.0 ms)** |
+| `lan40` (40 ms RTT) | Interactive keystroke echo p50 | 55.4 ms | **44.9 ms (-19.0%, -10.5 ms)** |
+| `relay120` (120 ms RTT) | Interactive keystroke echo p50 | 134.9 ms | **126.0 ms (-8.9 ms)** |
+| `relay120` (120 ms RTT) | 2 MB flood wall / concurrent `session.get` RPC p50 | 287 ms / 162.8 ms | **262 ms (-8.7%) / 132.8 ms (-18.4%)** |
+| `cloud220` (220 ms RTT) | Interactive keystroke echo p50 | 234.6 ms | **226.6 ms (-8.0 ms)** |
+
+Key changes: leading-edge interactive flush + bounded burst coalescing (`6 ms` / `32 KiB`) in `ptyHostWorker.ts` and `ptyService.ts` (preserving `writeTerminal`'s 8 ms batch contract and all 13 CLI provider turn-state / OSC 7501 signals); fast-ignore SGR and backwards-scan multi-line plain/SGR bursts in `terminalPreview.ts`; fast pre-checks in `terminalSessionSignals.ts`, `devServerRegistry.ts`, and `ptyService.ts` OSC title extraction; allocation-free `visiblePlainScreenText` (`line.translateToString(true)`) across all 5 screen readers; async coalesced `writeTerminalSnapshotAsync` and in-memory `previewTerminal` fast-path; O(1) running char counter in `terminalWatchService.ts`; `pendingTerminalSnapshots` guard in `syncTerminalStreams.ts`; `ptyDataFilter` push filtering wired into `localRuntimeConnectionPool.ts` + `runtimeBridge.ts` + `ptyDataSubscriptions.ts`; leading-edge keystroke flush, `PARKED_WEBGL_RELEASE_MS` (30 s) WebGL release/reclaim, and removal of redundant `forcePtyResize` storms in `TerminalView.tsx`; frame dedup in `builtInBrowserPreviewStream.ts` and suppression of local IPC broadcast when only `"remote"` watches in `builtInBrowserTabCapabilities.ts`; `preload.ts` keeping `builtInBrowserStatusCache` warm on `preview-frame`; `readyState` fast-path + cached sort rects in `agentObservation.ts`; grace-only background throttling and rAF-coalesced inspect overlay in `builtInBrowserService.ts`; parked-surface gating on `useNativeBrowserViewBounds.ts`, `RemoteBrowserTabs.tsx`, `AppleDevicePane.tsx`, `AndroidDevicePane.tsx`, `Device3DView.tsx`, `useAppControlLiveFrame.ts`, and `ChatAppControlPanel.tsx`; async `pruneReceivedFilesAsync` in `remoteBrowserReceivedFiles.ts`; coalesced upstream `{ t: "ack", n }` frames in `h264StreamPlayer.ts`; O(1) cursor queue in `appleStreamPacing.ts` and single-`DataView` zero-copy framing in `appleStreamRelay.ts`; frozen-object WeakMap ETag caching in `conditionalActionResult.ts` + `appControlLaneController.ts`; stat-memoized `AdeStartedEmulators.load()` in `androidEmulatorProcess.ts`; async `deliverShot` in `captureHelper.ts`; and `execFileOffThread` Windows parity in `androidSdk.ts`, `androidDemoRecording.ts`, and `proofPlayableVideo.ts`.

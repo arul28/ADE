@@ -136,7 +136,10 @@ export async function pushRemotePtyDataFilters(
   const settling: Promise<void>[] = [];
   for (const entry of [...entries]) {
     const applied = entry.filter.onChange?.(ptyIds)?.catch(() => {});
-    if (entry.bindingKey !== settleBindingKey) continue;
+    const shouldSettle = settleBindingKey !== null
+      ? entry.bindingKey === settleBindingKey
+      : entry.bindingKey.startsWith("local:");
+    if (!shouldSettle) continue;
     settling.push(applied ?? entry.filter.ready);
   }
   if (!settling.length) return;

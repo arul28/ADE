@@ -98,7 +98,9 @@ function scanEscape(input: string, start: number): EscapeScan {
     if (i >= input.length) return { kind: "incomplete" };
     const finalCode = input.charCodeAt(i);
     const length = i + 1 - start;
-    if (finalCode < FINAL_MIN || finalCode > FINAL_MAX) return { kind: "ignored", length };
+    // SGR ('m') only changes text styling and never moves the cursor or alters
+    // cells, so ignore it here without slicing params or allocating arrays.
+    if (finalCode === 0x6d || finalCode < FINAL_MIN || finalCode > FINAL_MAX) return { kind: "ignored", length };
     return { kind: "csi", length, params: input.slice(start + 2, paramsEnd), final: input[i] ?? "" };
   }
 
@@ -252,6 +254,119 @@ export function derivePreviewFromChunk(args: {
   };
 
   const input = `${previousCursor?.pending ?? ""}${args.chunk ?? ""}`;
+
+  // Fast path for multi-line plain/SGR-only bursts (build logs, `seq`, test output):
+  // when no absolute row is tracked and no multi-line string escape (OSC/APC/DCS/PM)
+  // is present, each `\n` resets `cells` and `col = 0`, so walking backwards from
+  // the last `\n` until we find one previewable line produces the exact same
+  // `nextLine`, `preview`, `col`, and `pending` in O(last line) instead of O(chunk).
+  if (
+    row === null
+    && input.length >= 256
+    && !input.includes("\u001b]")
+    && !input.includes("\u001b_")
+    && !input.includes("\u001bP")
+    && !input.includes("\u001b^")
+  ) {
+    const lastNl = input.lastIndexOf("\n");
+    if (lastNl > 0) {
+      const parseSgrOnlyRange = (
+        start: number,
+        end: number,
+        allowTrailingIncomplete: boolean,
+      ): { ok: true; text: string; col: number; pending: string } | { ok: false } => {
+        const lineCells: string[] = [];
+        let lineCol = 0;
+        let linePending = "";
+        for (let idx = start; idx < end; idx += 1) {
+          const ch = input[idx]!;
+          if (ch === "\u001b") {
+            const scan = scanEscape(input, idx);
+            if (scan.kind === "incomplete") {
+              if (!allowTrailingIncomplete) return { ok: false };
+              linePending = input.slice(idx);
+              break;
+            }
+            if (scan.kind === "csi") return { ok: false };
+            idx += scan.length - 1;
+            continue;
+          }
+          if (ch === "\r") {
+            lineCol = 0;
+            continue;
+          }
+          if (ch === "\b") {
+            lineCol = clampCol(lineCol - 1);
+            continue;
+          }
+          if (ch === "\t") {
+            lineCol = clampCol(lineCol + 8 - (lineCol % 8));
+            continue;
+          }
+          const code = ch.charCodeAt(0);
+          if (code < 0x20 || code === 0x7f) continue;
+          if (lineCol < MAX_LINE_CELLS) {
+            while (lineCells.length < lineCol) lineCells.push(" ");
+            lineCells[lineCol] = ch;
+          }
+          lineCol = clampCol(lineCol + 1);
+        }
+        return { ok: true, text: lineCells.join(""), col: lineCol, pending: linePending };
+      };
+
+      const tail = parseSgrOnlyRange(lastNl + 1, input.length, true);
+      if (tail.ok) {
+        let fastPreview: string | null = null;
+        const tailNorm = normalizePreviewLine(tail.text);
+        if (previewable(tailNorm)) {
+          fastPreview = tailNorm;
+        } else {
+          let cursorEnd = lastNl;
+          let aborted = false;
+          while (cursorEnd > 0) {
+            const prevNl = input.lastIndexOf("\n", cursorEnd - 1);
+            const lineStart = prevNl + 1;
+            // The very first line in `input` may continue `args.previousLine`;
+            // if we reach it without finding a previewable line, fall back to
+            // the full forward pass so `previousLine` is merged accurately.
+            if (prevNl < 0) {
+              aborted = true;
+              break;
+            }
+            const parsed = parseSgrOnlyRange(lineStart, cursorEnd, false);
+            if (!parsed.ok) {
+              aborted = true;
+              break;
+            }
+            const norm = normalizePreviewLine(parsed.text);
+            if (previewable(norm)) {
+              fastPreview = norm;
+              break;
+            }
+            cursorEnd = prevNl;
+          }
+          if (aborted) fastPreview = null;
+        }
+        if (fastPreview !== null) {
+          let fastPending = tail.pending;
+          if (fastPending.length > MAX_PENDING_CHARS) {
+            const pendingTail = fastPending.slice(-MAX_PENDING_CHARS);
+            const escAt = pendingTail.lastIndexOf("\u001b");
+            fastPending = escAt === -1 ? "" : pendingTail.slice(escAt);
+          }
+          if (fastPreview.length > maxChars) {
+            fastPreview = `${fastPreview.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+          }
+          return {
+            nextLine: tail.text,
+            preview: fastPreview,
+            nextCursor: { col: clampCol(tail.col), row: null, pending: fastPending },
+          };
+        }
+      }
+    }
+  }
+
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i] ?? "";
     if (ch === "\u001b") {

@@ -58,6 +58,18 @@ type HostMessage = SpawnMessage | WriteMessage | ResizeMessage | KillMessage | F
  */
 const PTY_HOST_UNACKED_HIGH_CHARS = 256 * 1024;
 const PTY_HOST_UNACKED_LOW_CHARS = 64 * 1024;
+/**
+ * Burst coalescing across the worker IPC boundary. Under noisy output (build
+ * logs, ConPTY floods) node-pty emits thousands of tiny reads per second;
+ * coalescing bursts into <= 32 KiB / 6 ms frames cuts IPC traffic by ~10-50x
+ * while leading-edge flushes keep interactive single-keystroke echo at 0 ms
+ * added delay.
+ */
+const PTY_HOST_COALESCE_MS = 6;
+const PTY_HOST_COALESCE_MAX_CHARS = 32 * 1024;
+const PTY_HOST_LEADING_FLUSH_QUIET_MS = 12;
+const PTY_HOST_LEADING_FLUSH_MAX_CHARS = 4 * 1024;
+const PTY_HOST_INTERACTIVE_WRITE_WINDOW_MS = 100;
 
 type FlowState = {
   unackedChars: number;
@@ -65,10 +77,40 @@ type FlowState = {
   /** The parent asked for a pause (its own client is behind, a transcript rollover). */
   parentPaused: boolean;
   paused: boolean;
+  pendingChunks: string[];
+  pendingChars: number;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  lastSendAt: number;
+  lastWriteAt: number;
 };
 
 const ptys = new Map<string, IPty>();
 const flow = new Map<string, FlowState>();
+
+function clearPendingFlush(state: FlowState): void {
+  if (state.flushTimer) {
+    clearTimeout(state.flushTimer);
+    state.flushTimer = null;
+  }
+}
+
+function flushBufferedOutput(ptyId: string, state: FlowState): void {
+  clearPendingFlush(state);
+  if (state.pendingChunks.length === 0) return;
+  const data = state.pendingChunks.length === 1
+    ? state.pendingChunks[0]!
+    : state.pendingChunks.join("");
+  state.pendingChunks.length = 0;
+  state.pendingChars = 0;
+  if (!data) return;
+  state.lastSendAt = Date.now();
+  send({ type: "data", ptyId, data });
+  state.unackedChars += data.length;
+  if (!state.ackPaused && state.unackedChars > PTY_HOST_UNACKED_HIGH_CHARS) {
+    state.ackPaused = true;
+    applyFlow(ptyId);
+  }
+}
 
 /** node-pty on Windows rejects any signal; its no-argument kill() ends the process. */
 function killPty(pty: IPty, signal?: string): void {
@@ -161,6 +203,8 @@ function reportTreeKill(ptyId: string, status: number | null, stderr: string, er
 function disposePty(ptyId: string, signal?: string, { sync = false }: { sync?: boolean } = {}): void {
   const pty = ptys.get(ptyId);
   if (!pty) return;
+  const existingState = flow.get(ptyId);
+  if (existingState) clearPendingFlush(existingState);
   resumeForExit(ptyId, pty);
   ptys.delete(ptyId);
   flow.delete(ptyId);
@@ -195,17 +239,66 @@ function handleMessage(message: HostMessage): void {
     try {
       const pty = nodePty.spawn(message.command, message.args as string[] | string, message.options);
       ptys.set(message.ptyId, pty);
-      const state: FlowState = { unackedChars: 0, ackPaused: false, parentPaused: false, paused: false };
+      const state: FlowState = {
+        unackedChars: 0,
+        ackPaused: false,
+        parentPaused: false,
+        paused: false,
+        pendingChunks: [],
+        pendingChars: 0,
+        flushTimer: null,
+        lastSendAt: 0,
+        lastWriteAt: 0,
+      };
       flow.set(message.ptyId, state);
       pty.onData((data) => {
-        send({ type: "data", ptyId: message.ptyId, data });
-        state.unackedChars += data.length;
-        if (!state.ackPaused && state.unackedChars > PTY_HOST_UNACKED_HIGH_CHARS) {
-          state.ackPaused = true;
-          applyFlow(message.ptyId);
+        if (!data) return;
+        const now = Date.now();
+        // Leading-edge immediate flush for interactive keystrokes, OSC 7501
+        // turn/probe signals, and the first small chunk after a quiet gap so
+        // typing echo pays 0 ms added latency. Subsequent burst chunks coalesce
+        // into <= 32 KiB / 6 ms frames to slash IPC overhead on noisy output.
+        const isImmediate =
+          (state.pendingChunks.length === 0
+            && data.length <= PTY_HOST_LEADING_FLUSH_MAX_CHARS
+            && (now - state.lastSendAt >= PTY_HOST_LEADING_FLUSH_QUIET_MS
+              || now - state.lastWriteAt <= PTY_HOST_INTERACTIVE_WRITE_WINDOW_MS))
+          || data.includes("\x1b]7501;");
+        if (isImmediate) {
+          if (state.pendingChunks.length > 0) {
+            state.pendingChunks.push(data);
+            state.pendingChars += data.length;
+            flushBufferedOutput(message.ptyId, state);
+            return;
+          }
+          state.lastSendAt = now;
+          send({ type: "data", ptyId: message.ptyId, data });
+          state.unackedChars += data.length;
+          if (!state.ackPaused && state.unackedChars > PTY_HOST_UNACKED_HIGH_CHARS) {
+            state.ackPaused = true;
+            applyFlow(message.ptyId);
+          }
+          return;
+        }
+        state.pendingChunks.push(data);
+        state.pendingChars += data.length;
+        if (
+          state.pendingChars >= PTY_HOST_COALESCE_MAX_CHARS
+          || (!state.ackPaused && state.unackedChars + state.pendingChars > PTY_HOST_UNACKED_HIGH_CHARS)
+        ) {
+          flushBufferedOutput(message.ptyId, state);
+          return;
+        }
+        if (!state.flushTimer) {
+          state.flushTimer = setTimeout(() => {
+            state.flushTimer = null;
+            flushBufferedOutput(message.ptyId, state);
+          }, PTY_HOST_COALESCE_MS);
         }
       });
       pty.onExit((event) => {
+        flushBufferedOutput(message.ptyId, state);
+        clearPendingFlush(state);
         ptys.delete(message.ptyId);
         flow.delete(message.ptyId);
         send({
@@ -240,6 +333,8 @@ function handleMessage(message: HostMessage): void {
 
   try {
     if (message.type === "write") {
+      const state = flow.get(message.ptyId);
+      if (state) state.lastWriteAt = Date.now();
       pty.write(message.data);
     } else if (message.type === "resize") {
       pty.resize(message.cols, message.rows);

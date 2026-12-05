@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
 import type {
   AndroidAcceleration,
   AndroidSdkSource,
@@ -311,6 +312,18 @@ const ACCEL_TRANSIENT_TTL_MS = 30_000;
 const ACCEL_CHECK_TIMEOUT_MS = 20_000;
 
 function runAccelCheck(emulatorPath: string): Promise<AccelCheckResult> {
+  if (offThreadSpawnEnabled()) {
+    return execFileOffThread(emulatorPath, ["-accel-check"], {
+      encoding: "utf8",
+      timeoutMs: ACCEL_CHECK_TIMEOUT_MS,
+    }).then((res) => {
+      if (res.error || res.exitCode === null) {
+        const message = res.error?.message ?? (res.timedOut ? "timed out" : "process exited without a code");
+        return { value: { kind: null, usable: false, detail: `emulator -accel-check did not run: ${message}` }, transient: true };
+      }
+      return { value: parseAccelCheck(`${res.stdout}\n${res.stderr}`, res.exitCode), transient: false };
+    });
+  }
   return new Promise<AccelCheckResult>((resolve) => {
     execFile(emulatorPath, ["-accel-check"], { timeout: ACCEL_CHECK_TIMEOUT_MS, windowsHide: true }, (error, stdout, stderr) => {
       // A numeric code is the emulator's own exit; anything else (killed on

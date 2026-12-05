@@ -303,7 +303,7 @@ export function createSyncTerminalStreams<P extends SyncTerminalStreamPeer>(ctx:
 
   function deliverData(peer: P, payload: SyncTerminalDataPayload): void {
     if (!ctx.isPeerReceiving(peer) || !peer.subscribedSessionIds.has(payload.sessionId)) return;
-    if (enqueueTerminalSnapshotEvent(peer, payload.sessionId, {
+    if (peer.pendingTerminalSnapshots.has(payload.sessionId) && enqueueTerminalSnapshotEvent(peer, payload.sessionId, {
       kind: "data",
       payload,
       byteLength: Buffer.byteLength(payload.data, "utf8"),

@@ -196,6 +196,7 @@ type CachedRuntime = {
   inputWriteChunks: string[];
   inputWriteBytes: number;
   inputFlushTimer: ReturnType<typeof setTimeout> | null;
+  lastInputFlushAt: number;
   pasteWriteInFlight: boolean;
   deferredInputDuringPasteWrite: DeferredInputDuringPasteWrite[];
   liveStreamPaused: boolean;
@@ -1491,7 +1492,15 @@ function enqueuePtyInput(runtime: CachedRuntime, data: string) {
   runtime.typeAhead?.noteInput(data);
   runtime.inputWriteChunks.push(data);
   runtime.inputWriteBytes += data.length;
-  if (shouldFlushPtyInputImmediately(data) || runtime.inputWriteBytes >= MAX_PTY_INPUT_BATCH_BYTES) {
+  const now = Date.now();
+  // Leading-edge flush: emit the first keystroke immediately (0 ms local/remote
+  // echo delay) when idle, while coalescing rapid typing bursts within 16 ms.
+  if (
+    shouldFlushPtyInputImmediately(data)
+    || runtime.inputWriteBytes >= MAX_PTY_INPUT_BATCH_BYTES
+    || (!runtime.inputFlushTimer && now - runtime.lastInputFlushAt >= PTY_INPUT_BATCH_MS)
+  ) {
+    runtime.lastInputFlushAt = now;
     flushPendingPtyInput(runtime);
     return;
   }
@@ -1499,6 +1508,7 @@ function enqueuePtyInput(runtime: CachedRuntime, data: string) {
 }
 
 function updateTerminalInputModes(runtime: CachedRuntime, data: string): void {
+  if (!data.includes("\x1b[?")) return;
   for (const match of data.matchAll(/\x1b\[\?([0-9;]+)([hl])/g)) {
     const action = match[2];
     for (const rawParam of match[1].split(";")) {
@@ -1972,7 +1982,7 @@ function flushFrameWriteChunksSync(runtime: CachedRuntime) {
   try {
     if (deferred) writeTerminalHistory(runtime, merged);
     else runtime.term.write(merged);
-    if (hasRenderableTerminalText(merged)) {
+    if (!runtime.hasAppliedTerminalContent && hasRenderableTerminalText(merged)) {
       runtime.hasAppliedTerminalContent = true;
     }
     scheduleVisibleFrameRefresh(runtime, { scrollToBottom: followOutput });
@@ -2270,7 +2280,7 @@ function handleRuntimePtyData(runtime: CachedRuntime, ev: PtyDataEvent) {
       runtime.pendingHydrationBytes -= dropped?.length ?? 0;
       incrementHealth(runtime, "droppedChunks");
     }
-    if (hasRenderableTerminalText(ev.data)) {
+    if (!runtime.displayedLiveDataBeforeHydration && hasRenderableTerminalText(ev.data)) {
       runtime.displayedLiveDataBeforeHydration = true;
       if (runtime.visible && runtime.active && !terminalShowsRenderableText(runtime)) {
         scheduleHydrationBackfill(runtime, {
@@ -3060,7 +3070,7 @@ function scheduleParkedWebglRelease(runtime: CachedRuntime): void {
   if (runtime.renderer !== "webgl") return;
   runtime.webglReleaseTimer = setTimeout(() => {
     runtime.webglReleaseTimer = null;
-    if (runtime.disposed || runtime.refs > 0 || runtime.renderer !== "webgl") return;
+    if (runtime.disposed || (runtime.refs > 0 && runtime.visible) || runtime.renderer !== "webgl") return;
     runtime.webglReleasedWhileParked = true;
     void setRenderer(runtime, "dom");
   }, PARKED_WEBGL_RELEASE_MS);
@@ -3293,6 +3303,7 @@ function createRuntime(args: {
     inputWriteChunks: [],
     inputWriteBytes: 0,
     inputFlushTimer: null,
+    lastInputFlushAt: 0,
     pasteWriteInFlight: false,
     deferredInputDuringPasteWrite: [],
     liveStreamPaused: false,
@@ -3873,7 +3884,7 @@ export function TerminalView({
     const intObs = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (entry.isIntersecting) {
-          requestAnimationFrame(() => schedule(true));
+          requestAnimationFrame(() => schedule(false));
         }
       }
     });
@@ -3882,13 +3893,13 @@ export function TerminalView({
     const onVisibilityChange = () => {
       if (document.hidden) return;
       clearTextureAtlas(runtime);
-      requestAnimationFrame(() => schedule(true));
+      requestAnimationFrame(() => schedule(false));
     };
     const onWindowFocus = () => {
-      requestAnimationFrame(() => schedule(true));
+      requestAnimationFrame(() => schedule(false));
     };
     const onWindowResize = () => {
-      requestAnimationFrame(() => schedule(true));
+      requestAnimationFrame(() => schedule(false));
     };
     const onWorkSurfaceRevealed = () => {
       if (!mountConfigRef.current.isVisible) return;
@@ -4059,6 +4070,7 @@ export function TerminalView({
     }
 
     if (isVisible) {
+      reclaimParkedWebgl(runtime);
       const redraw = () => {
         requestAnimationFrame(() => {
           scheduleFit(runtime, false);
@@ -4069,7 +4081,6 @@ export function TerminalView({
           }
         });
       };
-      clearTextureAtlas(runtime);
       flushPendingFrameWrites(runtime);
       if (runtime.active && runtime.displayedLiveDataBeforeHydration && !terminalShowsRenderableText(runtime)) {
         scheduleHydrationBackfill(runtime, {
@@ -4079,6 +4090,8 @@ export function TerminalView({
         });
       }
       redraw();
+    } else {
+      scheduleParkedWebglRelease(runtime);
     }
 
     if (!isActive) {
@@ -4104,7 +4117,7 @@ export function TerminalView({
         preferences: resolvedPreferences,
       });
       clearTextureAtlas(runtime);
-      scheduleFit(runtime, true);
+      scheduleFit(runtime, false);
     });
     return () => cancelAnimationFrame(id);
   }, [runtimeProjectRoot, resolvedPreferences, sessionId, termTheme]);
@@ -4116,7 +4129,6 @@ export function TerminalView({
     if (!runtime || runtime.disposed) return;
 
     const raf = requestAnimationFrame(() => {
-      clearTextureAtlas(runtime);
       doFit(runtime, true);
       if (isVisible) {
         try {
@@ -4128,11 +4140,10 @@ export function TerminalView({
       }
     });
 
-    // Second settle pass after CSS transitions complete
+    // Second settle pass after CSS transitions complete (only sends PTY resize if dims changed)
     const timer = setTimeout(() => {
       if (runtime.disposed) return;
-      clearTextureAtlas(runtime);
-      doFit(runtime, true);
+      doFit(runtime, false);
       if (isVisible) {
         try {
           runtime.term.focus();
