@@ -8568,6 +8568,37 @@ describe("per-account quota attribution", () => {
         await pollDuringRead;
         expect(brokenFlag).toBe(true);
         expect(svcN.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+
+        // O. An unbound (`null`) auth failure must NOT be bound by a background poll merely
+        // reading a freshly signed-in token B (e.g. when the poll hits 503/429), so the
+        // `afterLogin: true` recheck still clears `signed_out` for token B.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        mockState.securityExitCode = 44;
+        mockState.securitySecretExitCode = 44;
+        // Auth failure before any token baseline was ever recorded (`runtimeAuthFailedTokens` -> null).
+        reportProviderAccountAuthFailure("claude", "work");
+        expect(brokenFlag).toBe(true);
+        // User completes sign-in with token B, then a background poll reads B and gets HTTP 503.
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "fresh-after-null-failure", refreshToken: "ref-o", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        vi.stubGlobal("fetch", vi.fn(async () => ({
+          ok: false,
+          status: 503,
+          headers: { get: () => null },
+          json: async () => ({}),
+        })));
+        const svcO = makeSvc();
+        services.push(svcO);
+        await svcO.forceRefresh({ allowInteractiveAuth: false });
+        expect(brokenFlag).toBe(true);
+        // Now the finished login's `afterLogin: true` recheck MUST still clear `signed_out`!
+        const restoredAfterBgRead = await recheckSignedOutLogins({ provider: "claude", instanceId: "work", afterLogin: true });
+        expect(restoredAfterBgRead).toEqual(["work"]);
+        expect(brokenFlag).toBe(false);
+        expect(svcO.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
       } finally {
         listSpy.mockRestore();
         getSpy.mockRestore();

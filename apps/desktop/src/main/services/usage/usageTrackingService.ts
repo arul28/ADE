@@ -1722,9 +1722,10 @@ async function pollClaudeInstance(
     && (accountRecoveryRevisions.get(accountId) ?? 0) === readRecoveryRev;
   if (login.state === "ok" && readStateStillCurrent) {
     lastSeenClaudeTokens.set(accountId, login.credentials.accessToken);
-    if (runtimeAuthFailedTokens.has(accountId) && runtimeAuthFailedTokens.get(accountId) === null) {
-      runtimeAuthFailedTokens.set(accountId, login.credentials.accessToken);
-    }
+    // Keep an unbound (`null`) runtime auth failure record unbound on a mere
+    // read: only an actual rejection (HTTP 401 / confirmed CLI auth error) or
+    // non-afterLogin recheck may bind it, so a background poll that reads a
+    // freshly signed-in token before hitting 429/5xx never blocks `afterLogin`.
   }
   const hasRuntimeAuthFailure = runtimeAuthFailedTokens.has(accountId);
   // On macOS the login lives in the Keychain. A read that skipped it saw only
