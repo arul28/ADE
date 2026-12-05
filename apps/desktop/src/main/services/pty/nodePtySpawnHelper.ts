@@ -15,9 +15,9 @@ export type NodePtySpawnHelperExecutableResult =
   | { status: "chmod_applied"; path: string }
   | { status: "failed"; path?: string; error: string };
 
-const requireFromRuntime = createRequire(
-  typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url),
-);
+const requireFromRuntime: NodeRequire = !process.env.VITEST && typeof require === "function"
+  ? require
+  : createRequire(typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url));
 
 function resolveNodePtyPrebuildDir(platform: NodeJS.Platform, arch: string): string | null {
   if (platform !== "darwin") return null;
@@ -32,6 +32,21 @@ function resolveNodePtyPackageRoot(): string | null {
   } catch {
     return null;
   }
+}
+
+function rewriteAsarUnpacked(filePath: string): string {
+  return filePath
+    .replace(/app\.asar(?!\.unpacked)/, "app.asar.unpacked")
+    .replace(/node_modules\.asar(?!\.unpacked)/, "node_modules.asar.unpacked");
+}
+
+function isRegularFile(stat: fs.Stats): boolean {
+  return typeof stat.isFile === "function" ? stat.isFile() : (stat.mode & 0o170000) !== 0o040000;
+}
+
+function isMissingPathError(err: unknown): boolean {
+  const code = err && typeof err === "object" && "code" in err ? (err as NodeJS.ErrnoException).code : undefined;
+  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 export function ensureNodePtySpawnHelperExecutable({
@@ -57,26 +72,55 @@ export function ensureNodePtySpawnHelperExecutable({
     return { status: "skipped", reason: "package_root_unresolved" };
   }
 
-  // Inside a packaged app the package resolves into app.asar, which holds no
-  // runnable file and can't be chmodded (ENOTDIR). node-pty itself spawns the
-  // unpacked copy, so that is the one to check: the same rewrite it makes.
-  const helperPath = path
-    .join(root, "prebuilds", prebuildDir, "spawn-helper")
-    .replace(/app\.asar(?!\.unpacked)/, "app.asar.unpacked")
-    .replace(/node_modules\.asar(?!\.unpacked)/, "node_modules.asar.unpacked");
-  try {
-    const stat = fs.statSync(helperPath);
-    const mode = typeof stat.mode === "number" ? stat.mode : 0;
-    if ((mode & 0o111) !== 0) {
-      return { status: "already_executable", path: helperPath };
+  // Match node-pty's native module search order (build/Release -> build/Debug
+  // -> prebuilds/<platform>-<arch>), applying the same app.asar.unpacked /
+  // node_modules.asar.unpacked rewrite node-pty uses when spawning spawn-helper.
+  // Repair every existing candidate helper so if an earlier addon (for example
+  // an Electron-built build/Release/pty.node under ordinary Node) fails to load
+  // and node-pty falls back to prebuilds/, that fallback helper is executable too.
+  const candidateDirs = [
+    path.join(root, "build", "Release"),
+    path.join(root, "build", "Debug"),
+    path.join(root, "prebuilds", prebuildDir),
+  ];
+
+  let firstChmodPath: string | null = null;
+  let firstExecutablePath: string | null = null;
+  let lastHelperPath = rewriteAsarUnpacked(path.join(root, "prebuilds", prebuildDir, "spawn-helper"));
+  let lastError = `ENOENT: no such file or directory, stat '${lastHelperPath}'`;
+  for (const dir of candidateDirs) {
+    const helperPath = rewriteAsarUnpacked(path.join(dir, "spawn-helper"));
+    lastHelperPath = helperPath;
+    try {
+      const stat = fs.statSync(helperPath);
+      if (!isRegularFile(stat)) {
+        continue;
+      }
+      const mode = typeof stat.mode === "number" ? stat.mode : 0;
+      if ((mode & 0o111) !== 0) {
+        firstExecutablePath ??= helperPath;
+      } else {
+        fs.chmodSync(helperPath, mode | 0o111);
+        firstChmodPath ??= helperPath;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (!isMissingPathError(err)) {
+        return { status: "failed", path: helperPath, error: lastError };
+      }
     }
-    fs.chmodSync(helperPath, mode | 0o111);
-    return { status: "chmod_applied", path: helperPath };
-  } catch (err) {
-    return {
-      status: "failed",
-      path: helperPath,
-      error: err instanceof Error ? err.message : String(err),
-    };
   }
+
+  if (firstChmodPath) {
+    return { status: "chmod_applied", path: firstChmodPath };
+  }
+  if (firstExecutablePath) {
+    return { status: "already_executable", path: firstExecutablePath };
+  }
+
+  return {
+    status: "failed",
+    path: lastHelperPath,
+    error: lastError,
+  };
 }

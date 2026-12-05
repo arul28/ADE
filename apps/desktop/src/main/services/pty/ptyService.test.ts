@@ -1565,6 +1565,78 @@ describe("ptyService", () => {
       expect(result).toEqual({ status: "skipped", reason: "non_darwin" });
       expect(mocks.chmodSync).not.toHaveBeenCalled();
     });
+
+    it("repairs source-built build/Release/spawn-helper beside pty.node when prebuilds are absent", () => {
+      const packageRoot = "/tmp/node-pty-source";
+      const addonPath = path.join(packageRoot, "build", "Release", "pty.node");
+      const helperPath = path.join(packageRoot, "build", "Release", "spawn-helper");
+      mocks.fileStats.set(addonPath, { size: 456, mode: 0o100755, isDirectory: false } as any);
+      mocks.fileStats.set(helperPath, { size: 123, mode: 0o100644, isDirectory: false } as any);
+      mocks.existsSyncResults.set(path.join(packageRoot, "prebuilds", "darwin-arm64", "spawn-helper"), false);
+
+      const result = ensureNodePtySpawnHelperExecutable({
+        packageRoot,
+        platform: "darwin",
+        arch: "arm64",
+      });
+
+      expect(result).toEqual({ status: "chmod_applied", path: helperPath });
+      expect(mocks.chmodSync).toHaveBeenCalledWith(helperPath, 0o100755);
+    });
+
+    it("rewrites app.asar to app.asar.unpacked for build/Release/spawn-helper", () => {
+      const packageRoot = "/Applications/ADE.app/Contents/Resources/app.asar/node_modules/node-pty";
+      const unpackedRoot = "/Applications/ADE.app/Contents/Resources/app.asar.unpacked/node_modules/node-pty";
+      const addonPath = path.join(unpackedRoot, "build", "Release", "pty.node");
+      const helperPath = path.join(unpackedRoot, "build", "Release", "spawn-helper");
+      mocks.fileStats.set(addonPath, { size: 456, mode: 0o100755, isDirectory: false } as any);
+      mocks.fileStats.set(helperPath, { size: 123, mode: 0o100755, isDirectory: false } as any);
+
+      const result = ensureNodePtySpawnHelperExecutable({
+        packageRoot,
+        platform: "darwin",
+        arch: "arm64",
+      });
+
+      expect(result).toEqual({ status: "already_executable", path: helperPath });
+      expect(mocks.chmodSync).not.toHaveBeenCalled();
+    });
+
+    it("falls through to prebuilds/darwin-x64/spawn-helper when build/Release has pty.node without spawn-helper", () => {
+      const packageRoot = "/tmp/node-pty-linux-host";
+      const addonPath = path.join(packageRoot, "build", "Release", "pty.node");
+      const missingSourceHelper = path.join(packageRoot, "build", "Release", "spawn-helper");
+      const prebuildHelper = path.join(packageRoot, "prebuilds", "darwin-x64", "spawn-helper");
+      mocks.fileStats.set(addonPath, { size: 456, mode: 0o100755, isDirectory: false } as any);
+      mocks.existsSyncResults.set(missingSourceHelper, false);
+      mocks.fileStats.set(prebuildHelper, { size: 123, mode: 0o100755, isDirectory: false } as any);
+
+      const result = ensureNodePtySpawnHelperExecutable({
+        packageRoot,
+        platform: "darwin",
+        arch: "x64",
+      });
+
+      expect(result).toEqual({ status: "already_executable", path: prebuildHelper });
+      expect(mocks.chmodSync).not.toHaveBeenCalled();
+    });
+
+    it("still repairs a non-executable prebuild spawn-helper when build/Release/spawn-helper is already executable", () => {
+      const packageRoot = "/tmp/node-pty-mixed";
+      const releaseHelper = path.join(packageRoot, "build", "Release", "spawn-helper");
+      const prebuildHelper = path.join(packageRoot, "prebuilds", "darwin-arm64", "spawn-helper");
+      mocks.fileStats.set(releaseHelper, { size: 123, mode: 0o100755, isDirectory: false } as any);
+      mocks.fileStats.set(prebuildHelper, { size: 123, mode: 0o100644, isDirectory: false } as any);
+
+      const result = ensureNodePtySpawnHelperExecutable({
+        packageRoot,
+        platform: "darwin",
+        arch: "arm64",
+      });
+
+      expect(result).toEqual({ status: "chmod_applied", path: prebuildHelper });
+      expect(mocks.chmodSync).toHaveBeenCalledWith(prebuildHelper, 0o100755);
+    });
   });
 
   describe("create", () => {

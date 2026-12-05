@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type * as Mp4MuxerModule from "mp4-muxer";
 import type * as NodeCronModule from "node-cron";
+import type * as NodePtyModule from "node-pty";
 import type * as YamlModule from "yaml";
 
 /*
@@ -49,6 +50,31 @@ export function loadNodeCron(): typeof NodeCronModule {
 export function loadMp4Muxer(): typeof Mp4MuxerModule {
   mp4MuxerModule ??= loadPackage("mp4-muxer") as typeof Mp4MuxerModule;
   return mp4MuxerModule;
+}
+
+/**
+ * node-pty, loaded on first use across every DAEX distribution.
+ *
+ * CommonJS bundles (Electron main, packaged `ade-cli/cli.cjs` resolving
+ * sidecar externals via `NODE_PATH`, standalone SEA binaries whose `require`
+ * is patched to `__adeSeaRequire`, and npm CJS) use `require("node-pty")`
+ * directly because Node's ESM `import()` ignores `NODE_PATH` and the SEA
+ * require hook. ESM dev/test runtimes (`tsx`, Vitest where `vi.mock("node-pty")`
+ * intercepts ESM imports) use `import("node-pty")`, falling back to
+ * `createRequire` if ESM cannot see a `NODE_PATH`-only sidecar.
+ */
+export async function loadNodePty(): Promise<typeof NodePtyModule> {
+  if (!process.env.VITEST && typeof require === "function") {
+    const loaded = require("node-pty") as typeof NodePtyModule & { default?: typeof NodePtyModule };
+    return loaded.default ?? loaded;
+  }
+  try {
+    const loaded = (await import("node-pty")) as typeof NodePtyModule & { default?: typeof NodePtyModule };
+    return loaded.default ?? loaded;
+  } catch {
+    const loaded = loadPackage("node-pty") as typeof NodePtyModule & { default?: typeof NodePtyModule };
+    return loaded.default ?? loaded;
+  }
 }
 
 type YamlFunctionName = "parse" | "stringify" | "parseDocument" | "isMap" | "isScalar";
