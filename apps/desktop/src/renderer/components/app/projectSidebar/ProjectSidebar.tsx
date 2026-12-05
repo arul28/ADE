@@ -115,12 +115,8 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   // The tab a click asked for, shown before the route commits. The tab strip
   // starts its animation on the click, and the new page mounts after it.
   const [pendingTab, setPendingTab] = useState<string | null>(null);
-  // Under History no top tab is selected: the open footer item is the page you
-  // are on, even while the held page's list fills the sidebar. The CTO is part
-  // of Work, so Work is selected with it, but never over another page's list.
   const onCtoRoute = isCtoPathname(pathname);
-  const overOtherPage = onCtoRoute && heldTab != null && heldTab !== "/work";
-  const shownTab = pendingTab ?? (overOtherPage ? null : activeTab);
+  const shownTab = pendingTab ?? activeTab;
   useEffect(() => {
     setPendingTab(null);
   }, [route]);
@@ -173,7 +169,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
     [goTo, heldRoute, heldTab, projectRoot],
   );
 
-  // The held Work list stays live under CTO: opening a chat from it (the row
+  // The held Work list stays live under History: opening a chat from it (the row
   // selects it in the held page) also brings that page back on screen, so the
   // click is never swallowed by the overlay. Native listener, because the list
   // is portalled in and React bubbles portal events to its owner, not here.

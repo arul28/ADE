@@ -790,6 +790,7 @@ type StoppedRuntimeSession = {
 
 type UseWorkSessionsOptions = {
   active?: boolean;
+  scoutOpen?: boolean;
 };
 
 // Safety nets only. The list stays live from `sessions.onChanged` (desktop: the
@@ -841,7 +842,7 @@ function captureWorkFocusMode(mode: "focus" | "focus_grid"): void {
   }).catch(() => undefined);
 }
 
-export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) {
+export function useWorkSessions({ active = true, scoutOpen = false }: UseWorkSessionsOptions = {}) {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -1391,9 +1392,11 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     (nextKind: WorkDraftKind) => {
       // A send still on its way from the new-chat box must not open its chat
       // over the draft asked for now (`launchMayOpenItsSession`).
+      if (scoutOpen) navigate("/work");
       noteNewDraftRequested(projectStateKey);
       setProjectViewState((prev) => ({
         ...prev,
+        ...(scoutOpen ? { workViewMode: "list", workFocusGrid: false } : {}),
         draftKind: nextKind,
         activeItemId: null,
         selectedItemId: null,
@@ -1403,7 +1406,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         workSidebarOpen: false,
       }));
     },
-    [projectStateKey, setProjectViewState],
+    [navigate, projectStateKey, scoutOpen, setProjectViewState],
   );
 
   const setDraftLaneId = useCallback(
@@ -1454,10 +1457,11 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
    */
   const setWorkViewMode = useCallback(
     (mode: WorkViewMode) => {
+      if (scoutOpen && mode === "board") navigate("/work");
       clearDeeplinkViewOverride();
       setProjectViewState({ workViewMode: mode });
     },
-    [clearDeeplinkViewOverride, setProjectViewState],
+    [clearDeeplinkViewOverride, navigate, scoutOpen, setProjectViewState],
   );
 
   // Chip filters, lane pins and lane sort all clear the deeplink override for
@@ -1494,13 +1498,14 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   );
   const setWorkFocusGrid = useCallback(
     (enabled: boolean) => {
+      if (scoutOpen && enabled) navigate("/work");
       clearDeeplinkViewOverride();
       setProjectViewState(enabled
         ? { workFocusGrid: true, workFoldBusyLanes: true, sessionListOrganization: "by-lane", workViewMode: "list" }
         : { workFocusGrid: false });
       if (enabled) captureWorkFocusMode("focus_grid");
     },
-    [clearDeeplinkViewOverride, setProjectViewState],
+    [clearDeeplinkViewOverride, navigate, scoutOpen, setProjectViewState],
   );
 
   // A row counts as seen once the user has LEFT it since it finished: leaving
@@ -1867,6 +1872,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
 
   const setActiveItemId = useCallback(
     (sessionId: string | null) => {
+      if (sessionId && scoutOpen) navigate("/work");
       selectLaneForActiveTab(sessionId);
       setProjectViewState((prev) => {
         if (!sessionId) {
@@ -1887,11 +1893,12 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         };
       });
     },
-    [selectLaneForActiveTab, setProjectViewState],
+    [navigate, scoutOpen, selectLaneForActiveTab, setProjectViewState],
   );
 
   const openSessionTab = useCallback(
     (sessionId: string) => {
+      if (scoutOpen) navigate("/work");
       selectLaneForActiveTab(sessionId);
       setProjectViewState((prev) => {
         const nextOpen = prev.openItemIds.includes(sessionId)
@@ -1905,7 +1912,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         };
       });
     },
-    [selectLaneForActiveTab, setProjectViewState],
+    [navigate, scoutOpen, selectLaneForActiveTab, setProjectViewState],
   );
 
   /**

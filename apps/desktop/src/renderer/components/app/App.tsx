@@ -39,6 +39,7 @@ const ProjectHostRecoveryScreen = React.lazy(() => import("./ProjectHostRecovery
 const ProjectHostStartingBanner = React.lazy(() => import("./ProjectHostRecoveryScreen").then((module) => ({ default: module.ProjectHostStartingBanner })));
 import { PageErrorBoundary } from "./PageErrorBoundary";
 import { ProjectSidebar } from "./projectSidebar/ProjectSidebar";
+import { isCtoPathname } from "./projectSidebar/projectSidebarTabs";
 import { ProjectSidebarHold, ProjectSidebarSlotProvider } from "./projectSidebar/ProjectSidebarSlot";
 import { useAppBannerAnchorRef } from "../ui/notice/appBannerAnchor";
 // Home loads when a window has no project, not with every launch (its tool
@@ -170,7 +171,7 @@ const filesRoute = createPreloadableRoute<{ active?: boolean }>(() =>
 );
 const FilesTab = filesRoute.Component;
 const preloadFilesTab = filesRoute.preload;
-const workRoute = createPreloadableRoute<{ active?: boolean }>(() =>
+const workRoute = createPreloadableRoute<React.ComponentProps<typeof import("../terminals/TerminalsPage").TerminalsPage>>(() =>
   import("../terminals/TerminalsPage")
     // A word the early prompt box is composing (IME) finishes there before the
     // Work page replaces it (`whenEarlyComposerSettled`).
@@ -369,29 +370,16 @@ const LazyFallback = RouteLoadingFallback;
  */
 
 function isWorkRoutePath(pathname: string): boolean {
-  return pathname === "/work" || pathname.startsWith("/work/");
+  return pathname === "/work" || pathname.startsWith("/work/") || isCtoPathname(pathname);
 }
 
 function isLanesRoutePath(pathname: string): boolean {
   return pathname === "/lanes" || pathname.startsWith("/lanes/");
 }
 
-/**
- * CTO and History open over the page you were on: they fill the main area,
- * and that page stays mounted behind them with its list still in the sidebar.
- */
+/** History fills the main area while the previous page holds the sidebar. */
 function isOverlayRoutePath(pathname: string): boolean {
-  return pathname === "/cto" || pathname.startsWith("/cto/")
-    || pathname === "/history" || pathname.startsWith("/history/");
-}
-
-/**
- * The page an overlay holds when the app opens straight onto it, so the
- * sidebar is never empty. History is driven by the lane list, so it holds
- * Lanes; CTO holds Work.
- */
-function defaultHeldRouteForOverlay(pathname: string): string {
-  return pathname === "/history" || pathname.startsWith("/history/") ? "/lanes" : "/work";
+  return pathname === "/history" || pathname.startsWith("/history/");
 }
 
 const WARM_PROJECT_SURFACE_LIMIT = 8;
@@ -553,11 +541,8 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   const isWorkRoute = isWorkRoutePath(pathname);
   const isLanesRoute = isLanesRoutePath(pathname);
   const overlayOpen = isOverlayRoutePath(pathname);
-  // The last page route that was not CTO or History. While one of those is
-  // open, this page stays mounted (hidden) and holds the sidebar. When the app
-  // opens straight onto CTO or History, it holds that overlay's default page,
-  // so the sidebar shows a list instead of an empty pane.
-  const [heldRoute, setHeldRoute] = React.useState<string>(() => overlayOpen ? defaultHeldRouteForOverlay(pathname) : route);
+  // History holds the previous page's sidebar. A direct link starts with Lanes.
+  const [heldRoute, setHeldRoute] = React.useState<string>(() => overlayOpen ? "/lanes" : route);
   const pageRoute = overlayOpen ? heldRoute : route;
   const pagePath = pageRoute ? pageRoute.split(/[?#]/, 1)[0] || "/work" : null;
   // `<Routes location="…">` gives every page under it a location built from
@@ -578,7 +563,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   const pageMounted = active || keepParkedPage;
   // CTO stays mounted (parked) once opened, like Work: leaving it for a chat
   // and pressing CTO again shows its thread where it was, with no reload.
-  const isCtoRoute = pathname === "/cto" || pathname.startsWith("/cto/");
+  const isCtoRoute = isCtoPathname(pathname);
   const [ctoMounted, setCtoMounted] = React.useState(isCtoRoute);
   React.useEffect(() => {
     if (isCtoRoute) setCtoMounted(true);
@@ -590,7 +575,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   const onNewChatPage = useAppStore((s) => {
     const key = selectActiveProjectStateKey(s);
     return key != null && s.workViewByProject[key]?.activeItemId == null;
-  }) && active && isWorkRoute;
+  }) && active && isWorkRoute && !isCtoRoute;
   React.useEffect(() => {
     if (!onNewChatPage) setCtoWarm(false);
   }, [onNewChatPage]);
@@ -607,8 +592,6 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
     }, ctoWarm ? 1_000 : 1_500);
     return () => window.clearTimeout(timer);
   }, [ctoWarm, onNewChatPage]);
-  const ctoSurfaceRef = React.useRef<HTMLDivElement | null>(null);
-  useParkedSurfaceFocus(ctoSurfaceRef, !isCtoRoute, ctoMounted || ctoWarm);
   // A control in a held list that opens something on its page (a new chat, the
   // new-lane dialog) brings that page back first, the way a chat row does.
   // Stable, so the parked Work surface below does not render again on a
@@ -621,7 +604,9 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   }, []);
   const shouldRenderWork = workMounted || isWorkRoute || heldWork;
   const shouldRenderLanes = pageMounted && (isLanesRoute || heldLanes);
-  const visibleWorkRoute = isWorkRoute ? route : workRoute;
+  const currentWorkRoute = isWorkRoute ? route : workRoute;
+  // Keep the Work route match and its session list mounted across the /cto link.
+  const visibleWorkRoute = isCtoPathname(currentWorkRoute.split(/[?#]/, 1)[0]) ? "/work" : currentWorkRoute;
   const visibleLanesRoute = isLanesRoute ? route : lanesRoute;
   // `ade ui show` for this project's runtime. Answered here, whatever tab is
   // showing, so the agent hears "held" instead of "no desktop" while the user
@@ -659,13 +644,13 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   }, [isLanesRoute, route]);
 
   React.useEffect(() => {
-    if (!overlayOpen) setHeldRoute(route);
-  }, [overlayOpen, route]);
+    if (!overlayOpen) setHeldRoute(isCtoRoute ? "/work" : route);
+  }, [isCtoRoute, overlayOpen, route]);
 
   React.useEffect(() => {
-    if (active && isWorkRoute) return;
+    if (active && isWorkRoute && !isCtoRoute) return;
     hideBuiltInBrowserView(projectRoot);
-  }, [active, isWorkRoute, projectRoot]);
+  }, [active, isCtoRoute, isWorkRoute, projectRoot]);
 
   React.useEffect(() => {
     if (!active || !projectRoot) return;
@@ -676,7 +661,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
       // it is already mounted or arrives after this navigate.
       setWorkViewState(projectRoot, { workSidebarOpen: true });
       requestWorkTool("browser");
-      if (!isWorkRoute) navigate("/work");
+      if (!isWorkRoute || isCtoRoute) navigate("/work");
     };
     const handleBrowserEvent = (event: unknown) => {
       if (
@@ -694,7 +679,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
       window.removeEventListener(ADE_OPEN_BUILT_IN_BROWSER_EVENT, revealWorkBrowser);
       unsubscribeBrowserEvents?.();
     };
-  }, [active, isWorkRoute, navigate, projectRoot, setWorkViewState]);
+  }, [active, isCtoRoute, isWorkRoute, navigate, projectRoot, setWorkViewState]);
 
   useParkedSurfaceFocus(workSurfaceRef, !isWorkRoute, shouldRenderWork);
   useParkedSurfaceFocus(lanesSurfaceRef, !isLanesRoute, shouldRenderLanes);
@@ -719,7 +704,17 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
               <React.Suspense fallback={<WorkLoadingFallback shown={workShown} />}>
                 <ProjectSidebarHold held={heldWork} onShowPage={showHeldPage}>
                   <CloudViewsShownContext.Provider value={workShown}>
-                    <TerminalsPage active={workShown} />
+                    <TerminalsPage
+                      active={workShown}
+                      scoutOpen={workShown && isCtoRoute}
+                      scout={active && (ctoMounted || ctoWarm || isCtoRoute) ? (
+                        <PageErrorBoundary>
+                          <React.Suspense fallback={isCtoRoute ? LazyFallback : null}>
+                            <CtoPage active={isCtoRoute} warm={ctoWarm && onNewChatPage} />
+                          </React.Suspense>
+                        </PageErrorBoundary>
+                      ) : null}
+                    />
                   </CloudViewsShownContext.Provider>
                 </ProjectSidebarHold>
               </React.Suspense>
@@ -728,7 +723,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
         } />
       </Routes>
     </ProjectSurfaceRouterScope>
-  ) : null), [heldWork, isWorkRoute, shouldRenderWork, showHeldPage, visibleWorkRoute, workShown]);
+  ) : null), [active, ctoMounted, ctoWarm, heldWork, isCtoRoute, isWorkRoute, onNewChatPage, shouldRenderWork, showHeldPage, visibleWorkRoute, workShown]);
 
   const lanesSurface = shouldRenderLanes ? (
     <Routes location={visibleLanesRoute}>
@@ -802,18 +797,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
                 </ProjectSidebarHold>
               </div>
             ) : null}
-            {active && (ctoMounted || ctoWarm || isCtoRoute) ? (
-              <div
-                ref={ctoSurfaceRef}
-                className="ade-project-page h-full min-h-0 w-full"
-                {...parkedSurfaceProps(!isCtoRoute)}
-              >
-                <PageErrorBoundary>
-                  <React.Suspense fallback={LazyFallback}><CtoPage active={isCtoRoute} warm={ctoWarm && onNewChatPage} /></React.Suspense>
-                </PageErrorBoundary>
-              </div>
-            ) : null}
-            {active && overlayOpen && !isCtoRoute ? (
+            {active && overlayOpen ? (
               <div className="ade-project-page h-full min-h-0 w-full">
                 <Routes location={route}>
                   <Route path="/history" element={
@@ -957,7 +941,8 @@ const ProjectSurface = React.memo(function ProjectSurface({
   }, [project, projectBinding, store]);
 
   React.useEffect(() => {
-    if (!active || !isWorkRoutePath(route.split(/[?#]/, 1)[0] || "/work")) return;
+    const pathname = route.split(/[?#]/, 1)[0] || "/work";
+    if (!active || !isWorkRoutePath(pathname) || isCtoPathname(pathname)) return;
     const raf = window.requestAnimationFrame(() => {
       dispatchWorkSurfaceRevealed();
     });
