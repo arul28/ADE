@@ -116,6 +116,7 @@ import {
   invalidateCachedClaudeCredentials,
   isClaudeTokenExpiredOrExpiring,
   isCodexTokenStale,
+  probeClaudeKeychainLogin,
   readClaudeLogin,
   readCodexCredentials,
   type ClaudeLoginRead,
@@ -1423,6 +1424,21 @@ async function pollQuotaInstances(
 }
 
 /**
+ * Only records `signed_out` from a Claude CLI auth error when the local
+ * Keychain is readable; a locked or unresponsive Keychain (`"unreadable"`)
+ * must never turn into a confirmed sign-out.
+ */
+async function noteClaudeCliAuthFailure(
+  accountId: string,
+  instanceId: string,
+  configHome: string | undefined,
+): Promise<void> {
+  const storeState = await probeClaudeKeychainLogin(configHome).catch(() => "unreadable" as const);
+  if (storeState === "unreadable") return;
+  noteAccountLogin(accountId, instanceId, "signed_out");
+}
+
+/**
  * Has the Claude CLI refresh an account's stale login from a background poll,
  * and returns its reading; `null` when the poll may not or the CLI did not
  * produce one.
@@ -1450,7 +1466,7 @@ async function refreshClaudeLoginInBackground(
   );
   if (refreshed.windows.length === 0) {
     if (refreshed.errorKind === "auth") {
-      noteAccountLogin(accountId, instanceId, "signed_out");
+      await noteClaudeCliAuthFailure(accountId, instanceId, configHome);
     }
     logger.warn("usage.poll.claude_background_refresh_failed", {
       instanceId,
@@ -1458,6 +1474,7 @@ async function refreshClaudeLoginInBackground(
     });
     return null;
   }
+  rejectedClaudeTokens.delete(accountId);
   runtimeAuthFailedTokens.delete(accountId);
   noteAccountLogin(accountId, instanceId, "ok");
   return refreshed;
@@ -1554,6 +1571,11 @@ async function pollClaudeInstance(
   ) {
     noteAccountLogin(accountId, instance.id, login.state);
   }
+  const markLiveLoginWorked = (): void => {
+    rejectedClaudeTokens.delete(accountId);
+    runtimeAuthFailedTokens.delete(accountId);
+    noteAccountLogin(accountId, instance.id, "ok");
+  };
   if (login.state === "expired") {
     // The CLI refreshes and saves its own token. A user poll runs it every
     // time; a background poll on a per-account allowance.
@@ -1564,10 +1586,9 @@ async function pollClaudeInstance(
         () => pollClaudeViaCli(logger, configHome),
       );
       if (cliResult.windows.length > 0) {
-        runtimeAuthFailedTokens.delete(accountId);
-        noteAccountLogin(accountId, instance.id, "ok");
+        markLiveLoginWorked();
       } else if (cliResult.errorKind === "auth") {
-        noteAccountLogin(accountId, instance.id, "signed_out");
+        await noteClaudeCliAuthFailure(accountId, instance.id, configHome);
       }
       return cliResult;
     }
@@ -1590,10 +1611,7 @@ async function pollClaudeInstance(
         { provider: "claude", phase: "cli_fallback", reason: context.reason },
         () => pollClaudeViaCli(logger, configHome),
       );
-      if (cliResult.windows.length > 0) {
-        runtimeAuthFailedTokens.delete(accountId);
-        noteAccountLogin(accountId, instance.id, "ok");
-      }
+      if (cliResult.windows.length > 0) markLiveLoginWorked();
       return cliResult;
     }
     if (!instance.isDefault) return null;
@@ -1657,12 +1675,11 @@ async function pollClaudeInstance(
           () => pollClaudeViaCli(logger, configHome),
         );
         if (fallback.windows.length > 0) {
-          runtimeAuthFailedTokens.delete(accountId);
-          noteAccountLogin(accountId, instance.id, "ok");
+          markLiveLoginWorked();
           return fallback;
         }
         if (fallback.errorKind === "auth") {
-          noteAccountLogin(accountId, instance.id, "signed_out");
+          await noteClaudeCliAuthFailure(accountId, instance.id, configHome);
         }
       } else if (result.status === 401) {
         // Re-reading the login returns the same rejected token, so it never
@@ -1692,8 +1709,7 @@ async function pollClaudeInstance(
           () => pollClaudeViaCli(logger, configHome),
         );
         if (fallback.windows.length > 0) {
-          runtimeAuthFailedTokens.delete(accountId);
-          noteAccountLogin(accountId, instance.id, "ok");
+          markLiveLoginWorked();
           return fallback;
         }
       }
@@ -1705,10 +1721,7 @@ async function pollClaudeInstance(
         errorKind: "invalid_response",
       };
     }
-    rejectedClaudeTokens.delete(accountId);
-    if (runtimeAuthFailedTokens.delete(accountId)) {
-      noteAccountLogin(accountId, instance.id, "ok");
-    }
+    markLiveLoginWorked();
     return { windows: parsed.windows, source: "oauth", extraUsage: parsed.extraUsage, errors: [] };
   } catch (error) {
     if (allowInteractiveSources) {
@@ -1717,7 +1730,13 @@ async function pollClaudeInstance(
         { provider: "claude", phase: "cli_fallback", reason: context.reason },
         () => pollClaudeViaCli(logger, configHome),
       );
-      if (fallback.windows.length > 0) return fallback;
+      if (fallback.windows.length > 0) {
+        markLiveLoginWorked();
+        return fallback;
+      }
+      if (fallback.errorKind === "auth") {
+        await noteClaudeCliAuthFailure(accountId, instance.id, configHome);
+      }
     }
     return {
       windows: [],

@@ -57009,19 +57009,32 @@ export function createAgentChatService(args: {
       } catch (error) {
         clearAssignedSessionId();
         if (warmupStopped()) return; // expected — teardown killed the warm query
-        if (isClaudeRuntimeAuthError(error)) {
-          reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
-          noteClaudeSessionAuthState(managed, true, logger);
-          emitChatEvent(managed, {
-            type: "system_notice",
-            noticeKind: "auth",
-            message: CLAUDE_RUNTIME_AUTH_ERROR,
-          });
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const isUsageLimit = isClaudeSessionQuotaText(errorMessage) || isClaudeBillingRefusalText(errorMessage);
+        if (!isUsageLimit && isClaudeRuntimeAuthError(error)) {
+          // Never turn an unreadable/locked Keychain during prewarm into a confirmed sign-out.
+          const keychainUnreadable = (
+            await probeClaudeKeychainLogin(sessionConfigHome(managed) ?? undefined).catch(() => "unreadable" as const)
+          ) === "unreadable";
+          if (warmupStopped()) return;
+          if (keychainUnreadable) {
+            reportProviderRuntimeFailure("claude", CLAUDE_KEYCHAIN_UNREADABLE_ERROR);
+            emitChatEvent(managed, {
+              type: "system_notice",
+              noticeKind: "auth",
+              message: CLAUDE_KEYCHAIN_UNREADABLE_ERROR,
+            });
+          } else {
+            reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
+            noteClaudeSessionAuthState(managed, true, logger);
+            emitChatEvent(managed, {
+              type: "system_notice",
+              noticeKind: "auth",
+              message: CLAUDE_RUNTIME_AUTH_ERROR,
+            });
+          }
         } else {
-          reportProviderRuntimeFailure(
-            "claude",
-            error instanceof Error ? error.message : String(error),
-          );
+          reportProviderRuntimeFailure("claude", errorMessage);
         }
         const warmupVersionRejection = detectClaudeVersionRejectionInError(error);
         if (warmupVersionRejection) {
