@@ -247,6 +247,7 @@ DAEX Skills
     $ daex skill show <name>                        Print a skill's SKILL.md (JSON: name, description, content, path)
     $ daex skill show <name> --text                 Print just the skill's markdown body
     $ daex skill show <name> <file> --text          Print another file in the skill (references/<topic>.md)
+    $ daex skill marketplace                       Browse and inspect Git catalog items
 
   Flags:
     --text          Human-readable output.

@@ -225,3 +225,35 @@ The isolated OpenCode server rebuilds its environment and so sets
 - [CTO](../cto/README.md), [Personal chats](../personal-chats/README.md),
   [Chat](../chat/README.md), [Agent routing](../chat/agent-routing.md),
   [Tool system](../chat/tool-system.md).
+
+## Marketplace CLI
+
+Run `daex skill marketplace browse --text` to see the public catalog pinned to
+its release. Give `browse` or `inspect <item-id>` a Git HTTPS URL, an optional
+`--ref`, and an optional `--folder` to inspect another catalog. Typed catalogs,
+legacy skill libraries, and standard `SKILL.md` directories work. Use
+`--private-github` to preview a private GitHub source with the GitHub CLI
+sign-in or its token environment. Installations currently support public
+sources on this computer.
+
+`daex skill marketplace install <item-id> --scope project --text` shows the
+source, Git commit, files, digest, license, and destination. Repeat the command
+with the displayed `--approve` value to apply it. Every item and update asks
+for its own approval. Git fetches take place during browsing and installation.
+A project update leaves the previous revision available for rollback and keeps
+other project pins at their own revisions.
+
+Choose `--scope library` to keep an item in your library, `--scope project`
+for the current repository, or `--scope all` for all your projects on this
+computer. `daex skill marketplace list --text` shows the installation keys and
+pinned versions. Use a key with `enable`, `disable`, `rollback`, or `uninstall`,
+and name the destination with `--scope`. Disabling an all-project item in one
+project opts that project out. Changing a project's selection does not change
+other projects' pins.
+
+Enabled skills appear in `daex skill list` and `daex skill show` through the
+existing CLI catalog. A skill in the repository takes precedence when names
+collide. `daex skill marketplace show <key>` includes the text of an installed
+prompt or theme. A prompt can be pasted into the composer and edited before
+sending. Save theme content as JSON and import it under **Settings → Appearance
+→ Theme files**.

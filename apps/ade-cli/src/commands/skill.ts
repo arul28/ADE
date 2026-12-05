@@ -35,6 +35,7 @@ const HELP_SKILL = [
   "  daex skill list [--text|--json]        List available agent skills",
   "  daex skill show <name> [--text|--json] Show a skill's SKILL.md",
   "  daex skill show <name> <file> [--text] Show another file in the skill, e.g. references/usage-limits.md",
+  "  daex skill marketplace                Browse and inspect Git catalog items",
   "",
   `  Lists project, user, and ${BRAND.NAME} skills without a runtime daemon. JSON output`,
   "  is the default; pass --text for human-readable output.",

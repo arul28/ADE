@@ -1,0 +1,123 @@
+import { parseArgs } from "node:util";
+import { OFFICIAL_MARKETPLACE, OFFICIAL_MARKETPLACE_REF, readMarketplaceSnapshot } from "../services/marketplace/marketplaceGit";
+import { marketplaceItemSupported, type MarketplaceItemPreview } from "../services/marketplace/marketplaceCatalog";
+import {
+  applyMarketplaceInstall,
+  changeMarketplaceInstall,
+  issueMarketplaceReview,
+  marketplaceInstallations,
+  marketplaceInstallRoot,
+  marketplaceInstallScope,
+  readInstalledMarketplaceItem,
+  reviewMarketplaceInstall,
+} from "../services/marketplace/marketplaceInstall";
+import { isRemoteMcpInvocation, listAgentSkills } from "../services/skills/agentSkillCatalogService";
+
+const USAGE = `Usage:
+  daex skill marketplace browse [url] [--ref <ref>] [--folder <path>] [--private-github]
+  daex skill marketplace inspect <item-id> [url] [--ref <ref>] [--folder <path>] [--private-github]
+  daex skill marketplace install <item-id> [url] [--ref <ref>] [--folder <path>] [--scope library|project|all] [--approve <review-id>]
+  daex skill marketplace list
+  daex skill marketplace show <installation-key> [--text|--json]
+  daex skill marketplace enable|disable|rollback|uninstall <installation-key> [--scope library|project|all]
+
+Omit the URL to browse the tagged official DAEX Marketplace. Run install first to preview an install or update. Each destination holds its own revision.`;
+
+function terminalText(value: string): string {
+  return value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
+}
+
+function previewLines(item: MarketplaceItemPreview): string[] {
+  return ["", `${item.name} [${item.item.type}]`, item.description,
+    `License: ${item.license ?? item.licensePath ?? "Unknown"}`,
+    ...(item.compatibility ? [`Compatibility: ${item.compatibility}`] : []),
+    `Content digest: ${item.digest}`,
+    ...item.files.map((file) => `  ${file.path} (${file.bytes} bytes${file.executableInSource ? ", executable in source" : ""})`),
+    "", item.content];
+}
+
+export async function runMarketplaceCommand(args: string[], cwd: string): Promise<{ output: string; exitCode: number }> {
+  if (isRemoteMcpInvocation()) throw new Error("Marketplace access is available from your own CLI session.");
+  const [verb, ...rest] = args;
+  if (!verb || verb === "--help" || verb === "-h" || args.every((arg) => arg === "--text" || arg === "--json")) return { output: `${USAGE}\n`, exitCode: 0 };
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      ref: { type: "string" },
+      folder: { type: "string" },
+      scope: { type: "string" },
+      approve: { type: "string" },
+      "private-github": { type: "boolean" },
+      text: { type: "boolean" },
+      json: { type: "boolean" },
+    },
+  });
+  const output = (data: unknown, lines: string[]) => ({
+    output: `${values.text ? terminalText(lines.join("\n")).trimEnd() : JSON.stringify(data, null, 2)}\n`, exitCode: 0,
+  });
+  const destination = values.scope ?? (verb === "install" ? "library" : "project");
+  if (destination !== "library" && destination !== "project" && destination !== "all") throw new Error("Choose library, project, or all as the installation scope.");
+  const [id, other] = positionals;
+  const root = marketplaceInstallRoot();
+  if (verb === "list" && positionals.length === 0) {
+    const pins = marketplaceInstallations(root, cwd);
+    return output(pins, pins.length ? pins.map(({ key, scope, current, enabled }) =>
+      `${key}  ${current.id} (${current.type}) ${scope} ${enabled ? "enabled" : "disabled"} ${current.commit}`)
+      : ["No marketplace items are installed here."]);
+  }
+  if (verb === "show" && positionals.length === 1) {
+    const { pin, content } = readInstalledMarketplaceItem(root, cwd, id);
+    return output({ pin, content: content.toString("utf8") }, [content.toString("utf8")]);
+  }
+  if ((verb === "enable" || verb === "disable" || verb === "rollback" || verb === "uninstall") && positionals.length === 1) {
+    const scope = marketplaceInstallScope(destination, cwd);
+    const pin = changeMarketplaceInstall(root, id, scope, verb);
+    return output({ pin }, [pin ? `${pin.current.id} ${verb === "rollback" ? "restored" : `${verb}d`} in ${scope} at ${pin.current.commit}.` : "Item uninstalled."]);
+  }
+  const needsItem = verb === "inspect" || verb === "install";
+  if (verb !== "browse" && !needsItem || needsItem && !id || positionals.length > (needsItem ? 2 : 1)) throw new Error(USAGE);
+  if (verb === "install" && values["private-github"]) throw new Error("Private marketplace content is available for inspection only.");
+  const url = needsItem ? other : id;
+  const snapshot = await readMarketplaceSnapshot({
+    url: url ?? OFFICIAL_MARKETPLACE,
+    ref: values.ref ?? (url ? undefined : OFFICIAL_MARKETPLACE_REF),
+    folder: values.folder,
+    privateGithub: values["private-github"],
+  }, needsItem ? id : undefined);
+  const { source, commit, catalog } = snapshot;
+  const item = snapshot.item?.preview;
+  const lines = [
+    `${catalog.name} — ${source.url}`,
+    `Publisher: ${source.publisher ?? "Unknown"}`,
+    `Revision: ${source.ref} (${commit})`,
+    "Untrusted source. Review the files before using anything from it.",
+  ];
+  if (verb === "install" && snapshot.item) {
+    const scope = marketplaceInstallScope(destination, cwd);
+    const review = reviewMarketplaceInstall({ root, source, commit, item: snapshot.item.preview, scope });
+    if (values.approve) {
+      const pin = await applyMarketplaceInstall(root, review, snapshot.item.contents, values.approve);
+      return output({ pin }, [`Installed ${pin.current.id} in ${scope} at ${commit}.`, `Installation key: ${pin.key}`]);
+    }
+    const existing = item?.item.type === "skill" && destination !== "library"
+      ? listAgentSkills({ cwd, includeUser: true }).find((skill) => skill.name.toLowerCase() === item.name)
+      : null;
+    const effect = item?.item.type === "skill"
+      ? "Makes the skill available through the DAEX skill catalog when enabled for a project."
+      : item?.item.type === "prompt" ? "Saves the prompt for copying into an editable composer."
+      : "Saves the theme for import through Settings → Appearance → Theme files.";
+    const reviewId = issueMarketplaceReview(root, review);
+    const { fingerprint: _fingerprint, ...details } = review;
+    return output({ review: { ...details, reviewId }, trust: "untrusted", effect, collision: existing ?? null }, [
+      ...lines, `Destination: ${scope}`, effect,
+      ...(review.installed ? [`Current revision: ${review.installed.current.commit}`] : []),
+      ...(existing ? [`A skill already uses this name (${existing.source}): ${existing.path}. The catalog keeps its normal precedence.`] : []),
+      ...previewLines(review.item), "", `To approve this install, repeat the command with --approve ${reviewId}.`,
+    ]);
+  }
+  const catalogWithSupport = { ...catalog, items: catalog.items.map((entry) => ({ ...entry, supported: marketplaceItemSupported(entry.type) })) };
+  return output({ source, commit, trust: "untrusted", catalog: catalogWithSupport, ...(item ? { item } : {}) }, item
+    ? [...lines, ...previewLines(item)]
+    : [...lines, "", ...catalogWithSupport.items.map((entry) => `${entry.id} [${entry.type}]${entry.supported ? "" : " (unsupported)"}`)]);
+}
