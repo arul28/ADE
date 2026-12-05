@@ -14,6 +14,97 @@ extension URLSession {
   }()
 }
 
+/// Bounded, in-memory LRU cache for conditional `If-None-Match` / `304 Not Modified`
+/// reads against account endpoints (`/account/machines`, `/cloud/account`,
+/// `/cloud/projects/overview`, `/cloud/bootstrap`, `/attention/account/snapshot`).
+///
+/// Entries are strictly scoped by the bearer JWT's `sub` claim (never the raw
+/// token header): when `sub` is absent or unreadable, conditional caching is
+/// skipped. Callers capture `Entry` *before* awaiting the network call so LRU
+/// eviction mid-flight can never turn a `304` response into an error. Cleared
+/// on sign-out and account switch.
+final class AccountConditionalETagCache: @unchecked Sendable {
+  struct Entry: Sendable {
+    let etag: String
+    let data: Data
+  }
+
+  static let shared = AccountConditionalETagCache()
+
+  private let lock = NSLock()
+  private let maxEntries: Int
+  private var entries: [String: Entry] = [:]
+  private var order: [String] = []
+
+  init(maxEntries: Int = 32) {
+    self.maxEntries = max(1, maxEntries)
+  }
+
+  /// Extracts the JWT `sub` claim from the payload segment (`parts[1]`).
+  /// Returns `nil` if the token is malformed or has no non-empty `sub`.
+  static func jwtSubjectScope(from token: String) -> String? {
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count >= 2, !parts[1].isEmpty else { return nil }
+    var base64 = String(parts[1])
+      .replacingOccurrences(of: "-", with: "+")
+      .replacingOccurrences(of: "_", with: "/")
+    let remainder = base64.count % 4
+    if remainder != 0 {
+      base64.append(String(repeating: "=", count: 4 - remainder))
+    }
+    guard let payloadData = Data(base64Encoded: base64),
+          let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
+          let sub = (json["sub"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !sub.isEmpty
+    else { return nil }
+    return sub
+  }
+
+  private static func cacheKey(subject: String, url: String) -> String {
+    "\(subject)\u{0}\(url)"
+  }
+
+  func lookup(subject: String, url: String) -> Entry? {
+    let key = Self.cacheKey(subject: subject, url: url)
+    return lock.withLock { entries[key] }
+  }
+
+  func store(subject: String, url: String, etag: String, data: Data) {
+    let trimmed = etag.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    let key = Self.cacheKey(subject: subject, url: url)
+    lock.withLock {
+      entries[key] = Entry(etag: trimmed, data: data)
+      order.removeAll { $0 == key }
+      order.append(key)
+      while order.count > maxEntries {
+        let oldest = order.removeFirst()
+        entries.removeValue(forKey: oldest)
+      }
+    }
+  }
+
+  func touch(subject: String, url: String, entry: Entry) {
+    let key = Self.cacheKey(subject: subject, url: url)
+    lock.withLock {
+      entries[key] = entry
+      order.removeAll { $0 == key }
+      order.append(key)
+      while order.count > maxEntries {
+        let oldest = order.removeFirst()
+        entries.removeValue(forKey: oldest)
+      }
+    }
+  }
+
+  func removeAll() {
+    lock.withLock {
+      entries.removeAll(keepingCapacity: false)
+      order.removeAll(keepingCapacity: false)
+    }
+  }
+}
+
 /// A single reachable route advertised by an account machine, mirroring the
 /// directory Worker's `ReachableEndpoint` shape (`apps/account-directory`).
 struct AccountMachineEndpoint: Codable, Equatable, Hashable {
@@ -319,7 +410,7 @@ struct AccountMachine: Codable, Equatable, Identifiable, Hashable {
   }
 }
 
-private struct AccountMachinesResponse: Decodable {
+struct AccountMachinesResponse: Decodable {
   let machines: [AccountMachine]
   /// Computers this account signed out and wiped lately. Empty from an older directory.
   let wipes: [AccountMachineWipe]
@@ -725,12 +816,27 @@ struct AccountDirectoryClient {
     refreshToken: (() async -> String?)? = nil
   ) async throws -> AccountMachineList {
     let correlationID = UUID().uuidString.lowercased()
-    func request(using accessToken: String) async throws -> (Data, HTTPURLResponse) {
-      var request = URLRequest(url: baseURL.appendingPathComponent("account/machines"))
+    let url = baseURL.appendingPathComponent("account/machines")
+    let urlKey = url.absoluteString
+
+    func request(using accessToken: String) async throws -> (
+      data: Data,
+      http: HTTPURLResponse,
+      subject: String?,
+      cached: AccountConditionalETagCache.Entry?
+    ) {
+      let subject = AccountConditionalETagCache.jwtSubjectScope(from: accessToken)
+      // Capture cached entry before awaiting network so mid-flight LRU eviction
+      // cannot turn a 304 Not Modified response into an error.
+      let cached = subject.flatMap { AccountConditionalETagCache.shared.lookup(subject: $0, url: urlKey) }
+      var request = URLRequest(url: url)
       request.httpMethod = "GET"
       request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue(correlationID, forHTTPHeaderField: "X-ADE-Correlation-ID")
+      if let cached {
+        request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match")
+      }
       request.timeoutInterval = 12
       request.cachePolicy = .reloadIgnoringLocalCacheData
 
@@ -745,34 +851,48 @@ struct AccountDirectoryClient {
       guard let http = response as? HTTPURLResponse else {
         throw DirectoryError.transport("The directory returned an unexpected response.")
       }
-      return (data, http)
+      return (data, http, subject, cached)
     }
 
-    var (data, http) = try await request(using: token)
-    if http.statusCode == 401,
+    var attempt = try await request(using: token)
+    if attempt.http.statusCode == 401,
        let refreshToken,
        let refreshedToken = await refreshToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
        !refreshedToken.isEmpty {
-      (data, http) = try await request(using: refreshedToken)
+      attempt = try await request(using: refreshedToken)
     }
 
-    switch http.statusCode {
-    case 200:
-      do {
-        let decoded = try JSONDecoder().decode(AccountMachinesResponse.self, from: data)
-        return AccountMachineList(
-          machines: decoded.machines,
-          forgotten: decoded.forgotten,
-          removed: decoded.removed,
-          wipes: decoded.wipes
-        )
-      } catch {
-        throw DirectoryError.transport("The directory returned unreadable data.")
+    let payloadData: Data
+    switch attempt.http.statusCode {
+    case 304:
+      guard let subject = attempt.subject, let cached = attempt.cached else {
+        throw DirectoryError.server(304)
       }
+      AccountConditionalETagCache.shared.touch(subject: subject, url: urlKey, entry: cached)
+      payloadData = cached.data
+    case 200:
+      payloadData = attempt.data
     case 401, 403:
       throw DirectoryError.unauthorized
     default:
-      throw DirectoryError.server(http.statusCode)
+      throw DirectoryError.server(attempt.http.statusCode)
+    }
+
+    do {
+      let decoded = try JSONDecoder().decode(AccountMachinesResponse.self, from: payloadData)
+      if attempt.http.statusCode == 200,
+         let subject = attempt.subject,
+         let etag = attempt.http.value(forHTTPHeaderField: "ETag") {
+        AccountConditionalETagCache.shared.store(subject: subject, url: urlKey, etag: etag, data: payloadData)
+      }
+      return AccountMachineList(
+        machines: decoded.machines,
+        forgotten: decoded.forgotten,
+        removed: decoded.removed,
+        wipes: decoded.wipes
+      )
+    } catch {
+      throw DirectoryError.transport("The directory returned unreadable data.")
     }
   }
 
@@ -1052,7 +1172,8 @@ struct AccountAttentionRelayClient {
       method: "GET",
       token: token,
       body: nil,
-      refreshToken: refreshToken
+      refreshToken: refreshToken,
+      conditional: true
     )
     guard let snapshot = ADESharedContainer.decodeAttentionSnapshot(from: data),
           snapshot.contractVersion == ADEAttentionContractVersion else {
@@ -1395,14 +1516,28 @@ struct AccountAttentionRelayClient {
     token: String,
     body: Data?,
     refreshToken: (() async -> String?)?,
-    timeoutInterval: TimeInterval = 12
+    timeoutInterval: TimeInterval = 12,
+    conditional: Bool = false
   ) async throws -> Data {
-    func request(using accessToken: String) async throws -> (Data, HTTPURLResponse) {
+    let urlKey = url.absoluteString
+    func request(using accessToken: String) async throws -> (
+      data: Data,
+      response: HTTPURLResponse,
+      subject: String?,
+      cached: AccountConditionalETagCache.Entry?
+    ) {
+      let subject = conditional && method == "GET"
+        ? AccountConditionalETagCache.jwtSubjectScope(from: accessToken)
+        : nil
+      let cached = subject.flatMap { AccountConditionalETagCache.shared.lookup(subject: $0, url: urlKey) }
       var request = URLRequest(url: url)
       request.httpMethod = method
       request.httpBody = body
       request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
       request.setValue("application/json", forHTTPHeaderField: "Accept")
+      if let cached {
+        request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match")
+      }
       if body != nil {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       }
@@ -1414,7 +1549,7 @@ struct AccountAttentionRelayClient {
         guard let http = response as? HTTPURLResponse else {
           throw RelayError.transport
         }
-        return (data, http)
+        return (data, http, subject, cached)
       } catch let error as RelayError {
         throw error
       } catch {
@@ -1423,18 +1558,29 @@ struct AccountAttentionRelayClient {
       }
     }
 
-    var (data, response) = try await request(using: token)
-    if response.statusCode == 401,
+    var attempt = try await request(using: token)
+    if attempt.response.statusCode == 401,
        let refreshToken,
        let refreshed = await refreshToken()?.trimmingCharacters(in: .whitespacesAndNewlines),
        !refreshed.isEmpty {
-      (data, response) = try await request(using: refreshed)
+      attempt = try await request(using: refreshed)
     }
-    switch response.statusCode {
-    case 200..<300: return data
+    switch attempt.response.statusCode {
+    case 304:
+      guard let subject = attempt.subject, let cached = attempt.cached else {
+        throw RelayError.server(304)
+      }
+      AccountConditionalETagCache.shared.touch(subject: subject, url: urlKey, entry: cached)
+      return cached.data
+    case 200..<300:
+      if let subject = attempt.subject,
+         let etag = attempt.response.value(forHTTPHeaderField: "ETag") {
+        AccountConditionalETagCache.shared.store(subject: subject, url: urlKey, etag: etag, data: attempt.data)
+      }
+      return attempt.data
     case 401, 403: throw RelayError.unauthorized
     case 409: throw RelayError.staleOwnership
-    default: throw RelayError.server(response.statusCode)
+    default: throw RelayError.server(attempt.response.statusCode)
     }
   }
 }

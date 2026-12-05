@@ -296,13 +296,42 @@ export function createWebCloudNamespace(
 
   /**
    * No computer online: the plan, hours and the account's ADE Cloud computers
-   * straight from the account server (`GET /cloud/instances`), so a person
-   * with no computer of their own still sees their cloud lanes. A failed list
-   * leaves the computers unread and the plan standing.
+   * straight from the account server (`GET /cloud/bootstrap` when available,
+   * collapsing machines + account + instances into 1 conditional Worker call,
+   * falling back on 404 to `GET /cloud/account` + `GET /cloud/instances`), so a
+   * person with no computer of their own still sees their cloud lanes. A failed
+   * list leaves the computers unread and the plan standing.
    */
   const accountOnly = async (): Promise<CloudMachinesResult> => {
-    const account = await billing.readAccount();
     const api = webAccountCloudApi(accountClient);
+    const bootstrap = api && typeof api.bootstrap === "function"
+      ? await api.bootstrap({ includeInstances: true }).catch(() => null)
+      : null;
+    if (bootstrap?.account) {
+      if (bootstrap.machines && "applyBootstrapMachines" in accountClient && typeof accountClient.applyBootstrapMachines === "function") {
+        void accountClient.applyBootstrapMachines(bootstrap.machines).catch(() => undefined);
+      }
+      const listedInstances = !bootstrap.instancesError && Array.isArray(bootstrap.instances?.data)
+        ? bootstrap.instances.data
+        : null;
+      const instances = listedInstances && api
+        ? await withUnconfirmed(api, listedInstances).catch(() => listedInstances)
+        : listedInstances;
+      const catalog = cloudCatalogOf(bootstrap.account);
+      const machines = instances
+        ? instances.filter((instance) => instance.status !== "deleted").map((instance) => cloudMachineOfInstance(instance, catalog))
+        : [];
+      return {
+        state: "ok",
+        machines,
+        instanceCount: bootstrap.account.computers?.total ?? (instances ? machines.length : null),
+        runningCount: bootstrap.account.computers?.awake ?? null,
+        account: bootstrap.account,
+        message: null,
+        ...(instances ? {} : { computersUnread: true }),
+      };
+    }
+    const account = await billing.readAccount();
     const instances = api
       ? await api.listComputers().then((listed) => withUnconfirmed(api, listed)).catch((error: unknown) => {
         // The page still shows the plan and hours; the computers come on the next read.

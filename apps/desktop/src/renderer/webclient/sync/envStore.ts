@@ -153,7 +153,7 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 
 export class IndexedDbStorage implements WebClientStorage {
   private dbPromise: Promise<IDBDatabase> | null = null;
-  private versionChangeHandler: (() => void) | null = null;
+  private readonly versionChangeHandlers = new Set<() => void>();
 
   constructor(private readonly options: {
     indexedDb?: Pick<IDBFactory, "open">;
@@ -162,7 +162,7 @@ export class IndexedDbStorage implements WebClientStorage {
   } = {}) {}
 
   setVersionChangeHandler(handler: () => void): void {
-    this.versionChangeHandler = handler;
+    this.versionChangeHandlers.add(handler);
   }
 
   async get<T>(area: WebClientStorageArea, key: string): Promise<T | null> {
@@ -299,7 +299,7 @@ export class IndexedDbStorage implements WebClientStorage {
             db.close();
             if (this.dbPromise === attempt) {
               this.dbPromise = null;
-              this.versionChangeHandler?.();
+              for (const handler of this.versionChangeHandlers) handler();
             }
           };
           resolve(db);
@@ -372,10 +372,21 @@ export class MemoryStorage implements WebClientStorage {
   }
 }
 
+let defaultIndexedDbStorage: IndexedDbStorage | null = null;
+
+/**
+ * Shared browser IndexedDB handle so cold boot does not open `ade-web-client`
+ * twice (once for the account session store and once for the env/catalog store).
+ */
+export function sharedDefaultIndexedDbStorage(): IndexedDbStorage {
+  defaultIndexedDbStorage ??= new IndexedDbStorage();
+  return defaultIndexedDbStorage;
+}
+
 export class WebClientEnvStore {
   private trustResetPromise: Promise<void> | null = null;
 
-  constructor(private readonly storage: WebClientStorage = new IndexedDbStorage()) {
+  constructor(private readonly storage: WebClientStorage = sharedDefaultIndexedDbStorage()) {
     this.storage.setVersionChangeHandler?.(() => {
       this.trustResetPromise = null;
     });
@@ -383,20 +394,24 @@ export class WebClientEnvStore {
 
   private async ensureTrustReset(): Promise<void> {
     if (!this.trustResetPromise) {
-      this.trustResetPromise = this.storage.transaction(
-        ["environments", "meta"],
-        "readwrite",
-        async (transaction) => {
-          const completedVersion = await transaction.get<number>("meta", TRUST_RESET_VERSION_KEY);
-          if (completedVersion === WEB_TRUST_RESET_VERSION) return;
-          const environments = await transaction.list<WebClientEnvironmentRecord>("environments");
-          for (const environment of environments) {
-            transaction.delete("environments", environment.envId);
-          }
-          transaction.delete("meta", SELECTED_ENV_ID_KEY);
-          transaction.put("meta", TRUST_RESET_VERSION_KEY, WEB_TRUST_RESET_VERSION);
-        },
-      ).catch((error) => {
+      this.trustResetPromise = (async () => {
+        const completedVersion = await this.storage.get<number>("meta", TRUST_RESET_VERSION_KEY);
+        if (completedVersion === WEB_TRUST_RESET_VERSION) return;
+        await this.storage.transaction(
+          ["environments", "meta"],
+          "readwrite",
+          async (transaction) => {
+            const currentVersion = await transaction.get<number>("meta", TRUST_RESET_VERSION_KEY);
+            if (currentVersion === WEB_TRUST_RESET_VERSION) return;
+            const environments = await transaction.list<WebClientEnvironmentRecord>("environments");
+            for (const environment of environments) {
+              transaction.delete("environments", environment.envId);
+            }
+            transaction.delete("meta", SELECTED_ENV_ID_KEY);
+            transaction.put("meta", TRUST_RESET_VERSION_KEY, WEB_TRUST_RESET_VERSION);
+          },
+        );
+      })().catch((error) => {
         this.trustResetPromise = null;
         throw error;
       });
@@ -443,8 +458,31 @@ export class WebClientEnvStore {
     currentOwnerUserIdValue: string | null,
     options: { removeCurrent?: boolean } = {},
   ): Promise<WebClientEnvironmentPruneResult> {
-    await this.ensureTrustReset();
     const currentOwnerUserId = currentOwnerUserIdValue?.trim() || null;
+    // Fast path: when signed out (`currentOwnerUserId == null`) and not
+    // removing the current account, no account-owned environment matches the
+    // removal predicate. If there are no stored environments at all (e.g. fresh
+    // profile), skip `ensureTrustReset()` too so cold signed-out boot triggers
+    // zero readwrite IndexedDB transactions.
+    if (currentOwnerUserId == null && !options.removeCurrent) {
+      const precheck = await this.storage.list<WebClientEnvironmentRecord>("environments");
+      if (precheck.length === 0) return pruneResult([], []);
+      await this.ensureTrustReset();
+      const environments = await this.storage.list<WebClientEnvironmentRecord>("environments");
+      return pruneResult([], environments);
+    }
+    await this.ensureTrustReset();
+    // Check readonly first so a clean profile avoids an unnecessary readwrite
+    // fsync when nothing needs deletion.
+    const existingEnvironments = await this.storage.list<WebClientEnvironmentRecord>("environments");
+    const matchingExisting = existingEnvironments
+      .filter((environment) => environment.accountOwnerUserId != null)
+      .filter((environment) => options.removeCurrent
+        ? environment.accountOwnerUserId === currentOwnerUserId
+        : environment.accountOwnerUserId !== currentOwnerUserId);
+    if (matchingExisting.length === 0) {
+      return pruneResult([], existingEnvironments);
+    }
     return await this.storage.transaction(
       ["environments", "meta"],
       "readwrite",
@@ -520,6 +558,12 @@ export class WebClientEnvStore {
    */
   async pruneMachineCatalogs(currentOwnerUserIdValue: string | null): Promise<string[]> {
     const currentOwnerUserId = currentOwnerUserIdValue?.trim() || null;
+    // Check readonly first so a fresh/empty profile never pays for a readwrite
+    // IndexedDB transaction commit during signed-out cold boot.
+    const existing = await this.storage.list<WebClientMachineCatalogRecord>("catalogs");
+    if (!existing.some((record) => record?.ownerUserId != null && record.ownerUserId !== currentOwnerUserId)) {
+      return [];
+    }
     return await this.storage.transaction(["catalogs"], "readwrite", async (transaction) => {
       const records = await transaction.list<WebClientMachineCatalogRecord>("catalogs");
       const removed = records

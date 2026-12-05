@@ -131,6 +131,10 @@ final class AccountCloudStore: ObservableObject {
   var generation: Int { accountGeneration }
   /// The last read of the kept lanes (`refreshLanesWithoutComputer`, or the account read).
   private var lanesReadAt: Date?
+  /// When `GET /cloud/bootstrap` last populated `account`, so a follow-up
+  /// `refresh(...)` in the same cold-launch/foreground burst skips `/cloud/account`.
+  private var bootstrappedAccountAt: Date?
+  private static let bootstrapReuseWindow: TimeInterval = 10
   /// Bumped by each kept-lane read as it starts (and by an account change).
   private var lanesReadSeq: UInt64 = 0
   /// A saved chat's paging, by thread key. No entry: never read this run.
@@ -169,6 +173,16 @@ final class AccountCloudStore: ObservableObject {
 
   // MARK: Reads
 
+  /// Applies the account state already returned by `GET /cloud/bootstrap` so
+  /// the subsequent `refresh(...)` skips a redundant `GET /cloud/account` call.
+  func applyBootstrappedAccount(_ incoming: CloudPhoneAccount, owner: AccountPairingAuthorization) {
+    guard AccountService.shared.isPairingCommitAuthorized(owner) else { return }
+    var next = incoming
+    keepSavedAnswers(&next, sponsoredSavesAtStart: sponsoredSaves, providerSavesAtStart: providerSaves)
+    if next != account { account = next }
+    bootstrappedAccountAt = Date()
+  }
+
   /// Reads the account's ADE Cloud state: access, the account (hours, plan,
   /// the idle cleanup's warnings) and the lanes without a computer. Called
   /// with the account server read (`readCloudServer`); never on a timer.
@@ -177,8 +191,10 @@ final class AccountCloudStore: ObservableObject {
     let generation = accountGeneration
     let saves = sponsoredSaves
     let pickSaves = providerSaves
+    let reuseBootstrappedAccount = account != nil
+      && bootstrappedAccountAt.map { Date().timeIntervalSince($0) < Self.bootstrapReuseWindow } == true
     async let accessRead = readAccess(client)
-    async let accountRead = readAccount(client)
+    async let accountRead: CloudPhoneAccount? = reuseBootstrappedAccount ? nil : readAccount(client)
     lanesReadSeq &+= 1
     let lanesSeq = lanesReadSeq
     async let lanesRead = readLanesWithoutComputer(client)
@@ -927,6 +943,7 @@ final class AccountCloudStore: ObservableObject {
     lanesWithoutComputerUnread = false
     lanesReadSeq &+= 1
     lanesReadAt = nil
+    bootstrappedAccountAt = nil
     queued = [:]
     newComputerSizes = [:]
     keptInstanceIds = []

@@ -49,6 +49,9 @@ const listeners = new Set<() => void>();
 let settlingSubscribers = 0;
 let generation = 0;
 let lastReadAt = 0;
+let lastCompletedAt = 0;
+let unsubscribedRefreshToken = 0;
+let unsubscribedRefreshInFlight = false;
 let settlingSince: number | null = null;
 let settlingTimer: number | null = null;
 let stopWatching: (() => void) | null = null;
@@ -114,7 +117,10 @@ function load(): void {
       if (current === generation) publish({ loadError: ipcErrorMessage(error) || extractError(error) });
     },
   ).finally(() => {
-    if (current === generation) publish({ loading: false });
+    if (current === generation) {
+      lastCompletedAt = Date.now();
+      publish({ loading: false });
+    }
   });
 }
 
@@ -122,13 +128,15 @@ function load(): void {
 // now, and a surface still open reads the new account's.
 onAccountScopeChange(() => {
   retained = null;
+  lastReadAt = 0;
+  lastCompletedAt = 0;
   publish({ result: null, loadError: null });
   if (listeners.size > 0) load();
 });
 
 function onWindowFocus(): void {
-  if (snapshot.loading) return;
-  if (Date.now() - lastReadAt <= JOIN_LAST_READ_MS) return;
+  if (snapshot.loading || unsubscribedRefreshInFlight) return;
+  if (Date.now() - Math.max(lastReadAt, lastCompletedAt) <= JOIN_LAST_READ_MS) return;
   load();
 }
 
@@ -199,12 +207,17 @@ export function refreshCloudMachines(): void {
     load();
     return;
   }
+  if (unsubscribedRefreshInFlight) return;
   const listMachines = window.ade?.cloud?.listMachines;
   if (!listMachines) return;
   const account = accountScopeGeneration();
+  const refreshToken = ++unsubscribedRefreshToken;
+  unsubscribedRefreshInFlight = true;
+  lastReadAt = Date.now();
   void listMachines().then(
     (result) => {
       if (account !== accountScopeGeneration()) {
+        if (unsubscribedRefreshToken === refreshToken) unsubscribedRefreshInFlight = false;
         refreshCloudMachines();
         return;
       }
@@ -215,7 +228,12 @@ export function refreshCloudMachines(): void {
       else if (result?.state === "not_connected" || result?.state === "access_refused") retained = null;
     },
     (error: unknown) => captureError(error, { fingerprint: ["cloud", "machines_refresh"], handled: true }),
-  );
+  ).finally(() => {
+    if (unsubscribedRefreshToken === refreshToken) {
+      unsubscribedRefreshInFlight = false;
+      lastCompletedAt = Date.now();
+    }
+  });
 }
 
 /**

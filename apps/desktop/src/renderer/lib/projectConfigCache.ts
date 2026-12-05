@@ -13,6 +13,7 @@ type CacheEntry = {
 
 const DEFAULT_TTL_MS = 10_000;
 const configCache = new Map<string, CacheEntry>();
+const pendingConfigSeeds = new Map<string, Promise<unknown>>();
 
 function getProjectRootKey(projectRoot: string | null | undefined, pin?: OpenProjectBinding | null): string {
   return projectRoot?.trim() || pin?.rootPath?.trim() || "__no_project__";
@@ -27,6 +28,21 @@ function getCacheKey(projectRoot: string | null | undefined, rawPin?: OpenProjec
   const rootKey = getProjectRootKey(projectRoot, rawPin);
   const copyKey = cacheScopeKey(rawPin);
   return copyKey ? `${rootKey}::copy:${copyKey}` : rootKey;
+}
+
+export function registerPendingProjectConfigSeed(args: {
+  projectRoot?: string | null;
+  pin: OpenProjectBinding | null;
+  pending: Promise<unknown>;
+}): () => void {
+  if (!args.pin) return () => undefined;
+  const key = getCacheKey(args.projectRoot, args.pin);
+  pendingConfigSeeds.set(key, args.pending);
+  return () => {
+    if (pendingConfigSeeds.get(key) === args.pending) {
+      pendingConfigSeeds.delete(key);
+    }
+  };
 }
 
 /** `pin`: the copy whose config to read. Null: none is online, so the read fails. */
@@ -49,6 +65,17 @@ export async function getProjectConfigCached(args: {
     }
     if (cached?.promise) {
       return cached.promise;
+    }
+    const pendingSeed = pendingConfigSeeds.get(key);
+    if (pendingSeed) {
+      await pendingSeed.catch(() => undefined);
+      const after = configCache.get(key);
+      if (after?.value !== undefined && after.expiresAt > Date.now()) {
+        return after.value;
+      }
+      if (after?.promise) {
+        return after.promise;
+      }
     }
   }
 
@@ -152,4 +179,7 @@ export function onProjectConfigChanged(listener: () => void): () => void {
 }
 
 /** A sign-out or another account: every project config goes; this computer's own entries go too (the keys mix folders and pins), which costs one extra read. A read on its way writes only into its own entry, so it cannot refill one. */
-registerAccountOwnedCache("projectConfigCache", () => configCache.clear());
+registerAccountOwnedCache("projectConfigCache", () => {
+  configCache.clear();
+  pendingConfigSeeds.clear();
+});

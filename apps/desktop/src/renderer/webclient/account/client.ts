@@ -22,9 +22,11 @@ import {
   DEVELOPMENT_ADE_ACCOUNT_DIRECTORY_URL,
   DEVELOPMENT_ADE_CLERK_ISSUER,
   DEVELOPMENT_ADE_CLERK_OAUTH_CLIENT_ID,
+  clearAccountDirectoryEtagCache,
   createAccountDirectoryCorrelationId,
   fetchAccountMachines,
   parseAccountMachine,
+  parseAccountMachinesResultPayload,
   parseTrustedAccountDirectoryBaseUrl,
   readBoundedAccountDirectoryJson,
   resolveTrustedAccountDirectoryBaseUrl,
@@ -428,6 +430,8 @@ export class BrowserAccountClient {
   private session: BrowserAccountSession | null = null;
   private sessionGeneration = 0;
   private refreshPromise: Promise<string> | null = null;
+  private persistedSessionLoadPromise: Promise<PersistedBrowserAccountSession | null> | null = null;
+  private readonly directoryEtagCache = new Map<string, { etag: string; body: unknown }>();
   private currentSnapshot: BrowserAccountSnapshot;
   private readonly options: BrowserAccountClientOptions;
   private readonly sessionStore: BrowserAccountSessionPersistence;
@@ -563,6 +567,18 @@ export class BrowserAccountClient {
     return current?.userId === lease.userId && current.generation === lease.generation;
   }
 
+  private loadPersistedSessionCoalesced(): Promise<PersistedBrowserAccountSession | null> {
+    if (!this.persistedSessionLoadPromise) {
+      const pending = this.sessionStore.load().finally(() => {
+        if (this.persistedSessionLoadPromise === pending) {
+          this.persistedSessionLoadPromise = null;
+        }
+      });
+      this.persistedSessionLoadPromise = pending;
+    }
+    return this.persistedSessionLoadPromise;
+  }
+
   /**
    * Whether a refresh session is stored for this origin. A read only: it neither
    * refreshes nor clears anything, so the shell can start downloading the
@@ -571,7 +587,7 @@ export class BrowserAccountClient {
   async hasPersistedSession(): Promise<boolean> {
     if (!this.config) return false;
     try {
-      return (await this.sessionStore.load()) !== null;
+      return (await this.loadPersistedSessionCoalesced()) !== null;
     } catch {
       return false;
     }
@@ -731,6 +747,8 @@ export class BrowserAccountClient {
     this.session = null;
     this.sessionGeneration += 1;
     this.refreshPromise = null;
+    this.directoryEtagCache.clear();
+    clearAccountDirectoryEtagCache();
     this.clearAllPendingOAuth();
     this.writeSignedOutByUser(true);
     this.snapshot = {
@@ -992,10 +1010,23 @@ export class BrowserAccountClient {
     } else {
       await this.sessionStore.clear();
     }
+    if (previous?.userId !== profile.userId) {
+      this.directoryEtagCache.clear();
+      clearAccountDirectoryEtagCache();
+    }
     this.session = nextSession;
     this.sessionGeneration += 1;
     this.snapshot = nextSnapshot;
     return true;
+  }
+
+  /**
+   * Seed the directory machines snapshot from a `GET /cloud/bootstrap` payload
+   * so callers that already fetched bootstrap do not make a second `/account/machines` call.
+   */
+  async applyBootstrapMachines(rawMachines: unknown): Promise<void> {
+    if (!this.session || !isRecord(rawMachines)) return;
+    await this.applyDirectoryResult(parseAccountMachinesResultPayload(rawMachines));
   }
 
   private async applyDirectoryResult(result: AdeAccountMachinesResult): Promise<void> {
@@ -1052,7 +1083,7 @@ export class BrowserAccountClient {
   ): Promise<BrowserAccountSnapshot> {
     let persisted: PersistedBrowserAccountSession | null;
     try {
-      persisted = await this.sessionStore.load();
+      persisted = await this.loadPersistedSessionCoalesced();
     } catch {
       persisted = null;
     }
@@ -1267,17 +1298,29 @@ export class BrowserAccountClient {
     } catch {
       throw signedOut();
     }
-    const send = async (accessToken: string): Promise<Response> => {
+    const conditionalEligible = request.method === "GET"
+      && (request.path === CLOUD_ACCOUNT_PATH || request.path === "/cloud/bootstrap" || request.path === "/cloud/bootstrap?instances=0");
+    const send = async (accessToken: string): Promise<{
+      response: Response;
+      conditionalKey: string | null;
+      conditionalCached: { etag: string; body: unknown } | undefined;
+    }> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DIRECTORY_MUTATION_TIMEOUT_MS);
+      const subject = conditionalEligible ? stringValue(decodeJwtPayload(accessToken)?.sub) : null;
+      const conditionalKey = subject ? `${subject}\0${config.directoryBaseUrl}${request.path}` : null;
+      // Capture cached entry before awaiting network so mid-flight LRU eviction
+      // cannot turn a 304 Not Modified response into an error.
+      const conditionalCached = conditionalKey ? this.directoryEtagCache.get(conditionalKey) : undefined;
       try {
-        return await (this.options.fetchImpl ?? fetch)(`${config.directoryBaseUrl}${request.path}`, {
+        const response = await (this.options.fetchImpl ?? fetch)(`${config.directoryBaseUrl}${request.path}`, {
           method: request.method,
           headers: {
             accept: "application/json",
             // A cloud call says what this build knows, as the desktop's does (`cloudClientHeaders`).
             ...(request.path.startsWith("/cloud/") ? cloudClientHeaders() : {}),
             ...(request.body ? { "content-type": "application/json" } : {}),
+            ...(conditionalCached ? { "if-none-match": conditionalCached.etag } : {}),
             authorization: `Bearer ${accessToken}`,
             "x-ade-correlation-id": createAccountDirectoryCorrelationId(),
           },
@@ -1288,16 +1331,21 @@ export class BrowserAccountClient {
           redirect: "error",
           signal: controller.signal,
         });
+        return { response, conditionalKey, conditionalCached };
       } finally {
         clearTimeout(timer);
       }
     };
     const sentFor = this.sessionUserId();
-    let response: Response;
+    let attempt: {
+      response: Response;
+      conditionalKey: string | null;
+      conditionalCached: { etag: string; body: unknown } | undefined;
+    };
     try {
-      response = await send(token);
-      if (response.status === 401) {
-        await response.body?.cancel().catch(() => undefined);
+      attempt = await send(token);
+      if (attempt.response.status === 401) {
+        await attempt.response.body?.cancel().catch(() => undefined);
         let refreshed: string;
         try {
           refreshed = await this.getAccessToken({ forceRefresh: true });
@@ -1306,11 +1354,22 @@ export class BrowserAccountClient {
         }
         // Another account signed in meanwhile: its token never carries this account's request.
         if (this.sessionUserId() !== sentFor) throw signedOut();
-        response = await send(refreshed);
+        attempt = await send(refreshed);
       }
     } catch (cause) {
       if (parseCodedErrorMessage(cause).code === "signed_out") throw cause;
       throw new Error(encodeCodedErrorMessage("unavailable", "The account directory could not be reached."));
+    }
+    const { response, conditionalKey, conditionalCached } = attempt;
+    if (response.status === 304 && conditionalKey && conditionalCached) {
+      await response.body?.cancel().catch(() => undefined);
+      this.directoryEtagCache.delete(conditionalKey);
+      this.directoryEtagCache.set(conditionalKey, conditionalCached);
+      if (this.directoryEtagCache.size > 16) {
+        const oldest = this.directoryEtagCache.keys().next().value;
+        if (oldest !== undefined) this.directoryEtagCache.delete(oldest);
+      }
+      return { status: 200, body: conditionalCached.body };
     }
     let body: unknown;
     try {
@@ -1318,6 +1377,17 @@ export class BrowserAccountClient {
     } catch {
       body = undefined;
       await response.body?.cancel().catch(() => undefined);
+    }
+    if (response.ok && conditionalKey && body !== undefined) {
+      const responseEtag = response.headers.get("etag")?.trim();
+      if (responseEtag) {
+        this.directoryEtagCache.delete(conditionalKey);
+        this.directoryEtagCache.set(conditionalKey, { etag: responseEtag, body });
+        if (this.directoryEtagCache.size > 16) {
+          const oldest = this.directoryEtagCache.keys().next().value;
+          if (oldest !== undefined) this.directoryEtagCache.delete(oldest);
+        }
+      }
     }
     return { status: response.status, body };
   }
@@ -1712,6 +1782,8 @@ export class BrowserAccountClient {
     this.session = null;
     this.sessionGeneration += 1;
     this.refreshPromise = null;
+    this.directoryEtagCache.clear();
+    clearAccountDirectoryEtagCache();
     this.snapshot = {
       state: "auth_expired",
       userId: null,

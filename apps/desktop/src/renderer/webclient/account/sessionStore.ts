@@ -1,5 +1,5 @@
 import {
-  IndexedDbStorage,
+  sharedDefaultIndexedDbStorage,
   type WebClientStorage,
 } from "../sync/envStore";
 
@@ -83,7 +83,7 @@ export function usablePersistedAccessToken(
 }
 
 export class BrowserAccountSessionStore implements BrowserAccountSessionPersistence {
-  constructor(private readonly storage: WebClientStorage = new IndexedDbStorage()) {}
+  constructor(private readonly storage: WebClientStorage = sharedDefaultIndexedDbStorage()) {}
 
   async load(): Promise<PersistedBrowserAccountSession | null> {
     const stored = await this.storage.get<unknown>("account", ACCOUNT_SESSION_KEY);

@@ -24,6 +24,7 @@ import type {
   AgentChatPreviewCrossMachineHandoffResult,
   AgentChatModelCatalog,
   AgentChatLaunchDefaults,
+  AgentChatOpenBundleResult,
   AgentChatPrepareCrossMachineHandoffResult,
   AgentChatReloadClaudePluginsResult,
   AgentChatRegenerateSessionMetadataResult,
@@ -864,6 +865,30 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
       call<{ dataUrl: string | null }>("chat.resolveSmartLinkImage", { url: args.url }, { dataUrl: null }),
     resolveSourceFavicons: (args: { domains: string[] }) =>
       call<{ icons: Record<string, string | null> }>("chat.resolveSourceFavicons", { domains: args.domains }, { icons: {} }),
+    openBundle: async (args: unknown, pin?: RuntimePinArg) => {
+      guardPin("openBundle", pin);
+      if (!commands.hasAction("chat.openBundle")) {
+        throw new UnsupportedRemoteCommandError("chat.openBundle");
+      }
+      const record = asRecord(args);
+      ensureChatSubscription(stringField(record, "sessionId"), { visible: true });
+      noteChatHistoryStarted();
+      return await commands.call<AgentChatOpenBundleResult | null>(
+        "chat.openBundle",
+        {
+          ...record,
+          maxEvents: boundedPositiveInteger(
+            record.maxEvents,
+            WEB_CHAT_INITIAL_HISTORY_MAX_EVENTS,
+          ),
+          maxBytes: boundedPositiveInteger(
+            record.maxBytes,
+            WEB_CHAT_INITIAL_HISTORY_MAX_BYTES,
+          ),
+        },
+        { fallback: null, retainLastRead: false },
+      ).finally(noteChatHistorySettled);
+    },
     getEventHistory: async (args: unknown, pin?: RuntimePinArg) => {
       guardPin("getEventHistory", pin);
       const record = asRecord(args);

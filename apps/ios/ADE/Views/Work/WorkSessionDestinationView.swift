@@ -3385,8 +3385,37 @@ struct WorkSessionDestinationView: View {
     // access mode, or a wrong one. A Claude chat is the other one: only its
     // summary says whether its cache expired, so without it the Compact first
     // chip never shows.
+    // Resting DAEX Cloud chats read exclusively from the account's saved copy
+    // and must never send live RPCs (which could wake or fail on a sleeping box).
+    guard savedCloudCopyAccountKey == nil else { return }
+
     let onOtherMachine = isRemoteMachineChat || syncService.isRemoteMachineChat(sessionId: sessionId)
     guard !isCrossProject || onOtherMachine || subagentProvider == "claude" else { return }
+
+    // On live connected/awake chats, prefer single-RTT `chat.openBundle` to
+    // fetch summary + AI status + slash commands together; older brains fall
+    // back cleanly to `chat.getSummary`.
+    if !personalChat,
+       let bundled = await syncService.fetchChatOpenBundle(
+         sessionId: sessionId,
+         laneId: (session ?? initialSession)?.laneId,
+         provider: (chatSummary ?? initialChatSummary)?.provider ?? (session ?? initialSession)?.toolType,
+         includeSummary: true,
+         includeAiStatus: true,
+         includeSlashCommands: true
+       ),
+       let rawBundledSummary = bundled.summary {
+      guard refreshGeneration == chatSummaryRefreshGeneration else { return }
+      let fetchedSummary = settlingLiveModelChange(
+        heardAfter: liveModelChangeStampAtStart,
+        over: syncService.withCrossMachineHandoffClearApplied(rawBundledSummary)
+      )
+      if chatSummary != fetchedSummary {
+        chatSummary = fetchedSummary
+      }
+      syncService.cacheChatSummary(fetchedSummary)
+      return
+    }
 
     if syncService.supportsChatRemoteAction("chat.getSummary", sessionId: sessionId),
        let rawSummary = try? await syncService.fetchChatSummary(sessionId: sessionId) {

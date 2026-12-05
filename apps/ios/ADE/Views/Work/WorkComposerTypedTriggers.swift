@@ -2371,12 +2371,35 @@ final class WorkComposerSuggestionController: ObservableObject {
   /// fallback in place and does not retry until the provider or lane changes.
   private func fetchSlashRegistryIfNeeded() {
     guard hostSlashCommands == nil, slashFetchTask == nil, !slashRegistryUnavailable else { return }
-    guard let syncService, syncService.supportsSlashCommandRegistry else {
+    guard let syncService else {
+      slashRegistryUnavailable = true
+      return
+    }
+    // Resting DAEX Cloud chats must never send live slash-command probes.
+    if let sessionId, syncService.isRestingCloudChat(sessionId: sessionId) {
       slashRegistryUnavailable = true
       return
     }
     let provider = provider
     let laneId = laneId
+    if let bundled = syncService.cachedBundledSlashCommands(provider: provider, laneId: laneId) {
+      let filtered = bundled.filter { WorkComposerSlashRegistry.normalizedName($0.name).lowercased() != "/side" }
+      self.hostSlashCommands = filtered
+      WorkThreadEntityDirectory.shared.record(skillNames: filtered.map(\.name))
+      if let match = self.activeMatch, match.kind == .slash {
+        self.suggestions = workSideChatSlashSuggestions(offered: self.offersSideChat, query: match.query)
+          + WorkComposerSlashRegistry.suggestions(
+            host: filtered,
+            provider: provider,
+            query: match.query
+          )
+      }
+      return
+    }
+    guard syncService.supportsSlashCommandRegistry else {
+      slashRegistryUnavailable = true
+      return
+    }
     let generation = laneGeneration
     slashFetchTask = Task { [weak self] in
       defer { self?.slashFetchTask = nil }

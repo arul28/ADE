@@ -779,7 +779,13 @@ extension CloudServerClient {
   func projectOverview(origin: String) async throws -> CloudProjectOverview {
     try decode(
       CloudProjectOverview.self,
-      from: try await send("GET", "cloud/projects/overview", query: [URLQueryItem(name: "origin", value: origin)], timeout: 20)
+      from: try await send(
+        "GET",
+        "cloud/projects/overview",
+        query: [URLQueryItem(name: "origin", value: origin)],
+        timeout: 20,
+        conditional: true
+      )
     )
   }
 

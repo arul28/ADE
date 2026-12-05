@@ -69,6 +69,7 @@ export function aiStatusUpdatedRoot(event: Event): string | null {
 
 const aiStatusCache = new Map<string, StatusCacheEntry>();
 const providerModelsCache = new Map<string, ModelsCacheEntry>();
+const pendingAiStatusSeeds = new Map<string, Promise<unknown>>();
 
 function detailEvent<T>(type: string, detail: T): Event {
   if (typeof CustomEvent !== "undefined") {
@@ -161,6 +162,20 @@ export function seedAiStatusCache(args: {
   });
 }
 
+export function registerPendingAiStatusSeed(args: {
+  projectRoot: string | null | undefined;
+  pin?: OpenProjectBinding | null;
+  pending: Promise<unknown>;
+}): () => void {
+  const key = statusCacheKey(args.projectRoot, args.pin);
+  pendingAiStatusSeeds.set(key, args.pending);
+  return () => {
+    if (pendingAiStatusSeeds.get(key) === args.pending) {
+      pendingAiStatusSeeds.delete(key);
+    }
+  };
+}
+
 export async function getAiStatusCached(args: {
   projectRoot: string | null | undefined;
   /** Skip this cache and make the brain re-probe CLI auth and the shell PATH. */
@@ -174,7 +189,7 @@ export async function getAiStatusCached(args: {
   const key = statusCacheKey(args.projectRoot, args.pin);
   const ttlMs = args.ttlMs ?? DEFAULT_AI_STATUS_TTL_MS;
   const now = Date.now();
-  const existing = aiStatusCache.get(key);
+  let existing = aiStatusCache.get(key);
   const requiresOpenCodeInventory = args.refreshOpenCodeInventory === true;
 
   const bypassCache = args.force === true || args.revalidate === true;
@@ -192,6 +207,23 @@ export async function getAiStatusCached(args: {
     && (!requiresOpenCodeInventory || existing.inFlightIncludesOpenCodeInventory)
   ) {
     return existing.inFlight;
+  }
+
+  // If a cold-open `chat.openBundle` is already in flight for this scope, await
+  // it first so we reuse the seeded AI status instead of firing a duplicate RPC.
+  if (!bypassCache && !requiresOpenCodeInventory) {
+    const pendingSeed = pendingAiStatusSeeds.get(key);
+    if (pendingSeed) {
+      await pendingSeed.catch(() => undefined);
+      existing = aiStatusCache.get(key);
+      const afterNow = Date.now();
+      if (existing?.value && afterNow - existing.timestamp < ttlMs) {
+        return existing.value;
+      }
+      if (existing?.inFlight) {
+        return existing.inFlight;
+      }
+    }
   }
 
   // A read with no pin goes to the tab's copy as of when it lands. If the tab
@@ -342,4 +374,5 @@ export function invalidateAiDiscoveryCache(
 registerAccountOwnedCache("aiDiscoveryCache", () => {
   aiStatusCache.clear();
   providerModelsCache.clear();
+  pendingAiStatusSeeds.clear();
 });

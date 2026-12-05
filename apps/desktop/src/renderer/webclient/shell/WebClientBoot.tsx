@@ -169,9 +169,18 @@ export function WebClientBoot() {
       }
 
       const wasCallback = path === "/account/callback";
+      let signInGatePreload: Promise<typeof import("../../components/onboarding/WebSignInGate")> | null = null;
       if (!wasCallback) {
         void accountClient.hasPersistedSession().then((restorable) => {
-          if (restorable && !disposed) preloadSignedInWorkspace();
+          if (disposed) return;
+          if (restorable) {
+            preloadSignedInWorkspace();
+          } else {
+            // Start fetching the lightweight sign-in card chunk immediately so it
+            // overlaps with bootstrap completion and the privacy prune.
+            signInGatePreload ??= import("../../components/onboarding/WebSignInGate");
+            void signInGatePreload.catch(() => undefined);
+          }
         });
       }
 
@@ -181,15 +190,14 @@ export function WebClientBoot() {
       if (!browserAccountIsSignedIn(snapshot.state)) {
         captureWebClientOpened(null);
         // Prune any previous account's cached catalogs and account-owned
-        // environments before showing the sign-in screen, without loading
-        // the full sync client.
+        // environments in parallel with loading the sign-in screen, without
+        // loading the full sync client.
         const envStore = new WebClientEnvStore();
-        await Promise.all([
+        const [{ WebSignInScreen }] = await Promise.all([
+          signInGatePreload ?? import("../../components/onboarding/WebSignInGate"),
           envStore.pruneMachineCatalogs(null).catch(() => undefined),
           envStore.pruneAccountOwnedEnvironments(null).catch(() => undefined),
         ]);
-        if (disposed) return;
-        const { WebSignInScreen } = await import("../../components/onboarding/WebSignInGate");
         if (disposed) return;
         Object.assign(window.ade, { account: createAccountNamespace(accountClient) });
         window.history.replaceState(null, "", WELCOME_PATH);

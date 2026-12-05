@@ -540,6 +540,9 @@ extension WorkSessionDestinationView {
   /// nil for a chat on a machine the phone has no connection to, which must
   /// never sign in this one instead.
   var providerSignInHost: ProviderAccountsHost? {
+    // Resting DAEX Cloud chats read at rest and must never probe live provider
+    // auth on a sleeping cloud computer (or on another focused machine).
+    if savedCloudCopyAccountKey != nil { return nil }
     let remote = syncService.remoteChatConnection(for: sessionId)
     if remote == nil && syncService.isRemoteMachineChat(sessionId: sessionId) { return nil }
     return remote ?? syncService

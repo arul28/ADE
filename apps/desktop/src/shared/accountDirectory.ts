@@ -776,6 +776,54 @@ export function createAccountDirectoryCorrelationId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const ACCOUNT_DIRECTORY_ETAG_CACHE_MAX = 32;
+const accountMachinesEtagCache = new Map<string, { etag: string; value: AdeAccountMachinesResult }>();
+
+function jwtSubjectScope(token: string): string | null {
+  const parts = token.split(".");
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = typeof atob === "function"
+      ? atob(padded)
+      : Buffer.from(padded, "base64").toString("utf8");
+    const parsed = JSON.parse(decoded) as { sub?: unknown };
+    return typeof parsed.sub === "string" && parsed.sub.trim() ? parsed.sub.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drop cached conditional `/account/machines` responses (call on sign-out or account switch). */
+export function clearAccountDirectoryEtagCache(): void {
+  accountMachinesEtagCache.clear();
+}
+
+/** Parse a verified `/account/machines` (or `/cloud/bootstrap.machines`) payload into a result. */
+export function parseAccountMachinesResultPayload(payload: unknown): AdeAccountMachinesResult {
+  const wipes = parseAccountMachineWipesPayload(payload);
+  const removed = parseRemovedAccountMachines(payload);
+  return {
+    state: "ok",
+    machines: parseAccountMachinesPayload(payload),
+    forgotten: parseForgottenAccountMachines(payload),
+    ...(removed.length > 0 ? { removed } : {}),
+    message: null,
+    ...(wipes.length > 0 ? { wipes } : {}),
+  };
+}
+
+function cloneMachinesResult(result: AdeAccountMachinesResult): AdeAccountMachinesResult {
+  return {
+    ...result,
+    machines: [...result.machines],
+    ...(result.forgotten ? { forgotten: [...result.forgotten] } : {}),
+    ...(result.removed ? { removed: [...result.removed] } : {}),
+    ...(result.wipes ? { wipes: [...result.wipes] } : {}),
+  };
+}
+
 export async function fetchAccountMachines(args: {
   baseUrl: string | null | undefined;
   accessToken: string;
@@ -802,6 +850,7 @@ export async function fetchAccountMachines(args: {
   const token = args.accessToken.trim();
   if (!token) return { state: "signed_out", machines: [], message: null };
   const correlationId = createAccountDirectoryCorrelationId();
+  const machinesUrl = `${baseUrl}/account/machines`;
 
   const controller = new AbortController();
   const onAbort = () => controller.abort(args.signal?.reason);
@@ -814,13 +863,23 @@ export async function fetchAccountMachines(args: {
     controller.abort();
   }, timeoutMs);
   try {
-    const requestMachines = (accessToken: string): Promise<Response> =>
-      (args.fetchImpl ?? fetch)(`${baseUrl}/account/machines`, {
+    const requestMachines = (accessToken: string): {
+      promise: Promise<Response>;
+      conditionalKey: string | null;
+      conditionalCached: { etag: string; value: AdeAccountMachinesResult } | undefined;
+    } => {
+      const subject = jwtSubjectScope(accessToken);
+      const conditionalKey = subject ? `${subject}\0${machinesUrl}` : null;
+      // Capture cached entry before awaiting network so mid-flight LRU eviction
+      // cannot turn a 304 Not Modified response into an error.
+      const conditionalCached = conditionalKey ? accountMachinesEtagCache.get(conditionalKey) : undefined;
+      const promise = (args.fetchImpl ?? fetch)(machinesUrl, {
         method: "GET",
         headers: {
           accept: "application/json",
           authorization: `Bearer ${accessToken}`,
           "x-ade-correlation-id": correlationId,
+          ...(conditionalCached ? { "if-none-match": conditionalCached.etag } : {}),
           ...(args.machineKey?.trim() ? { [ACCOUNT_MACHINE_KEY_HEADER]: args.machineKey.trim() } : {}),
         },
         credentials: "omit",
@@ -829,7 +888,10 @@ export async function fetchAccountMachines(args: {
         redirect: "error",
         signal: controller.signal,
       });
-    let response = await requestMachines(token);
+      return { promise, conditionalKey, conditionalCached };
+    };
+    let attempt = requestMachines(token);
+    let response = await attempt.promise;
     if (response.status === 401 && args.refreshAccessToken) {
       await response.body?.cancel().catch(() => {});
       let refreshedToken: string | null = null;
@@ -840,8 +902,19 @@ export async function fetchAccountMachines(args: {
         // definitive session invalidation performed by the forced refresh.
       }
       if (refreshedToken) {
-        response = await requestMachines(refreshedToken);
+        attempt = requestMachines(refreshedToken);
+        response = await attempt.promise;
       }
+    }
+    if (response.status === 304 && attempt.conditionalKey && attempt.conditionalCached) {
+      await response.body?.cancel().catch(() => {});
+      accountMachinesEtagCache.delete(attempt.conditionalKey);
+      accountMachinesEtagCache.set(attempt.conditionalKey, attempt.conditionalCached);
+      if (accountMachinesEtagCache.size > ACCOUNT_DIRECTORY_ETAG_CACHE_MAX) {
+        const oldest = accountMachinesEtagCache.keys().next().value;
+        if (oldest !== undefined) accountMachinesEtagCache.delete(oldest);
+      }
+      return cloneMachinesResult(attempt.conditionalCached.value);
     }
     if (response.status === 403 && args.onMachineSignedOut) {
       const body: unknown = await response.clone().json().catch(() => null);
@@ -872,16 +945,19 @@ export async function fetchAccountMachines(args: {
       };
     }
     const payload = await readBoundedAccountDirectoryJson(response);
-    const wipes = parseAccountMachineWipesPayload(payload);
-    const removed = parseRemovedAccountMachines(payload);
-    return {
-      state: "ok",
-      machines: parseAccountMachinesPayload(payload),
-      forgotten: parseForgottenAccountMachines(payload),
-      ...(removed.length > 0 ? { removed } : {}),
-      message: null,
-      ...(wipes.length > 0 ? { wipes } : {}),
-    };
+    const result = parseAccountMachinesResultPayload(payload);
+    if (attempt.conditionalKey) {
+      const responseEtag = response.headers.get("etag")?.trim();
+      if (responseEtag) {
+        accountMachinesEtagCache.delete(attempt.conditionalKey);
+        accountMachinesEtagCache.set(attempt.conditionalKey, { etag: responseEtag, value: result });
+        if (accountMachinesEtagCache.size > ACCOUNT_DIRECTORY_ETAG_CACHE_MAX) {
+          const oldest = accountMachinesEtagCache.keys().next().value;
+          if (oldest !== undefined) accountMachinesEtagCache.delete(oldest);
+        }
+      }
+    }
+    return cloneMachinesResult(result);
   } catch {
     if (args.signal?.aborted) {
       return {

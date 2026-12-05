@@ -1238,6 +1238,8 @@ final class AccountService: ObservableObject {
     forgottenMachines = []
     removedMachines = []
     machinesState = .idle
+    lastMachinesReadCompletedAt = nil
+    AccountConditionalETagCache.shared.removeAll()
     // An owner signing out takes the saved project list with them.
     AccountProjectStore.shared.deactivate(deletingCacheOf: previousOwnerId)
     GitHubAccountConnection.shared.deactivate()
@@ -1270,6 +1272,8 @@ final class AccountService: ObservableObject {
   /// lane names, the last computer per account project, and the Hub
   /// composer's last project and lane.
   private func purgeOwnerSessionData(_ ownerId: String) {
+    lastMachinesReadCompletedAt = nil
+    AccountConditionalETagCache.shared.removeAll()
     attentionPendingAckStore.clear(for: ownerId)
     UserDefaults.standard.removeObject(forKey: Self.fleetKeyMapDefaultsKey(ownerId: ownerId))
     SyncService.shared?.chatThreadRegistry.purgeAll()
@@ -2480,12 +2484,38 @@ final class AccountService: ObservableObject {
   /// answer must not hide a computer a newer one listed.
   private var machinesReadsStarted = 0
   private var machinesReadApplied = 0
+  private var machinesLoadTask: Task<Void, Never>?
+  private var lastMachinesReadCompletedAt: Date?
+  private static let foregroundMachinesDebounceInterval: TimeInterval = 2.0
 
-  func loadMachines() async {
+  func loadMachines(debounced: Bool = false) async {
 #if DEBUG
     // A fixture screen keeps its seeded machines.
     if isPreviewSeeded { return }
 #endif
+    if debounced {
+      if let inFlight = machinesLoadTask {
+        await inFlight.value
+        return
+      }
+      if machinesState == .loaded,
+         let completedAt = lastMachinesReadCompletedAt,
+         Date().timeIntervalSince(completedAt) < Self.foregroundMachinesDebounceInterval {
+        return
+      }
+    }
+    let task: Task<Void, Never> = Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.performLoadMachines()
+    }
+    machinesLoadTask = task
+    await task.value
+    if machinesLoadTask == task {
+      machinesLoadTask = nil
+    }
+  }
+
+  private func performLoadMachines() async {
     guard isSignedIn, let requestedOwnerId = identity?.userId else { return }
     guard let baseURL = AccountConfig.directoryBaseURL else {
       machinesState = .unconfigured
@@ -2504,18 +2534,54 @@ final class AccountService: ObservableObject {
     }
     machinesReadsStarted += 1
     let readOrder = machinesReadsStarted
+    let refreshToken: () async -> String? = { [weak self] in
+      guard let self,
+            self.isPairingCommitAuthorized(initialSession.authorization) else { return nil }
+      return try? await self.freshRelaySession(
+        expectedAuthorization: initialSession.authorization
+      ).token
+    }
     do {
-      let list = try await directory.fetchMachineList(
+      // Collapse GET /account/machines + GET /cloud/account + GET /cloud/instances
+      // into 1 conditional Worker call (`GET /cloud/bootstrap`), falling back on
+      // HTTP 404 (older Worker) or transport mismatch to `GET /account/machines`.
+      let cloudClient = CloudServerClient(
         baseURL: baseURL,
         token: initialSession.token,
-        refreshToken: { [weak self] in
-          guard let self,
-                self.isPairingCommitAuthorized(initialSession.authorization) else { return nil }
-          return try? await self.freshRelaySession(
-            expectedAuthorization: initialSession.authorization
-          ).token
-        }
+        refreshToken: refreshToken,
+        session: directory.session
       )
+      let list: AccountMachineList
+      let bootstrapped: CloudServerClient.Bootstrap?
+      do {
+        bootstrapped = try await cloudClient.bootstrap(includeInstances: true)
+      } catch CloudServerClient.Failure.unauthorized {
+        throw AccountDirectoryClient.DirectoryError.unauthorized
+      } catch {
+        bootstrapped = nil
+      }
+      if let bootstrapped {
+        guard isPairingCommitAuthorized(initialSession.authorization),
+              readOrder > machinesReadApplied else { return }
+        // Seed account and cloud instances before `machinesState = .loaded`
+        // triggers `MachineFleet.observeHiddenMachines()` -> `refreshCloudServerIfStale()`.
+        AccountCloudStore.shared.applyBootstrappedAccount(
+          bootstrapped.account,
+          owner: initialSession.authorization
+        )
+        SyncService.shared?.seedBootstrappedCloudInstances(
+          bootstrapped.instances,
+          instancesError: bootstrapped.instancesError,
+          owner: initialSession.authorization
+        )
+        list = bootstrapped.machines
+      } else {
+        list = try await directory.fetchMachineList(
+          baseURL: baseURL,
+          token: initialSession.token,
+          refreshToken: refreshToken
+        )
+      }
       guard isPairingCommitAuthorized(initialSession.authorization),
             readOrder > machinesReadApplied else { return }
       machinesReadApplied = readOrder
@@ -2534,6 +2600,7 @@ final class AccountService: ObservableObject {
         forgotten: list.forgotten,
         activeMachines: fetched
       )
+      lastMachinesReadCompletedAt = Date()
       machinesState = .loaded
     } catch let error as AccountDirectoryClient.DirectoryError {
       guard isPairingCommitAuthorized(initialSession.authorization), readOrder > machinesReadApplied else { return }

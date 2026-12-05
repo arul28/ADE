@@ -157,6 +157,18 @@ import { cloudClientHeaders } from "./cloudClientHeaders";
 
 export type CloudApiFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+export type CloudBootstrapResponse = {
+  machines: {
+    machines?: unknown[];
+    forgotten?: unknown[];
+    removed?: unknown[];
+    wipes?: unknown[];
+  };
+  account: CloudAccountState;
+  instances: { data: CloudInstance[] } | null;
+  instancesError?: true;
+};
+
 export type CloudApiClientOptions = {
   /** The account directory's origin (`https://…`), no trailing path. */
   baseUrl: string;
@@ -405,10 +417,25 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
   }
 
   return {
+    /* ---- Cache ---- */
+    /** Clear conditional ETag responses (call on sign-out or account switch). */
+    clearEtagCache: () => {
+      etagCache.clear();
+    },
     /* ---- List ---- */
     /** `enabled` false with `readOnly` true: blocked, but reading works (`reason` is the server's sentence). */
     access: () => request<CloudAccess>("GET", CLOUD_PATHS.access),
-    account: () => request<CloudAccountState>("GET", CLOUD_PATHS.account),
+    account: () => request<CloudAccountState>("GET", CLOUD_PATHS.account, { conditional: true }),
+    /**
+     * Combined cold-launch / foreground read (`GET /cloud/bootstrap`), returning
+     * machines, account state, and (unless `includeInstances: false`) cloud
+     * instances in one conditional Worker call. Null on HTTP 404 (older Worker)
+     * so callers fall back to the individual routes.
+     */
+    bootstrap: (args: { includeInstances?: boolean } = {}) => {
+      const path = args.includeInstances === false ? `${CLOUD_PATHS.bootstrap}?instances=0` : CLOUD_PATHS.bootstrap;
+      return orNullOn404(() => request<CloudBootstrapResponse>("GET", path, { conditional: true }));
+    },
     /* ---- Sponsored cards and the Index (account level, `gravity.ts`) ---- */
     /**
      * The account's answer to the sponsored question, on every machine, or `notice`: the person was told cards are on (`startsOn`).

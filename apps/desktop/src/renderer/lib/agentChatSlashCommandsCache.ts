@@ -14,6 +14,7 @@ type CacheEntry = {
 
 const DEFAULT_TTL_MS = 5_000;
 const slashCommandCache = new Map<string, CacheEntry>();
+const pendingSlashCommandSeeds = new Map<string, Promise<unknown>>();
 
 function cacheScope(args: AgentChatSlashCommandsArgs): string {
   const projectRoot = args.projectRoot?.trim() || "__active_project__";
@@ -29,6 +30,21 @@ function cacheKey(args: AgentChatSlashCommandsArgs, pin?: OpenProjectBinding | n
   return `binding:${cacheScopeKey(pin) ?? "__active_binding__"}:${cacheScope(args)}`;
 }
 
+export function registerPendingAgentChatSlashCommandsSeed(
+  args: AgentChatSlashCommandsArgs,
+  pin: OpenProjectBinding | null,
+  pending: Promise<unknown>,
+): () => void {
+  if (!pin) return () => undefined;
+  const key = cacheKey(args, pin);
+  pendingSlashCommandSeeds.set(key, pending);
+  return () => {
+    if (pendingSlashCommandSeeds.get(key) === pending) {
+      pendingSlashCommandSeeds.delete(key);
+    }
+  };
+}
+
 export async function getAgentChatSlashCommandsCached(
   args: AgentChatSlashCommandsArgs,
   /** `pin`: the chat's machine. Null: none is online, so there are no commands. */
@@ -39,11 +55,23 @@ export async function getAgentChatSlashCommandsCached(
   const key = cacheKey(args, pin);
   const ttlMs = options?.ttlMs ?? DEFAULT_TTL_MS;
   const now = Date.now();
-  const cached = slashCommandCache.get(key);
+  let cached = slashCommandCache.get(key);
 
   if (cached?.promise) return cached.promise;
   if (!options?.force && cached?.value !== undefined && cached.expiresAt > now) {
     return cached.value;
+  }
+
+  if (!options?.force) {
+    const pendingSeed = pendingSlashCommandSeeds.get(key);
+    if (pendingSeed) {
+      await pendingSeed.catch(() => undefined);
+      cached = slashCommandCache.get(key);
+      if (cached?.promise) return cached.promise;
+      if (cached?.value !== undefined && cached.expiresAt > Date.now()) {
+        return cached.value;
+      }
+    }
   }
 
   const promise = window.ade.agentChat.slashCommands(args, pin).then((value) => {
@@ -110,4 +138,7 @@ export function invalidateAgentChatSlashCommandsCache(args?: AgentChatSlashComma
 }
 
 /** A sign-out or another account: every slash-command list goes; this computer's own entries go too (the keys mix folders and pins), which costs one extra read. A read on its way writes only into its own entry, so it cannot refill one. */
-registerAccountOwnedCache("agentChatSlashCommandsCache", () => slashCommandCache.clear());
+registerAccountOwnedCache("agentChatSlashCommandsCache", () => {
+  slashCommandCache.clear();
+  pendingSlashCommandSeeds.clear();
+});
