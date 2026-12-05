@@ -44,6 +44,7 @@ export type WorkShortcutArgs = {
   onNewChat: () => void;
   /** Open the tools pane when it is closed, close it when it is open. */
   onToggleTools: () => void;
+  toolsAvailable?: boolean;
   onCloseTools: () => void;
   /** Read at press time; the DOM is not the source of truth for "is the pane open". */
   toolsOpen: () => boolean;
@@ -238,8 +239,7 @@ function promptBoxMayTakeFocus(): boolean {
 function findWorkInputIn(root: ParentNode): HTMLElement | null {
   for (const selector of ["[data-chat-composer-text]", ".xterm textarea"]) {
     for (const element of Array.from(root.querySelectorAll<HTMLElement>(selector))) {
-      // A pane that is animating out is inert (WorkViewArea) and cannot take focus.
-      if (element.closest("[inert]")) continue;
+      if (isInParkedSurface(element)) continue;
       if (element.getClientRects().length > 0) return element;
     }
   }
@@ -511,6 +511,7 @@ export function useWorkShortcuts(args: WorkShortcutArgs): WorkShortcuts {
         return;
       }
       if (eventMatchesBinding(event, keys.toggleTools)) {
+        if (args.toolsAvailable === false) return;
         event.preventDefault();
         event.stopPropagation();
         if (event.repeat) return;
@@ -539,6 +540,7 @@ export function useWorkShortcuts(args: WorkShortcutArgs): WorkShortcuts {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     args.active,
+    args.toolsAvailable,
     backOut,
     moveSession,
     onNewChat,

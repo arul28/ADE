@@ -1131,6 +1131,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   onShowDraftKind,
   onSelectSession,
   selectOnPress = false,
+  onSelectGuestSession,
   onSelectForeignRuntimeSession,
   onClearSelection,
   onBulkClose,
@@ -1209,6 +1210,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   ) => void | PressUndo;
   /** Rows open on the press. See `SessionCard`'s `selectOnPress`. */
   selectOnPress?: boolean;
+  onSelectGuestSession?: (grantId: string, sessionId: string | null) => void;
   /**
    * A CLI/shell row on another machine. Same in-place open as a chat — the page
    * carries `binding` as a per-session runtime pin and leaves the project tab
@@ -4672,8 +4674,7 @@ export const SessionListPane = React.memo(function SessionListPane({
                 "ade-session-list-toolbar-new-chat h-6 w-6 shrink-0 justify-center",
               )}
               onClick={() => {
-                // Held under CTO or History, the draft draws on the Work page,
-                // so Work comes back first.
+                // When History holds the sidebar, bring Work back first.
                 showHeldPage?.();
                 // The board and the Focus grid own the main area, so a draft
                 // opened in place has nowhere to draw. Leave them first.
@@ -4926,7 +4927,7 @@ export const SessionListPane = React.memo(function SessionListPane({
               collapsed={isQuietShelfCollapsed(workCollapsedSectionIds, "lane-shelf:shared-with-me")}
               onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("lane-shelf:shared-with-me"))}
             >
-              <LaneShareGuestShelfRows shares={guestShares} />
+              <LaneShareGuestShelfRows shares={guestShares} onSelect={onSelectGuestSession} />
             </StickyGroupHeader>
           </div>
         ) : null}

@@ -39,6 +39,7 @@ const ProjectHostRecoveryScreen = React.lazy(() => import("./ProjectHostRecovery
 const ProjectHostStartingBanner = React.lazy(() => import("./ProjectHostRecoveryScreen").then((module) => ({ default: module.ProjectHostStartingBanner })));
 import { PageErrorBoundary } from "./PageErrorBoundary";
 import { ProjectSidebar } from "./projectSidebar/ProjectSidebar";
+import { isCtoPathname } from "./projectSidebar/projectSidebarTabs";
 import { ProjectSidebarHold, ProjectSidebarSlotProvider } from "./projectSidebar/ProjectSidebarSlot";
 import { useAppBannerAnchorRef } from "../ui/notice/appBannerAnchor";
 // Home loads when a window has no project, not with every launch (its tool
@@ -368,12 +369,8 @@ const LazyFallback = RouteLoadingFallback;
  * new-chat screen with a prompt box that already takes typing.
  */
 
-function isCtoRoutePath(pathname: string): boolean {
-  return pathname === "/cto" || pathname.startsWith("/cto/");
-}
-
 function isWorkRoutePath(pathname: string): boolean {
-  return pathname === "/work" || pathname.startsWith("/work/") || isCtoRoutePath(pathname);
+  return pathname === "/work" || pathname.startsWith("/work/") || isCtoPathname(pathname);
 }
 
 function isLanesRoutePath(pathname: string): boolean {
@@ -566,7 +563,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   const pageMounted = active || keepParkedPage;
   // CTO stays mounted (parked) once opened, like Work: leaving it for a chat
   // and pressing CTO again shows its thread where it was, with no reload.
-  const isCtoRoute = isCtoRoutePath(pathname);
+  const isCtoRoute = isCtoPathname(pathname);
   const [ctoMounted, setCtoMounted] = React.useState(isCtoRoute);
   React.useEffect(() => {
     if (isCtoRoute) setCtoMounted(true);
@@ -609,7 +606,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   const shouldRenderLanes = pageMounted && (isLanesRoute || heldLanes);
   const currentWorkRoute = isWorkRoute ? route : workRoute;
   // Keep the Work route match and its session list mounted across the /cto link.
-  const visibleWorkRoute = isCtoRoutePath(currentWorkRoute.split(/[?#]/, 1)[0]) ? "/work" : currentWorkRoute;
+  const visibleWorkRoute = isCtoPathname(currentWorkRoute.split(/[?#]/, 1)[0]) ? "/work" : currentWorkRoute;
   const visibleLanesRoute = isLanesRoute ? route : lanesRoute;
   // `ade ui show` for this project's runtime. Answered here, whatever tab is
   // showing, so the agent hears "held" instead of "no desktop" while the user
@@ -647,8 +644,8 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   }, [isLanesRoute, route]);
 
   React.useEffect(() => {
-    if (!overlayOpen) setHeldRoute(route);
-  }, [overlayOpen, route]);
+    if (!overlayOpen) setHeldRoute(isCtoRoute ? "/work" : route);
+  }, [isCtoRoute, overlayOpen, route]);
 
   React.useEffect(() => {
     if (active && isWorkRoute && !isCtoRoute) return;
@@ -944,7 +941,8 @@ const ProjectSurface = React.memo(function ProjectSurface({
   }, [project, projectBinding, store]);
 
   React.useEffect(() => {
-    if (!active || !isWorkRoutePath(route.split(/[?#]/, 1)[0] || "/work")) return;
+    const pathname = route.split(/[?#]/, 1)[0] || "/work";
+    if (!active || !isWorkRoutePath(pathname) || isCtoPathname(pathname)) return;
     const raf = window.requestAnimationFrame(() => {
       dispatchWorkSurfaceRevealed();
     });

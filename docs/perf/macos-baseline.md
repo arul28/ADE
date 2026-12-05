@@ -4111,6 +4111,20 @@ The hidden route made zero calls to `cto.ensureSession`, `cto.getState`,
 live event stream on arrival. The hidden page reads from the saved chat once
 and reuses the transcript if it is already in memory.
 
+On 2026-12-05, the Work-embedded CTO was compared with `cf8bfbda19`
+in the same isolated Electron window using production renderer bundles and
+synthetic project data. The three measured passes per build followed one
+warm-up, with 6-second idle samples after collection. The rig allowed no
+external requests or agent turns. This fixture has more sidebar content than
+the earlier warm-up experiment.
+
+| Row | Before | Work-embedded CTO | Ceiling |
+| --- | ---: | ---: | ---: |
+| Work new-chat idle main-thread work, median (range) | 2.4 (2.4–2.6) ms/s | 2.9 (2.6–4.6) ms/s | 30 ms/s |
+| Work new-chat renderer heap after collection, median | 36.1 MB | 35.1 MB | 220 MB |
+| Work new-chat DOM elements, median | 1,329 | 1,346 | 3,000 |
+| CTO composer visible after pressing the switch, median (range) | 125 (116–125) ms | 124 (123–125) ms | — |
+
 ## Brain bundle diet, startup, NTFS hot paths, and idle polls (2026-12-04)
 
 Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.3.0), comparing branch base `main` (`8abb6d5b7e`) against `perf/perf-brain-bundle-windows-mem` under identical isolated conditions (`no-github.cjs` and `no-agents.cjs`). Ceilings are unchanged.

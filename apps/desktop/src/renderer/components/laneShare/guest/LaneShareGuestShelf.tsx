@@ -133,11 +133,14 @@ export function LaneShareGuestLaneTree({
 }
 
 /** The rows of the group. The header is the sidebar's own shelf header. */
-export function LaneShareGuestShelfRows({ shares }: { shares: readonly LaneShareReceivedEntry[] }) {
+export function LaneShareGuestShelfRows({ shares, onSelect }: {
+  shares: readonly LaneShareReceivedEntry[];
+  onSelect?: (grantId: string, sessionId: string | null) => void;
+}) {
   const selected = useLaneShareGuestStore((state) => state.workSelection);
   return (
     <div className="flex min-w-0 flex-col gap-0.5 px-1" data-testid="shelf-body-shared-with-me">
-      {shares.map((entry) => <LaneShareGuestLaneTree key={entry.grantId} entry={entry} selected={selected} />)}
+      {shares.map((entry) => <LaneShareGuestLaneTree key={entry.grantId} entry={entry} selected={selected} onSelect={onSelect} />)}
     </div>
   );
 }

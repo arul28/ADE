@@ -1396,6 +1396,7 @@ export function useWorkSessions({ active = true, scoutOpen = false }: UseWorkSes
       noteNewDraftRequested(projectStateKey);
       setProjectViewState((prev) => ({
         ...prev,
+        ...(scoutOpen ? { workViewMode: "list", workFocusGrid: false } : {}),
         draftKind: nextKind,
         activeItemId: null,
         selectedItemId: null,
@@ -1456,10 +1457,11 @@ export function useWorkSessions({ active = true, scoutOpen = false }: UseWorkSes
    */
   const setWorkViewMode = useCallback(
     (mode: WorkViewMode) => {
+      if (scoutOpen && mode === "board") navigate("/work");
       clearDeeplinkViewOverride();
       setProjectViewState({ workViewMode: mode });
     },
-    [clearDeeplinkViewOverride, setProjectViewState],
+    [clearDeeplinkViewOverride, navigate, scoutOpen, setProjectViewState],
   );
 
   // Chip filters, lane pins and lane sort all clear the deeplink override for
@@ -1496,13 +1498,14 @@ export function useWorkSessions({ active = true, scoutOpen = false }: UseWorkSes
   );
   const setWorkFocusGrid = useCallback(
     (enabled: boolean) => {
+      if (scoutOpen && enabled) navigate("/work");
       clearDeeplinkViewOverride();
       setProjectViewState(enabled
         ? { workFocusGrid: true, workFoldBusyLanes: true, sessionListOrganization: "by-lane", workViewMode: "list" }
         : { workFocusGrid: false });
       if (enabled) captureWorkFocusMode("focus_grid");
     },
-    [clearDeeplinkViewOverride, setProjectViewState],
+    [clearDeeplinkViewOverride, navigate, scoutOpen, setProjectViewState],
   );
 
   // A row counts as seen once the user has LEFT it since it finished: leaving

@@ -1627,7 +1627,7 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
   });
 
   useEffect(() => {
-    if (!active) return;
+    if (!workContentActive) return;
     const openBrowserSidebar = () => {
       setWorkSidebarTool("browser");
     };
@@ -1663,7 +1663,7 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
       unsubscribeRemoteRequests?.();
     };
   }, [
-    active,
+    workContentActive,
     activeLaneId,
     activeWorkSession?.id,
     activeWorkSessionRuntimePin,
@@ -1677,7 +1677,7 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
   // once the chat is in front and kept after the user moves to another chat,
   // because the agent keeps working (`remoteBrowserCallHost`).
   useServeRemoteBrowserCalls({
-    active,
+    active: workContentActive,
     binding: browserRemoteBinding,
     chatSessionId: activeWorkSession?.id ?? null,
     laneId: activeWorkSession?.laneId || null,
@@ -1689,25 +1689,25 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
   // lane the pane is following, so those surfaces request and this drains,
   // including whatever was held while the page was still mounting.
   useEffect(() => {
-    if (!active) return undefined;
+    if (!workContentActive) return undefined;
     const pending = takePendingWorkToolRequest();
     if (pending) setWorkSidebarTool(pending.tool);
     return subscribeWorkToolRequests((request) => {
       clearPendingWorkToolRequest();
       setWorkSidebarTool(request.tool);
     });
-  }, [active, setWorkSidebarTool]);
+  }, [workContentActive, setWorkSidebarTool]);
 
   // A filename clicked in a chat opens in the tools-pane Files panel, which
   // means the panel has to exist first. The request itself is held in the
   // module channel until the workbench mounts and drains it, so this only has
   // to reveal the panel — it never has to know the path.
   useEffect(() => {
-    if (!active) return undefined;
+    if (!workContentActive) return undefined;
     return subscribeFilesOpenInTools(() => {
       setWorkSidebarTool("files");
     });
-  }, [active, setWorkSidebarTool]);
+  }, [workContentActive, setWorkSidebarTool]);
 
   // An issue link clicked anywhere while this page is the active one opens in
   // the tools pane's Issues tab, beside the chat. Registering only while active
@@ -1719,12 +1719,12 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
   // active, as with issues: a chat on another page keeps the old route.
   const toolsPaneChatId = contextTarget?.kind === "chat" ? contextTarget.sessionId : null;
   useEffect(() => {
-    if (!active || !toolsPaneChatId) return undefined;
+    if (!workContentActive || !toolsPaneChatId) return undefined;
     return registerVisitingPrHost(toolsPaneChatId);
-  }, [active, toolsPaneChatId]);
+  }, [workContentActive, toolsPaneChatId]);
 
   useEffect(() => {
-    if (!active) return undefined;
+    if (!workContentActive) return undefined;
     const release = registerIssueInPlaceHost();
     const unsubscribe = subscribeIssueToolRequests(() => {
       setWorkSidebarTool("issues");
@@ -1733,7 +1733,7 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
       unsubscribe();
       release();
     };
-  }, [active, setWorkSidebarTool]);
+  }, [workContentActive, setWorkSidebarTool]);
 
   const toggleWorkSidebar = useLatestCallback(() => {
     work.setWorkSidebarOpen(!work.workSidebarOpen);
@@ -2346,6 +2346,10 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
     clearLaneShareWorkSelection();
     return sidebarClickDiagnostics.afterRowSelect(args[0].id, args[2], args[1], handleSelectForeignRuntimeSession(...args));
   });
+  const listSelectGuestSession = useLatestCallback((grantId: string, sessionId: string | null) => {
+    selectLaneShareInWork(grantId, sessionId);
+    if (scoutOpen) work.navigate("/work");
+  });
   const listClearSelection = useLatestCallback(() => {
     setSelectedSessionIds(keepEmptySet);
     setSelectionAnchorId(null);
@@ -2372,7 +2376,8 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
     keybindings,
     selectedSessionId: listSelectedSessionId,
     onNewChat: () => listShowDraftKind("chat"),
-    onToggleTools: () => { if (!scoutOpen) work.setWorkSidebarOpen(!work.workSidebarOpen); },
+    onToggleTools: () => work.setWorkSidebarOpen(!work.workSidebarOpen),
+    toolsAvailable: workContentActive,
     onCloseTools: () => work.setWorkSidebarOpen(false),
     toolsOpen: () => workSidebarVisible,
   });
@@ -2426,6 +2431,7 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
             // A press that becomes a drag should leave it in place.
             selectOnPress={!scoutOpen && work.workViewMode !== "board" && !focusGridMode}
             onSelectForeignRuntimeSession={listSelectForeignRuntimeSession}
+            onSelectGuestSession={listSelectGuestSession}
             onClearSelection={listClearSelection}
             onBulkClose={listBulkClose}
             onBulkDelete={listBulkDelete}
@@ -2453,7 +2459,7 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
             setWorkLaneSortMode={work.setWorkLaneSortMode}
             workFoldBusyLanes={work.workFoldBusyLanes}
             setWorkFoldBusyLanes={work.setWorkFoldBusyLanes}
-            workFocusGrid={work.workFocusGrid}
+            workFocusGrid={!scoutOpen && work.workFocusGrid}
             setWorkFocusGrid={(enabled: boolean) => {
               if (enabled) markFoundHere("grid-view");
               work.setWorkFocusGrid(enabled);
@@ -2478,6 +2484,7 @@ export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
       sortedLanes,
       listSelectSession,
       listSelectForeignRuntimeSession,
+      listSelectGuestSession,
       listClearSelection,
       selectedSessionIds,
       scoutOpen,
