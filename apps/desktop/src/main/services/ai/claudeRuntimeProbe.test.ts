@@ -212,4 +212,11 @@ describe("claudeRuntimeProbe", () => {
       expect.stringContaining("failed to spawn resolved executable /opt/tools/claude"),
     );
   });
+
+  it("does not classify usage-limit errors as auth failures unless an explicit 401/authentication_failed is present", async () => {
+    const { isClaudeRuntimeAuthError } = await import("./claudeRuntimeProbe");
+    expect(isClaudeRuntimeAuthError("You've hit your usage limit; please sign in to manage your plan.")).toBe(false);
+    expect(isClaudeRuntimeAuthError("Rate limit exceeded (429): try again after 5pm")).toBe(false);
+    expect(isClaudeRuntimeAuthError("401 authentication_failed: invalid credentials")).toBe(true);
+  });
 });

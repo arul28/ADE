@@ -155,6 +155,7 @@ export type CreateAcpRuntimeArgs<TSteer> = {
   supervisionPreflight: { ok: boolean; detail?: string } | null;
   supervisionAlreadyNotified: boolean;
   mcpServers?: OpenAcpSessionArgs["mcpServers"];
+  privateProcess?: OpenAcpSessionArgs["privateProcess"];
   systemPromptAppend?: OpenAcpSessionArgs["systemPromptAppend"];
   nativeSkillDirs?: OpenAcpSessionArgs["nativeSkillDirs"];
   logger: Logger;
@@ -527,6 +528,7 @@ export async function createAcpRuntime<TSteer>(
       supervisionPreflight: args.supervisionPreflight,
       supervisionAlreadyNotified: args.supervisionAlreadyNotified,
       mcpServers: args.mcpServers ?? [],
+      ...(args.privateProcess ? { privateProcess: true } : {}),
       ...(args.systemPromptAppend ? { systemPromptAppend: args.systemPromptAppend } : {}),
       ...(args.nativeSkillDirs?.length ? { nativeSkillDirs: args.nativeSkillDirs } : {}),
       logger: args.logger,

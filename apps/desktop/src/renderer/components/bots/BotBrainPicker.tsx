@@ -7,7 +7,7 @@ import { ReasoningEffortPicker } from "../shared/ModelPicker/ReasoningEffortPick
 import { resolveScopedModelDescriptor } from "../shared/ModelPicker/modelCatalog";
 import { isPiRoutedModel } from "../shared/ModelPicker/modelFacts";
 import { resolveAdeCloudDraftModelIds, useCloudModelCatalog } from "../../state/cloudModelCatalog";
-import { useCtoModelOptions } from "../cto/useCtoModelOptions";
+import { ctoUnsupportedProviderReason, useCtoModelOptions } from "../cto/useCtoModelOptions";
 
 /** Whether a scout can run on this model (a new message joins the running turn). */
 export function botRunsOnModel(descriptor: ModelDescriptor): boolean {
@@ -87,6 +87,7 @@ export function BotBrainPicker({
         emptyLabel={emptyLabel}
         availableModelIds={availableModelIds}
         filter={botRunsOnModel}
+        unsupportedProviderReason={ctoUnsupportedProviderReason}
         disabled={disabled}
         // The list is the home's, never this window's tab machine.
         runtimePin={null}

@@ -12,6 +12,8 @@ import { fallbackProviderListText } from "../../../shared/chatFallbackChain";
 import type { AiProviderConnections, OpenProjectBinding } from "../../../shared/types";
 import { deriveConfiguredModelIds } from "../../lib/modelOptions";
 import { settingsRouteFor } from "../settings/settingsManifest";
+import { providerLabel } from "../shared/ModelPicker/modelFacts";
+import type { UnsupportedProviderNotice } from "../shared/ModelPicker/ModelPickerEmptyState";
 
 /**
  * The providers the CTO can run on, in the words every CTO surface uses.
@@ -20,9 +22,35 @@ import { settingsRouteFor } from "../settings/settingsManifest";
  */
 export const CTO_ELIGIBLE_PROVIDERS_COPY = fallbackProviderListText(CTO_LIVE_REDIRECT_PROVIDERS);
 
+const SCOUT_PROVIDER_BY_PICKER_FAMILY: Partial<Record<ProviderFamily, string>> = {
+  anthropic: "claude",
+  openai: "codex",
+  factory: "droid",
+  moonshot: "kimi",
+  xai: "grok",
+  "github-copilot": "copilot",
+  ollama: "opencode",
+  lmstudio: "opencode",
+};
+
+/**
+ * Explains why a provider family cannot be picked as a scout's main model, or
+ * `null` when that provider is eligible. Keeps scout pickers from showing the
+ * misleading "No <Provider> models found" empty state for unsupported families.
+ */
+export function ctoUnsupportedProviderReason(family: ProviderFamily): UnsupportedProviderNotice | null {
+  const provider = SCOUT_PROVIDER_BY_PICKER_FAMILY[family] ?? family;
+  if (providerSupportsLiveRedirect(provider)) return null;
+  const label = providerLabel(family);
+  return {
+    title: `${label} isn't supported for scouts`,
+    body: `Scouts need a model that takes follow-ups mid-turn. Choose a model from ${CTO_ELIGIBLE_PROVIDERS_COPY}.`,
+  };
+}
+
 /**
  * The CTO only runs on a model whose chat can take a new message mid-turn
- * (Claude, Codex, Cursor, OpenCode or Copilot): child reports,
+ * (Claude, Codex, Cursor, OpenCode, Copilot or Antigravity): child reports,
  * wakes and the person's follow-ups arrive constantly and must not wait for
  * a turn to end.
  *
@@ -65,6 +93,7 @@ const CTO_DOWNLOADED_PROVIDERS = [
   { provider: "claude", family: "anthropic" },
   { provider: "codex", family: "openai" },
   { provider: "copilot", family: "github-copilot" },
+  { provider: "antigravity", family: "antigravity" },
 ] as const satisfies readonly { provider: keyof AiProviderConnections; family: ProviderFamily }[];
 
 /**

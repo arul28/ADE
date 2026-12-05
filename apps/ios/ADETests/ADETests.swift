@@ -15223,8 +15223,8 @@ final class ADETests: XCTestCase {
   /// and OpenCode is eligible through its inbox, so a list derived from either
   /// atomic mode would get a provider wrong.
   func testCtoLiveRedirectProvidersMirrorDesktopContract() {
-    XCTAssertEqual(ctoLiveRedirectProviders, ["claude", "codex", "cursor", "opencode", "copilot"])
-    for provider in ["claude", "claude-code", "anthropic", "codex", "openai", "cursor", "cursor-agent", "opencode", "copilot"] {
+    XCTAssertEqual(ctoLiveRedirectProviders, ["claude", "codex", "cursor", "opencode", "copilot", "antigravity"])
+    for provider in ["claude", "claude-code", "anthropic", "codex", "openai", "cursor", "cursor-agent", "opencode", "copilot", "antigravity"] {
       XCTAssertTrue(providerSupportsLiveRedirect(provider), "expected \(provider) to be CTO-eligible")
     }
     for provider in ["droid", "qwen", "kimi", "grok", ""] {

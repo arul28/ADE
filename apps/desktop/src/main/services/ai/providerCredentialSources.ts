@@ -192,6 +192,49 @@ const KEYCHAIN_ITEM_NOT_FOUND_EXIT = 44;
 const KEYCHAIN_ANSWER_MAX_AGE_MS = 10 * 60_000;
 type KeychainAnswer = { stamp: string; exitCode: number; atMs: number };
 const keychainAnswers = new Map<string, KeychainAnswer>();
+const inFlightKeychainProbes = new Map<string, Promise<"present" | "absent" | "unreadable">>();
+const inFlightKeychainReads = new Map<string, Promise<{ exitCode: number | null; stdout: string; stderr: string }>>();
+let inFlightUnlockCheck: Promise<"unlocked" | "locked" | "unreadable"> | null = null;
+
+/**
+ * Checks `kSecUnlockStateStatus` (bit 0) on the user's default macOS keychain
+ * via `SecKeychainGetStatus`. Never prompts `SecurityAgent`, never reads any
+ * secret, and distinguishes a locked or unresponsive `securityd` (where
+ * attribute-only `security find-generic-password` still returns exit 0 because
+ * metadata is unencrypted) from an unlocked keychain.
+ */
+const MACOS_KEYCHAIN_UNLOCK_CHECK_JXA = [
+  'ObjC.import("Security");',
+  "const ref = Ref();",
+  "const st = Ref();",
+  "const r1 = $.SecKeychainCopyDefault(ref);",
+  "if (r1 !== 0) { 'unreadable'; } else {",
+  "  const r2 = $.SecKeychainGetStatus(ref[0], st);",
+  "  if (r2 !== 0) { 'unreadable'; } else { (st[0] & 1) !== 0 ? 'unlocked' : 'locked'; }",
+  "}",
+].join(" ");
+
+export async function probeMacosLoginKeychainUnlockState(): Promise<"unlocked" | "locked" | "unreadable"> {
+  if (process.platform !== "darwin") return "unlocked";
+  if (inFlightUnlockCheck) return inFlightUnlockCheck;
+  const run = (async (): Promise<"unlocked" | "locked" | "unreadable"> => {
+    const result = await runReapedCommand(
+      "/usr/bin/osascript",
+      ["-l", "JavaScript", "-e", MACOS_KEYCHAIN_UNLOCK_CHECK_JXA],
+      { timeoutMs: 3_000, maxBuffer: 16 * 1024 },
+    );
+    if (result.exitCode !== 0) return "unreadable";
+    const verdict = result.stdout.trim();
+    if (verdict === "unlocked" || verdict === "locked" || verdict === "unreadable") return verdict;
+    return "unreadable";
+  })();
+  inFlightUnlockCheck = run;
+  try {
+    return await run;
+  } finally {
+    if (inFlightUnlockCheck === run) inFlightUnlockCheck = null;
+  }
+}
 
 function loginKeychainStamp(): string | null {
   try {
@@ -224,26 +267,56 @@ export function clearKeptKeychainAnswers(): void {
   keychainAnswers.clear();
 }
 
+export type ProbeClaudeKeychainOptions = {
+  /** Skip the file-stat cache so a freshly locked keychain is never masked by a prior "present" read. */
+  bypassCache?: boolean;
+  /** Verify the default login keychain is currently unlocked (non-prompting `SecKeychainGetStatus`). */
+  checkUnlocked?: boolean;
+};
+
 /**
  * Whether Claude's login item can be read from the macOS keychain right now:
- * `present`, `absent` (really signed out), or `unreadable` (the keychain did
- * not answer, as when it waits on an unanswered password dialog). Reads the
- * item's attributes only, never the secret. Not macOS: `present`.
+ * `present`, `absent` (really signed out), or `unreadable` (the keychain is
+ * locked or did not answer, as when `securityd` crashed or waits on an
+ * unanswered password dialog). Reads the item's attributes only, never the
+ * secret. Not macOS: `present`.
  */
-export async function probeClaudeKeychainLogin(configHome?: string): Promise<"present" | "absent" | "unreadable"> {
+export async function probeClaudeKeychainLogin(
+  configHome?: string,
+  options?: ProbeClaudeKeychainOptions,
+): Promise<"present" | "absent" | "unreadable"> {
   if (process.platform !== "darwin") return "present";
   const args = ["find-generic-password", "-a", claudeKeychainAccountName(), "-s", claudeKeychainServiceName(configHome)];
   const answerKey = `attributes\0${args.join("\0")}`;
-  const kept = keptKeychainAnswer(answerKey);
-  if (kept !== null) return kept === 0 ? "present" : "absent";
-  const stampBefore = loginKeychainStamp();
-  const result = await runReapedCommand("/usr/bin/security", args, { timeoutMs: 3_000, maxBuffer: 64 * 1024 });
-  if (result.exitCode === 0 || result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
-    keepKeychainAnswer(answerKey, stampBefore, result.exitCode);
+  const bypassCache = options?.bypassCache === true;
+  const checkUnlocked = options?.checkUnlocked === true;
+  if (checkUnlocked) {
+    const unlockState = await probeMacosLoginKeychainUnlockState();
+    if (unlockState !== "unlocked") return "unreadable";
   }
-  if (result.exitCode === 0) return "present";
-  if (result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) return "absent";
-  return "unreadable";
+  if (!bypassCache) {
+    const kept = keptKeychainAnswer(answerKey);
+    if (kept !== null) return kept === 0 ? "present" : "absent";
+  }
+  const probeKey = `${answerKey}\0${bypassCache ? "fresh" : "cached"}`;
+  const existing = inFlightKeychainProbes.get(probeKey);
+  if (existing) return existing;
+  const run = (async (): Promise<"present" | "absent" | "unreadable"> => {
+    const stampBefore = loginKeychainStamp();
+    const result = await runReapedCommand("/usr/bin/security", args, { timeoutMs: 3_000, maxBuffer: 64 * 1024 });
+    if (result.exitCode === 0 || result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
+      keepKeychainAnswer(answerKey, stampBefore, result.exitCode);
+    }
+    if (result.exitCode === 0) return "present";
+    if (result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) return "absent";
+    return "unreadable";
+  })();
+  inFlightKeychainProbes.set(probeKey, run);
+  try {
+    return await run;
+  } finally {
+    if (inFlightKeychainProbes.get(probeKey) === run) inFlightKeychainProbes.delete(probeKey);
+  }
 }
 
 type ClaudeCredentialSourceRead = {
@@ -276,11 +349,23 @@ async function readClaudeCredentialSource(
       const keptMiss = keptKeychainAnswer(missKey);
       const stampBefore = keptMiss === null ? loginKeychainStamp() : null;
       // `security` itself, reaped: a shell around it left `security` running
-      // when the timeout killed the shell. With the account, as Claude Code
-      // reads it: a duplicate item under another account is not this login.
+      // when the timeout killed the shell. Coalesce concurrent reads for the
+      // same item so a locked keychain never piles up duplicate `security`
+      // processes against `securityd`.
+      const runSecretRead = async (): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => {
+        const active = inFlightKeychainReads.get(missKey);
+        if (active) return active;
+        const p = runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 256 * 1024 });
+        inFlightKeychainReads.set(missKey, p);
+        try {
+          return await p;
+        } finally {
+          if (inFlightKeychainReads.get(missKey) === p) inFlightKeychainReads.delete(missKey);
+        }
+      };
       const result = keptMiss !== null
         ? { exitCode: KEYCHAIN_ITEM_NOT_FOUND_EXIT, stdout: "", stderr: "" }
-        : await runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 256 * 1024 });
+        : await runSecretRead();
       if (keptMiss === null && result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
         keepKeychainAnswer(missKey, stampBefore, KEYCHAIN_ITEM_NOT_FOUND_EXIT);
       }

@@ -505,9 +505,9 @@ describe("createAgentChatService", () => {
       });
     });
 
-    it("surfaces Codex deprecation/warning/guardian/config notifications as system_notice rows", async () => {
+    it("logs Codex config/deprecation diagnostics without flooding chat while surfacing warning and guardianWarning", async () => {
       const onEvent = vi.fn();
-      const { service } = createService({ onEvent });
+      const { service, logger } = createService({ onEvent });
       const session = await service.createSession({
         laneId: "lane-1",
         provider: "codex",
@@ -534,6 +534,11 @@ describe("createAgentChatService", () => {
       });
       mockState.emitCodexPayload({
         jsonrpc: "2.0",
+        method: "warning",
+        params: { message: "Project instructions truncated at project_doc_max_bytes (32768 bytes)" },
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
         method: "guardianWarning",
         params: { message: "sandbox tripped" },
       });
@@ -549,12 +554,27 @@ describe("createAgentChatService", () => {
           .filter((env: any) => env?.event?.type === "system_notice");
         const messages = notices.map((env: any) => env.event.message);
         expect(messages).toEqual(expect.arrayContaining([
-          "⚠ deprecated: old feature gone",
           "⚠ watch out",
           "🛡 guardian: sandbox tripped",
-          "⚙ config: config layer stale",
         ]));
       });
+
+      const allNoticeMessages = onEvent.mock.calls
+        .map((call) => call[0])
+        .filter((env: any) => env?.event?.type === "system_notice")
+        .map((env: any) => env.event.message);
+      expect(allNoticeMessages.some((m: string) => m.includes("old feature gone"))).toBe(false);
+      expect(allNoticeMessages.some((m: string) => m.includes("config layer stale"))).toBe(false);
+      expect(allNoticeMessages.some((m: string) => m.includes("project_doc_max_bytes"))).toBe(false);
+
+      const diagnosticLogs = logger.info.mock.calls
+        .filter((call) => call[0] === "agent_chat.codex_startup_diagnostic")
+        .map((call) => call[1]);
+      expect(diagnosticLogs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ method: "deprecationNotice", message: "old feature gone" }),
+        expect.objectContaining({ method: "configWarning", message: "config layer stale" }),
+        expect.objectContaining({ method: "warning", message: expect.stringContaining("project_doc_max_bytes") }),
+      ]));
 
       const guardianNotice = onEvent.mock.calls
         .map((call) => call[0])
@@ -562,16 +582,6 @@ describe("createAgentChatService", () => {
       // A guardian warning that isn't a verdict echo (a failed review, too many
       // denials) is a caution, not an error.
       expect(guardianNotice?.event.noticeKind).toBe("warning");
-
-      const deprecationNotice = onEvent.mock.calls
-        .map((call) => call[0])
-        .find((env: any) => env?.event?.type === "system_notice" && env.event.message.startsWith("⚠ deprecated:"));
-      expect(deprecationNotice?.event.noticeKind).toBe("warning");
-
-      const configNotice = onEvent.mock.calls
-        .map((call) => call[0])
-        .find((env: any) => env?.event?.type === "system_notice" && env.event.message.startsWith("⚙ config:"));
-      expect(configNotice?.event.noticeKind).toBe("config");
     });
 
     it("dispatches Codex notifications with top-level emittedAtMs normally", async () => {

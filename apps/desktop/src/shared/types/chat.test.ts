@@ -124,7 +124,7 @@ describe("CTO live-redirect providers", () => {
     ["kimi", false],
     ["grok", false],
     ["devin", false],
-    ["antigravity", false],
+    ["antigravity", true],
     ["", false],
   ])("providerSupportsLiveRedirect(%j) is %s", (provider, expected) => {
     expect(providerSupportsLiveRedirect(provider)).toBe(expected);

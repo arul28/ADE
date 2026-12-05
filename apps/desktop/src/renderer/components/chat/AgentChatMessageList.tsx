@@ -4692,6 +4692,7 @@ function renderEvent(
           detail={event.detail}
           sessionId={options?.sessionId ?? null}
           turnActive={Boolean(options?.sessionTurnActive)}
+          isScout={options?.surfaceProfile === "persistent_identity"}
           onRecoverContinuity={options?.onRecoverContinuity}
         />
       );

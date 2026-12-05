@@ -112,16 +112,25 @@ function useAutoRecoveryPending(detail: AgentChatNoticeDetail): boolean {
   return detail.autoRecovery === "pending" && !expired;
 }
 
-function failureCopy(reason: RecoveryFailureReason): string {
+function failureCopy(reason: RecoveryFailureReason, isScout: boolean, switchedToHistory: boolean): string {
   switch (reason) {
     case "not_required":
-      return "This chat is already reconnected.";
+      return isScout ? "This scout is already reconnected." : "This chat is already reconnected.";
     case "unsupported_provider":
-      return "This AI provider can't be reconnected automatically. Start a new chat to continue.";
+      return isScout
+        ? "This AI provider can't be reconnected automatically. Start a fresh thread to continue."
+        : "This AI provider can't be reconnected automatically. Start a new chat to continue.";
     case "transient":
       return "That didn't work either. Wait a moment and try again.";
     default:
-      return "That didn't work either. Start a new chat to keep going.";
+      if (switchedToHistory) {
+        return isScout
+          ? "Couldn't reach the original thread. Reconnect from history or start a fresh thread."
+          : "Couldn't reach the original thread. Reconnect from history or start a new chat.";
+      }
+      return isScout
+        ? "That didn't work either. Start a fresh thread to keep going."
+        : "That didn't work either. Start a new chat to keep going.";
   }
 }
 
@@ -135,18 +144,21 @@ export function ChatContinuityRecoveryCard({
   detail,
   sessionId,
   turnActive,
+  isScout = false,
   onRecoverContinuity,
 }: {
   detail: AgentChatNoticeDetail;
   sessionId: string | null;
   turnActive: boolean;
+  /** True for a CTO/scout session: refreshes its provider thread in-place rather than spawning a separate chat. */
+  isScout?: boolean;
   onRecoverContinuity?: (
     args: AgentChatRecoverContinuityArgs,
   ) => Promise<AgentChatContinuityRecoveryResult>;
 }) {
   const [pendingMode, setPendingMode] = useState<RecoverMode | null>(null);
   // Why the last action didn't work. A thrown error's wire text stays out.
-  const [failure, setFailure] = useState<{ reason: RecoveryFailureReason } | null>(null);
+  const [failure, setFailure] = useState<{ reason: RecoveryFailureReason; mode: RecoverMode } | null>(null);
   const [result, setResult] = useState<AgentChatContinuityRecoveryResult | null>(null);
   const agentChatApi = useAgentChatApi();
   // The chat's machine; a personal chat's adapter names its own.
@@ -163,7 +175,7 @@ export function ChatContinuityRecoveryCard({
           ? await onRecoverContinuity({ sessionId, mode })
           : await agentChatApi.recoverContinuity({ sessionId, mode }, requireChatPin(recoveryPin));
         if (!res.ok) {
-          setFailure({ reason: res.reason });
+          setFailure({ reason: res.reason, mode });
           return;
         }
         setResult(res);
@@ -171,7 +183,7 @@ export function ChatContinuityRecoveryCard({
           navigateToSession(res.newSessionId, detail.spawnedSession?.laneId ?? null);
         }
       } catch {
-        setFailure({ reason: "recovery_failed" });
+        setFailure({ reason: "recovery_failed", mode });
       } finally {
         setPendingMode(null);
       }
@@ -205,8 +217,22 @@ export function ChatContinuityRecoveryCard({
 
   // ── It could not: one recommended action ──────────────────────────────────
   // A thread the provider no longer has can't come back, so "try again" means
-  // rebuilding from ADE's copy; anything else may have been a blip.
-  const tryAgainMode: RecoverMode = detail.reason === "thread_missing" ? "recover_from_history" : "retry_original";
+  // rebuilding from ADE's copy; if retrying the original thread just failed
+  // (e.g. thread/resume timed out), escalate to rebuilding from history rather
+  // than trapping the user in an endless retry loop.
+  const retryOriginalFailed = failure !== null
+    && failure.mode === "retry_original"
+    && failure.reason !== "not_required"
+    && failure.reason !== "unsupported_provider"
+    && failure.reason !== "transient";
+  const tryAgainMode: RecoverMode = detail.reason === "thread_missing" || retryOriginalFailed
+    ? "recover_from_history"
+    : "retry_original";
+  const primaryLabel = pendingMode === tryAgainMode
+    ? "Reconnecting…"
+    : retryOriginalFailed
+      ? "Reconnect from history"
+      : "Try again";
   const blocked = pendingMode !== null || turnActive || !sessionId;
   return (
     <Banner
@@ -216,13 +242,13 @@ export function ChatContinuityRecoveryCard({
       model={{
         id: "chat-continuity-recovery",
         tone: "warning",
-        title: "Couldn't reconnect this chat",
-        detail: "Your messages and files are safe.",
+        title: isScout ? "Couldn't reconnect this scout" : "Couldn't reconnect this chat",
+        detail: isScout ? "Your conversation and notes are safe." : "Your messages and files are safe.",
         busy: pendingMode !== null,
-        ...(failure ? { error: failureCopy(failure.reason) } : {}),
+        ...(failure ? { error: failureCopy(failure.reason, isScout, retryOriginalFailed) } : {}),
         actions: [
           {
-            label: pendingMode === tryAgainMode ? "Reconnecting…" : "Try again",
+            label: primaryLabel,
             variant: "solid",
             busy: pendingMode === tryAgainMode,
             disabled: blocked,
@@ -231,7 +257,7 @@ export function ChatContinuityRecoveryCard({
             },
           },
           {
-            label: "Start a new chat",
+            label: isScout ? "Start fresh thread" : "Start a new chat",
             variant: "secondary",
             busy: pendingMode === "start_new_chat",
             disabled: blocked,

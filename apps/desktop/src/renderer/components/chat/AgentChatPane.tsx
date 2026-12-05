@@ -24314,13 +24314,16 @@ export function AgentChatPane({
   // A CTO an older build moved to a "(recovered)" chat is still the CTO, and
   // its card has no action left: its next message gets a fresh provider
   // thread in this chat (`prepareSendMessage`), so Send stays on.
+  const isScoutContinuity = ctoRecoversContinuityInPlace(renderedSession);
   const ctoRecoversOnSend = continuityRecovery?.state === "required"
     && Boolean(continuityRecovery.supersededBySessionId)
-    && ctoRecoversContinuityInPlace(renderedSession);
+    && isScoutContinuity;
   const continuityRecoverySendBlockReason = continuityRecovery?.state === "required" && !ctoRecoversOnSend
     ? continuityRecovery.supersededBySessionId
       ? "This chat continues in a new chat. Send from there."
-      : "This chat couldn't reconnect. Choose Try again or Start a new chat in the card above."
+      : isScoutContinuity
+        ? "This scout couldn't reconnect. Choose Try again or Start fresh thread in the card above."
+        : "This chat couldn't reconnect. Choose Try again or Start a new chat in the card above."
     : null;
   const continuityRecoveryChip = ctoRecoversOnSend ? (
     <StatusChip

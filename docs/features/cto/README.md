@@ -344,12 +344,13 @@ Continue on <account>). The CTO is never handed off as a new chat
 
 ### Providers that can be the CTO
 
-`CTO_LIVE_REDIRECT_PROVIDERS`: claude, codex, cursor, opencode, copilot, each
+`CTO_LIVE_REDIRECT_PROVIDERS`: claude, codex, cursor, opencode, copilot, antigravity, each
 verified live as the CTO (mid-turn messages join the turn, tools load, notes reach
 the model, `replyNow` answers in seconds). Pi and Muse are left out until they
 pass the same check; every other provider is ineligible. The list is its own
-contract, not read off the composer. Pickers filter on the launch provider and the
-runtime refuses an ineligible model. Copy: `CTO_ELIGIBLE_PROVIDERS_COPY`. A scout in its
+contract, not read off the composer. Pickers filter on the launch provider, explain
+why ineligible providers cannot run scouts instead of showing an empty catalog, and
+the runtime refuses an ineligible model. Copy: `CTO_ELIGIBLE_PROVIDERS_COPY`. A scout in its
 home's bots scope runs on the narrower `BOTS_SCOPE_SCOUT_PROVIDERS` (no
 OpenCode); a project's CTO in its project runtime is not limited by it
 ([Scouts](../bots/README.md#a-scouts-own-commands)).

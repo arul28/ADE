@@ -286,7 +286,7 @@ decide. Lane, Git, PR and test commands are refused with the scout's way (start
 a lane in the project with `createLane`).
 
 Every scout runs on the CTO's providers (`CTO_LIVE_REDIRECT_PROVIDERS`:
-Claude, Codex, Cursor, OpenCode and Copilot, the ones whose chat takes a new
+Claude, Codex, Cursor, OpenCode, Copilot and Antigravity, the ones whose chat takes a new
 message mid-turn), wherever it runs: a project's CTO in its project runtime
 and every scout in the bots scope alike. OpenCode in the bots scope was
 checked live on 2026-12-03: the scope admits a scout's own commands only by

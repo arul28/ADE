@@ -357,6 +357,8 @@ export type OpenAcpSessionArgs = {
   requestedModelId?: string | null;
   /** MCP servers to offer. The caller already removed anything unsafe. */
   mcpServers?: AcpMcpServer[];
+  /** Keep the agent process private to this session (e.g. per-session `daex-cto` MCP lease). */
+  privateProcess?: boolean;
   /**
    * Text for the agent's system prompt, sent with the entry call when the
    * dialect has `systemPromptMeta`; ignored otherwise.
@@ -438,6 +440,7 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
     spawnPlan: args.spawnPlan,
     poolEnvKeys: dialect.poolEnvKeys,
     sessionToken: args.sessionToken,
+    ...(args.privateProcess ? { privateProcess: true } : {}),
     ...(args.loginGeneration !== undefined ? { loginGeneration: args.loginGeneration } : {}),
     ...(args.logger ? { logger: args.logger } : {}),
     ...(args.idleTtlMs !== undefined ? { idleTtlMs: args.idleTtlMs } : {}),
@@ -1081,7 +1084,8 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
       // No `session/close` was advertised by this agent. A shared process must
       // stay alive for its other sessions; only a private process is safe to
       // evict here, after the agent's own close when it has one.
-      if (dialect.oneProcessPerSession && dialect.closeBeforeKill) {
+      const isPrivateProcess = dialect.oneProcessPerSession || args.privateProcess === true;
+      if (isPrivateProcess && dialect.closeBeforeKill) {
         const call = dialect.closeBeforeKill({ sessionId });
         try {
           await connection.request(call.method, call.params, { timeoutMs: 5_000 });
@@ -1093,7 +1097,7 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
         }
       }
       detach();
-      if (dialect.oneProcessPerSession) leased.evict(reason);
+      if (isPrivateProcess) leased.evict(reason);
       else leased.release();
     },
   };

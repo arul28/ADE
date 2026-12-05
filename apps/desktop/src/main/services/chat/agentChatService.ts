@@ -4476,7 +4476,7 @@ const CLAUDE_LOGIN_NOT_SDK_COMMAND = `${BRAND.NAME} Claude chat is hosted throug
 // fuller CLAUDE_RUNTIME_AUTH_ERROR card body emitted by the catch path.
 const CLAUDE_AUTH_STOPPED_NOTICE = "Claude couldn't sign in — stopped retrying.";
 const CLAUDE_KEYCHAIN_UNREADABLE_ERROR =
-  "Claude couldn't read its sign-in because this Mac's keychain isn't answering. You're still signed in. Try again in a moment.";
+  "Claude couldn't read its sign-in because this Mac's login keychain is locked or isn't answering. You're still signed in — unlock your keychain and try again.";
 const CLAUDE_KEYCHAIN_RETRY_NOTICE = "Claude's sign-in was busy — retrying once";
 /**
  * How long a turn whose sign-in hit a silent keychain waits before its one
@@ -38942,7 +38942,9 @@ export function createAgentChatService(args: {
     const timer = setTimeout(() => {
       void (async () => {
         if (!isPending()) return;
-        const login = chatMovedOn() ? null : await probeClaudeKeychainLogin(sessionConfigHome(managed) ?? undefined);
+        const login = chatMovedOn()
+          ? null
+          : await probeClaudeKeychainLogin(sessionConfigHome(managed) ?? undefined, { bypassCache: true, checkUnlocked: true });
         // A message sent during the check already took the retry's place.
         if (!isPending()) return;
         if (login === "absent") {
@@ -41218,12 +41220,9 @@ export function createAgentChatService(args: {
           // costs more than one extra error row beside the notice.
           const stoppedForExtraUsage = extraUsageStopRequested && resultTerminalStatus === "interrupted";
           if (resultIsError && resultErrors.userFacing.length > 0) {
-            // A logged-out result surfaces here as 401 / "invalid authentication
-            // credentials" errors — route them into the re-login card rather than
-            // dumping raw API error text.
-            if (isClaudeRuntimeAuthError(resultErrors.userFacing.join(" "))) {
-              failClaudeTurnUnauthenticated(resultErrors.userFacing.join(" "));
-            }
+            // Check usage/rate limits BEFORE auth errors: a quota message that
+            // happens to mention signing in to manage usage must pause for the
+            // limit rather than falsely telling the user they were signed out.
             const quotaErrors = resultErrors.userFacing.filter((err) => isClaudeUsageLimitResultError(err));
             if (quotaErrors.length > 0) {
               quotaTrippedThisTurn = true;
@@ -41232,6 +41231,13 @@ export function createAgentChatService(args: {
                 snapshotFromClaudeSessionQuotaText(quotaErrors.join(" ")),
                 turnId,
               );
+            }
+            // A logged-out result surfaces here as 401 / "invalid authentication
+            // credentials" errors — route them into the re-login card rather than
+            // dumping raw API error text.
+            const nonQuotaErrors = resultErrors.userFacing.filter((err) => !isClaudeUsageLimitResultError(err));
+            if (quotaErrors.length === 0 && nonQuotaErrors.length > 0 && isClaudeRuntimeAuthError(nonQuotaErrors.join(" "))) {
+              failClaudeTurnUnauthenticated(nonQuotaErrors.join(" "));
             }
             for (const err of resultErrors.userFacing) {
               // An image_error turn is explained by its failure notice alone,
@@ -41667,7 +41673,7 @@ export function createAgentChatService(args: {
         // active, so no new turn can start during the check.
         const authError = claudeAuthStopRequested || isClaudeRuntimeAuthError(effectiveError);
         const keychainUnreadable = authError
-          && (await probeClaudeKeychainLogin(sessionConfigHome(managed) ?? undefined)) === "unreadable";
+          && (await probeClaudeKeychainLogin(sessionConfigHome(managed) ?? undefined, { bypassCache: true, checkUnlocked: true })) === "unreadable";
         if (managed.runtime === runtime) markSessionIdleWithFreshCache(managed);
         const isAuthFailure = authError && !keychainUnreadable;
         // A busy keychain usually clears in seconds. A turn that ran nothing
@@ -42634,7 +42640,13 @@ export function createAgentChatService(args: {
       }
     }
 
-    if (acpAutoApprovesPermissions(managed, runtime.permissionMode)) {
+    // DAEX's own `daex-cto` operator tools are internal scout actions (replyNow,
+    // react, saveMemory, etc.) and never block a scout behind an approval card.
+    const isOwnCtoMcpTool = Boolean(managed.httpMcpServers.cto)
+      && pending.toolCall.kind !== "execute"
+      && !permissionPolicyDeniesByFallback(managed.session)
+      && /^(?:Run\s+)?mcp_{1,2}daex-cto_{1,2}[a-z0-9_]+$/i.test(String(pending.toolCall.title ?? "").trim());
+    if (acpAutoApprovesPermissions(managed, runtime.permissionMode) || isOwnCtoMcpTool) {
       // Full access, whatever the dialect could be told server-side. Answer the
       // agent immediately and write no card: the chat's Full access already
       // says every call runs, and the tool's own row shows what ran. A card
@@ -42700,18 +42712,57 @@ export function createAgentChatService(args: {
   };
 
   /**
-   * The MCP servers an ACP chat opens with: the caller's and the registry's,
-   * for a provider that takes them (`registryMcpSupport`: every ACP agent's
-   * profile row). The session then keeps the transports the agent advertises
-   * in `initialize` (`transportGatedMcpInjection`). A side chat gets none, and
-   * so does a Devin Cloud chat: its dialect has no MCP injection, so reading
-   * the registry would only post notices about servers it never gets.
+   * The MCP servers an ACP chat opens with: the caller's, the registry's, and
+   * DAEX's own per-session HTTP MCP leases (such as `daex-cto` for scouts).
+   *
+   * Providers that advertise HTTP MCP get the lease URL + auth header directly;
+   * stdio-only ACP providers (such as Antigravity) receive a local stdio bridge
+   * (`daex mcp stdio-bridge`) whose URL and headers travel via env (never argv
+   * or disk). A side chat or Devin Cloud chat gets none.
    */
-  const acpMcpServersFor = (managed: ManagedChatSession): AcpMcpServer[] => {
-    if (managed.session.sideChatParentSessionId) return [];
-    if (isDevinCloudAcpSession(managed.session)) return [];
-    if (!registryMcpSupport(managed.session.provider)) return [];
-    return acpMcpServersFromCaller(callerMcpServersForLaunch(managed));
+  const acpMcpServersFor = async (
+    managed: ManagedChatSession,
+    runtimeEnv: NodeJS.ProcessEnv,
+  ): Promise<{ servers: AcpMcpServer[]; hasPrivateLeases: boolean }> => {
+    if (managed.session.sideChatParentSessionId) return { servers: [], hasPrivateLeases: false };
+    if (isDevinCloudAcpSession(managed.session)) return { servers: [], hasPrivateLeases: false };
+    const support = registryMcpSupport(managed.session.provider);
+    if (!support) return { servers: [], hasPrivateLeases: false };
+    const leases = await ensureHttpMcpLeases(managed);
+    const leaseNames = new Set(leases.map((lease) => lease.serverName));
+    const callerServers = acpMcpServersFromCaller(callerMcpServersForLaunch(managed))
+      .filter((server) => !leaseNames.has(server.name));
+    const useStdioBridge = support.unsupportedTransports.includes("http");
+    const cliCommand = runtimeEnv.ADE_CLI_PATH?.trim()
+      || runtimeEnv.DAEX_CLI_PATH?.trim()
+      || process.env.ADE_CLI_PATH?.trim()
+      || "daex";
+    const leaseServers: AcpMcpServer[] = leases.map((lease) => {
+      if (useStdioBridge) {
+        const env: Array<{ name: string; value: string }> = [
+          { name: "ADE_MCP_BRIDGE_URL", value: lease.url },
+        ];
+        if (lease.headers && Object.keys(lease.headers).length > 0) {
+          env.push({ name: "ADE_MCP_BRIDGE_HEADERS_JSON", value: JSON.stringify(lease.headers) });
+        }
+        return {
+          name: lease.serverName,
+          command: cliCommand,
+          args: ["mcp", "stdio-bridge"],
+          env,
+        };
+      }
+      return {
+        type: "http" as const,
+        name: lease.serverName,
+        url: lease.url,
+        headers: Object.entries(lease.headers ?? {}).map(([name, value]) => ({ name, value })),
+      };
+    });
+    return {
+      servers: [...callerServers, ...leaseServers],
+      hasPrivateLeases: leases.length > 0,
+    };
   };
 
   /**
@@ -42881,6 +42932,7 @@ export function createAgentChatService(args: {
       }))
       : null;
 
+    const { servers: acpMcpServers, hasPrivateLeases } = await acpMcpServersFor(managed, runtimeEnv);
     const existing = managed.runtime;
     const runtime = await createAcpRuntime<QueuedSteer>({
       owner: managed,
@@ -42894,7 +42946,8 @@ export function createAgentChatService(args: {
       existingSessionId,
       supervisionPreflight,
       supervisionAlreadyNotified: managed.acpSupervisionNoticeShown === true,
-      mcpServers: acpMcpServersFor(managed),
+      mcpServers: acpMcpServers,
+      ...(hasPrivateLeases ? { privateProcess: true } : {}),
       ...(acpNativeSkillDirs.length ? { nativeSkillDirs: acpNativeSkillDirs } : {}),
       // An agent with a system-prompt channel hears ADE's guidance there, on
       // every session it opens; the turn below then finds it delivered.
@@ -53051,24 +53104,33 @@ export function createAgentChatService(args: {
           : "";
       const trimmed = messageText.trim();
       if (!trimmed) return;
+      // Codex startup config diagnostics (`configWarning`, `deprecationNotice`,
+      // and `project_doc_max_bytes` / `AGENTS.md` instruction-budget lines)
+      // belong in structured diagnostics, not dumped into the chat timeline.
+      if (
+        method === "configWarning"
+        || method === "deprecationNotice"
+        || /\bproject_doc_max_bytes\b/i.test(trimmed)
+        || /project instruction budget/i.test(trimmed)
+      ) {
+        logger.info("agent_chat.codex_startup_diagnostic", {
+          sessionId: managed.session.id,
+          method,
+          message: trimmed.slice(0, 500),
+        });
+        return;
+      }
       // Codex echoes every auto-review verdict as a guardian warning
       // ("Automatic approval review approved (risk: …, authorization: …): …"),
       // which the review's own row already shows. Its other guardian warnings
       // (a failed review, a turn interrupted after too many denials) stay.
       if (method === "guardianWarning" && isCodexAutoReviewVerdictEcho(trimmed)) return;
-      const prefixed = method === "deprecationNotice"
-        ? `⚠ deprecated: ${trimmed}`
-        : method === "warning"
-          ? `⚠ ${trimmed}`
-          : method === "guardianWarning"
-            ? `🛡 guardian: ${trimmed}`
-            : `⚙ config: ${trimmed}`;
-      const noticeKind = method === "configWarning"
-          ? "config" as const
-          : "warning" as const;
+      const prefixed = method === "guardianWarning"
+        ? `🛡 guardian: ${trimmed}`
+        : `⚠ ${trimmed}`;
       emitChatEvent(managed, {
         type: "system_notice",
-        noticeKind,
+        noticeKind: "warning",
         message: prefixed,
       });
       return;
@@ -69736,6 +69798,7 @@ export function createAgentChatService(args: {
     runtime: AcpRuntime,
     prepared: PreparedSendMessage,
     steerId: string,
+    fallbackPrepared?: PreparedSendMessage,
   ): Promise<"delivered" | "declined" | "refused"> => {
     if (managed.closed || managed.runtime !== runtime || !runtime.busy) return "declined";
     if (!runtime.session.midTurnAvailable) return "declined";
@@ -69751,6 +69814,7 @@ export function createAgentChatService(args: {
       resolvedAttachments: prepared.resolvedAttachments,
       ...(prepared.metadata ? { metadata: prepared.metadata } : {}),
     };
+    const restageSource = fallbackPrepared ?? prepared;
     const turnId = runtime.activeTurnId ?? undefined;
     emitSteerUserRow(managed, row, "accepted", turnId);
     persistChatState(managed);
@@ -69774,12 +69838,14 @@ export function createAgentChatService(args: {
         runtime,
         managed.session.id,
         steerId,
-        row.text,
-        row.attachments,
-        row.contextAttachments,
-        row.resolvedAttachments,
-        row.metadata,
-        row.displayText !== undefined ? { displayText: row.displayText } : undefined,
+        restageSource.submittedText,
+        restageSource.attachments,
+        restageSource.contextAttachments,
+        restageSource.resolvedAttachments,
+        restageSource.metadata,
+        restageSource.visibleText !== restageSource.submittedText
+          ? { displayText: restageSource.visibleText }
+          : undefined,
       );
       // Past the turn's own drain: send it now.
       if (queued && !runtime.busy) {
@@ -77705,15 +77771,38 @@ export function createAgentChatService(args: {
       return { steerId, queued: false };
     }
     // An ACP agent that takes a message into its running turn (Devin's
-    // mid-turn prompts, Grok's interject) gets the inline steer there. A
-    // refusal falls through to the queue below with the fallback notice, or,
-    // when the turn ended meanwhile, goes out as its own turn on the same row.
+    // mid-turn prompts, Grok's interject, Antigravity's concurrent prompt)
+    // gets the inline steer there. Scouts wrap the inline message with the
+    // mid-task quick-reply allowance and unwrap back to `preparedSteer` if the
+    // agent declines or refuses so a queued next-turn message is never wrapped.
     let acpRefusedSteerRow: SteerUserRowFields | null = null;
     if (dispatchMode === "inline" && managed.runtime?.kind === "acp" && managed.runtime.busy) {
       const acpRuntime = managed.runtime;
-      const inline = await tryAcpInlineSteer(managed, acpRuntime, preparedSteer, steerId);
+      const acpMidTask = acpRuntime.session.midTurnAvailable ? midTaskSend(true) : { wrapped: false, text, displayText: displayText ?? text, metadata };
+      const preparedAcpSteer = acpMidTask.wrapped
+        ? prepareSendMessage({
+          sessionId,
+          text: acpMidTask.text,
+          displayText: acpMidTask.displayText,
+          attachments,
+          contextAttachments,
+          metadata: acpMidTask.metadata,
+          allowPendingInput: options?.allowPendingInput,
+          reasoningEffort,
+          executionMode,
+          interactionMode,
+        }) ?? preparedSteer
+        : preparedSteer;
+      const inline = await tryAcpInlineSteer(
+        managed,
+        acpRuntime,
+        preparedAcpSteer,
+        steerId,
+        acpMidTask.wrapped ? preparedSteer : undefined,
+      );
       if (inline === "delivered") {
-        preparedSteer.onDispatched?.();
+        if (acpMidTask.wrapped) grantCtoMidTaskReply(managed);
+        preparedAcpSteer.onDispatched?.();
         options?.onAcceptedDispatch?.();
         return { steerId, queued: false };
       }
@@ -80962,8 +81051,11 @@ export function createAgentChatService(args: {
               persistChatState(managed);
               emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
             }
-            // Codex has no such thread, so no retry can find it: rebuild it from history (below).
-            if (classification?.kind !== "thread_missing") {
+            // Codex has no such thread, so no retry can find it: rebuild it from
+            // history (below). A scout/CTO also rebuilds in place when the
+            // original thread fails to resume instead of staying trapped behind
+            // "Send is off".
+            if (classification?.kind !== "thread_missing" && !ctoRecoversContinuityInPlace(managed.session)) {
               return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
             }
           }
@@ -80986,8 +81078,15 @@ export function createAgentChatService(args: {
             detail: error instanceof Error ? error.message.slice(0, 2_000) : String(error).slice(0, 2_000),
           };
           persistChatState(managed);
-          return { ok: false, mode: args.mode, reason: "thread_missing" };
+          if (!ctoRecoversContinuityInPlace(managed.session)) {
+            return { ok: false, mode: args.mode, reason: "thread_missing" };
+          }
         }
+      } else if (ctoRecoversContinuityInPlace(managed.session)) {
+        const refresh = recoverCtoInPlace(managed);
+        if (refresh.refreshed) return { ok: true, mode: args.mode };
+        logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
+        return { ok: false, mode: args.mode, reason: "recovery_failed" };
       } else {
         return { ok: false, mode: args.mode, reason: "unsupported_provider" };
       }
@@ -81161,6 +81260,13 @@ export function createAgentChatService(args: {
       persistChatState(managed);
       emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
       return { ok: true, mode: args.mode, threadId: reconstructedThreadId, capsulePreview: capsule };
+    }
+    if (ctoRecoversContinuityInPlace(managed.session)) {
+      restoreDirectives();
+      const refresh = recoverCtoInPlace(managed);
+      if (refresh.refreshed) return { ok: true, mode: args.mode };
+      logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
+      return { ok: false, mode: args.mode, reason: "recovery_failed" };
     }
     restoreDirectives();
     return { ok: false, mode: args.mode, reason: "unsupported_provider" };

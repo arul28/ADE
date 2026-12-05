@@ -47,9 +47,16 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
 - **Ambient Google keys never pick the account.** Google credential variables
   are stripped; only the recorded method's come back
   (`antigravityCredentialEnv`).
-- **MCP is stdio only** (no `mcpCapabilities`; `REGISTRY_ONLY_MCP_SUPPORT` in
-  `callerMcpServers.ts`). Servers in agy's own `mcp_config.json` also load, and a
-  same-named one there wins.
+- **MCP is stdio only** (no `mcpCapabilities`; `callerMcpServers.ts`). Servers
+  in agy's own `mcp_config.json` also load, and a same-named one there wins.
+  DAEX's own per-session HTTP MCP leases (such as `daex-cto` for scouts) reach
+  Antigravity through `daex mcp stdio-bridge` (reading the loopback URL and auth
+  headers from env, never argv or disk), and sessions with per-session leases
+  run in a private `agy acp` process so they never share or leak MCP config
+  across chats in the same folder.
+- **Scouts / CTO:** Antigravity is eligible for scouts (`CTO_LIVE_REDIRECT_PROVIDERS`),
+  using concurrent `session/prompt` mid-turn steering and the `daex-cto` stdio
+  MCP bridge.
 - **PDF resources never reach the model**; binary attachments go by path
   (`readsBinaryAttachments`), which agy's `read_file` can read.
 - **Failed turns look like answers** over ACP; the session log is the truth
