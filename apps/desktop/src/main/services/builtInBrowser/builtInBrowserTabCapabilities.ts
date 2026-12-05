@@ -1593,8 +1593,11 @@ export function createBuiltInBrowserTabCapabilities(deps: BuiltInBrowserTabCapab
     sendEmulationCommands,
     reapplyTabEmulation,
     onLayoutChanged: (tab) => {
-      // The newest frame is at the old size; the next capture is at the new one.
+      // The newest frame is at the old size; clear both the cached remote frame
+      // and the stream dedup marker so the next capture repopulates it even if
+      // the downscaled JPEG bytes happen to match the previous frame.
       latestPreviewFrames.delete(tab.id);
+      previewStreams.invalidateLastFrame(tab.id);
       deps.onTabEmulationChanged?.(tab.id);
       emitStatus();
     },

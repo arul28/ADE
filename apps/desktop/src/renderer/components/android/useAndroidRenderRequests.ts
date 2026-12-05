@@ -26,6 +26,8 @@ export function useAndroidRenderRequests({
   deviceName,
   runtimePinRef,
   live,
+  canWakeForRender = false,
+  onRenderWakeChange,
   threeD,
   setThreeD,
   onError,
@@ -35,6 +37,10 @@ export function useAndroidRenderRequests({
   runtimePinRef: MutableRefObject<OpenProjectBinding | null>;
   /** The device draws: a render can be taken. */
   live: boolean;
+  /** The device is booted and parked: temporarily waking its stream makes it live for a CLI render. */
+  canWakeForRender?: boolean;
+  /** Temporarily unpauses a parked stream for the duration of a render request. */
+  onRenderWakeChange?: (awake: boolean) => void;
   /** The 3D view is the one showing (renders come from the 3D body). */
   threeD: boolean;
   setThreeD: () => void;
@@ -45,10 +51,12 @@ export function useAndroidRenderRequests({
   const [rendering, setRendering] = useState(false);
   /** One render at a time: a second one is refused before it touches `rendering`. */
   const busyRef = useRef(false);
-  const stateRef = useRef({ laneId, deviceName, live, threeD });
-  stateRef.current = { laneId, deviceName, live, threeD };
+  const stateRef = useRef({ laneId, deviceName, live, canWakeForRender, threeD });
+  stateRef.current = { laneId, deviceName, live, canWakeForRender, threeD };
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onRenderWakeChangeRef = useRef(onRenderWakeChange);
+  onRenderWakeChangeRef.current = onRenderWakeChange;
   const setThreeDRef = useRef(setThreeD);
   setThreeDRef.current = setThreeD;
 
@@ -61,8 +69,11 @@ export function useAndroidRenderRequests({
     if (busyRef.current) throw new Error("Another render of this device is still running. Try again when it ends.");
     busyRef.current = true;
     setRendering(true);
+    onRenderWakeChangeRef.current?.(true);
     try {
-      if (!(await waitFor(() => rendererRef.current !== null, 10_000))) throw new Error("The 3D view is still loading.");
+      if (!(await waitFor(() => stateRef.current.live && rendererRef.current !== null, 10_000))) {
+        throw new Error("The 3D view is still loading.");
+      }
       return await renderAndroidDeviceToProof({
         request,
         requestId,
@@ -72,6 +83,7 @@ export function useAndroidRenderRequests({
         pin: runtimePinRef.current,
       });
     } finally {
+      onRenderWakeChangeRef.current?.(false);
       busyRef.current = false;
       setRendering(false);
     }
@@ -97,7 +109,7 @@ export function useAndroidRenderRequests({
   /** `ade android render`: ack, bring up 3D, draw, report. */
   const handleRequest = useCallback((event: AndroidRenderRequestEvent) => {
     const current = stateRef.current;
-    if (!current.live || event.laneId !== current.laneId) return;
+    if ((!current.live && !current.canWakeForRender) || event.laneId !== current.laneId) return;
     const api = window.ade?.androidEmulator;
     if (!api) return;
     const pin = runtimePinRef.current;

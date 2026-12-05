@@ -123,6 +123,7 @@ function measureNativeBrowserBounds(
   );
   const visible = (
     element.isConnected
+    && !isInParkedSurface(element)
     && style.display !== "none"
     && style.visibility !== "hidden"
     && clamped.width >= 16
@@ -629,16 +630,21 @@ export function useNativeBrowserViewBounds({
         reportBounds(false, { force: true });
       });
     };
+    const clearParkedOverlayState = () => {
+      if (observedOverlays.size > 0 && resizeObserver) {
+        for (const overlay of observedOverlays) resizeObserver.unobserve(overlay);
+        observedOverlays.clear();
+      }
+      // Reset occlusion flag without forcing a bounds report while parked so
+      // a hidden surface never re-exposes the native browser view.
+      browserOverlayOccludedRef.current = false;
+    };
     const checkForOverlay = () => {
       animationFrame = null;
       // Do zero global DOM overlay work while this browser panel sits inside a
       // parked (`content-visibility: hidden`) surface.
       if (isInParkedSurface(element)) {
-        if (observedOverlays.size > 0 && resizeObserver) {
-          for (const overlay of observedOverlays) resizeObserver.unobserve(overlay);
-          observedOverlays.clear();
-        }
-        setOverlayOccluded(false);
+        clearParkedOverlayState();
         return;
       }
       const { occluded, candidates } = inspectBrowserSurfaceOverlays(element);
@@ -646,7 +652,11 @@ export function useNativeBrowserViewBounds({
       refreshObservedOverlays(candidates);
     };
     const scheduleCheck = () => {
-      if (animationFrame != null || isInParkedSurface(element)) return;
+      if (isInParkedSurface(element)) {
+        clearParkedOverlayState();
+        return;
+      }
+      if (animationFrame != null) return;
       animationFrame = window.requestAnimationFrame(checkForOverlay);
     };
     const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleCheck);

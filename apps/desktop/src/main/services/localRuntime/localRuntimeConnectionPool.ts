@@ -7,7 +7,11 @@ import {
 } from "../../../shared/machineScope";
 import { BOTS_SCOPE_PROJECT_ID, BOTS_SCOPE_ROOT_PATH, isBotsScopeRootPath } from "../../../shared/botScreen";
 import { appControlFrameDemandParams, type AppControlFrameDemand } from "../../../shared/appControlFrameDemand";
-import type { RemotePtyDataFilter } from "../pty/ptyDataSubscriptions";
+import {
+  attachRemotePtyDataFilter,
+  detachRemotePtyDataFilter,
+  type RemotePtyDataFilter,
+} from "../pty/ptyDataSubscriptions";
 import { readWindowsProcessImages } from "../android/androidEmulatorImage";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -821,10 +825,6 @@ function readsPtyDataFilterCapability(initializeResult: unknown): boolean {
   const capabilities = (initializeResult as { capabilities?: unknown }).capabilities;
   return Boolean(capabilities && typeof capabilities === "object"
     && (capabilities as { ptyDataFilter?: unknown }).ptyDataFilter === true);
-}
-
-function localPtyDataIdsSignature(ids: string[] | null): string | null {
-  return ids ? ids.join("\0") : null;
 }
 
 export function readLocalRuntimeInfo(value: unknown): {
@@ -3091,6 +3091,12 @@ export class LocalRuntimeConnectionPool {
     let unsubscribe: () => void;
     try {
       await this.declareAppControlFrameDemand(entry.client, project.projectId);
+      const supportedPtyDataFilter = this.ptyDataFilterClients.has(entry.client)
+        ? options?.ptyDataFilter
+        : undefined;
+      if (options?.ptyDataFilter && !supportedPtyDataFilter) {
+        options.ptyDataFilter.markReady();
+      }
       unsubscribe = await subscribeToRuntimeEvents(
         entry.client,
         project.projectId,
@@ -3098,8 +3104,7 @@ export class LocalRuntimeConnectionPool {
         onEvent,
         onEnded,
         onSubscribed,
-        this.ptyDataFilterClients.has(entry.client) ? options?.ptyDataFilter : undefined,
-        options?.ptyDataFilter,
+        supportedPtyDataFilter,
       );
     } catch (error) {
       options?.ptyDataFilter?.markReady();
@@ -4756,9 +4761,7 @@ async function subscribeToRuntimeEvents(
   onEnded?: () => void,
   onSubscribed?: (result: RemoteRuntimeStreamEventsResult) => void,
   ptyDataFilter?: RemotePtyDataFilter,
-  requestedPtyDataFilter?: RemotePtyDataFilter,
 ): Promise<() => void> {
-  if (requestedPtyDataFilter && !ptyDataFilter) requestedPtyDataFilter.markReady();
   const initialPtyDataIds = ptyDataFilter?.current() ?? null;
   const pendingNotifications: RuntimeEventNotification[] = [];
   let closed = false;
@@ -4779,10 +4782,7 @@ async function subscribeToRuntimeEvents(
   const removeDisconnectListener = client.onDisconnect(() => {
     if (closed) return;
     closed = true;
-    if (ptyDataFilter) {
-      ptyDataFilter.onChange = null;
-      ptyDataFilter.markReady();
-    }
+    detachRemotePtyDataFilter(ptyDataFilter);
     removeNotificationListener();
     onEnded?.();
   });
@@ -4804,34 +4804,16 @@ async function subscribeToRuntimeEvents(
     subscriptionId = readSubscriptionId(value);
     if (ptyDataFilter && !closed) {
       const id = subscriptionId;
-      let sent = localPtyDataIdsSignature(initialPtyDataIds);
-      const inFlight = new Map<string | null, Promise<void>>();
-      ptyDataFilter.onChange = (ptyIds) => {
-        const signature = localPtyDataIdsSignature(ptyIds);
-        if (closed) return Promise.resolve();
-        if (signature === sent) return inFlight.get(signature) ?? Promise.resolve();
-        const previous = sent;
-        sent = signature;
-        const call: Promise<void> = client.call("runtimeEvents.setPtyDataFilter", {
-          subscriptionId: id,
-          ptyDataIds: ptyIds,
-        }, { timeoutMs: LOCAL_RUNTIME_EVENT_POLL_TIMEOUT_MS }).then(
-          () => undefined,
-          (error: unknown) => {
-            if (sent === signature) sent = previous;
-            throw error;
-          },
-        );
-        inFlight.set(signature, call);
-        const settleInFlight = () => {
-          if (inFlight.get(signature) === call) inFlight.delete(signature);
-        };
-        void call.then(settleInFlight, settleInFlight);
-        return call;
-      };
-      void ptyDataFilter.onChange(ptyDataFilter.current())
-        .catch(() => undefined)
-        .finally(() => ptyDataFilter.markReady());
+      attachRemotePtyDataFilter(ptyDataFilter, {
+        initialPtyDataIds,
+        isClosed: () => closed,
+        apply: async (ptyIds) => {
+          await client.call("runtimeEvents.setPtyDataFilter", {
+            subscriptionId: id,
+            ptyDataIds: ptyIds,
+          }, { timeoutMs: LOCAL_RUNTIME_EVENT_POLL_TIMEOUT_MS });
+        },
+      });
     }
     onSubscribed?.(normalizeRuntimeEventsSubscribeResult(value, request.cursor));
     for (const notification of pendingNotifications) {
@@ -4842,10 +4824,7 @@ async function subscribeToRuntimeEvents(
     }
   } catch (error) {
     closed = true;
-    if (ptyDataFilter) {
-      ptyDataFilter.onChange = null;
-      ptyDataFilter.markReady();
-    }
+    detachRemotePtyDataFilter(ptyDataFilter);
     removeNotificationListener();
     removeDisconnectListener();
     throw error;
@@ -4854,10 +4833,7 @@ async function subscribeToRuntimeEvents(
   return () => {
     if (closed) return;
     closed = true;
-    if (ptyDataFilter) {
-      ptyDataFilter.onChange = null;
-      ptyDataFilter.markReady();
-    }
+    detachRemotePtyDataFilter(ptyDataFilter);
     removeNotificationListener();
     removeDisconnectListener();
     const id = subscriptionId;

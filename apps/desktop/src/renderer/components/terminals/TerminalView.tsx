@@ -3148,8 +3148,8 @@ async function setRenderer(runtime: CachedRuntime, mode: TerminalRendererMode): 
     runtime.renderer = mode;
     webglRuntimes.add(runtime);
     syncCursorBlinkClock(runtime);
-    // Unmounted while the addon loaded: the unmount found no WebGL to release.
-    if (runtime.refs === 0 && !runtime.webglReleaseTimer) scheduleParkedWebglRelease(runtime);
+    // Unmounted or hidden while the addon loaded: the hide/unmount found no WebGL to release.
+    if ((runtime.refs === 0 || !runtime.visible) && !runtime.webglReleaseTimer) scheduleParkedWebglRelease(runtime);
 
     if (mode === "webgl") {
       const maybeOnContextLoss = (addon as { onContextLoss?: (cb: () => void) => void }).onContextLoss;
@@ -3893,10 +3893,12 @@ export function TerminalView({
     const onVisibilityChange = () => {
       if (document.hidden) return;
       clearTextureAtlas(runtime);
-      requestAnimationFrame(() => schedule(false));
+      // Returning to visibility reclaims PTY size ownership if another viewer resized it.
+      requestAnimationFrame(() => schedule(true));
     };
     const onWindowFocus = () => {
-      requestAnimationFrame(() => schedule(false));
+      // Regaining focus reclaims PTY size ownership (see `ptySizeOwnership.ts`).
+      requestAnimationFrame(() => schedule(true));
     };
     const onWindowResize = () => {
       requestAnimationFrame(() => schedule(false));

@@ -178,15 +178,17 @@ async function benchSupervisedPtyHost(): Promise<{
         cwd: os.tmpdir(),
         env: cleanEnv,
       });
+      const timeout = setTimeout(() => reject(new Error("flood pty timeout")), 30_000);
+      timeout.unref();
       pty.onData((data) => {
         floodIpcChunks += 1;
         floodBytes += data.length;
       });
       pty.onExit((ev) => {
+        clearTimeout(timeout);
         if (floodIpcChunks === 0) console.error("[flood exit]", ev);
         resolve();
       });
-      setTimeout(() => reject(new Error("flood pty timeout")), 30_000).unref();
     });
     const floodWallMs = performance.now() - floodT0;
 
@@ -214,8 +216,22 @@ async function benchSupervisedPtyHost(): Promise<{
       let expectedChar = "";
       let sentAt = 0;
       let sampleIdx = 0;
+      let nextTimer: ReturnType<typeof setTimeout> | null = null;
       const totalSamples = 25;
+      const clearTimers = () => {
+        clearTimeout(timeout);
+        if (nextTimer) {
+          clearTimeout(nextTimer);
+          nextTimer = null;
+        }
+      };
+      const timeout = setTimeout(() => {
+        clearTimers();
+        reject(new Error("echo pty timeout"));
+      }, 20_000);
+      timeout.unref();
       const sendNext = () => {
+        nextTimer = null;
         if (sampleIdx >= totalSamples) {
           pty.write("Q");
           return;
@@ -229,21 +245,21 @@ async function benchSupervisedPtyHost(): Promise<{
         if (!ready) {
           if (data.includes("READY")) {
             ready = true;
-            setTimeout(sendNext, 25);
+            nextTimer = setTimeout(sendNext, 25);
           }
           return;
         }
         if (expectedChar && data.includes(expectedChar)) {
           echoLatencies.push(performance.now() - sentAt);
           expectedChar = "";
-          setTimeout(sendNext, 30);
+          nextTimer = setTimeout(sendNext, 30);
         }
       });
       pty.onExit((ev) => {
-        if (floodIpcChunks === 0) console.error("[flood exit]", ev);
+        clearTimers();
+        if (echoLatencies.length === 0) console.error("[echo exit]", ev);
         resolve();
       });
-      setTimeout(() => reject(new Error("echo pty timeout")), 20_000).unref();
     });
     const sorted = [...echoLatencies].sort((a, b) => a - b);
     const p50 = sorted[Math.floor(sorted.length * 0.5)] ?? 0;

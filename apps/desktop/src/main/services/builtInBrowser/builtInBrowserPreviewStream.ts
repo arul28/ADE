@@ -140,6 +140,8 @@ export type BuiltInBrowserPreviewStreams = {
   hasWatchers: (tabId: string) => boolean;
   /** Whether any owner other than `owner` is watching this tab right now. */
   hasOtherOwner: (tabId: string, owner: string) => boolean;
+  /** Clears the remembered last emitted frame so the next capture always emits (e.g. after layout/scale changes). */
+  invalidateLastFrame: (tabId: string) => void;
   dispose: () => void;
   /** Test/diagnostic view of the loops currently running. */
   snapshot: () => { tabId: string; subscribers: number; fps: number; maxWidth: number; skipped: number }[];
@@ -356,6 +358,11 @@ export function createBuiltInBrowserPreviewStreams(
       if (!state || state.subscribers <= 0) return false;
       const excluded = state.owners.get(ownerKey(owner)) ?? 0;
       return state.subscribers > excluded;
+    },
+
+    invalidateLastFrame(tabId) {
+      const state = streams.get(tabId);
+      if (state) state.lastEmittedDataUrl = null;
     },
 
     dispose() {

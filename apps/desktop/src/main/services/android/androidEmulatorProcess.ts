@@ -183,7 +183,7 @@ export class AdeStartedEmulators {
   ) {}
 
   /** Stat-memoized cache of `statePath` so repeated `owns()` checks avoid NTFS/Defender `readFileSync` churn. */
-  private loadCache: { mtimeMs: number; size: number; records: AdeStartRecord[] } | null = null;
+  private loadCache: { ino: number; mtimeMs: number; ctimeMs: number; size: number; records: AdeStartRecord[] } | null = null;
 
   /** The current list: the file's, read now, or the in-memory one. */
   private read(): AdeStartRecord[] {
@@ -196,7 +196,9 @@ export class AdeStartedEmulators {
       const stat = fs.statSync(this.statePath);
       if (
         this.loadCache
+        && this.loadCache.ino === stat.ino
         && this.loadCache.mtimeMs === stat.mtimeMs
+        && this.loadCache.ctimeMs === stat.ctimeMs
         && this.loadCache.size === stat.size
       ) {
         return this.loadCache.records.map((entry) => ({ ...entry }));
@@ -206,7 +208,7 @@ export class AdeStartedEmulators {
         ? parsed.filter((entry): entry is AdeStartRecord =>
           Boolean(entry) && typeof entry.avdName === "string" && typeof entry.consolePort === "number" && typeof entry.launcherPid === "number")
         : [];
-      this.loadCache = { mtimeMs: stat.mtimeMs, size: stat.size, records };
+      this.loadCache = { ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, records };
       return records.map((entry) => ({ ...entry }));
     } catch (error) {
       // An unreadable list makes every emulator ADE started look foreign.
@@ -227,7 +229,13 @@ export class AdeStartedEmulators {
       fs.renameSync(temp, this.statePath);
       try {
         const stat = fs.statSync(this.statePath);
-        this.loadCache = { mtimeMs: stat.mtimeMs, size: stat.size, records: records.map((entry) => ({ ...entry })) };
+        this.loadCache = {
+          ino: stat.ino,
+          mtimeMs: stat.mtimeMs,
+          ctimeMs: stat.ctimeMs,
+          size: stat.size,
+          records: records.map((entry) => ({ ...entry })),
+        };
       } catch {
         this.loadCache = null;
       }

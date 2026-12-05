@@ -19,33 +19,22 @@ const frozenResultEtagCache = new WeakMap<object, { etag: string | null; chars: 
 export function conditionalActionResult(result: unknown, ifNoneMatch: unknown): unknown {
   if (!isRecord(result) || result.ok === false || !("result" in result)) return result;
   const inner = result.result ?? null;
-  let etag: string | null = null;
-  let chars = 0;
-  if (inner && typeof inner === "object" && Object.isFrozen(inner)) {
-    const cached = frozenResultEtagCache.get(inner);
-    if (cached) {
-      if (cached.etag === null) return result;
-      etag = cached.etag;
-      chars = cached.chars;
-    } else {
-      const body = JSON.stringify(inner);
-      chars = body.length;
-      etag = chars < CONDITIONAL_ACTION_RESULT_MIN_CHARS
-        ? null
-        : createHash("sha1").update(body).digest("base64url");
-      frozenResultEtagCache.set(inner, { etag, chars });
-      if (etag === null) return result;
-    }
-  } else {
+  const frozenObj = inner && typeof inner === "object" && Object.isFrozen(inner) ? inner : null;
+  let entry = frozenObj ? frozenResultEtagCache.get(frozenObj) : undefined;
+  if (!entry) {
     const body = JSON.stringify(inner);
-    chars = body.length;
-    if (chars < CONDITIONAL_ACTION_RESULT_MIN_CHARS) return result;
-    etag = createHash("sha1").update(body).digest("base64url");
+    const chars = body.length;
+    const etag = chars < CONDITIONAL_ACTION_RESULT_MIN_CHARS
+      ? null
+      : createHash("sha1").update(body).digest("base64url");
+    entry = { etag, chars };
+    if (frozenObj) frozenResultEtagCache.set(frozenObj, entry);
   }
-  if (ifNoneMatch === etag) {
+  if (entry.etag === null) return result;
+  if (ifNoneMatch === entry.etag) {
     const { result: _unchanged, ...rest } = result;
-    return { ...rest, notModified: true, etag };
+    return { ...rest, notModified: true, etag: entry.etag };
   }
   // The size lets the caller budget the copies it keeps without measuring them.
-  return { ...result, etag, etagChars: chars };
+  return { ...result, etag: entry.etag, etagChars: entry.chars };
 }

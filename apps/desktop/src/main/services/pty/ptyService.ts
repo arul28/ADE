@@ -492,6 +492,7 @@ const PTY_DATA_BATCH_INTERVAL_MS = 50;
 // the very next flush races the user's perception, so batch on a much shorter
 // window for a brief period following any write to the PTY.
 const PTY_DATA_INTERACTIVE_BATCH_INTERVAL_MS = 8;
+const PTY_DATA_LEADING_FLUSH_MAX_CHARS = 512;
 const PTY_DATA_INTERACTIVE_WINDOW_MS = 1_000;
 const PTY_DATA_BATCH_MAX_CHARS = 64 * 1024;
 const PTY_DATA_SUMMARY_INTERVAL_MS = 10_000;
@@ -1602,6 +1603,8 @@ type TerminalSnapshotMirror = {
   /** Async periodic disk write currently in flight, coalesced with `writeDirty`. */
   writeInFlight: boolean;
   writeDirty: boolean;
+  /** Monotonic generation preventing an older async rename from overwriting a newer sync final snapshot. */
+  writeGeneration: number;
 };
 
 function cleanShellSpec(file: string): ShellSpec {
@@ -4027,6 +4030,7 @@ export function createPtyService({
         pendingWrites: 0,
         writeInFlight: false,
         writeDirty: false,
+        writeGeneration: 0,
       };
     } catch (err) {
       logger.warn("pty.terminal_snapshot_init_failed", { err: String(err) });
@@ -4060,11 +4064,27 @@ export function createPtyService({
     };
   };
 
+  const recordSnapshotWriteFailure = (
+    entry: PtyEntry,
+    mirror: NonNullable<PtyEntry["terminalSnapshot"]>,
+    err: unknown,
+  ): void => {
+    const now = Date.now();
+    if (now - mirror.lastErrorAt > 10_000) {
+      mirror.lastErrorAt = now;
+      logger.warn("pty.terminal_snapshot_write_failed", { sessionId: entry.sessionId, err: String(err) });
+    }
+    if (isNoSpaceError(err)) {
+      mirror.writeDisabled = true;
+    }
+  };
+
   const writeTerminalSnapshot = (entry: PtyEntry): void => {
     if (!entry.tracked) return;
     const mirror = entry.terminalSnapshot;
     if (!mirror) return;
     if (mirror.writeDisabled) return;
+    mirror.writeGeneration += 1;
     let tmpPath: string | null = null;
     try {
       // Inside the try: it reads the session row, and a drive that is not
@@ -4084,14 +4104,7 @@ export function createPtyService({
           // Best effort; snapshot persistence must never block live terminal output.
         }
       }
-      const now = Date.now();
-      if (now - mirror.lastErrorAt > 10_000) {
-        mirror.lastErrorAt = now;
-        logger.warn("pty.terminal_snapshot_write_failed", { sessionId: entry.sessionId, err: String(err) });
-      }
-      if (isNoSpaceError(err)) {
-        mirror.writeDisabled = true;
-      }
+      recordSnapshotWriteFailure(entry, mirror, err);
     }
   };
 
@@ -4099,14 +4112,6 @@ export function createPtyService({
     if (!entry.tracked || entry.disposed) return;
     const mirror = entry.terminalSnapshot;
     if (!mirror || mirror.writeDisabled) return;
-    if (
-      typeof fs.promises?.mkdir !== "function"
-      || typeof fs.promises?.writeFile !== "function"
-      || typeof fs.promises?.rename !== "function"
-    ) {
-      writeTerminalSnapshot(entry);
-      return;
-    }
     if (mirror.writeInFlight) {
       mirror.writeDirty = true;
       return;
@@ -4115,37 +4120,33 @@ export function createPtyService({
     try {
       snapshot = buildTerminalSnapshot(entry);
     } catch (err) {
-      const now = Date.now();
-      if (now - mirror.lastErrorAt > 10_000) {
-        mirror.lastErrorAt = now;
-        logger.warn("pty.terminal_snapshot_write_failed", { sessionId: entry.sessionId, err: String(err) });
-      }
+      recordSnapshotWriteFailure(entry, mirror, err);
       return;
     }
     if (!snapshot) return;
     const serializedJson = `${JSON.stringify(snapshot)}\n`;
     const finalPath = safeTerminalSnapshotPathFor(entry.sessionId);
     const tmpPath = `${finalPath}.${process.pid}.${randomUUID()}.tmp`;
+    const generation = ++mirror.writeGeneration;
     mirror.writeInFlight = true;
     mirror.writeDirty = false;
     void fs.promises
       .mkdir(terminalSnapshotDir, { recursive: true })
       .then(() => fs.promises.writeFile(tmpPath, serializedJson, "utf8"))
-      .then(() => fs.promises.rename(tmpPath, finalPath))
+      .then(async () => {
+        if (mirror.writeGeneration !== generation || entry.disposed) {
+          await fs.promises.unlink(tmpPath).catch(() => {});
+          return;
+        }
+        await fs.promises.rename(tmpPath, finalPath);
+      })
       .catch(async (err) => {
         try {
           await fs.promises.unlink(tmpPath);
         } catch {
           // Best effort; snapshot persistence must never block live terminal output.
         }
-        const now = Date.now();
-        if (now - mirror.lastErrorAt > 10_000) {
-          mirror.lastErrorAt = now;
-          logger.warn("pty.terminal_snapshot_write_failed", { sessionId: entry.sessionId, err: String(err) });
-        }
-        if (isNoSpaceError(err)) {
-          mirror.writeDisabled = true;
-        }
+        recordSnapshotWriteFailure(entry, mirror, err);
       })
       .finally(() => {
         mirror.writeInFlight = false;
@@ -7582,7 +7583,7 @@ export function createPtyService({
     // subsequent burst chunks (and programmatic `writeTerminal`) coalesced.
     if (
       directKeystrokeEcho
-      && entry.pendingDataChars <= 512
+      && entry.pendingDataChars <= PTY_DATA_LEADING_FLUSH_MAX_CHARS
       && now - entry.lastInteractiveFlushAt >= PTY_DATA_INTERACTIVE_BATCH_INTERVAL_MS
     ) {
       entry.lastInteractiveFlushAt = now;

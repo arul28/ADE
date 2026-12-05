@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { SHARE_ENV, Worker } from "node:worker_threads";
 import { windowsTaskkillCommand } from "./processExecution";
@@ -484,6 +485,54 @@ export function execFileOffThread(
     child.on("error", (error: Error) => finish(null, error));
     child.on("close", (code: number | null) => finish(failure ? null : code, failure));
     child.stdin.end("");
+  });
+}
+
+/**
+ * Runs {@link execFileOffThread} when off-thread spawning is enabled (Windows),
+ * or `child_process.execFile` with `windowsHide: true` normalized to the same
+ * {@link OffThreadExecResult} shape otherwise.
+ */
+export function execFileAuto(
+  command: string,
+  args: readonly string[],
+  options: ExecFileOffThreadOptions & { encoding?: "utf8" },
+): Promise<OffThreadExecResult<string>> {
+  if (offThreadSpawnEnabled()) {
+    return execFileOffThread(command, args, { ...options, encoding: "utf8" });
+  }
+  return new Promise<OffThreadExecResult<string>>((resolve) => {
+    execFile(
+      command,
+      [...args],
+      {
+        cwd: options.cwd,
+        env: options.env ?? (options.envPatch ? { ...process.env, ...options.envPatch } : undefined),
+        encoding: "utf8",
+        timeout: options.timeoutMs,
+        maxBuffer: options.maxBuffer,
+        signal: options.signal,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        const out = typeof stdout === "string" ? stdout : String(stdout ?? "");
+        const err = typeof stderr === "string" ? stderr : String(stderr ?? "");
+        if (!error) {
+          resolve({ exitCode: 0, stdout: out, stderr: err, error: null });
+          return;
+        }
+        const rawCode = (error as NodeJS.ErrnoException & { code?: unknown }).code;
+        const exitCode = typeof rawCode === "number" ? rawCode : null;
+        const killed = (error as { killed?: boolean }).killed === true;
+        resolve({
+          exitCode,
+          stdout: out,
+          stderr: err,
+          error: exitCode === null ? error : null,
+          ...(killed && exitCode === null ? { timedOut: true } : {}),
+        });
+      },
+    );
   });
 }
 

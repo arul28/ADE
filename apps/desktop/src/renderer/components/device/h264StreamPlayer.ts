@@ -1,3 +1,4 @@
+import { isVideoRecordKeyframePacket } from "../../../shared/types/videoRecords";
 import { createH264FrameGate } from "./h264FrameGate";
 import {
   VideoRecordProtocolError,
@@ -81,6 +82,9 @@ export const MAX_DECODE_QUEUE = 1;
  */
 const KEYFRAME_WAIT_REDIAL_MS = 1_000;
 const KEYFRAME_WAIT_REDIAL_MAX_MS = 8_000;
+/** Upstream WebSocket ACK coalescing thresholds (every 4 frames or 40 ms). */
+const SOCKET_ACK_BATCH_FRAMES = 4;
+const SOCKET_ACK_MAX_DELAY_MS = 40;
 
 type DecodedFrame = { displayWidth: number; displayHeight: number; close: () => void };
 
@@ -228,8 +232,6 @@ async function* readSocket(
   let lastAcked = 0;
   let lastAckAt = 0;
   let ackTimer: ReturnType<typeof setTimeout> | null = null;
-  const ACK_BATCH_FRAMES = 4;
-  const ACK_MAX_DELAY_MS = 40;
   const clearAckTimer = (): void => {
     if (ackTimer != null) {
       clearTimeout(ackTimer);
@@ -259,18 +261,18 @@ async function* readSocket(
     received += 1;
     // Coalesce upstream ACKs over WAN (every 4 frames or 40 ms) while acking
     // immediately on the opening frames (for fast RTT lock) and on keyframes
-    // (header byte 5 bit 0) so pacing stays accurate with ~75% fewer frames.
-    const isKeyframe = bytes.byteLength >= 6 && (bytes[5]! & 1) !== 0;
+    // so pacing stays accurate with ~75% fewer upstream frames.
+    const isKeyframe = isVideoRecordKeyframePacket(bytes);
     const now = performance.now();
     if (
-      received <= ACK_BATCH_FRAMES
+      received <= SOCKET_ACK_BATCH_FRAMES
       || isKeyframe
-      || received - lastAcked >= ACK_BATCH_FRAMES
-      || now - lastAckAt >= ACK_MAX_DELAY_MS
+      || received - lastAcked >= SOCKET_ACK_BATCH_FRAMES
+      || now - lastAckAt >= SOCKET_ACK_MAX_DELAY_MS
     ) {
       sendAckNow();
     } else if (ackTimer == null) {
-      ackTimer = setTimeout(sendAckNow, ACK_MAX_DELAY_MS);
+      ackTimer = setTimeout(sendAckNow, SOCKET_ACK_MAX_DELAY_MS);
     }
     wake();
   };

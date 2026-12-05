@@ -16,6 +16,12 @@ import { createBuiltInBrowserPreviewStreams } from "../../../apps/desktop/src/ma
 import { AGENT_DOM_COLLECTOR_FUNCTION } from "../../../apps/desktop/src/shared/agentObservation";
 import { createAppleStreamViewerPacer } from "../../../apps/desktop/src/main/services/ios/appleStreamPacing";
 import { splitAppleStreamRecords } from "../../../apps/desktop/src/main/services/ios/appleStreamRelay";
+import {
+  VIDEO_RECORD_FLAG_KEYFRAME,
+  VIDEO_RECORD_HEADER_BYTES,
+  VIDEO_RECORD_MAGIC,
+  VIDEO_RECORD_TYPE_ACCESS_UNIT,
+} from "../../../apps/desktop/src/shared/types/videoRecords";
 import { AdeStartedEmulators } from "../../../apps/desktop/src/main/services/android/androidEmulatorProcess";
 
 const runs = Math.max(1, Number(flag("--runs") ?? "3"));
@@ -180,14 +186,14 @@ function benchAppleStreamHotpath(): { pacer30kMs: number; split30kMs: number } {
 
   // 2. splitAppleStreamRecords over 30,000 realistic 4 KB access unit records
   const payloadSize = 4096;
-  const recSize = 12 + payloadSize;
+  const recSize = VIDEO_RECORD_HEADER_BYTES + payloadSize;
   const batch = new Uint8Array(recSize * 10);
   const dv = new DataView(batch.buffer);
   for (let k = 0; k < 10; k += 1) {
     const off = k * recSize;
-    dv.setUint32(off, 0xade1f00d);
-    dv.setUint8(off + 4, 2);
-    dv.setUint8(off + 5, k === 0 ? 1 : 0);
+    dv.setUint32(off, VIDEO_RECORD_MAGIC);
+    dv.setUint8(off + 4, VIDEO_RECORD_TYPE_ACCESS_UNIT);
+    dv.setUint8(off + 5, k === 0 ? VIDEO_RECORD_FLAG_KEYFRAME : 0);
     dv.setUint32(off + 8, payloadSize);
   }
   const t2 = performance.now();

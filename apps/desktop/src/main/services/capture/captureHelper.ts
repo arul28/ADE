@@ -638,48 +638,25 @@ export class CaptureHelper {
     };
     // Read and remove asynchronously off the Electron main thread so large
     // (up to 48 MiB) Retina captures never stall UI or IPC event handling.
-    if (
-      typeof fs.promises?.stat === "function"
-      && typeof fs.promises?.readFile === "function"
-      && typeof fs.promises?.rm === "function"
-    ) {
-      void (async () => {
-        try {
-          const stat = await fs.promises.stat(resolved);
-          if (!stat.isFile() || stat.size === 0) throw new Error("Capture file is empty.");
-          if (stat.size > MAX_CAPTURE_BYTES) throw new Error("Capture file is too large.");
-          const pngBase64 = (await fs.promises.readFile(resolved)).toString("base64");
-          finishShot(pngBase64);
-        } catch (error) {
-          failShot(error);
-        } finally {
-          try {
-            await fs.promises.rm(resolved, { force: true });
-          } catch {
-            // Best effort: the dispose-time purge is the backstop.
-          }
-        }
-      })();
-      return;
-    }
-
-    let pngBase64: string;
-    try {
-      const stat = fs.statSync(resolved);
-      if (!stat.isFile() || stat.size === 0) throw new Error("Capture file is empty.");
-      if (stat.size > MAX_CAPTURE_BYTES) throw new Error("Capture file is too large.");
-      pngBase64 = fs.readFileSync(resolved).toString("base64");
-    } catch (error) {
-      failShot(error);
-      return;
-    } finally {
+    void (async () => {
+      let pngBase64: string;
       try {
-        fs.rmSync(resolved, { force: true });
-      } catch {
-        // Best effort: the dispose-time purge is the backstop.
+        const stat = await fs.promises.stat(resolved);
+        if (!stat.isFile() || stat.size === 0) throw new Error("Capture file is empty.");
+        if (stat.size > MAX_CAPTURE_BYTES) throw new Error("Capture file is too large.");
+        pngBase64 = (await fs.promises.readFile(resolved)).toString("base64");
+      } catch (error) {
+        if (!this.disposed) failShot(error);
+        return;
+      } finally {
+        try {
+          await fs.promises.rm(resolved, { force: true });
+        } catch {
+          // Best effort: the dispose-time purge is the backstop.
+        }
       }
-    }
-    finishShot(pngBase64);
+      if (!this.disposed) finishShot(pngBase64);
+    })();
   }
 
   private purgeOutputDirectory(): void {

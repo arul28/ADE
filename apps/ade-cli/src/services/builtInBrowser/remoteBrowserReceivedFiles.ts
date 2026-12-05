@@ -56,16 +56,16 @@ function filesFromReply(value: unknown): BuiltInBrowserRemoteCallFile[] {
  * names a file on the other machine is cleared, never left for the agent.
  */
 export function receiveRemoteCallFiles(args: {
-requestId: string;
-result: unknown;
-/** The reply's `files`, unchecked. */
-files: unknown;
-/** Where to write them; without one every foreign path is cleared. */
-dir: string | null;
-logger: Logger;
+  requestId: string;
+  result: unknown;
+  /** The reply's `files`, unchecked. */
+  files: unknown;
+  /** Where to write them; without one every foreign path is cleared. */
+  dir: string | null;
+  logger: Logger;
 }): unknown {
-const { requestId, result } = args;
-const files = filesFromReply(args.files);
+  const { requestId, result } = args;
+  const files = filesFromReply(args.files);
   if (!isRecord(result)) return result;
   const next = structuredClone(result) as Record<string, unknown>;
   let wroteAny = false;
@@ -106,32 +106,40 @@ const files = filesFromReply(args.files);
   return next;
 }
 
+const pruningRoots = new Set<string>();
+
 async function pruneReceivedFilesAsync(root: string): Promise<void> {
-  let dirs: Array<{ name: string; at: number }>;
+  if (pruningRoots.has(root)) return;
+  pruningRoots.add(root);
   try {
-    const entries = await fs.promises.readdir(root, { withFileTypes: true });
-    const dirEntries = entries.filter((entry) => entry.isDirectory());
-    const stats = await Promise.all(
-      dirEntries.map(async (entry) => {
-        try {
-          const stat = await fs.promises.stat(path.join(root, entry.name));
-          return { name: entry.name, at: stat.mtimeMs };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    dirs = stats
-      .filter((entry): entry is { name: string; at: number } => entry !== null)
-      .sort((left, right) => right.at - left.at);
-  } catch {
-    return;
-  }
-  for (const stale of dirs.slice(RECEIVED_FILE_DIR_CAP)) {
+    let dirs: Array<{ name: string; at: number }>;
     try {
-      await fs.promises.rm(path.join(root, stale.name), { recursive: true, force: true, maxRetries: 2 });
+      const entries = await fs.promises.readdir(root, { withFileTypes: true });
+      const dirEntries = entries.filter((entry) => entry.isDirectory());
+      const stats = await Promise.all(
+        dirEntries.map(async (entry) => {
+          try {
+            const stat = await fs.promises.stat(path.join(root, entry.name));
+            return { name: entry.name, at: stat.mtimeMs };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      dirs = stats
+        .filter((entry): entry is { name: string; at: number } => entry !== null)
+        .sort((left, right) => right.at - left.at);
     } catch {
-      // A directory Windows still holds open is removed by a later prune.
+      return;
     }
+    for (const stale of dirs.slice(RECEIVED_FILE_DIR_CAP)) {
+      try {
+        await fs.promises.rm(path.join(root, stale.name), { recursive: true, force: true, maxRetries: 2 });
+      } catch {
+        // A directory Windows still holds open is removed by a later prune.
+      }
+    }
+  } finally {
+    pruningRoots.delete(root);
   }
 }

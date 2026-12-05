@@ -373,15 +373,40 @@ export function RemoteBrowserTabViewer({
     if (typeof read !== "function") return undefined;
     let cancelled = false;
     let timer: number | null = null;
+    let inFlight = false;
+    let pendingResume = false;
     let misses = 0;
     let lastFrameAt = Date.now();
     // An older machine reads any viewport as a phone or tablet's, so the
     // stage's size goes only to one whose frame says it lays out desktop pages.
     let hostSupportsDesktopViewport = false;
-    const tick = async () => {
-      timer = null;
+    const isActiveSurface = (): boolean => {
+      if (document.visibilityState !== "visible") return false;
       const surfaceNode = surfaceRef.current;
-      if (document.visibilityState === "visible" && (!surfaceNode || !isInParkedSurface(surfaceNode))) {
+      return !surfaceNode || !isInParkedSurface(surfaceNode);
+    };
+    const clearTimer = () => {
+      if (timer != null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const scheduleNext = () => {
+      clearTimer();
+      if (cancelled || !isActiveSurface()) return;
+      timer = window.setTimeout(() => {
+        void tick();
+      }, FRAME_POLL_MS);
+    };
+    const tick = async () => {
+      clearTimer();
+      if (cancelled || !isActiveSurface()) return;
+      if (inFlight) {
+        pendingResume = true;
+        return;
+      }
+      inFlight = true;
+      try {
         try {
           const stage = hostSupportsDesktopViewport ? stageSizeRef.current : null;
           // Read now, not cached: moving the window to another display changes it.
@@ -411,22 +436,42 @@ export function RemoteBrowserTabViewer({
         } catch {
           // A dropped link: keep trying; the deadline below says so on screen.
         }
-        if (!cancelled && Date.now() - lastFrameAt > FRAME_LOST_AFTER_MS) setLost(true);
+        if (!cancelled && isActiveSurface() && Date.now() - lastFrameAt > FRAME_LOST_AFTER_MS) {
+          setLost(true);
+        }
+      } finally {
+        inFlight = false;
       }
-      if (!cancelled) timer = window.setTimeout(tick, FRAME_POLL_MS);
-    };
-    const stopUnpark = surfaceRef.current
-      ? observeSurfaceUnparked(surfaceRef.current, () => {
-        if (cancelled) return;
-        if (timer != null) window.clearTimeout(timer);
+      if (cancelled) return;
+      if (pendingResume) {
+        pendingResume = false;
         void tick();
-      })
+        return;
+      }
+      scheduleNext();
+    };
+    const resume = () => {
+      if (cancelled || !isActiveSurface()) return;
+      // Grant a fresh grace window after returning from parked/hidden state so
+      // a single slow or failed first frame never flashes a stale "Lost" state.
+      lastFrameAt = Date.now();
+      clearTimer();
+      void tick();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") resume();
+      else clearTimer();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const stopUnpark = surfaceRef.current
+      ? observeSurfaceUnparked(surfaceRef.current, resume)
       : () => {};
     void tick();
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       stopUnpark();
-      if (timer != null) window.clearTimeout(timer);
+      clearTimer();
     };
   }, [pin.key, tabId]);
 

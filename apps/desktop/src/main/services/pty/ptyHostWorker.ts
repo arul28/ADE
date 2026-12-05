@@ -94,8 +94,19 @@ function clearPendingFlush(state: FlowState): void {
   }
 }
 
+function emitPtyData(ptyId: string, state: FlowState, data: string, now: number): void {
+  state.lastSendAt = now;
+  send({ type: "data", ptyId, data });
+  state.unackedChars += data.length;
+  if (!state.ackPaused && state.unackedChars > PTY_HOST_UNACKED_HIGH_CHARS) {
+    state.ackPaused = true;
+    applyFlow(ptyId);
+  }
+}
+
 function flushBufferedOutput(ptyId: string, state: FlowState): void {
   clearPendingFlush(state);
+  if (flow.get(ptyId) !== state) return;
   if (state.pendingChunks.length === 0) return;
   const data = state.pendingChunks.length === 1
     ? state.pendingChunks[0]!
@@ -103,13 +114,7 @@ function flushBufferedOutput(ptyId: string, state: FlowState): void {
   state.pendingChunks.length = 0;
   state.pendingChars = 0;
   if (!data) return;
-  state.lastSendAt = Date.now();
-  send({ type: "data", ptyId, data });
-  state.unackedChars += data.length;
-  if (!state.ackPaused && state.unackedChars > PTY_HOST_UNACKED_HIGH_CHARS) {
-    state.ackPaused = true;
-    applyFlow(ptyId);
-  }
+  emitPtyData(ptyId, state, data, Date.now());
 }
 
 /** node-pty on Windows rejects any signal; its no-argument kill() ends the process. */
@@ -252,7 +257,7 @@ function handleMessage(message: HostMessage): void {
       };
       flow.set(message.ptyId, state);
       pty.onData((data) => {
-        if (!data) return;
+        if (!data || flow.get(message.ptyId) !== state) return;
         const now = Date.now();
         // Leading-edge immediate flush for interactive keystrokes, OSC 7501
         // turn/probe signals, and the first small chunk after a quiet gap so
@@ -271,13 +276,7 @@ function handleMessage(message: HostMessage): void {
             flushBufferedOutput(message.ptyId, state);
             return;
           }
-          state.lastSendAt = now;
-          send({ type: "data", ptyId: message.ptyId, data });
-          state.unackedChars += data.length;
-          if (!state.ackPaused && state.unackedChars > PTY_HOST_UNACKED_HIGH_CHARS) {
-            state.ackPaused = true;
-            applyFlow(message.ptyId);
-          }
+          emitPtyData(message.ptyId, state, data, now);
           return;
         }
         state.pendingChunks.push(data);
@@ -297,10 +296,13 @@ function handleMessage(message: HostMessage): void {
         }
       });
       pty.onExit((event) => {
-        flushBufferedOutput(message.ptyId, state);
-        clearPendingFlush(state);
-        ptys.delete(message.ptyId);
-        flow.delete(message.ptyId);
+        if (ptys.get(message.ptyId) === pty) {
+          flushBufferedOutput(message.ptyId, state);
+          ptys.delete(message.ptyId);
+          flow.delete(message.ptyId);
+        } else {
+          clearPendingFlush(state);
+        }
         send({
           type: "exit",
           ptyId: message.ptyId,

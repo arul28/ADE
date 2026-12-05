@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { createRequire } from "node:module";
-import { medianOrNull as median } from "../service/bench-kit.mts";
+import { flag, medianOrNull as median } from "../service/bench-kit.mts";
 import { openSyncRuntimeTransport, buildDesktopPairedHello } from "../../../apps/desktop/src/main/services/remoteRuntime/syncRuntimeTransport";
 import { RuntimeRpcClient } from "../../../apps/desktop/src/main/services/remoteRuntime/runtimeRpcClient";
 import { DESKTOP_CLIENT_NAMES } from "../../../apps/desktop/src/shared/runtimeClientNames";
@@ -34,24 +34,19 @@ import scratchPathGuard from "./scratch-path-guard.cjs";
 const WebSocket = createRequire(path.resolve(import.meta.dirname, "../../../apps/ade-cli/package.json"))("ws") as typeof import("ws").default;
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
-const argv = process.argv.slice(2);
-const readArg = (name: string, fallback: string | null = null): string | null => {
-  const index = argv.indexOf(name);
-  return index >= 0 ? argv[index + 1] ?? fallback : fallback;
-};
 
-const scratchDir = path.resolve(readArg("--dir") ?? path.join(os.tmpdir(), "ade-perf-tools-streaming-rtt"));
+const scratchDir = path.resolve(flag("--dir") ?? path.join(os.tmpdir(), "ade-perf-tools-streaming-rtt"));
 scratchPathGuard.assertScratchPath(scratchDir, {
   label: "--dir",
   extra: [[repoRoot, "the repo worktree"]],
 });
 
-const profiles = (readArg("--profiles", "local0,lan40,relay120,cloud220") ?? "local0,lan40,relay120,cloud220")
+const profiles = (flag("--profiles") ?? "local0,lan40,relay120,cloud220")
   .split(",")
   .map((p) => p.trim())
   .filter(Boolean);
-const runs = Math.max(1, Number(readArg("--runs", "1")));
-const cliPath = path.resolve(readArg("--cli") ?? path.join(repoRoot, "apps/ade-cli/dist/cli.cjs"));
+const runs = Math.max(1, Number(flag("--runs") ?? "1"));
+const cliPath = path.resolve(flag("--cli") ?? path.join(repoRoot, "apps/ade-cli/dist/cli.cjs"));
 const tsxCli = path.join(repoRoot, "apps/ade-cli/node_modules/tsx/dist/cli.mjs");
 const PIN = "424242";
 
@@ -118,7 +113,6 @@ function sendAndWait(
   label: string,
 ): Promise<ReturnType<typeof parseSyncEnvelopeFrame>> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
     const onMessage = (data: Buffer, isBinary: boolean) => {
       const parsed = parseSyncEnvelopeFrame(isBinary ? data : data.toString("utf8"));
       if (matchTypes.has(parsed.type)) {
@@ -127,6 +121,10 @@ function sendAndWait(
         resolve(parsed);
       }
     };
+    const timer = setTimeout(() => {
+      ws.off("message", onMessage);
+      reject(new Error(`${label} timed out`));
+    }, timeoutMs);
     ws.on("message", onMessage);
     ws.send(encodeSyncEnvelope({ ...envelope, compressionCodec: "none" } as Parameters<typeof encodeSyncEnvelope>[0]));
   });
@@ -144,22 +142,26 @@ async function pairDesktop(syncPort: number, name: string): Promise<DesktopPaire
   const deviceId = `perf-${name}-${randomUUID()}`;
   const siteId = randomUUID().replace(/-/g, "");
   const ws = await openWsWithRetry(`ws://127.0.0.1:${syncPort}/`);
-  const pairEnvelope = await sendAndWait(
-    ws,
-    {
-      type: "pairing_request",
-      requestId: "pair",
-      payload: {
-        code: PIN,
-        peer: { deviceId, deviceName: `ADE perf ${name}`, platform: "macOS", deviceType: "desktop", siteId, dbVersion: 0 },
-        dpopPublicKey,
+  let pairEnvelope: ReturnType<typeof parseSyncEnvelopeFrame>;
+  try {
+    pairEnvelope = await sendAndWait(
+      ws,
+      {
+        type: "pairing_request",
+        requestId: "pair",
+        payload: {
+          code: PIN,
+          peer: { deviceId, deviceName: `ADE perf ${name}`, platform: "macOS", deviceType: "desktop", siteId, dbVersion: 0 },
+          dpopPublicKey,
+        },
       },
-    },
-    new Set(["pairing_result"]),
-    20_000,
-    "pairing",
-  );
-  ws.close();
+      new Set(["pairing_result"]),
+      20_000,
+      "pairing",
+    );
+  } finally {
+    ws.close();
+  }
   const result = pairEnvelope.payload as { ok?: boolean; secret?: string; deviceId?: string } | undefined;
   if (!result?.ok || !result.secret) throw new Error(`pairing failed: ${JSON.stringify(result)}`);
 
@@ -178,14 +180,18 @@ async function pairDesktop(syncPort: number, name: string): Promise<DesktopPaire
     updatedAt: now,
   };
   const probe = await openSocket(`ws://127.0.0.1:${syncPort}/`);
-  const hello = await sendAndWait(
-    probe,
-    { type: "hello", requestId: "hello", payload: buildDesktopPairedHello(credentials) },
-    new Set(["hello_ok", "hello_error"]),
-    20_000,
-    "hello",
-  );
-  probe.close();
+  let hello: ReturnType<typeof parseSyncEnvelopeFrame>;
+  try {
+    hello = await sendAndWait(
+      probe,
+      { type: "hello", requestId: "hello", payload: buildDesktopPairedHello(credentials) },
+      new Set(["hello_ok", "hello_error"]),
+      20_000,
+      "hello",
+    );
+  } finally {
+    probe.close();
+  }
   if (hello.type !== "hello_ok") throw new Error(`paired hello failed: ${JSON.stringify(hello.payload)}`);
   const brain = (hello.payload as { brain: { deviceId: string; siteId: string; deviceName: string; platform: string; deviceType: string } }).brain;
   credentials.hostIdentity = {
@@ -198,21 +204,32 @@ async function pairDesktop(syncPort: number, name: string): Promise<DesktopPaire
   return credentials;
 }
 
+type ListedProject = { projectId?: string; id?: string };
+type ActionEnvelope = { ok?: boolean; isError?: boolean; error?: unknown; message?: unknown; result?: unknown };
+type RuntimeEventNotificationParams = {
+  event?: {
+    payload?: {
+      type?: string;
+      event?: { ptyId?: string; data?: unknown };
+    };
+  };
+};
+
 async function openClient(credentials: DesktopPairedMachineCredentials, endpoint: string) {
   const transport = await openSyncRuntimeTransport({ credentials, endpoint, appVersion: "perf" });
   const client = new RuntimeRpcClient(transport);
   await client.call("ade/initialize", { clientInfo: { name: DESKTOP_CLIENT_NAMES.remote, version: "perf" } });
-  const projectsResp = await client.call<{ projects?: any[] }>("projects.list", {});
+  const projectsResp = await client.call<ListedProject[] | { projects?: ListedProject[] }>("projects.list", {});
   const projects = Array.isArray(projectsResp) ? projectsResp : (projectsResp?.projects ?? []);
   return { client, projects };
 }
 
-function callAction<T = any>(client: RuntimeRpcClient, projectId: string, domain: string, action: string, args: Record<string, unknown>): Promise<T> {
-  return client.call("ade/actions/call", {
+function callAction<T = unknown>(client: RuntimeRpcClient, projectId: string, domain: string, action: string, args: Record<string, unknown>): Promise<T> {
+  return client.call<ActionEnvelope>("ade/actions/call", {
     projectId,
     name: "run_ade_action",
     arguments: { domain, action, args },
-  }).then((raw: any) => {
+  }).then((raw) => {
     if (raw?.ok === false || raw?.isError === true) {
       throw new Error(`Action ${domain}.${action} failed: ${String(raw?.error ?? raw?.message ?? JSON.stringify(raw))}`);
     }
@@ -229,7 +246,48 @@ function pct(values: number[], q: number): number {
 async function main(): Promise<void> {
   const projectDir = path.join(scratchDir, "project");
   const brainDir = path.join(scratchDir, "host-brain");
+  const helperDir = path.join(scratchDir, "helpers");
   fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(helperDir, { recursive: true });
+  const FLOOD_TARGET_BYTES = 2 * 1024 * 1024;
+  const floodScriptPath = path.join(helperDir, "flood.mjs");
+  const echoScriptPath = path.join(helperDir, "echo.mjs");
+  // Keep sentinel strings out of the shell command line (and avoid PowerShell
+  // vs POSIX inline-code quoting issues) by invoking small .mjs helper scripts.
+  fs.writeFileSync(
+    floodScriptPath,
+    [
+      'const line = "\\x1b[32m[remote-build]\\x1b[0m compiling module_abcdef_0123456789.ts ok\\r\\n";',
+      "const chunk = line.repeat(8);",
+      `let written = 0; while (written < ${FLOOD_TARGET_BYTES}) { process.stdout.write(chunk); written += chunk.length; }`,
+      'process.stdout.write("__FLOOD_" + "DONE__\\r\\n");',
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(
+    echoScriptPath,
+    [
+      "if (process.stdin.setRawMode) process.stdin.setRawMode(true);",
+      "process.stdin.resume();",
+      'process.stdout.write("__ECHO_" + "READY__");',
+      'process.stdin.on("data", (d) => {',
+      '  const s = d.toString("utf8");',
+      '  if (s.includes("Q")) process.exit(0);',
+      "  process.stdout.write(s);",
+      "});",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const buildShellNodeCommand = (scriptPath: string): string => {
+    if (process.platform === "win32") {
+      // PowerShell-compatible invocation using single-quoted paths (`''` escapes `'`).
+      const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`;
+      return `& ${psQuote(process.execPath)} ${psQuote(scriptPath)}\r`;
+    }
+    return `${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}\r`;
+  };
   const { laneId } = ensureProject(projectDir);
   const measureBrainScript = path.join(repoRoot, "scripts/perf/net/measure-brain.mjs");
 
@@ -261,10 +319,14 @@ async function main(): Promise<void> {
       }
     }
     if (!probe) throw new Error("Failed to bootstrap paired runtime client");
-    const projectId = String(probe.projects[0]?.projectId ?? probe.projects[0]?.id ?? "");
-    if (!projectId) throw new Error("Project not found");
-    await callAction(probe.client, projectId, "lane", "list", { includeArchived: false, includeStatus: false });
-    probe.client.close();
+    let projectId = "";
+    try {
+      projectId = String(probe.projects[0]?.projectId ?? probe.projects[0]?.id ?? "");
+      if (!projectId) throw new Error("Project not found");
+      await callAction(probe.client, projectId, "lane", "list", { includeArchived: false, includeStatus: false });
+    } finally {
+      probe.client.close();
+    }
 
     const rows: Array<Record<string, unknown>> = [];
 
@@ -279,11 +341,13 @@ async function main(): Promise<void> {
 
           let ptyEvents = 0;
           let ptyChars = 0;
+          let floodTail = "";
           let activePtyId = "";
           let floodDoneResolve: (() => void) | null = null;
           let echoResolve: ((data: string) => void) | null = null;
 
-          client.onNotification("runtime/event", (params: any) => {
+          client.onNotification("runtime/event", (rawParams: unknown) => {
+            const params = rawParams as RuntimeEventNotificationParams | undefined;
             const ev = params?.event;
             const payload = ev?.payload;
             if (!payload || typeof payload !== "object") return;
@@ -292,7 +356,8 @@ async function main(): Promise<void> {
               const d = String(inner.data ?? "");
               ptyEvents += 1;
               ptyChars += d.length;
-              if (d.includes("__FLOOD_DONE__")) floodDoneResolve?.();
+              floodTail = (floodTail + d).slice(-64);
+              if (ptyChars >= FLOOD_TARGET_BYTES && floodTail.includes("__FLOOD_DONE__")) floodDoneResolve?.();
               echoResolve?.(d);
             } else if (payload.type === "pty_exit" && inner?.ptyId === activePtyId) {
               floodDoneResolve?.();
@@ -300,13 +365,6 @@ async function main(): Promise<void> {
           });
 
           // 1. Remote 2 MB PTY flood + concurrent session.get RPC latency
-          const floodCode = [
-            'const l="\\x1b[32m[remote-build]\\x1b[0m compiling module_abcdef_0123456789.ts ok\\r\\n";',
-            'const c=l.repeat(8); let n=0;',
-            'while(n<2*1024*1024){process.stdout.write(c); n+=c.length;}',
-            'process.stdout.write("__FLOOD_DONE__\\r\\n");',
-          ].join(" ");
-          const nodeExe = JSON.stringify(process.execPath);
           const created = await callAction<{ ptyId: string; sessionId: string }>(client, projectId, "pty", "create", {
             laneId,
             cols: 120,
@@ -329,16 +387,24 @@ async function main(): Promise<void> {
           proxy.resetStats();
           ptyEvents = 0;
           ptyChars = 0;
+          floodTail = "";
           const rpcRtts: number[] = [];
           let flooding = true;
           const floodPromise = new Promise<void>((resolve, reject) => {
-            floodDoneResolve = resolve;
-            setTimeout(() => reject(new Error(`flood timeout on ${profile} (events=${ptyEvents}, chars=${ptyChars})`)), 60_000).unref();
+            const timer = setTimeout(
+              () => reject(new Error(`flood timeout on ${profile} (events=${ptyEvents}, chars=${ptyChars})`)),
+              60_000,
+            );
+            timer.unref();
+            floodDoneResolve = () => {
+              clearTimeout(timer);
+              resolve();
+            };
           });
           const floodT0 = performance.now();
           await callAction(client, projectId, "pty", "write", {
             ptyId: activePtyId,
-            data: `${nodeExe} -e ${JSON.stringify(floodCode)}\r`,
+            data: buildShellNodeCommand(floodScriptPath),
           });
 
           const probeLoop = (async () => {
@@ -350,9 +416,12 @@ async function main(): Promise<void> {
             }
           })();
 
-          await floodPromise;
-          flooding = false;
-          await probeLoop;
+          try {
+            await floodPromise;
+          } finally {
+            flooding = false;
+            await probeLoop.catch(() => {});
+          }
           const floodWallMs = Math.round(performance.now() - floodT0);
           const floodStats = proxy.stats();
           await callAction(client, projectId, "pty", "dispose", { ptyId: activePtyId, sessionId: created.sessionId });
@@ -373,25 +442,24 @@ async function main(): Promise<void> {
             ptyDataIds: [activePtyId],
           });
           await new Promise((r) => setTimeout(r, 350));
-          const echoScript = [
-            'process.stdin.setRawMode && process.stdin.setRawMode(true);',
-            'process.stdin.resume();',
-            'process.stdout.write("__ECHO_READY__");',
-            'process.stdin.on("data",(d)=>{const s=d.toString("utf8"); if(s.includes("Q")) process.exit(0); process.stdout.write(s);});',
-          ].join(" ");
           await new Promise<void>((resolve, reject) => {
             let acc = "";
+            const timer = setTimeout(() => {
+              echoResolve = null;
+              reject(new Error(`echo ready timeout on ${profile}`));
+            }, 20_000);
+            timer.unref();
             echoResolve = (d) => {
               acc += d;
               if (acc.includes("__ECHO_READY__")) {
+                clearTimeout(timer);
                 echoResolve = null;
                 resolve();
               }
             };
-            setTimeout(() => reject(new Error(`echo ready timeout on ${profile}`)), 20_000).unref();
             void callAction(client!, projectId, "pty", "write", {
               ptyId: activePtyId,
-              data: `${nodeExe} -e ${JSON.stringify(echoScript)}\r`,
+              data: buildShellNodeCommand(echoScriptPath),
             });
           });
 

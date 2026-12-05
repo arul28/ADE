@@ -52,6 +52,13 @@ function defaultPortForProtocol(protocol: string): number {
 
 const EMPTY_DETECTIONS: DevServerDetection[] = [];
 
+const MAX_RAW_CARRY_CHARS = MAX_CARRY_CHARS * 2;
+
+function trimCarry(raw: string): string {
+  const bounded = raw.length > MAX_RAW_CARRY_CHARS ? raw.slice(-MAX_RAW_CARRY_CHARS) : raw;
+  return (bounded.includes("\u001B") ? stripAnsi(bounded) : bounded).slice(-MAX_CARRY_CHARS);
+}
+
 /**
  * Finds dev-server URLs in one chunk of terminal output.
  *
@@ -70,19 +77,14 @@ export function detectDevServersInChunk(
   const lastNewline = chunk.lastIndexOf("\n");
   if (lastNewline === -1) {
     const rawCarry = carry.length > 0 ? `${carry}${chunk}` : chunk;
-    const bounded = rawCarry.length > MAX_CARRY_CHARS * 2 ? rawCarry.slice(-MAX_CARRY_CHARS * 2) : rawCarry;
-    const nextCarry = (bounded.includes("\u001B") ? stripAnsi(bounded) : bounded).slice(-MAX_CARRY_CHARS);
-    return { detections: EMPTY_DETECTIONS, carry: nextCarry };
+    return { detections: EMPTY_DETECTIONS, carry: trimCarry(rawCarry) };
   }
   const hasSchemeSignal =
     chunk.includes("://")
     || carry.includes("://")
     || (carry.length > 0 && ((carry.endsWith(":") && chunk.startsWith("//")) || (carry.endsWith(":/") && chunk.startsWith("/"))));
   if (!hasSchemeSignal) {
-    const tail = chunk.slice(lastNewline + 1);
-    const bounded = tail.length > MAX_CARRY_CHARS * 2 ? tail.slice(-MAX_CARRY_CHARS * 2) : tail;
-    const nextCarry = (bounded.includes("\u001B") ? stripAnsi(bounded) : bounded).slice(-MAX_CARRY_CHARS);
-    return { detections: EMPTY_DETECTIONS, carry: nextCarry };
+    return { detections: EMPTY_DETECTIONS, carry: trimCarry(chunk.slice(lastNewline + 1)) };
   }
 
   const rawCombined = carry.length > 0 ? `${carry}${chunk}` : chunk;
