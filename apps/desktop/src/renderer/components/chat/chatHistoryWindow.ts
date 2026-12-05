@@ -34,15 +34,69 @@ export const MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES = 32 * 1024 * 1024;
 export const MAX_BACKGROUND_CHAT_SESSION_EVENTS = 1_000;
 export const MAX_BACKGROUND_CHAT_SESSION_RESIDENT_BYTES = 2 * 1024 * 1024;
 
+/**
+ * Zero-allocation estimate of `JSON.stringify(value).length * 2` (UTF-16 bytes).
+ * Matches JSON serialization scale without allocating megabytes of temporary
+ * strings when a large transcript first enters the resident window.
+ */
+function estimateJsonUtf16Bytes(value: unknown, depth = 0, seen?: Set<object>): number {
+  if (value === null || value === undefined) return 8;
+  switch (typeof value) {
+    case "string":
+      return value.length * 2 + 4;
+    case "boolean":
+      return value ? 8 : 10;
+    case "number":
+      return Number.isFinite(value) ? 16 : 8;
+    case "bigint":
+      return Number.POSITIVE_INFINITY;
+    case "object": {
+      const obj = value as object;
+      let activeSeen = seen;
+      if (depth >= 8) {
+        if (!activeSeen) activeSeen = new Set();
+        if (activeSeen.has(obj)) return Number.POSITIVE_INFINITY;
+        activeSeen.add(obj);
+      }
+      let bytes = 4;
+      if (Array.isArray(obj)) {
+        for (let i = 0; i < obj.length; i += 1) {
+          const item = obj[i];
+          const itemBytes = item === undefined ? 8 : estimateJsonUtf16Bytes(item, depth + 1, activeSeen);
+          if (!Number.isFinite(itemBytes)) {
+            if (activeSeen && depth >= 8) activeSeen.delete(obj);
+            return Number.POSITIVE_INFINITY;
+          }
+          bytes += itemBytes + (i > 0 ? 2 : 0);
+        }
+      } else {
+        let first = true;
+        for (const key in obj) {
+          if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+          const field = (obj as Record<string, unknown>)[key];
+          if (field === undefined || typeof field === "function" || typeof field === "symbol") continue;
+          const fieldBytes = estimateJsonUtf16Bytes(field, depth + 1, activeSeen);
+          if (!Number.isFinite(fieldBytes)) {
+            if (activeSeen && depth >= 8) activeSeen.delete(obj);
+            return Number.POSITIVE_INFINITY;
+          }
+          // `"key":` plus optional `,`
+          bytes += (key.length + 3) * 2 + fieldBytes + (first ? 0 : 2);
+          first = false;
+        }
+      }
+      if (activeSeen && depth >= 8) activeSeen.delete(obj);
+      return bytes;
+    }
+    default:
+      return 0;
+  }
+}
+
 export function estimatedChatEventResidentBytes(event: AgentChatEventEnvelope): number {
   const cached = chatEventResidentSizeCache.get(event);
   if (cached !== undefined) return cached;
-  let eventBytes: number;
-  try {
-    eventBytes = JSON.stringify(event).length * 2;
-  } catch {
-    eventBytes = Number.POSITIVE_INFINITY;
-  }
+  const eventBytes = estimateJsonUtf16Bytes(event);
   chatEventResidentSizeCache.set(event, eventBytes);
   return eventBytes;
 }
@@ -129,12 +183,14 @@ export function trimChatEventHistory(
   maxBytes = Number.POSITIVE_INFINITY,
 ): AgentChatEventEnvelope[] {
   const overCount = events.length > maxEvents;
-  const overBytes = Number.isFinite(maxBytes) && residentChatEventBytes(events) > maxBytes;
+  const totalBytes = Number.isFinite(maxBytes) ? residentChatEventBytes(events) : 0;
+  const overBytes = Number.isFinite(maxBytes) && totalBytes > maxBytes;
   if (!overCount && !overBytes) return events;
   const countStart = overCount
     ? Math.max(0, events.length - Math.max(1, maxEvents - residentTrimStep(maxEvents)))
     : 0;
   let byteStart = 0;
+  let keptBytesAtByteStart = 0;
   if (overBytes) {
     const byteBudget = Math.max(1, maxBytes - residentTrimStep(maxBytes));
     let estimatedBytes = 0;
@@ -145,9 +201,38 @@ export function trimChatEventHistory(
       estimatedBytes += eventBytes;
       byteStart = index;
     }
+    keptBytesAtByteStart = estimatedBytes;
   }
   const start = Math.max(countStart, byteStart);
-  return start > 0 ? retainUnresolvedApprovalRequests(events, events.slice(start)) : events;
+  if (start <= 0) return events;
+  const sliced = events.slice(start);
+  const result = retainUnresolvedApprovalRequests(events, sliced);
+  // Seed the resident byte cache for the trimmed list so the next flush or
+  // view-cache write does not re-walk the entire kept window.
+  if (Number.isFinite(maxBytes)) {
+    const extraPinned = result.length - sliced.length;
+    let resultBytes: number | null = null;
+    if (overBytes && start === byteStart) {
+      resultBytes = Number.isFinite(keptBytesAtByteStart) ? keptBytesAtByteStart : null;
+    } else if (Number.isFinite(totalBytes)) {
+      let droppedBytes = 0;
+      for (let index = 0; index < start; index += 1) {
+        droppedBytes += estimatedChatEventResidentBytes(events[index]!);
+      }
+      if (Number.isFinite(droppedBytes)) {
+        resultBytes = Math.max(0, totalBytes - droppedBytes);
+      }
+    }
+    if (resultBytes !== null && extraPinned > 0) {
+      for (let index = 0; index < extraPinned; index += 1) {
+        resultBytes += estimatedChatEventResidentBytes(result[index]!);
+      }
+    }
+    if (resultBytes !== null && Number.isFinite(resultBytes)) {
+      residentChatEventBytesByEvents.set(result, { value: resultBytes });
+    }
+  }
+  return result;
 }
 
 /**

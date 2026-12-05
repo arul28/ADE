@@ -3,7 +3,7 @@ import type * as Monaco from "monaco-editor";
 import { claimAppMenuCommands } from "../../../../lib/appMenuCommands";
 import { findScopeOwnsTarget, isLiveFindScope, trackFindTargets } from "../../../../lib/findScope";
 import { resolveLanguageId } from "../../filePresentation";
-import { adeMonacoTheme, loadMonaco } from "../../../../lib/monacoLoader";
+import { adeMonacoTheme, loadMonaco, observeMonacoContainerLayout } from "../../../../lib/monacoLoader";
 import { applyMonacoTheme } from "../../../../theme/codeTheme";
 import { useActiveResolvedTheme } from "../../../../theme/useActiveTheme";
 import { subscribePendingReveals, takePendingReveal } from "../pendingReveals";
@@ -82,13 +82,15 @@ export function CodeViewer({
   // Create the editor once per mount.
   useEffect(() => {
     let disposed = false;
+    let stopLayoutObserver: (() => void) | null = null;
     void loadMonaco().then((monaco) => {
       if (disposed || !hostRef.current) return;
+      const host = hostRef.current;
       monacoRef.current = monaco;
-      const editor = monaco.editor.create(hostRef.current, {
+      const editor = monaco.editor.create(host, {
         value: "",
         language: "plaintext",
-        automaticLayout: true,
+        automaticLayout: false,
         readOnly,
         theme: applyMonacoTheme(monaco, resolvedThemeRef.current, adeMonacoTheme(theme)),
         fontSize: 13,
@@ -101,6 +103,7 @@ export function CodeViewer({
         tabSize: 2,
       });
       editorRef.current = editor;
+      stopLayoutObserver = observeMonacoContainerLayout(host, editor);
 
       // Cmd/Ctrl+S → format + save on the focused editor.
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -132,6 +135,8 @@ export function CodeViewer({
 
     return () => {
       disposed = true;
+      stopLayoutObserver?.();
+      stopLayoutObserver = null;
       changeSubRef.current?.dispose();
       changeSubRef.current = null;
       if (registeredTabIdRef.current) {

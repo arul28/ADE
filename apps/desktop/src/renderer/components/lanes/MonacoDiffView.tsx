@@ -6,7 +6,7 @@ import { applyMonacoTheme } from "../../theme/codeTheme";
 import { useActiveResolvedTheme } from "../../theme/useActiveTheme";
 import { claimAppMenuCommands } from "../../lib/appMenuCommands";
 import { findScopeOwnsTarget, trackFindTargets } from "../../lib/findScope";
-import { loadMonaco } from "../../lib/monacoLoader";
+import { loadMonaco, observeMonacoContainerLayout } from "../../lib/monacoLoader";
 
 /** The longest a new file waits hidden for its change markers. */
 const DIFF_PENDING_MAX_MS = 8_000;
@@ -126,14 +126,16 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
 
     useEffect(() => {
       let cancelled = false;
+      let stopLayoutObserver: (() => void) | null = null;
       loadMonaco()
         .then((monaco) => {
           if (cancelled) return;
-          if (!containerRef.current) return;
+          const container = containerRef.current;
+          if (!container) return;
 
-          const editor = monaco.editor.createDiffEditor(containerRef.current, {
+          const editor = monaco.editor.createDiffEditor(container, {
             readOnly: !editableRef.current,
-            automaticLayout: true,
+            automaticLayout: false,
             renderSideBySide: true,
             minimap: { enabled: false },
             scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
@@ -145,6 +147,7 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
           });
 
           diffEditorRef.current = editor;
+          stopLayoutObserver = observeMonacoContainerLayout(container, editor);
           // Fires with no diff too (a new model clears it), so it checks for one.
           editor.onDidUpdateDiff(() => {
             if (editor.getLineChanges() !== null) settleDiffPending();
@@ -158,6 +161,8 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
 
       return () => {
         cancelled = true;
+        stopLayoutObserver?.();
+        stopLayoutObserver = null;
         if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
         disposeDiffModels(diffEditorRef.current, modelsRef.current);

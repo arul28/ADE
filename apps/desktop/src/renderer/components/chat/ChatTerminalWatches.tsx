@@ -4,6 +4,7 @@ import type { TerminalWatchSummary } from "../../../shared/terminalWatch";
 import type { OpenProjectBinding, TerminalSessionChangedEvent } from "../../../shared/types";
 import { isUnsupportedAdeActionError } from "../../../shared/codedError";
 import { isAdeAvailable } from "../../lib/adeAvailability";
+import { keepEmptyArray, reuseStructurallyEqualArray } from "../../lib/stableIdentity";
 import { showToast } from "../app/toast/toastStore";
 import { chatComputerAwayFailure, chatReadFailure, requireChatPin, withChatPin, type ChatReadFailure } from "./chatMachinePin";
 import { useReadRetryOnReconnect } from "../../state/projectMachines";
@@ -46,7 +47,7 @@ export function useChatTerminalWatches(
 
   useEffect(() => {
     const chatId = sessionId?.trim();
-    setWatches([]);
+    setWatches(keepEmptyArray);
     setLoadFailure(null);
     const list = window.ade?.terminal?.listWatches;
     // A host without terminal watches (the web client) shows none.
@@ -65,7 +66,8 @@ export function useChatTerminalWatches(
       try {
         const rows = await list({ chatSessionId: chatId }, requireChatPin(pin));
         if (cancelled || request !== latest) return;
-        setWatches(Array.isArray(rows) ? rows.filter((row) => row.status === "active") : []);
+        const activeRows = Array.isArray(rows) ? rows.filter((row) => row.status === "active") : [];
+        setWatches((previous) => reuseStructurallyEqualArray(activeRows, previous));
         setLoadFailure(null);
       } catch (error) {
         if (cancelled || request !== latest) return;
@@ -73,7 +75,7 @@ export function useChatTerminalWatches(
         // Any other failure is said, not shown as an empty list.
         const unsupported = isUnsupportedAdeActionError(error);
         setLoadFailure(unsupported ? null : chatReadFailure(error, pin));
-        if (unsupported) setWatches([]);
+        if (unsupported) setWatches(keepEmptyArray);
         else failed(error);
         console.warn("[ChatTerminalWatches] list failed", { chatId, error });
       }

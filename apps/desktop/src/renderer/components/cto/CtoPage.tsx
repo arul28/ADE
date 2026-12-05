@@ -19,6 +19,7 @@ import { noteNewDraftRequested } from "../../lib/draftLaunchJobs";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
+import { reuseStructurallyEqualValue } from "../../lib/stableIdentity";
 import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { pinKey } from "../../state/pinKey";
 import { useStableBinding } from "../../state/laneMachineRouting";
@@ -270,7 +271,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
     try {
       const snapshot = await ctoApi.getState({}, pin);
       if (isCurrentCto(key)) {
-        setCtoIdentity(snapshot.identity);
+        setCtoIdentity((prev) => reuseStructurallyEqualValue(snapshot.identity, prev));
         setHomeCrossMachine(readCrossMachineCapability(snapshot));
       }
     } catch {

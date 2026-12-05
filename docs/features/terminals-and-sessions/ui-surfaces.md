@@ -14,7 +14,7 @@ services are in [pty-and-sessions.md](./pty-and-sessions.md).
 | `TerminalsPage.tsx` | The Work page: list pane + work view + tools pane, selection, bulk actions, launch disposition, foreign-row open in place, lane-delete overlay. |
 | `useWorkSessions.ts` | Work view state (`ade.workViewState.v1`), the session list, optimistic rows, refresh cadence, the board model, pins, filters, `launchPtySession`. |
 | `useWorkMachineRouter.ts` | The one per-session routing authority (`pinForSession`, `resolveSessionRuntimePin`). |
-| `SessionListPane.tsx` | The list: lane/status/time grouping, quiet tails, Focus shelf, filters, bulk bar, board swap. |
+| `SessionListPane.tsx`, `SessionListVirtualizer.tsx` | The list: lane/status/time grouping, quiet tails, Focus shelf, filters, bulk bar, board swap, and viewport-chunk virtualization for large session lists. |
 | `SessionCard.tsx`, `SessionHoverCard`, `shared/sessionStatusPresentation.ts` | The three-line row, its status label and hover card. |
 | `workLaneFocus.ts`, `useTurnStallClock.ts` (`renderer/lib/`) | `summarizeLaneFocus` / `workFocusQueueBuckets`: the one Focus rule; stall re-render clock. |
 | `useWorkFocusGrid.ts`, `useWorkFocusQueueReport.ts`, `WorkFocusGrid.tsx` | The Focus grid. |

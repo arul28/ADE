@@ -50,6 +50,7 @@ import { LaneCloudMarker } from "./LaneMachineMarker";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import { laneCloudProvider } from "../../../shared/cloudLanes";
 import { SessionCard, SessionListProjectContext } from "./SessionCard";
+import { SessionListViewportProvider, VirtualizedSessionChunk } from "./SessionListVirtualizer";
 import type { PressUndo } from "../../lib/pressActivation";
 import { ToolLogo } from "./ToolLogos";
 import { LaneNamingLabel } from "./LaneNamingLabel";
@@ -174,6 +175,10 @@ const WORK_LANE_SORT_LABELS: Record<WorkLaneSortMode, string> = {
 const EMPTY_FOREIGN_ROWS: CrossMachineLaneRow[] = [];
 const EMPTY_FOREIGN_SESSION_ROWS: ReadonlyMap<string, CrossMachineLaneRow> = new Map();
 const EMPTY_BOARD_WAITING_REASONS: ReadonlyMap<string, WorkBoardWaitingReason> = new Map();
+/** Virtualize the sidebar once a project exceeds this many sessions across machines. */
+const SESSION_LIST_VIRTUALIZE_THRESHOLD = 48;
+/** Number of cards grouped per `VirtualizedSessionChunk` placeholder. */
+const SESSION_LIST_VIRTUAL_CHUNK_SIZE = 10;
 /** Upper bound on the foreign-row snooze-expiry timer. */
 const FOREIGN_SNOOZE_TICK_MAX_DELAY_MS = 10 * 60 * 1000;
 /**
@@ -447,6 +452,34 @@ function partitionQuietSessions(
     }
   }
   return { active: pinnedFirst(active), snoozed, settled };
+}
+
+function HandoffCardsList({
+  jobs,
+  laneById,
+  showLaneIdentity,
+}: {
+  jobs: HandoffLaunchJob[];
+  laneById: ReadonlyMap<string, LaneSummary>;
+  showLaneIdentity: boolean;
+}) {
+  const [seenJobs, setSeenJobs] = useState(() => jobs.length > 0);
+  if (!seenJobs && jobs.length > 0) {
+    setSeenJobs(true);
+  }
+  if (!seenJobs) return null;
+  return (
+    <AnimatePresence initial={false}>
+      {jobs.map((job) => (
+        <HandoffSessionPlaceholderCard
+          key={job.id}
+          job={job}
+          lane={laneById.get(job.laneId) ?? null}
+          showLaneIdentity={showLaneIdentity}
+        />
+      ))}
+    </AnimatePresence>
+  );
 }
 
 function HandoffSessionPlaceholderCard({ job, lane, showLaneIdentity }: {
@@ -2701,10 +2734,24 @@ export const SessionListPane = React.memo(function SessionListPane({
     canStartLaneDrag,
   );
   // The session rows on screen, top to bottom: local and other machines' alike.
+  // Includes off-screen virtualized chunk placeholders so Shift+click range
+  // selection spans the full list in exact DOM order.
   const onScreenSessionIds = (): string[] | null => {
-    const rows = listScrollRef.current?.querySelectorAll<HTMLElement>("[data-session-row][data-session-id]");
-    if (!rows?.length) return null;
-    return [...new Set(Array.from(rows, (row) => row.dataset.sessionId!))];
+    const nodes = listScrollRef.current?.querySelectorAll<HTMLElement>(
+      "[data-session-row][data-session-id], [data-virtual-session-ids]",
+    );
+    if (!nodes?.length) return null;
+    const ids: string[] = [];
+    for (const node of nodes) {
+      if (node.dataset.sessionId) {
+        ids.push(node.dataset.sessionId);
+      } else if (node.dataset.virtualSessionIds) {
+        for (const id of node.dataset.virtualSessionIds.split("\n")) {
+          if (id) ids.push(id);
+        }
+      }
+    }
+    return ids.length ? [...new Set(ids)] : null;
   };
 
   const pendingLaunchLaneIds = usePendingChatLaunchLaneIds();
@@ -3121,6 +3168,13 @@ export const SessionListPane = React.memo(function SessionListPane({
     return mark;
   };
 
+  const totalSessionCountForVirtualization =
+    allSessionsUnfiltered.length + foreignRows.reduce((sum, row) => sum + row.sessions.length, 0);
+  const virtualizeSessionList = !boardReplacesList && totalSessionCountForVirtualization > SESSION_LIST_VIRTUALIZE_THRESHOLD;
+  // First ~24 cards in the active list start mounted so above-the-fold paint is immediate.
+  let remainingInitialMountBudget = 24;
+  let firstChunkClaimed = false;
+
   const renderCards = (list: TerminalSessionSummary[], options?: RenderCardOptions) => {
     const nesting = options?.nesting ?? workNesting;
     const markNesting = options?.markNesting ?? unfilteredNesting;
@@ -3133,16 +3187,44 @@ export const SessionListPane = React.memo(function SessionListPane({
       : options;
     // Filed subagents leave the list: the parent row carries one mark for
     // them, and its chat's actions pane lists them.
-    return list
-      .filter((session) => !nesting.excludedTopLevelIds.has(session.id))
-      .map((session) => {
-        const subagents = markNesting.subagentsByParentId.get(session.id);
-        if (!subagents?.length) return renderCardCore(session, cardOptions);
-        return renderCardCore(session, {
-          ...cardOptions,
-          subagentMark: stableSubagentMark(session.id, nestedSubagentMark(subagents, foreignFilingNowMs)),
-        });
+    const visibleItems = list.filter((session) => !nesting.excludedTopLevelIds.has(session.id));
+    if (visibleItems.length === 0) return null;
+
+    const renderSingleCard = (session: TerminalSessionSummary) => {
+      const subagents = markNesting.subagentsByParentId.get(session.id);
+      if (!subagents?.length) return renderCardCore(session, cardOptions);
+      return renderCardCore(session, {
+        ...cardOptions,
+        subagentMark: stableSubagentMark(session.id, nestedSubagentMark(subagents, foreignFilingNowMs)),
       });
+    };
+
+    if (!virtualizeSessionList || options?.boardCard) {
+      return visibleItems.map(renderSingleCard);
+    }
+
+    const chunks: React.ReactNode[] = [];
+    for (let offset = 0; offset < visibleItems.length; offset += SESSION_LIST_VIRTUAL_CHUNK_SIZE) {
+      const slice = visibleItems.slice(offset, offset + SESSION_LIST_VIRTUAL_CHUNK_SIZE);
+      const ids = slice.map((session) => session.id);
+      const containsFirst = !firstChunkClaimed;
+      if (containsFirst) firstChunkClaimed = true;
+      const defaultMounted = remainingInitialMountBudget > 0;
+      if (defaultMounted) remainingInitialMountBudget -= slice.length;
+      const forceMounted =
+        containsFirst
+        || slice.some((session) => session.id === selectedSessionId || Boolean(selectedSessionIds?.has(session.id)));
+      chunks.push(
+        <VirtualizedSessionChunk
+          key={`chunk:${ids[0]}:${ids.length}`}
+          sessionIds={ids}
+          forceMounted={forceMounted}
+          defaultMounted={defaultMounted}
+          render={() => slice.map(renderSingleCard)}
+        />,
+      );
+    }
+    return chunks;
   };
 
   /**
@@ -3332,11 +3414,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   );
 
   const renderHandoffCards = (jobs: HandoffLaunchJob[]) => (
-    <AnimatePresence initial={false}>
-      {jobs.map((job) => (
-        <HandoffSessionPlaceholderCard key={job.id} job={job} lane={laneById.get(job.laneId) ?? null} showLaneIdentity={!isByLane} />
-      ))}
-    </AnimatePresence>
+    <HandoffCardsList jobs={jobs} laneById={laneById} showLaneIdentity={!isByLane} />
   );
 
   // Hollow ring — the settled tier's dot language (visually "less than" every
@@ -3504,37 +3582,47 @@ export const SessionListPane = React.memo(function SessionListPane({
   ) : null);
 
   // Snoozed sits directly ABOVE Settled: hidden-for-now ranks above done.
-  const snoozedStatusSection = flatLists.snoozed.length > 0 ? (
-    <StickyGroupHeader
-      sectionId="status:snoozed"
-      icon={snoozedSectionIcon}
-      label="Snoozed"
-      variant="quiet-shelf"
-      tone="snoozed"
-      heading
-      count={flatLists.snoozed.length}
-      // Collapsed unless explicitly opened — see `quietShelfOpenMarker`.
-      collapsed={isQuietShelfCollapsed(workCollapsedSectionIds, "status:snoozed")}
-      onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("status:snoozed"))}
-    >
-      {renderCards(flatLists.snoozed)}
-    </StickyGroupHeader>
-  ) : null;
+  // Lazy helpers so collapsed shelves and non-active view modes do not run
+  // `renderCards` or consume the top-of-list virtualization mount budget.
+  const renderSnoozedStatusSection = () => {
+    if (isByLane || flatLists.snoozed.length === 0) return null;
+    const collapsed = isQuietShelfCollapsed(workCollapsedSectionIds, "status:snoozed");
+    return (
+      <StickyGroupHeader
+        sectionId="status:snoozed"
+        icon={snoozedSectionIcon}
+        label="Snoozed"
+        variant="quiet-shelf"
+        tone="snoozed"
+        heading
+        count={flatLists.snoozed.length}
+        // Collapsed unless explicitly opened — see `quietShelfOpenMarker`.
+        collapsed={collapsed}
+        onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("status:snoozed"))}
+      >
+        {collapsed ? null : renderCards(flatLists.snoozed)}
+      </StickyGroupHeader>
+    );
+  };
 
-  const settledStatusSection = flatLists.settled.length > 0 ? (
-    <StickyGroupHeader
-      sectionId="status:settled"
-      icon={settledSectionIcon}
-      label="Settled"
-      variant="quiet-shelf"
-      tone="settled"
-      count={flatLists.settled.length}
-      collapsed={isQuietShelfCollapsed(workCollapsedSectionIds, "status:settled")}
-      onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("status:settled"))}
-    >
-      {renderCards(flatLists.settled)}
-    </StickyGroupHeader>
-  ) : null;
+  const renderSettledStatusSection = () => {
+    if (isByLane || flatLists.settled.length === 0) return null;
+    const collapsed = isQuietShelfCollapsed(workCollapsedSectionIds, "status:settled");
+    return (
+      <StickyGroupHeader
+        sectionId="status:settled"
+        icon={settledSectionIcon}
+        label="Settled"
+        variant="quiet-shelf"
+        tone="settled"
+        count={flatLists.settled.length}
+        collapsed={collapsed}
+        onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("status:settled"))}
+      >
+        {collapsed ? null : renderCards(flatLists.settled)}
+      </StickyGroupHeader>
+    );
+  };
 
   // Pinned chats lead the flat views, from every machine, in their status order.
   // A section's Settle acts on the rows it shows. Pinned rows sit in Pinned.
@@ -3545,42 +3633,54 @@ export const SessionListPane = React.memo(function SessionListPane({
     ? endedFiltered.filter((session) => !session.pinned)
     : endedFiltered;
 
-  const pinnedStatusSection = flatLists.pinned.length > 0 ? (
-    <StickyGroupHeader
-      sectionId="status:pinned"
-      icon={<PushPin size={11} weight="fill" className="shrink-0 text-muted-fg/60" />}
-      label="Pinned"
-      count={flatLists.pinned.length}
-      collapsed={workCollapsedSectionIds.includes("status:pinned")}
-      onToggleCollapsed={() => toggleWorkSectionCollapsed("status:pinned")}
-    >
-      {renderCards(flatLists.pinned)}
-    </StickyGroupHeader>
-  ) : null;
+  const renderPinnedStatusSection = () => {
+    if (isByLane || flatLists.pinned.length === 0) return null;
+    const collapsed = workCollapsedSectionIds.includes("status:pinned");
+    return (
+      <StickyGroupHeader
+        sectionId="status:pinned"
+        icon={<PushPin size={11} weight="fill" className="shrink-0 text-muted-fg/60" />}
+        label="Pinned"
+        count={flatLists.pinned.length}
+        collapsed={collapsed}
+        onToggleCollapsed={() => toggleWorkSectionCollapsed("status:pinned")}
+      >
+        {collapsed ? null : renderCards(flatLists.pinned)}
+      </StickyGroupHeader>
+    );
+  };
 
-  const groupedByStatusList = (
+  const renderGroupedByStatusList = () => {
+    const runningCollapsed = workCollapsedSectionIds.includes("status:running");
+    const awaitingCollapsed = workCollapsedSectionIds.includes("status:awaiting");
+    const endedCollapsed = workCollapsedSectionIds.includes("status:ended");
+    return (
     // Single rhythm, container-owned (see StickyGroupHeader): with the borders
     // gone, whitespace IS the grouping, so the gap between groups is the large
     // one and active and quiet groups get the SAME air.
     <div className={cn(GROUP_STACK_CLASS, SESSION_LIST_BLEED_CLASS, "px-1 pb-2")}>
-      {pinnedStatusSection}
+      {renderPinnedStatusSection()}
       <StickyGroupHeader
         sectionId="status:running"
         icon={<span className="h-2 w-2 shrink-0 rounded-full" style={{ background: "var(--color-success)" }} />}
         label="Running"
         count={flatLists.running.length + filteredHandoffJobs.length}
-        collapsed={workCollapsedSectionIds.includes("status:running")}
+        collapsed={runningCollapsed}
         onToggleCollapsed={() => toggleWorkSectionCollapsed("status:running")}
       >
-        {renderHandoffCards(filteredHandoffJobs)}
-        {renderCards(flatLists.running)}
+        {runningCollapsed ? null : (
+          <>
+            {renderHandoffCards(filteredHandoffJobs)}
+            {renderCards(flatLists.running)}
+          </>
+        )}
       </StickyGroupHeader>
       <StickyGroupHeader
         sectionId="status:awaiting"
         icon={<span className="h-2 w-2 shrink-0 rounded-full" style={{ background: "var(--color-warning)" }} />}
         label="Your move"
         count={flatLists.awaiting.length}
-        collapsed={workCollapsedSectionIds.includes("status:awaiting")}
+        collapsed={awaitingCollapsed}
         onToggleCollapsed={() => toggleWorkSectionCollapsed("status:awaiting")}
         headerAction={quietlyAwaitingUnpinned.length > 0 ? (
           <button
@@ -3595,14 +3695,14 @@ export const SessionListPane = React.memo(function SessionListPane({
           </button>
         ) : null}
       >
-        {renderCards(flatLists.awaiting)}
+        {awaitingCollapsed ? null : renderCards(flatLists.awaiting)}
       </StickyGroupHeader>
       <StickyGroupHeader
         sectionId="status:ended"
         icon={<span className="h-2 w-2 shrink-0 rounded-full" style={{ background: "var(--color-error)" }} />}
         label="Ended"
         count={flatLists.ended.length}
-        collapsed={workCollapsedSectionIds.includes("status:ended")}
+        collapsed={endedCollapsed}
         onToggleCollapsed={() => toggleWorkSectionCollapsed("status:ended")}
         headerAction={endedUnpinned.length > 0 ? (
           <button
@@ -3617,16 +3717,17 @@ export const SessionListPane = React.memo(function SessionListPane({
           </button>
         ) : null}
       >
-        {renderCards(flatLists.ended)}
+        {endedCollapsed ? null : renderCards(flatLists.ended)}
       </StickyGroupHeader>
       {renderQuietZone(flatLists.snoozed.length + flatLists.settled.length > 0, (
         <>
-          {snoozedStatusSection}
-          {settledStatusSection}
+          {renderSnoozedStatusSection()}
+          {renderSettledStatusSection()}
         </>
       ))}
     </div>
-  );
+    );
+  };
 
   // "No sessions" must not claim an empty machine when another machine is busy.
   const hasForeignSessions = visibleForeignRows.length > 0;
@@ -3751,49 +3852,53 @@ export const SessionListPane = React.memo(function SessionListPane({
         }}
         onContextMenu={deleteProgress ? undefined : (e) => triggerLaneContextMenu(lane.id, e)}
       >
-        {renderHandoffCards(laneHandoffJobs)}
-        {headerless
-          // A singleton skips the snoozed/settled tails entirely: wrapping one
-          // row in a "1 settled" disclosure under no header is more chrome than
-          // the row it hides, and the shelf this group files into already says
-          // which tier it is in.
-          //
-          // The lone card inherits everything the divider would have carried:
-          // the lane identity, the machine marker, the PR badge, and — via the
-          // session context menu — the lane menu, which would otherwise have no
-          // right-click target.
-          ? renderCards(list, {
-              showLaneIdentity: true,
-              lanePr: primaryPr,
-              lanePrs,
-              onOpenLanePrs: () => navigate(`/prs${buildPrsRouteSearch({
-                activeTab: "normal",
-                selectedPrId: null,
-                selectedLaneId: lane.id,
-              })}`),
-              machineMarker,
-              laneCloud: laneCloudProvider(lane),
-              laneActions: {
-                laneId: lane.id,
-                laneName: lane.name,
-                lane,
-                onToggleWorkPin: toggleWorkLanePinned,
-                workPinnedLaneIds,
-                workPinLaneId: lane.id,
-                // Anchored at the session menu's own position, so the lane menu
-                // opens where the user right-clicked rather than jumping.
-                open: ({ x, y }) => triggerLaneContextMenu(lane.id, {
-                  preventDefault: () => {},
-                  clientX: x,
-                  clientY: y,
-                }),
-              },
-            })
-          : renderLaneSessionLists(lane.id, list, {
-              quiet: laneQuiet,
-              flat: inQuietShelf,
-              cardOptions: machineMarker ? { machineMarker } : undefined,
-            })}
+        {collapsed && !headerless ? null : (
+          <>
+            {renderHandoffCards(laneHandoffJobs)}
+            {headerless
+              // A singleton skips the snoozed/settled tails entirely: wrapping one
+              // row in a "1 settled" disclosure under no header is more chrome than
+              // the row it hides, and the shelf this group files into already says
+              // which tier it is in.
+              //
+              // The lone card inherits everything the divider would have carried:
+              // the lane identity, the machine marker, the PR badge, and — via the
+              // session context menu — the lane menu, which would otherwise have no
+              // right-click target.
+              ? renderCards(list, {
+                  showLaneIdentity: true,
+                  lanePr: primaryPr,
+                  lanePrs,
+                  onOpenLanePrs: () => navigate(`/prs${buildPrsRouteSearch({
+                    activeTab: "normal",
+                    selectedPrId: null,
+                    selectedLaneId: lane.id,
+                  })}`),
+                  machineMarker,
+                  laneCloud: laneCloudProvider(lane),
+                  laneActions: {
+                    laneId: lane.id,
+                    laneName: lane.name,
+                    lane,
+                    onToggleWorkPin: toggleWorkLanePinned,
+                    workPinnedLaneIds,
+                    workPinLaneId: lane.id,
+                    // Anchored at the session menu's own position, so the lane menu
+                    // opens where the user right-clicked rather than jumping.
+                    open: ({ x, y }) => triggerLaneContextMenu(lane.id, {
+                      preventDefault: () => {},
+                      clientX: x,
+                      clientY: y,
+                    }),
+                  },
+                })
+              : renderLaneSessionLists(lane.id, list, {
+                  quiet: laneQuiet,
+                  flat: inQuietShelf,
+                  cardOptions: machineMarker ? { machineMarker } : undefined,
+                })}
+          </>
+        )}
       </StickyGroupHeader>
     );
   };
@@ -3913,7 +4018,7 @@ export const SessionListPane = React.memo(function SessionListPane({
           )
           : undefined}
       >
-        {headerless
+        {collapsed && !headerless ? null : headerless
           // A singleton skips the snoozed/settled tails entirely, and ignores
           // shelf flattening — both are ways of labelling a GROUP, and there is
           // no group here, just one card that carries its own status. Identical
@@ -4138,7 +4243,7 @@ export const SessionListPane = React.memo(function SessionListPane({
     ),
   }));
 
-  const byLaneList = (
+  const renderByLaneList = () => (
     // `pb-2` matches the status/time stacks: the quiet zone closes this column,
     // so any extra bottom padding reads as dead space under the last shelf row
     // rather than as the deliberate breathing room above the footer rule.
@@ -4158,7 +4263,7 @@ export const SessionListPane = React.memo(function SessionListPane({
           collapsed={workCollapsedLaneIds.includes(laneId)}
           onToggleCollapsed={() => toggleWorkLaneCollapsed(laneId)}
         >
-          {renderLaneSessionLists(laneId, list)}
+          {workCollapsedLaneIds.includes(laneId) ? null : renderLaneSessionLists(laneId, list)}
         </StickyGroupHeader>
       ))}
       {renderSharedBranchClusters(
@@ -4204,15 +4309,19 @@ export const SessionListPane = React.memo(function SessionListPane({
             )}
             onToggleCollapsed={() => toggleWorkLaneCollapsed(laneId)}
           >
-            <div
-              className="mx-1.5 mb-1.5 border-l border-fg/[0.08] px-2 py-1 text-[10px] leading-relaxed text-muted-fg/65"
-              data-testid="orphan-session-explanation"
-            >
-              The lane record is missing from the latest runtime snapshot. Refresh to reconcile this group with its
-              owning machine. {BRAND.NAME} will not delete sessions, Git branches, worktrees, commits, or pull requests.
-            </div>
-            {renderHandoffCards(laneHandoffJobs)}
-            {renderLaneSessionLists(laneId, list)}
+            {collapsed ? null : (
+              <>
+                <div
+                  className="mx-1.5 mb-1.5 border-l border-fg/[0.08] px-2 py-1 text-[10px] leading-relaxed text-muted-fg/65"
+                  data-testid="orphan-session-explanation"
+                >
+                  The lane record is missing from the latest runtime snapshot. Refresh to reconcile this group with its
+                  owning machine. {BRAND.NAME} will not delete sessions, Git branches, worktrees, commits, or pull requests.
+                </div>
+                {renderHandoffCards(laneHandoffJobs)}
+                {renderLaneSessionLists(laneId, list)}
+              </>
+            )}
           </StickyGroupHeader>
         );
       })}
@@ -4221,6 +4330,7 @@ export const SessionListPane = React.memo(function SessionListPane({
           archived (or one a peer on an older ADE left behind). */}
       {archivedLaneGroups.map(([laneId, list]) => {
         const laneHandoffJobs = handoffJobsByLaneId.get(laneId) ?? [];
+        const collapsed = workCollapsedLaneIds.includes(laneId);
         const trimmedLaneName = (list[0] ? sessionLaneDisplayName(list[0]) : "").trim();
         const label = trimmedLaneName.length > 0 ? trimmedLaneName : laneHandoffJobs[0]?.laneName ?? laneId;
         return (
@@ -4230,19 +4340,23 @@ export const SessionListPane = React.memo(function SessionListPane({
             icon={<Archive size={12} weight="regular" className="h-3.5 w-3.5 shrink-0 text-muted-fg/55" />}
             label={`Archived lane: ${label}`}
             count={list.length + laneHandoffJobs.length}
-            collapsed={workCollapsedLaneIds.includes(laneId)}
+            collapsed={collapsed}
             heading
             onToggleCollapsed={() => toggleWorkLaneCollapsed(laneId)}
           >
-            <div
-              className="mx-1.5 mb-1.5 border-l border-fg/[0.08] px-2 py-1 text-[10px] leading-relaxed text-muted-fg/65"
-              data-testid="archived-lane-explanation"
-            >
-              This lane is archived, but these chats are not. Restore the lane under Settings › Deleted &amp;
-              Archived, or archive the chats.
-            </div>
-            {renderHandoffCards(laneHandoffJobs)}
-            {renderLaneSessionLists(laneId, list)}
+            {collapsed ? null : (
+              <>
+                <div
+                  className="mx-1.5 mb-1.5 border-l border-fg/[0.08] px-2 py-1 text-[10px] leading-relaxed text-muted-fg/65"
+                  data-testid="archived-lane-explanation"
+                >
+                  This lane is archived, but these chats are not. Restore the lane under Settings › Deleted &amp;
+                  Archived, or archive the chats.
+                </div>
+                {renderHandoffCards(laneHandoffJobs)}
+                {renderLaneSessionLists(laneId, list)}
+              </>
+            )}
           </StickyGroupHeader>
         );
       })}
@@ -4260,7 +4374,7 @@ export const SessionListPane = React.memo(function SessionListPane({
             collapsed={collapsed}
             onToggleCollapsed={() => toggleWorkLaneCollapsed(laneId)}
           >
-            {renderHandoffCards(jobs)}
+            {collapsed ? null : renderHandoffCards(jobs)}
           </StickyGroupHeader>
         );
       })}
@@ -4272,118 +4386,145 @@ export const SessionListPane = React.memo(function SessionListPane({
           already said what tier every row in it is in. */}
       {renderQuietZone(
         workingShelfCount + snoozedShelfCount + settledShelfCount > 0,
-        (
-          <>
-            <StickyGroupHeader
-              sectionId="lane-shelf:working"
-              icon={<CircleDashed size={12} weight="bold" aria-hidden className="shrink-0 text-[var(--color-info)]" />}
-              label="Working"
-              tone="working"
-              heading
-              count={workingShelfCount}
-              // Collapsed unless explicitly opened, like the quiet shelves: the point
-              // is to stop looking at busy lanes until they need you.
-              collapsed={workingShelfCollapsed}
-              onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("lane-shelf:working"))}
-            >
-              <div className={GROUP_STACK_CLASS} data-testid="shelf-body-working">
-                {renderSharedBranchClusters(
-                  clusterLaneItems(workingShelfLanes, workingShelfForeignRows),
-                  GROUP_STACK_CLASS,
+        (() => {
+          const snoozedShelfCollapsed = isQuietShelfCollapsed(workCollapsedSectionIds, "lane-shelf:snoozed");
+          const settledShelfCollapsed = isQuietShelfCollapsed(workCollapsedSectionIds, "lane-shelf:settled");
+          return (
+            <>
+              <StickyGroupHeader
+                sectionId="lane-shelf:working"
+                icon={<CircleDashed size={12} weight="bold" aria-hidden className="shrink-0 text-[var(--color-info)]" />}
+                label="Working"
+                tone="working"
+                heading
+                count={workingShelfCount}
+                // Collapsed unless explicitly opened, like the quiet shelves: the point
+                // is to stop looking at busy lanes until they need you.
+                collapsed={workingShelfCollapsed}
+                onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("lane-shelf:working"))}
+              >
+                {workingShelfCollapsed ? null : (
+                  <div className={GROUP_STACK_CLASS} data-testid="shelf-body-working">
+                    {renderSharedBranchClusters(
+                      clusterLaneItems(workingShelfLanes, workingShelfForeignRows),
+                      GROUP_STACK_CLASS,
+                    )}
+                  </div>
                 )}
-              </div>
-            </StickyGroupHeader>
-            <StickyGroupHeader
-              sectionId="lane-shelf:snoozed"
-              icon={snoozedSectionIcon}
-              label="Snoozed"
-              variant="quiet-shelf"
-              tone="snoozed"
-              heading
-              count={snoozedShelfCount}
-              // Collapsed unless explicitly opened — see `quietShelfOpenMarker`.
-              collapsed={isQuietShelfCollapsed(workCollapsedSectionIds, "lane-shelf:snoozed")}
-              onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("lane-shelf:snoozed"))}
-            >
-              {/* Row rhythm, not group rhythm — see `SHELF_BODY_STACK_CLASS`;
-                  a collapsed shelved lane is a one-line row and only an
-                  expanded one earns the group gap. Same-branch lanes still
-                  sit together; otherwise local still reads before foreign. */}
-              <div className={SHELF_BODY_STACK_CLASS} data-testid="shelf-body-snoozed">
-                {renderSharedBranchClusters(
-                  clusteredShelfItems(snoozedShelfLanes, snoozedShelfForeignRows),
-                  SHELF_BODY_STACK_CLASS,
+              </StickyGroupHeader>
+              <StickyGroupHeader
+                sectionId="lane-shelf:snoozed"
+                icon={snoozedSectionIcon}
+                label="Snoozed"
+                variant="quiet-shelf"
+                tone="snoozed"
+                heading
+                count={snoozedShelfCount}
+                // Collapsed unless explicitly opened — see `quietShelfOpenMarker`.
+                collapsed={snoozedShelfCollapsed}
+                onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("lane-shelf:snoozed"))}
+              >
+                {/* Row rhythm, not group rhythm — see `SHELF_BODY_STACK_CLASS`;
+                    a collapsed shelved lane is a one-line row and only an
+                    expanded one earns the group gap. Same-branch lanes still
+                    sit together; otherwise local still reads before foreign. */}
+                {snoozedShelfCollapsed ? null : (
+                  <div className={SHELF_BODY_STACK_CLASS} data-testid="shelf-body-snoozed">
+                    {renderSharedBranchClusters(
+                      clusteredShelfItems(snoozedShelfLanes, snoozedShelfForeignRows),
+                      SHELF_BODY_STACK_CLASS,
+                    )}
+                  </div>
                 )}
-              </div>
-            </StickyGroupHeader>
-            <StickyGroupHeader
-              sectionId="lane-shelf:settled"
-              icon={settledSectionIcon}
-              label="Settled"
-              variant="quiet-shelf"
-              tone="settled"
-              heading
-              count={settledShelfCount}
-              collapsed={isQuietShelfCollapsed(workCollapsedSectionIds, "lane-shelf:settled")}
-              onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("lane-shelf:settled"))}
-            >
-              <div className={SHELF_BODY_STACK_CLASS} data-testid="shelf-body-settled">
-                {renderSharedBranchClusters(
-                  clusteredShelfItems(settledShelfLanes, settledShelfForeignRows),
-                  SHELF_BODY_STACK_CLASS,
+              </StickyGroupHeader>
+              <StickyGroupHeader
+                sectionId="lane-shelf:settled"
+                icon={settledSectionIcon}
+                label="Settled"
+                variant="quiet-shelf"
+                tone="settled"
+                heading
+                count={settledShelfCount}
+                collapsed={settledShelfCollapsed}
+                onToggleCollapsed={() => toggleWorkSectionCollapsed(quietShelfOpenMarker("lane-shelf:settled"))}
+              >
+                {settledShelfCollapsed ? null : (
+                  <div className={SHELF_BODY_STACK_CLASS} data-testid="shelf-body-settled">
+                    {renderSharedBranchClusters(
+                      clusteredShelfItems(settledShelfLanes, settledShelfForeignRows),
+                      SHELF_BODY_STACK_CLASS,
+                    )}
+                  </div>
                 )}
-              </div>
-            </StickyGroupHeader>
-          </>
-        ),
+              </StickyGroupHeader>
+            </>
+          );
+        })(),
       )}
     </div>
   );
 
-  const byTimeList = (
-    <div className={cn(GROUP_STACK_CLASS, SESSION_LIST_BLEED_CLASS, "px-1 pb-2")}>
-      {pinnedStatusSection}
-      <StickyGroupHeader
-        sectionId="time:today"
-        icon={null}
-        label="Today"
-        count={timeBuckets.today.length + handoffTimeBuckets.today.length}
-        collapsed={workCollapsedSectionIds.includes("time:today")}
-        onToggleCollapsed={() => toggleWorkSectionCollapsed("time:today")}
-      >
-        {renderHandoffCards(handoffTimeBuckets.today)}
-        {renderCards(timeBuckets.today)}
-      </StickyGroupHeader>
-      <StickyGroupHeader
-        sectionId="time:yesterday"
-        icon={null}
-        label="Yesterday"
-        count={timeBuckets.yesterday.length + handoffTimeBuckets.yesterday.length}
-        collapsed={workCollapsedSectionIds.includes("time:yesterday")}
-        onToggleCollapsed={() => toggleWorkSectionCollapsed("time:yesterday")}
-      >
-        {renderHandoffCards(handoffTimeBuckets.yesterday)}
-        {renderCards(timeBuckets.yesterday)}
-      </StickyGroupHeader>
-      <StickyGroupHeader
-        sectionId="time:older"
-        icon={null}
-        label="Older"
-        count={timeBuckets.older.length + handoffTimeBuckets.older.length}
-        collapsed={workCollapsedSectionIds.includes("time:older")}
-        onToggleCollapsed={() => toggleWorkSectionCollapsed("time:older")}
-      >
-        {renderHandoffCards(handoffTimeBuckets.older)}
-        {renderCards(timeBuckets.older)}
-      </StickyGroupHeader>
-      {renderQuietZone(flatLists.snoozed.length + flatLists.settled.length > 0, (
-        <>
-          {snoozedStatusSection}
-          {settledStatusSection}
-        </>
-      ))}
-    </div>
-  );
+  const renderByTimeList = () => {
+    const todayCollapsed = workCollapsedSectionIds.includes("time:today");
+    const yesterdayCollapsed = workCollapsedSectionIds.includes("time:yesterday");
+    const olderCollapsed = workCollapsedSectionIds.includes("time:older");
+    return (
+      <div className={cn(GROUP_STACK_CLASS, SESSION_LIST_BLEED_CLASS, "px-1 pb-2")}>
+        {renderPinnedStatusSection()}
+        <StickyGroupHeader
+          sectionId="time:today"
+          icon={null}
+          label="Today"
+          count={timeBuckets.today.length + handoffTimeBuckets.today.length}
+          collapsed={todayCollapsed}
+          onToggleCollapsed={() => toggleWorkSectionCollapsed("time:today")}
+        >
+          {todayCollapsed ? null : (
+            <>
+              {renderHandoffCards(handoffTimeBuckets.today)}
+              {renderCards(timeBuckets.today)}
+            </>
+          )}
+        </StickyGroupHeader>
+        <StickyGroupHeader
+          sectionId="time:yesterday"
+          icon={null}
+          label="Yesterday"
+          count={timeBuckets.yesterday.length + handoffTimeBuckets.yesterday.length}
+          collapsed={yesterdayCollapsed}
+          onToggleCollapsed={() => toggleWorkSectionCollapsed("time:yesterday")}
+        >
+          {yesterdayCollapsed ? null : (
+            <>
+              {renderHandoffCards(handoffTimeBuckets.yesterday)}
+              {renderCards(timeBuckets.yesterday)}
+            </>
+          )}
+        </StickyGroupHeader>
+        <StickyGroupHeader
+          sectionId="time:older"
+          icon={null}
+          label="Older"
+          count={timeBuckets.older.length + handoffTimeBuckets.older.length}
+          collapsed={olderCollapsed}
+          onToggleCollapsed={() => toggleWorkSectionCollapsed("time:older")}
+        >
+          {olderCollapsed ? null : (
+            <>
+              {renderHandoffCards(handoffTimeBuckets.older)}
+              {renderCards(timeBuckets.older)}
+            </>
+          )}
+        </StickyGroupHeader>
+        {renderQuietZone(flatLists.snoozed.length + flatLists.settled.length > 0, (
+          <>
+            {renderSnoozedStatusSection()}
+            {renderSettledStatusSection()}
+          </>
+        ))}
+      </div>
+    );
+  };
 
   const boardElement = isBoard && boardUnion.buckets ? (
     <WorkKanbanBoard
@@ -4762,12 +4903,14 @@ export const SessionListPane = React.memo(function SessionListPane({
               </button>
             ) : null}
           </div>
-        ) : isByTime ? (
-          byTimeList
-        ) : isByLane ? (
-          byLaneList
         ) : (
-          groupedByStatusList
+          <SessionListViewportProvider scrollContainerRef={listScrollRef} enabled={virtualizeSessionList}>
+            {isByTime
+              ? renderByTimeList()
+              : isByLane
+                ? renderByLaneList()
+                : renderGroupedByStatusList()}
+          </SessionListViewportProvider>
         )}
         {/* Lanes other accounts share with this one. Their own group, keyed by
             grant, never mixed with this project's lanes. Absent with no share. */}

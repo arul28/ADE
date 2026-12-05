@@ -39,9 +39,55 @@ export function sameKeyList(previous: readonly string[], next: readonly string[]
 }
 
 /**
+ * Deep structural equality for plain JSON-like values returned over IPC
+ * without allocating serialized JSON strings. Matches `JSON.stringify`
+ * semantics for omitted vs `undefined` object keys while remaining order-agnostic.
+ */
+export function isStructurallyEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (!isStructurallyEqual(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  if (left instanceof Date || right instanceof Date) {
+    return left instanceof Date && right instanceof Date && Object.is(left.getTime(), right.getTime());
+  }
+  if (Object.getPrototypeOf(left) !== Object.getPrototypeOf(right)) return false;
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj);
+  const rightKeys = Object.keys(rightObj);
+  let leftDefined = 0;
+  for (let index = 0; index < leftKeys.length; index += 1) {
+    const key = leftKeys[index]!;
+    const leftVal = leftObj[key];
+    if (leftVal === undefined) continue;
+    leftDefined += 1;
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) return false;
+    if (!isStructurallyEqual(leftVal, rightObj[key])) return false;
+  }
+  let rightDefined = 0;
+  for (let index = 0; index < rightKeys.length; index += 1) {
+    if (rightObj[rightKeys[index]!] !== undefined) rightDefined += 1;
+  }
+  return leftDefined === rightDefined;
+}
+
+/** `current` when `incoming` is structurally identical, else `incoming`. */
+export function reuseStructurallyEqualValue<T>(incoming: T, current: T): T {
+  return isStructurallyEqual(incoming, current) ? current : incoming;
+}
+
+/**
  * `current` when `incoming` holds the same values in the same order (compared
- * by reference, then by JSON), else `incoming`. For lists re-read over IPC,
- * where a fresh read is never reference-equal to the last one.
+ * structurally), else `incoming`. For lists re-read over IPC, where a fresh
+ * read is never reference-equal to the last one.
  */
 export function reuseStructurallyEqualArray<T>(incoming: T[], current: T[] | undefined): T[];
 export function reuseStructurallyEqualArray<T>(incoming: T[] | undefined, current: T[] | undefined): T[] | undefined;
@@ -51,10 +97,7 @@ export function reuseStructurallyEqualArray<T>(
 ): T[] | undefined {
   if (!incoming || !current || incoming.length !== current.length) return incoming;
   for (let index = 0; index < incoming.length; index += 1) {
-    const nextValue = incoming[index];
-    const currentValue = current[index];
-    if (nextValue === currentValue) continue;
-    if (JSON.stringify(nextValue) !== JSON.stringify(currentValue)) return incoming;
+    if (!isStructurallyEqual(incoming[index], current[index])) return incoming;
   }
   return current;
 }
@@ -210,6 +253,10 @@ export function keepEmptyArray<T>(previous: T[]): T[] {
 
 export function keepEmptyRecord<V>(previous: Record<string, V>): Record<string, V> {
   return Object.keys(previous).length === 0 ? previous : {};
+}
+
+export function keepEmptySet<T>(previous: Set<T>): Set<T> {
+  return previous.size === 0 ? previous : new Set();
 }
 
 /** Like keepEmptyArray, for a restored value: `next`, unless both it and the current value are empty. */

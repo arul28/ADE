@@ -27,6 +27,8 @@
  * from the clock is a main-thread frame.
  */
 
+import { isInParkedSurface, PARKED_SURFACE_ATTRIBUTE } from "./parkedSurface";
+
 /** Above this, a timer-driven loop costs the renderer more than it saves. */
 const MAX_CHANGES_PER_SECOND = 31;
 /** Steps due within this window of a timer fire share its frame. */
@@ -56,6 +58,36 @@ type SteppedLoop = {
 const loops = new Map<CSSAnimation, SteppedLoop>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let visibilityListening = false;
+let parkedObserver: MutationObserver | null = null;
+
+function loopTarget(animation: CSSAnimation): Element | null {
+  const effect = animation.effect;
+  return effect instanceof KeyframeEffect ? effect.target : null;
+}
+
+function isLoopTargetParked(target: Element | null): boolean {
+  return Boolean(target && typeof target.closest === "function" && isInParkedSurface(target));
+}
+
+function syncParkedObserver(): void {
+  if (loops.size === 0) {
+    if (parkedObserver) {
+      parkedObserver.disconnect();
+      parkedObserver = null;
+    }
+    return;
+  }
+  if (parkedObserver || typeof MutationObserver === "undefined" || !document.documentElement) return;
+  parkedObserver = new MutationObserver(() => {
+    if (loops.size === 0 || document.visibilityState === "hidden") return;
+    catchUpAll(performance.now(), false);
+  });
+  parkedObserver.observe(document.documentElement, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: [PARKED_SURFACE_ATTRIBUTE, "inert"],
+  });
+}
 
 type StepTiming = { steps: number; position: string };
 
@@ -183,6 +215,15 @@ function catchUpAll(nowMs: number, dueOnly: boolean): void {
   // loop's playState read would flush it again, once per loop per tick.
   const due: Array<{ loop: SteppedLoop; running: boolean }> = [];
   for (const [animation, loop] of loops) {
+    const target = loopTarget(animation);
+    if (!target?.isConnected) {
+      loops.delete(animation);
+      continue;
+    }
+    // A loop inside a parked (`content-visibility: hidden`) surface draws
+    // nothing; skipping it BEFORE reading `animation.playState` avoids
+    // flushing pending style or invalidating style on hidden tabs.
+    if (isLoopTargetParked(target)) continue;
     if (dueOnly && loop.nextAtMs > nowMs + BATCH_WINDOW_MS) continue;
     const outcome = checkLoop(loop, nowMs);
     if (outcome === "kept") {
@@ -195,6 +236,7 @@ function catchUpAll(nowMs: number, dueOnly: boolean): void {
   for (const { loop, running } of due) advanceLoop(loop, nowMs, running);
   // A retimed loop that still qualifies under its new timing comes back.
   for (const animation of retimed) adoptSteppedLoop(animation);
+  syncParkedObserver();
   schedule();
 }
 
@@ -205,7 +247,19 @@ function schedule(): void {
   }
   if (loops.size === 0 || document.visibilityState === "hidden") return;
   let next = Infinity;
-  for (const loop of loops.values()) next = Math.min(next, loop.nextAtMs);
+  let pruned = false;
+  for (const [animation, loop] of loops) {
+    const target = loopTarget(animation);
+    if (!target?.isConnected) {
+      loops.delete(animation);
+      pruned = true;
+      continue;
+    }
+    if (isLoopTargetParked(target)) continue;
+    next = Math.min(next, loop.nextAtMs);
+  }
+  if (pruned) syncParkedObserver();
+  if (!Number.isFinite(next)) return;
   // Rounded up: setTimeout drops the fraction, and a wake just before the
   // step instant would seek to the old value and need a second wake.
   timer = setTimeout(tick, Math.max(0, Math.ceil(next - performance.now())));
@@ -256,9 +310,21 @@ export function adoptSteppedLoop(animation: CSSAnimation): void {
   seek(loop, now);
   loop.nextAtMs = nextChangeAt(loop, now + SEEK_EPSILON_MS);
   loops.set(animation, loop);
+  if (typeof animation.addEventListener === "function") {
+    animation.addEventListener(
+      "cancel",
+      () => {
+        if (!loops.delete(animation)) return;
+        syncParkedObserver();
+        schedule();
+      },
+      { once: true },
+    );
+  }
   if (!visibilityListening) {
     visibilityListening = true;
     document.addEventListener("visibilitychange", onVisibilityChange);
   }
+  syncParkedObserver();
   schedule();
 }

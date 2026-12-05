@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import {
   LOCAL_THREAD_COMMENT_ID_PREFIX,
@@ -542,9 +542,12 @@ export function useThreadComments(
   pin: OpenProjectBinding | null | undefined,
 ): ChatThreadComment[] {
   const comments = useSyncExternalStore(subscribe, () => getThreadComments(sessionId), () => EMPTY);
+  const pinRef = useRef(pin);
+  pinRef.current = pin;
+  const pinKey = pin?.key ?? null;
   useEffect(() => {
-    if (sessionId) void refreshThreadComments(sessionId, pin);
-  }, [pin, sessionId]);
+    if (sessionId) void refreshThreadComments(sessionId, pinRef.current);
+  }, [pinKey, sessionId]);
   return comments;
 }
 

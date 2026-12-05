@@ -63,6 +63,62 @@ export function isInParkedSurface(element: Element): boolean {
   return element.closest(`[inert], [${PARKED_SURFACE_ATTRIBUTE}]`) != null;
 }
 
+type UnparkEntry = {
+  element: Element;
+  wasParked: boolean;
+  onUnparked: () => void;
+};
+
+const unparkEntries = new Set<UnparkEntry>();
+let unparkObserver: MutationObserver | null = null;
+
+function syncUnparkObserver(): void {
+  if (unparkEntries.size === 0) {
+    unparkObserver?.disconnect();
+    unparkObserver = null;
+    return;
+  }
+  if (unparkObserver || typeof MutationObserver === "undefined" || typeof document === "undefined" || !document.documentElement) {
+    return;
+  }
+  unparkObserver = new MutationObserver(() => {
+    for (const entry of Array.from(unparkEntries)) {
+      if (!entry.element.isConnected) continue;
+      const nowParked = isInParkedSurface(entry.element);
+      if (entry.wasParked && !nowParked) {
+        entry.wasParked = false;
+        entry.onUnparked();
+      } else {
+        entry.wasParked = nowParked;
+      }
+    }
+  });
+  unparkObserver.observe(document.documentElement, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: [PARKED_SURFACE_ATTRIBUTE, "inert"],
+  });
+}
+
+/**
+ * Calls `onUnparked` whenever `element` transitions out of a parked (`data-ade-surface-hidden`)
+ * or `inert` ancestor. Backed by one shared document `MutationObserver` so
+ * ResizeObservers that skip work while parked can replay missed layouts on return.
+ */
+export function observeSurfaceUnparked(element: Element, onUnparked: () => void): () => void {
+  const entry: UnparkEntry = {
+    element,
+    wasParked: isInParkedSurface(element),
+    onUnparked,
+  };
+  unparkEntries.add(entry);
+  syncUnparkObserver();
+  return () => {
+    unparkEntries.delete(entry);
+    syncUnparkObserver();
+  };
+}
+
 /**
  * True while the device pane whose body is in `ref` is off screen, so it
  * stops its stream and its reads. A parked surface (another project or tab on

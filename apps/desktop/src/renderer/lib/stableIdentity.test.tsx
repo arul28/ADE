@@ -2,7 +2,15 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
-import { memoWithLatestHandlers, useLatestCallback, useStateSkippingSameValue } from "./stableIdentity";
+import {
+  isStructurallyEqual,
+  keepEmptySet,
+  memoWithLatestHandlers,
+  reuseStructurallyEqualArray,
+  reuseStructurallyEqualValue,
+  useLatestCallback,
+  useStateSkippingSameValue,
+} from "./stableIdentity";
 
 afterEach(() => cleanup());
 
@@ -88,5 +96,27 @@ describe("useStateSkippingSameValue", () => {
     expect(hook.result.current[0]).toBeNull();
     act(() => set("chat-b"));
     expect(hook.result.current[0]).toBe("chat-b");
+  });
+});
+
+describe("structural identity helpers", () => {
+  it("compares plain IPC payloads without dropping nested field changes and preserves empty set identity", () => {
+    const prev = { id: "s1", meta: { a: 1, b: [2, 3] }, optional: undefined };
+    const equalReordered = { meta: { b: [2, 3], a: 1 }, id: "s1" };
+    const changed = { id: "s1", meta: { a: 1, b: [2, 4] } };
+
+    expect(isStructurallyEqual(prev, equalReordered)).toBe(true);
+    expect(reuseStructurallyEqualValue(equalReordered, prev)).toBe(prev);
+    expect(isStructurallyEqual(prev, changed)).toBe(false);
+    expect(reuseStructurallyEqualValue(changed, prev)).toBe(changed);
+
+    const prevList = [prev];
+    expect(reuseStructurallyEqualArray([equalReordered], prevList)).toBe(prevList);
+    expect(reuseStructurallyEqualArray([changed], prevList)).not.toBe(prevList);
+
+    const empty = new Set<string>();
+    expect(keepEmptySet(empty)).toBe(empty);
+    const cleared = keepEmptySet(new Set(["a"]));
+    expect(cleared.size).toBe(0);
   });
 });

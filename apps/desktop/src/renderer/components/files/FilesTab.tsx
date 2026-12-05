@@ -53,43 +53,53 @@ function readOpenProjectBinding(value: unknown): OpenProjectBinding | null {
     : null;
 }
 
-export function FilesTab(props: FilesTabProps) {
+export const FilesTab = React.memo(function FilesTab(props: FilesTabProps) {
   const location = useLocation();
-  const params = new URLSearchParams(location.search);
-  const navigationState = (location.state ?? null) as FilesNavigationState | null;
-  const navigationOpenPath = typeof navigationState?.openFilePath === "string"
-    ? navigationState.openFilePath
-    : null;
-  const navigationSearchQuery = typeof navigationState?.searchQuery === "string" && navigationState.searchQuery.length
-    ? navigationState.searchQuery
-    : null;
-  // Router state is untrusted input like any other: only a shape that really is
-  // a binding is forwarded, so a malformed history entry cannot aim file calls
-  // at a machine that does not exist.
-  const navigationPin = readOpenProjectBinding(navigationState?.filesPin);
-  const navigationLaneId = typeof navigationState?.laneId === "string" ? navigationState.laneId : null;
-  // A lane with no file, on any machine: Files moves there and shows the lane
-  // (the Lanes tab's "Open files", a finished turn's "Review changes").
-  const laneOnlyRequest = Boolean(navigationLaneId);
-  const navigationOpenRequest: FilesNavigationOpenRequest | null = navigationOpenPath || navigationSearchQuery || laneOnlyRequest
-    ? {
-        path: navigationOpenPath,
-        laneId: navigationLaneId,
-        nonce: location.key,
-        line: readPositiveInteger(navigationState?.startLine),
-        column: readPositiveInteger(navigationState?.startColumn),
-        pathType: navigationState?.openPathType === "directory" ? "directory" : "file",
-        pin: navigationPin,
-        ...(navigationSearchQuery ? { searchQuery: navigationSearchQuery } : {}),
-      }
-    : null;
+  const { externalOpenPath, externalOpenNonce, externalOpenLine } = React.useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return {
+      externalOpenPath: params.get("externalPath"),
+      externalOpenNonce: params.get("externalOpen"),
+      externalOpenLine: params.get("line"),
+    };
+  }, [location.search]);
+
+  const navigationOpenRequest = React.useMemo<FilesNavigationOpenRequest | null>(() => {
+    const navigationState = (location.state ?? null) as FilesNavigationState | null;
+    const navigationOpenPath = typeof navigationState?.openFilePath === "string"
+      ? navigationState.openFilePath
+      : null;
+    const navigationSearchQuery = typeof navigationState?.searchQuery === "string" && navigationState.searchQuery.length
+      ? navigationState.searchQuery
+      : null;
+    // Router state is untrusted input like any other: only a shape that really is
+    // a binding is forwarded, so a malformed history entry cannot aim file calls
+    // at a machine that does not exist.
+    const navigationPin = readOpenProjectBinding(navigationState?.filesPin);
+    const navigationLaneId = typeof navigationState?.laneId === "string" ? navigationState.laneId : null;
+    // A lane with no file, on any machine: Files moves there and shows the lane
+    // (the Lanes tab's "Open files", a finished turn's "Review changes").
+    const laneOnlyRequest = Boolean(navigationLaneId);
+    if (!navigationOpenPath && !navigationSearchQuery && !laneOnlyRequest) return null;
+    return {
+      path: navigationOpenPath,
+      laneId: navigationLaneId,
+      nonce: location.key,
+      line: readPositiveInteger(navigationState?.startLine),
+      column: readPositiveInteger(navigationState?.startColumn),
+      pathType: navigationState?.openPathType === "directory" ? "directory" : "file",
+      pin: navigationPin,
+      ...(navigationSearchQuery ? { searchQuery: navigationSearchQuery } : {}),
+    };
+  }, [location.key, location.state]);
+
   return (
     <FilesWorkbench
       {...props}
-      externalOpenPath={params.get("externalPath")}
-      externalOpenNonce={params.get("externalOpen")}
-      externalOpenLine={params.get("line")}
+      externalOpenPath={externalOpenPath}
+      externalOpenNonce={externalOpenNonce}
+      externalOpenLine={externalOpenLine}
       navigationOpenRequest={navigationOpenRequest}
     />
   );
-}
+});

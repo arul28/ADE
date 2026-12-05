@@ -4127,3 +4127,35 @@ Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.
 | Background `remoteBrowserCallHost` idle poll cadence | `preload.test.ts` (4 background remote machines) | 5 s idle poll (12 RPCs/min/machine = 48/min) | **45 s passive keepalive (1.33 RPCs/min/machine = 5.3/min, -89% Relay RPCs)**; instant push & immediate wake on interactive join |
 
 Key changes: replaced `loadDroidSdk().createSdkMcpServer` in `agentChatService.ts` with lazy `@modelcontextprotocol/sdk` `localHttpMcpServer.ts` (stripping `@factory/droid-sdk`, `zod` v3, and `libsodium-sumo` from `cli.cjs`, `bootstrap.cjs`, and desktop `main.cjs`); moved `droid`/`copilot`/`cursor`/`pi` SDK workers out of `cli.cjs` into SEA assets + sibling CJS via `sdkWorkerLoader.ts` (`build-static.mjs` embeds them as `node:sea` assets); extracted `legacyBundledSkillsCleanup.ts` so `daex serve` no longer eagerly evaluates `bootstrap.ts`; lazy-loaded `jose`, `bonjour-service`, `node-pty`, `@xterm/headless`, `@xterm/addon-serialize`, `chokidar`, and `ctoOperatorTools` (`zod`) off brain boot; memoized streaming SHA-256 in `runtimeBuildIdentity.ts` / `serviceManager/common.ts` to remove double 18 MB hashing at boot; switched worktree-root `fileService.listVisibleFilesForRoot` from single-threaded `git ls-files -t` to multi-threaded `git status --porcelain=v1 -z --untracked-files=all --no-renames --ignore-submodules=all`; batched `sessionService.listClaudeSessionPointersByChatSessionId()` in `agentChatService.createSummaryCallScope()`; replaced eager `JSON.stringify` set build in `chatHistoryMerge.ts` with zero-alloc `entry.timestamp`-bucketed `LiveIdentityIndex`; added `REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS` (45 s) in `pinnedRuntimeEvents.ts` for background `remoteBrowserCallHost` subscriptions; added pure-fs `readHeadSymbolicRefViaFs` in `gitHeadFs.ts` and wired `readHeadSymbolicRefViaFs` / `resolveGitDirViaFs` / `readRefShaViaFs` into `laneService.ts` and `gitOperationsService.ts`; and wired `fileService.releaseIdleCaches()` into `brainIdleMemory.ts`.
+
+## Renderer interactive performance pass (2026-12-04)
+
+Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.3.0), comparing branch base `main` (`8abb6d5b7e`, right after PR #2988 and PR #2993) against `perf/perf-renderer-interactive` under identical uncontended conditions with `sync: off`, `NO_DEVTOOLS=1`, `no-github.cjs`, and `no-agents.cjs` loaded on the seeded 1,000-chat / 20-lane synthetic project (`make-synthetic-project.mts --chats 1000 --lanes 20 --big-turns 1000 --seed 1337`). Ceilings are unchanged.
+
+### Live desktop UI (1,000-chat / 20-lane synthetic project)
+
+| Metric | How | Before (`8abb6d5b7e`) | After (`perf/perf-renderer-interactive`) |
+| --- | --- | ---: | ---: |
+| DOM nodes (`/work` / `/lanes` / `/files`) | `route-sweep.mjs ... 8` | 14,957 / 15,669 / 15,049 | **1,741 / 2,379 / 1,812 (-85% to -88%)** |
+| Idle `styleRecalcPerS` on non-CTO tabs (after visiting `/cto`) | `route-sweep.mjs ... 8` | 3.7–4.2 /s | **0 /s** (`0.1 /s` on `/lanes`) |
+| Idle `taskMsPerS` (`/work` / `/files` / `/automations` / `/settings`) | same | 12.5 / 0.9 / 1.0 / 1.9 ms/s | **0.5 / 0.1 / 0.1 / 0.1 ms/s (-90% to -96%)** |
+| Tab switches: warm median first frame / settled / worst long frame | `interaction.mjs tabs 4` | 29.1 / 71.1 / 61.9 ms | **27.4 / 54.5 / 0 ms (-23% settle, 0 long frames)** |
+| `/work` warm tab switch (first / settled / long frame) | same | 113 / 113 / 62 ms | **45 / 45 / 0 ms (-60%, 0 long frames)** |
+| `/lanes` / `/automations` / `/cto` warm settled | same | 148 / 29 / 32 ms | **55 / 19 / 25 ms (-63% / -34% / -22%)** |
+| Chat switch: warm median first frame / settled | `interaction.mjs chats 4` | 31.5 / 33.5 ms | **24.5 / 28.8 ms (-22% / -14%)** |
+| Chat switch React renders (6 switches: total / per switch / `SessionCard` wrapper) | `chat-switch-renders.mjs 6` | 9,874 / 1,646 / 3,500 | **5,980 / 997 / 120 (-39% total, -96.6% `SessionCard`)** |
+| Typing (`typing.mjs 80`: slow events / avg processing) | `typing.mjs 80` | 104 / 1.2 ms | **66 / 0.9 ms (-37% slow events, -25% avg)** |
+| Keystroke trace (`EventDispatch` / `FunctionCall` per key) | `keystroke-trace.mjs 40` | 5.61 / 2.46 ms/key | **4.06 / 1.33 ms/key (-28% / -46%)** |
+| Renderer JS heap before / after GC | `cdp.mjs gc` | 193 / 185 MB | **150 / 150 MB (-43 / -35 MB)** |
+| Renderer process RSS (10 s idle) | `process-cpu.mjs 10` | 536 MB | **167 MB (-369 MB, -69%)** |
+
+### Browser mock & transcript pipeline
+
+| Metric | How | Before (`8abb6d5b7e`) | After (`perf/perf-renderer-interactive`) |
+| --- | --- | ---: | ---: |
+| Composer typing renders (20 chars, median of 3 / per key) | `composer-typing-renders.mjs --chars 20` | 111 (5.5 / key) | **91 (4.5 / key; `ComposerAnchorMenu` 20→0, `ComposerDrafts` memoized)** |
+| Live streaming (5,414 history + 400 @ 30/s): renderer CPU / task per event / frames >33 ms | `perf-chat-stream.mjs` | 28.2% / 6.30 ms / 1 | **24.6% / 5.58 ms / 0 (-13% CPU, -11% task/ev)** |
+| Transcript resident-cap `below-cap` (`trimMsPerEvent` / `msPerEvent` / `worstStepMs`) | `chat-transcript.bench.mts` | 0.395 / 0.566 / 146.8 ms | **0.121 / 0.349 / 73.8 ms (3.3× faster trim, -50% worst step)** |
+| Transcript resident-cap `at-byte-cap` (`trimMsPerEvent`) | same | 0.055 ms/ev | **0.039 ms/ev (-29%)** |
+
+Key changes: shared `IntersectionObserver` viewport chunk virtualization (`SessionListVirtualizer.tsx`) + lazy view-mode list construction + empty-handoff `AnimatePresence` guard in `SessionListPane.tsx`; parked-surface guard + `MutationObserver` wake in `steppedLoopClock.ts` (eliminating 4/s idle style recalcs across all tabs after visiting `/cto`); parked-surface guards on `AgentChatMessageList.tsx` (`measureScrollContainerHeight`, `measureListRootBox`, `measureContentColumnWidth`, `ResizeObserver`s, `read*ChatRow*`) and zero-duplicate `borderBoxSize` measurement in `MeasuredEventRow`; `FilesTab.tsx` memoization; `AgentChatPane.tsx` / `ChatTerminalWatches.tsx` / `ChatGitToolbar.tsx` / `threadCommentsStore.ts` / `TerminalsPage.tsx` referential-equality guards on chat switch; `ComposerDrafts.tsx` decoupled from raw `draft` prop (`hasDraftText` / `getDraft` / `subscribeDraftChange` + `React.memo`) and closed `ComposerAnchorMenu` gating in `AgentChatComposer.tsx`; zero-allocation `estimateJsonUtf16Bytes` + trimmed-window byte-cache seeding in `chatHistoryWindow.ts`; `O(1)` pre-joined `settledHtml` in `CodeHighlighter.tsx`; fast recursive MDAST cloner + `createRemarkCachedParse` in `remarkCachedParse.ts` wired into `PrMarkdown.tsx` alongside lazy `<details>` mounting; `TerminalView.tsx` parked/unchanged `ResizeObserver` guard, rAF-coalesced `scheduleVisibleFrameRefresh`, and `O(N)` `splice` flood trimming; parked-surface-aware `ResizeObserver` replacing `automaticLayout: true` in `CodeViewer.tsx` and `MonacoDiffView.tsx` + 24 clean-model LRU cap in `monacoModelRegistry.ts`; parked-surface `useContainerWidth` + `ctoIdentity` equality guard in `CtoPage.tsx`; and account-owned SWR warm cache (`registerAccountOwnedCache`, `isReadStillOwned`) in `AutomationsWorkspace.tsx`.

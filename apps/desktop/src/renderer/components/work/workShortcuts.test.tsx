@@ -1,9 +1,11 @@
 /* @vitest-environment jsdom */
 
-import React from "react";
+import React, { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, createEvent, fireEvent, render } from "@testing-library/react";
 import { useWorkShortcuts } from "./workShortcuts";
+import { SessionListViewportProvider, VirtualizedSessionChunk } from "../terminals/SessionListVirtualizer";
+import { PARKED_SURFACE_ATTRIBUTE } from "../../lib/parkedSurface";
 
 /**
  * The Work page's chords, through the hook's real seam: a `keydown` on the
@@ -191,5 +193,92 @@ describe("useWorkShortcuts", () => {
     fireEvent(window, event);
     expect(onCloseTools).toHaveBeenCalledTimes(1);
     expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("wraps across collapsed virtualized chunks, reveals the target row, and skips parked project tabs", () => {
+    const originalIo = globalThis.IntersectionObserver;
+    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    class StubIntersectionObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.IntersectionObserver = StubIntersectionObserver as unknown as typeof IntersectionObserver;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 600 });
+
+    const clicks: Record<string, ReturnType<typeof vi.fn>> = {
+      "session-a": vi.fn(),
+      "session-b": vi.fn(),
+      "session-c": vi.fn(),
+      "parked-z": vi.fn(),
+    };
+
+    function VirtualizedListHarness() {
+      const scrollRef = useRef<HTMLDivElement | null>(null);
+      return (
+        <>
+          <Harness selectedSessionId="session-a" />
+          <div ref={scrollRef}>
+            <SessionListViewportProvider scrollContainerRef={scrollRef} enabled>
+              <VirtualizedSessionChunk
+                sessionIds={["session-a"]}
+                forceMounted
+                defaultMounted
+                render={() => (
+                  <div data-session-row="" data-session-id="session-a">
+                    <button type="button" data-session-row-action="" onClick={clicks["session-a"]} />
+                  </div>
+                )}
+              />
+              <VirtualizedSessionChunk
+                sessionIds={["session-b", "session-c"]}
+                forceMounted={false}
+                defaultMounted={false}
+                render={() => (
+                  <>
+                    <div data-session-row="" data-session-id="session-b">
+                      <button type="button" data-session-row-action="" onClick={clicks["session-b"]} />
+                    </div>
+                    <div data-session-row="" data-session-id="session-c">
+                      <button type="button" data-session-row-action="" onClick={clicks["session-c"]} />
+                    </div>
+                  </>
+                )}
+              />
+            </SessionListViewportProvider>
+          </div>
+          <div {...{ [PARKED_SURFACE_ATTRIBUTE]: "" }}>
+            <div data-session-row="" data-session-id="parked-z">
+              <button type="button" data-session-row-action="" onClick={clicks["parked-z"]} />
+            </div>
+          </div>
+        </>
+      );
+    }
+
+    try {
+      const { container } = render(<VirtualizedListHarness />);
+      // Off-screen chunk stays unmounted on first paint.
+      expect(container.querySelector('[data-session-id="session-c"]')).toBeNull();
+      expect(container.querySelector("[data-virtual-session-ids]")?.getAttribute("data-virtual-session-ids")).toBe(
+        "session-b\nsession-c",
+      );
+
+      // Previous from the first chat wraps to the true last chat (skipping the parked surface),
+      // synchronously reveals its virtualized chunk, and presses its real row control.
+      fireEvent.keyDown(window, { key: "ArrowUp", ...mod });
+
+      expect(container.querySelector('[data-session-id="session-c"]')).not.toBeNull();
+      expect(clicks["session-c"]).toHaveBeenCalledTimes(1);
+      expect(clicks["parked-z"]).not.toHaveBeenCalled();
+      expect(clicks["session-a"]).not.toHaveBeenCalled();
+    } finally {
+      globalThis.IntersectionObserver = originalIo;
+      if (originalClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClientHeight);
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: unknown }).clientHeight;
+      }
+    }
   });
 });

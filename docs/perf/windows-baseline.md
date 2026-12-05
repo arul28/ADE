@@ -1296,3 +1296,33 @@ Direct process working-set sample of the installed packaged desktop on `windows`
 | Transcript `at-count-cap` (58,650 events) `worstStepMs` | `chat-transcript.bench.mts` (`mismatches: 0`) | 115.2 ms | **9.0 ms (12.8× faster)** |
 | Transcript `5eac6a04` (27k events) `worstStepMs` / `stepsOverFrame` | same | 120–130 ms open | **3.8 ms worstStepMs / 0 stepsOverFrame** (`openMs` remaining hot path is `chatTranscriptRows.ts` `withLocalhostUrls`/`mergeWorkLogEntries`, owned by Renderer lane) |
 | Roster rebuild (16–17 projects, cold / warm) | `roster.bench.mts` | 22.3 ms / 1.7–2.0 ms | 24.6 ms / 1.9–2.4 ms |
+
+## Renderer interactive performance pass (2026-12-04)
+
+Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v24.13.1), comparing `main` (`8abb6d5b7e`, right after PR #2988 and PR #2993) against `perf/perf-renderer-interactive` under identical isolated conditions (`sync: off`, `NO_DEVTOOLS=1`, `no-github.cjs`, `no-agents.cjs`, dedicated named pipe `\\.\pipe\ade-runtime-perf-renderer-a`) on the seeded 1,000-chat / 20-lane synthetic project (`make-synthetic-project.mts --chats 1000 --lanes 20 --big-turns 1000 --seed 1337`). Ceilings are unchanged.
+
+### Live desktop UI (1,000-chat / 20-lane synthetic project)
+
+| Metric | How | Before (`8abb6d5b7e`) | After (`perf/perf-renderer-interactive`) |
+| --- | --- | ---: | ---: |
+| DOM nodes (`/work` / `/lanes` / `/files` / `/settings`) | `route-sweep.mjs ... 8` | 14,951 / 15,587 / 15,022 / 15,266 | **1,730 / 2,375 / 1,810 / 2,054 (-85% to -88%)** |
+| Idle `styleRecalcPerS` on non-CTO tabs (after visiting `/cto`) | `route-sweep.mjs ... 8` | 3.5–4.7 /s | **0 /s** (`0.2 /s` `/work`, `0.9 /s` `/lanes`) |
+| `/work` nav `longTaskMs` / idle `taskMsPerS` | same | 52 ms / 82.3 ms/s | **0 ms / 34.4 ms/s (-58%)** |
+| `/files` idle `taskMsPerS` | same | 5.6 ms/s | **0.1 ms/s (-98%)** |
+| Tab switches: warm median first frame / settled / worst long frame | `interaction.mjs tabs 4` | 49.0 / 78.5 / 88.0 ms | **36.2 / 72.9 / 0 ms (-26% first frame, 0 long frames)** |
+| `/work` warm tab switch (first / settled / long frame) | same | 165 / 165 / 88 ms | **58 / 58 / 0 ms (-65%, 0 long frames)** |
+| `/lanes` / `/files` / `/automations` / `/cto` warm settled | same | 138 / 31 / 35 / 59 ms | **73 / 26 / 31 / 43 ms (-47% / -16% / -11% / -27%)** |
+| Chat switch: warm median first frame / settled | `interaction.mjs chats 4` | 42.9 / 42.9 ms | **30.3 / 30.3 ms (-29%, well under 60 ms ceiling)** |
+| Chat switch React renders (6 switches: total / per switch / `SessionCard` wrapper) | `chat-switch-renders.mjs 6` | 8,331 / 1,389 / 3,000 | **5,594 / 932 / 120 (-33% total, -96% `SessionCard`)** |
+| Typing (`typing.mjs 80`: p50 / p90 / avg processing) | `typing.mjs 80` | 24 / 40 / 2.2 ms | **16 / 32 / 1.1 ms (-33% p50, -50% avg)** |
+| Keystroke trace (`EventDispatch` / `FunctionCall` per key) | `keystroke-trace.mjs 40` | 7.92 / 4.27 ms/key | **6.49 / 2.36 ms/key (-18% / -45%)** |
+| Renderer JS heap before / after GC | `cdp.mjs gc` | 194 / 182 MB | **159 / 151 MB (-35 / -31 MB)** |
+| Renderer RSS / private working set / GPU idle CPU (10 s) | `process-cpu.mjs 10` | 636 / 559 MB / 2.2% | **593 / 513 MB / 1.0% (-46 MB private, -55% GPU)** |
+
+### Transcript pipeline (`chat-transcript.bench.mts`)
+
+| Scenario | Before (`8abb6d5b7e`) | After (`perf/perf-renderer-interactive`) |
+| --- | ---: | ---: |
+| `below-cap` (`trimMsPerEvent` / `msPerEvent` / `worstStepMs`) | 0.114 / 0.367 / 65.1 ms | **0.029 / 0.281 / 36.9 ms (3.9× faster trim, -43% worst step)** |
+| `at-byte-cap` (`trimMsPerEvent` / `worstStepMs`) | 0.030 / 34.9 ms | **0.018 / 32.6 ms (-40% trim)** |
+| `at-count-cap` (`msPerEvent` / `worstStepMs`) | 0.668 / 36.3 ms | **0.633 / 30.5 ms (-16% worst step)** |

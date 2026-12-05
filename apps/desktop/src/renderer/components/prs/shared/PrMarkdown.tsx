@@ -20,6 +20,7 @@ import {
   buildChatMarkdownComponents,
   SAFE_PREVIEW_SCHEMA,
 } from "../../chat/chatMarkdown";
+import { createRemarkCachedParse } from "../../chat/remarkCachedParse";
 import { HighlightedCode } from "../../chat/CodeHighlighter";
 import { COLORS, fgTint } from "../../lanes/laneDesignTokens";
 import { ADE_DEEPLINK_FOOTER_LEGACY_LOGO_URL, ADE_DEEPLINK_FOOTER_LOGO_URL } from "../../../../shared/adeDeeplinkFooter";
@@ -168,6 +169,7 @@ function PrDetails({
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState<boolean>(!!openProp);
+  const [hasOpened, setHasOpened] = useState<boolean>(!!openProp);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [bodyHeight, setBodyHeight] = useState<number | null>(null);
 
@@ -190,14 +192,15 @@ function PrDetails({
   }
 
   useEffect(() => {
-    if (!bodyRef.current) return;
+    if (!open || !bodyRef.current) return;
     const next = bodyRef.current.scrollHeight;
-    setBodyHeight(next);
+    setBodyHeight((prev) => (prev === next ? prev : next));
   }, [open, children]);
 
   const onToggle = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       event.preventDefault();
+      setHasOpened(true);
       setOpen((prev) => !prev);
     },
     [],
@@ -226,17 +229,19 @@ function PrDetails({
         />
         <span className="min-w-0 flex-1 truncate">{summaryNode ?? "Details"}</span>
       </button>
-      <div
-        aria-hidden={!open}
-        style={{
-          height: open ? bodyHeight ?? "auto" : 0,
-          transition: "height 160ms ease-out",
-        }}
-      >
-        <div ref={bodyRef} className="border-t px-3 py-2" style={{ borderColor: COLORS.border }}>
-          {rest}
+      {hasOpened ? (
+        <div
+          aria-hidden={!open}
+          style={{
+            height: open ? bodyHeight ?? "auto" : 0,
+            transition: "height 160ms ease-out",
+          }}
+        >
+          <div ref={bodyRef} className="border-t px-3 py-2" style={{ borderColor: COLORS.border }}>
+            {rest}
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -521,6 +526,7 @@ function PrLink({
 /* ── Task-list checkbox ────────────────────────────────────────────── */
 
 const PR_REHYPE_PLUGINS = [rehypeRaw, [rehypeSanitize, PR_SAFE_SCHEMA], rehypeNumberTaskBoxes] as Parameters<typeof ReactMarkdown>[0]["rehypePlugins"];
+const remarkPrCachedParse = createRemarkCachedParse({ maxTrees: 300, maxChars: 2_000_000, maxBytes: 12 * 1024 * 1024 });
 
 /* ── Component overrides ───────────────────────────────────────────── */
 
@@ -901,13 +907,14 @@ export const PrMarkdown = memo(function PrMarkdown({
 
   const remarkPlugins = useMemo(
     () => [
+      remarkPrCachedParse,
       remarkGfm,
       remarkCodeMeta,
       [remarkPrAutolinks, { repoOwner, repoName, linearTeamKeys }] as [
         typeof remarkPrAutolinks,
         { repoOwner: string; repoName: string; linearTeamKeys: readonly string[] },
       ],
-    ],
+    ] as React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"],
     [repoOwner, repoName, linearTeamKeys],
   );
 

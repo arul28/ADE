@@ -1275,7 +1275,6 @@ function handlePortalMenuKeyDown(
  * contents; this owns the overlay mechanics.
  */
 function ComposerAnchorMenu({
-  open,
   anchorRef,
   ariaLabel,
   onClose,
@@ -1283,7 +1282,6 @@ function ComposerAnchorMenu({
   remeasureKey,
   children,
 }: {
-  open: boolean;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   ariaLabel: string;
   /** Dismiss without moving focus (outside click, scroll, resize). */
@@ -1297,19 +1295,18 @@ function ComposerAnchorMenu({
   // The portal lives at the end of <body>; put the keyboard on the current
   // choice instead of making the person Tab across the whole app to reach it.
   useEffect(() => {
-    if (!open) return;
     const frame = requestAnimationFrame(() => {
       const checked = menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
       const first = menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
       (checked ?? first)?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [open]);
-  if (!open || !anchorRef.current) return null;
+  }, []);
+  if (!anchorRef.current) return null;
   const closeFromKeyboard = onCloseWithFocus ?? onClose;
   return (
     <AnchoredMenu
-      open={open}
+      open
       anchorRef={anchorRef}
       onClose={onClose}
       remeasureKey={remeasureKey}
@@ -2619,6 +2616,7 @@ function AgentChatComposerImpl({
   onCompactContext,
   compactSessionProvider,
   draft,
+  draftStore,
   promptHistory = [],
   onPromptHistoryNavigate,
   attachments,
@@ -2895,6 +2893,8 @@ function AgentChatComposerImpl({
    */
   compactSessionProvider?: string | null;
   draft: string;
+  /** Optional external draft store from `LiveDraftComposer` so children like `ComposerDrafts` can read/subscribe without taking raw `draft` as a prop. */
+  draftStore?: Pick<ComposerDraftStore, "get" | "subscribe">;
   /** Chronological prompts from the selected chat, oldest first. */
   promptHistory?: readonly AgentChatPromptHistoryEntry[];
   /** Called when keyboard history selects a prompt so the transcript can follow it. */
@@ -7809,6 +7809,13 @@ function AgentChatComposerImpl({
    */
   const latestDraftRef = useRef(draft);
   latestDraftRef.current = draft;
+  const getComposerDraft = useCallback(() => (
+    draftStore ? draftStore.get() : latestDraftRef.current
+  ), [draftStore]);
+  const hasDraftText = draft.trim().length > 0;
+  const stableHandleRemoveAttachment = useLatestCallback(handleRemoveAttachment);
+  const stableOnDraftChange = useLatestCallback(onDraftChange);
+  const stableOnAddAttachment = useLatestCallback(onAddAttachment);
   const questionOwnerId = sessionId ?? null;
   const questionOwnerSeenRef = useRef<string | null>(null);
   useEffect(() => {
@@ -8764,9 +8771,8 @@ function AgentChatComposerImpl({
     composerInsetClassName,
     layoutVariant === "grid-tile" ? "mb-0" : "",
   );
-  const issueContextMenu = (
+  const issueContextMenu = issueContextMenuOpen ? (
     <ComposerAnchorMenu
-      open={issueContextMenuOpen}
       anchorRef={issueContextButtonRef}
       ariaLabel="Attach issue context"
       onClose={() => setIssueContextMenuOpen(false)}
@@ -8842,15 +8848,14 @@ function AgentChatComposerImpl({
             </span>
           </button>
         </div>
-    </ComposerAnchorMenu>
-  );
+      </ComposerAnchorMenu>
+  ) : null;
 
   // The account menu. It sits above the same trigger the issue menu uses, and
   // only ever lists accounts this machine can actually launch on — never a
   // provider's own sign-ins dressed up as a choice.
-  const accountMenu = showLaunchAccountMenu && onLaunchAccountChange ? (
+  const accountMenu = showLaunchAccountMenu && onLaunchAccountChange && accountMenuOpen ? (
     <ComposerAnchorMenu
-      open={accountMenuOpen}
       anchorRef={issueContextButtonRef}
       ariaLabel="Account for the next launch"
       onClose={() => setAccountMenuOpen(false)}
@@ -10360,7 +10365,10 @@ function AgentChatComposerImpl({
 
           {draftsAvailable ? <ComposerDrafts
             ref={draftsRef}
-            draft={draft}
+            draft={draftStore ? undefined : draft}
+            hasDraftText={hasDraftText}
+            getDraft={getComposerDraft}
+            subscribeDraftChange={draftStore?.subscribe}
             attachments={attachments}
             composerMachineBinding={composerMachineBinding}
             provider={sessionProvider}
@@ -10369,9 +10377,9 @@ function AgentChatComposerImpl({
             buttonVisible={draftsButtonEnabled && !parallelChatMode}
             shortcutLabel={`${modifierKeyLabel}+S`}
             disabled={pendingImageAttachments.length > 0}
-            onDraftChange={onDraftChange}
-            onAddAttachment={onAddAttachment}
-            onRemoveAttachment={handleRemoveAttachment}
+            onDraftChange={stableOnDraftChange}
+            onAddAttachment={stableOnAddAttachment}
+            onRemoveAttachment={stableHandleRemoveAttachment}
             onRequestSchedule={scheduledSendContext ? openDraftSchedule : undefined}
           /> : null}
 
@@ -11062,9 +11070,9 @@ export const AgentChatComposer = memoWithLatestHandlers(AgentChatComposerImpl, A
 export const LiveDraftComposer = memoWithLatestHandlers(function LiveDraftComposer({
   draftStore,
   ...rest
-}: Omit<ComponentProps<typeof AgentChatComposerImpl>, "draft"> & {
+}: Omit<ComponentProps<typeof AgentChatComposerImpl>, "draft" | "draftStore"> & {
   draftStore: Pick<ComposerDraftStore, "get" | "subscribe">;
 }) {
   const draft = useSyncExternalStore(draftStore.subscribe, draftStore.get);
-  return <AgentChatComposerImpl {...rest} draft={draft} />;
+  return <AgentChatComposerImpl {...rest} draft={draft} draftStore={draftStore} />;
 }, AGENT_CHAT_COMPOSER_MEMO_OPTIONS);
