@@ -98,8 +98,11 @@ function pathListDelimiter(): string {
   return process.platform === "win32" ? ";" : path.delimiter;
 }
 
-export function getPathEnvKey(env: NodeJS.ProcessEnv): string {
-  if (process.platform !== "win32") return "PATH";
+export function getPathEnvKey(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== "win32") return "PATH";
   // If multiple case-variants exist (e.g. both `PATH` and `Path` because
   // callers mutated `process.env.PATH` directly while Windows originally
   // set `Path`), prefer the canonical uppercase key so readers do not pick
@@ -110,13 +113,20 @@ export function getPathEnvKey(env: NodeJS.ProcessEnv): string {
   return keys[0]!;
 }
 
-export function getPathEnvValue(env: NodeJS.ProcessEnv): string | undefined {
-  return env[getPathEnvKey(env)];
+export function getPathEnvValue(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  return env[getPathEnvKey(env, platform)];
 }
 
-export function setPathEnvValue(env: NodeJS.ProcessEnv, value: string): void {
-  const key = getPathEnvKey(env);
-  if (process.platform === "win32") {
+export function setPathEnvValue(
+  env: NodeJS.ProcessEnv,
+  value: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const key = getPathEnvKey(env, platform);
+  if (platform === "win32") {
     for (const existing of Object.keys(env)) {
       if (existing.toLowerCase() === "path" && existing !== key) {
         delete env[existing];

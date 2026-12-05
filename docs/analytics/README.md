@@ -232,8 +232,6 @@ them in PostHog and update this list in the same branch.
     Each source (Sentry, error tracking, GitHub, Linear) has steering that
     keeps only fixable defects on current builds and skips issues labeled
     `posthog` or `auto-fix`. Change them in PostHog and here together.
-  - Automation gaps found along the way are tracked in
-    `docs/features/automations/known-gaps.md`.
 
 ## Known breaks in the series
 

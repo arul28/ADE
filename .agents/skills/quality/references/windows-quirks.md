@@ -138,13 +138,11 @@ writes it (UTF-8 BOM required, mode `0o600`) and registers it under the HKCU
 `Run` key. Any new variable the installed app depends on must be added there,
 not assumed.
 
-For `PATH`, use `augmentProcessPathWithShellAndKnownCliDirs()` in
-`apps/desktop/src/main/services/ai/cliExecutableResolver.ts` — it skips the
-POSIX `sh -ic` login-shell probe on Windows and unions the known bin dirs
-(`%APPDATA%\npm`, WinGet Links, chocolatey, scoop shims, `~/.local/bin`, volta,
-pnpm, bun, asdf, mise). **Never read or write `env.PATH` directly:** Windows may
-present `Path` while your code writes `PATH`, leaving two live keys. Use
-`getPathEnvKey` / `getPathEnvValue` / `setPathEnvValue` from the same file.
+For `PATH`, use `augmentProcessPathWithShellAndKnownCliDirs()` and
+`getPathEnvKey` / `getPathEnvValue` / `setPathEnvValue` (all accept optional
+`platform`) in `apps/desktop/src/main/services/ai/cliExecutableResolver.ts`.
+Direct `env.PATH` access and hand-rolled `.toLowerCase() === "path"` lookups are
+enforced by `ade-ui/no-direct-env-path` and `ade-ui/no-handrolled-path-env-key`.
 
 ## 5. Named pipes, not Unix sockets — and pipe names are a global namespace
 
@@ -277,33 +275,20 @@ freezes its whole event loop for each one: a CPU profile of the installed brain
 put 24 s of every 10 minutes inside `spawn`, in blocks up to 1.3 s, and every
 chat's live status stalls with it. macOS (`posix_spawn`) does not show this.
 
-**Do instead.** For short capture-style commands in the brain or main process,
-use `spawnOffThread` / `execFileOffThread` from
-`apps/desktop/src/main/services/shared/offThreadSpawn.ts`, gated by
-`offThreadSpawnEnabled()`. `runGit` already does. They move `CreateProcess` to
-a worker thread and keep `ChildProcess`-shaped streams, timeouts and tree kills;
-`ADE_DISABLE_OFF_THREAD_SPAWN=1` falls back to a direct spawn. Before adding a
-poll that spawns at all, cache the answer: an origin URL, a CLI path or a
-token rarely changes between two polls (`runGitRepoCached`, the stable class).
-The same goes for synchronous file churn in a hot path — creating and deleting
-a lock file per read cost the brain another 13 s per 10 minutes — and for
-`os.networkInterfaces()`, a synchronous adapter enumeration.
+**Do instead.** For **repeated polls or hot brain paths** (like `runGit`), use
+`spawnOffThread` / `execFileOffThread` from
+`apps/desktop/src/main/services/shared/offThreadSpawn.ts` gated by
+`offThreadSpawnEnabled()`, and cache rarely changing answers (`runGitRepoCached`).
+Do **not** add off-thread spawn branching to cold one-shot probes or setup
+commands — plain async `spawn`/`execFile` with `windowsHide: true` (enforced by
+`ade-ui/no-missing-windows-hide`) is simpler and less error-prone there.
 
 ---
 
-## 12. `localeCompare` with an options object rebuilds a collator per call
+## 12. `localeCompare` with an options object (enforced by lint)
 
-**Failure.** V8 caches a collator for `a.localeCompare(b)` only. Pass an options
-object — `localeCompare(b, undefined, { sensitivity: "base" })`, the shape used
-all over DAEX for case-insensitive ordering — and every single comparison
-constructs a fresh `Intl.Collator`. A 110-label sort measured 1.40 ms that way
-and 0.023 ms through one collator built at module scope: 60x. It is a cost on
-every platform, but Windows is where it was found, in a sort the chat pane ran on
-every mount.
-
-**Do instead.** `compareTextInsensitive` / `compareTextNatural` from
-`apps/desktop/src/shared/formatting.ts`. A new `localeCompare` call with an
-options argument in a sort comparator is a finding.
+Enforced by `ade-ui/no-locale-compare-with-options`: use `compareTextInsensitive`
+or `compareTextNatural` from `apps/desktop/src/shared/formatting.ts`.
 
 ---
 

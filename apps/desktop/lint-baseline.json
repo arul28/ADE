@@ -1,37 +1,1043 @@
 {
   "version": 1,
   "files": {
+    "apps/desktop/src/main/main.ts": {
+      "ade-ui/no-cross-app-relative-import": 33
+    },
+    "apps/desktop/src/main/sentry/desktopDiagnostics.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/sentry/priorOptOut.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/account/accountBridge.ts": {
+      "ade-ui/no-cross-app-relative-import": 8
+    },
+    "apps/desktop/src/main/services/account/accountConnectionRoutes.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/account/accountMachineInventoryLiveRefresh.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/account/accountMigration.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/account/accountMigrationRunner.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/account/integrationCredentialStorage.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/account/localMachineIdentity.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/adeActions/actionPolicy.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeActions/registry.ts": {
+      "ade-ui/no-cross-app-relative-import": 25
+    },
+    "apps/desktop/src/main/services/adeCloud/adeCloudReadIpc.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/claudePassStore.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/claudePassVerify.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudAccess.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudComputerLaneHold.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudDiskUsage.ts": {
+      "ade-ui/no-cross-app-relative-import": 1,
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudLaneBackupIpc.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudLaneComputerStages.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudLaneLaunchService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudLaneLife.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudLaneVerbs.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudMachineCreator.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudPendingCreates.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudPhonePack.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/cloudSignInActions.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/adeCloud/ctoCloudHomeService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/adeCloud/registerCloudIpc.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/adeCloud/registerCloudLaneLaunchIpc.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/acpExecutables.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/ai/agentCliLoginRunner.ts": {
+      "ade-ui/no-handrolled-path-env-key": 1
+    },
+    "apps/desktop/src/main/services/ai/agentCliLoginSetAside.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/aiIntegrationService.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/ai/apiKeyStore.ts": {
+      "ade-ui/no-cross-app-relative-import": 3,
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/ai/authDetector.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/ai/claudeCodeExecutable.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/ai/claudeFallForward.ts": {
+      "ade-ui/no-cross-app-relative-import": 6
+    },
+    "apps/desktop/src/main/services/ai/claudeRuntimeProbe.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/codexExecutable.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/ai/codexFallForward.ts": {
+      "ade-ui/no-cross-app-relative-import": 6
+    },
+    "apps/desktop/src/main/services/ai/devinFallForward.ts": {
+      "ade-ui/no-cross-app-relative-import": 6
+    },
+    "apps/desktop/src/main/services/ai/droidExecutable.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/freeModelsStatus.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/museExecutable.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/ai/museFallForward.ts": {
+      "ade-ui/no-cross-app-relative-import": 7
+    },
+    "apps/desktop/src/main/services/ai/piInstallation.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/pinnedProviderTools.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/ai/providerContextInventory.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/providerFallForward.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/providerMachineSettings.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/providerOffHere.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ai/tools/ctoCrossMachineTools.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/analytics/machineTelemetryId.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/analytics/reliabilityTelemetry.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/android/androidCli.ts": {
+      "ade-ui/no-direct-env-path": 1
+    },
+    "apps/desktop/src/main/services/android/androidEmulatorOwners.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/attention/attentionAccountCoordinator.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/automations/automationIngressService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/automations/automationRuleAccountStore.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/automations/cursorCloudRelayConfig.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/automations/linearRelayConfig.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/browsers/browserLauncher.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/builtInBrowser/builtInBrowserAgentDispatch.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/builtInBrowser/builtInBrowserService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/builtInBrowser/desktopBridgeServer.ts": {
+      "ade-ui/no-cross-app-relative-import": 11
+    },
+    "apps/desktop/src/main/services/builtInBrowser/loginImport/chromiumKeys.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/acpHost/acpConnection.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/agentChatCliLaunch.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/chat/agentChatService.ts": {
+      "ade-ui/no-cross-app-relative-import": 6,
+      "ade-ui/no-direct-env-path": 2
+    },
+    "apps/desktop/src/main/services/chat/chatFallbackChainEngine.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/chatWebhookRegistry.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/claudeMcpConfigFile.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/claudeSubprocessReaper.ts": {
+      "ade-ui/no-cross-app-relative-import": 2,
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/chat/cloudAgents/cursorCloudAgents.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/cloudAgents/devinCloudAgents.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/copilotSdkPool.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/ctoThreadSettle.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/cursorCloudCreateOptions.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/chat/cursorCloudFleetService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/cursorSdkPool.ts": {
+      "ade-ui/no-direct-env-path": 1
+    },
+    "apps/desktop/src/main/services/chat/cursorSdkWorker.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/cursorSdkWorkerOrphans.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/harnessKeySourceLaunch.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/harnessPresetConfigHomes.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/chat/harnessPresetCredentialCatalog.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/harnessPresetLaunch.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/chat/harnessPresetProxyConnection.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/chat/harnessRouteCatalog.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/chat/harnessRouteLaunch.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/chat/harnessRouteTest.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/hostSleepChipTracker.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/laneShareMoveChat.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/chat/piSdkWorker.ts": {
+      "ade-ui/no-direct-env-path": 1
+    },
+    "apps/desktop/src/main/services/chat/readOnlyShellCommand.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/chat/sourceFaviconService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/claudePass/claudePassSync.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/claudePass/installClaudePassSync.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/cli/adeCliService.ts": {
+      "ade-ui/no-handrolled-path-env-key": 1
+    },
+    "apps/desktop/src/main/services/cloudChats/registerCloudSavedChatsIpc.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/config/projectConfigAccountLayer.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/cto/ctoChatFollows.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/cto/ctoHomeAcrossAddresses.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/cto/linearCredentialService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/cto/skillShelf.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/demoVideo/ffmpegDemoEngine.ts": {
+      "ade-ui/no-cross-app-relative-import": 2,
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/devServers/devServerListenerScan.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/devServers/devServerStop.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/diagnostics/diagnosticReportService.ts": {
+      "ade-ui/no-cross-app-relative-import": 5,
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/editors/editorWindowsInstall.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/externalSessions/externalSessionsService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/externalSessions/providerSessionHandles.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/freeModels/freeModelsRelay.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/git/git.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/github/githubAccountAppCredential.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/github/githubAppUserAuthService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/github/githubGhAccountSync.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/github/githubPatAccountSync.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/github/githubRelayConfig.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/github/githubService.ts": {
+      "ade-ui/no-cross-app-relative-import": 3,
+      "ade-ui/no-direct-env-path": 1
+    },
+    "apps/desktop/src/main/services/github/githubSessionEnv.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/github/githubShellShim.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/github/registerGithubAccountAppIpc.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/home/homeMachine.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/home/nowPlayingService.ts": {
+      "ade-ui/no-missing-windows-hide": 2
+    },
+    "apps/desktop/src/main/services/ios/appleDeviceMarker.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/ios/simHelperClient.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/ipc/ipcTimeouts.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/ipc/registerIpc.ts": {
+      "ade-ui/no-cross-app-relative-import": 12,
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/ipc/runtimeBridge.ts": {
+      "ade-ui/no-cross-app-relative-import": 5
+    },
+    "apps/desktop/src/main/services/jira/jiraCredentialService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/lanes/newLaneSettingsStore.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/linuxDesktop/linuxDesktopSetup.ts": {
+      "ade-ui/no-direct-env-path": 1,
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/localRuntime/appImageRuntime.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/localRuntime/localRuntimeConnectionPool.ts": {
+      "ade-ui/no-cross-app-relative-import": 9
+    },
+    "apps/desktop/src/main/services/localRuntime/olderBrainRetirement.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/logging/machineLogger.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/macDesktop/macDesktopDriverClient.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/machineStats/memoryHogs.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/mcp/cursorMcpPluginDir.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/mcp/laneMcpConfigFile.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/mcp/mcpRegistryCache.ts": {
+      "ade-ui/no-cross-app-relative-import": 3
+    },
+    "apps/desktop/src/main/services/mcp/pathEnvKey.ts": {
+      "ade-ui/no-handrolled-path-env-key": 1
+    },
+    "apps/desktop/src/main/services/mcp/providerTaskMcpOff.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/mcp/trackedCliUserMcp.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/native/nativeHelperPaths.ts": {
+      "ade-ui/no-cross-app-relative-import": 2,
+      "ade-ui/no-missing-windows-hide": 4
+    },
+    "apps/desktop/src/main/services/notch/notchHelper.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/onboarding/onboardingDiscoveryClient.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/onboarding/onboardingProjectDiscovery.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/opencode/openCodeBinaryManager.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/opencode/openCodeServer.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/opencode/openCodeSession.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/passwords/passwordsDomain.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/power/index.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/power/machinePowerBrainBridge.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/power/powerStateService.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/power/systemSleepConfig.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/processes/processStartTime.ts": {
+      "ade-ui/no-missing-windows-hide": 2
+    },
+    "apps/desktop/src/main/services/projects/desktopProjectNames.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/projects/desktopProjectRemoval.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/projects/projectBrowserService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/projects/projectIconThumbnail.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/projects/projectMoveController.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/projects/projectPathInspector.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/projects/projectScaffoldService.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/projects/projectService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/projects/repoProjectResolver.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/projects/worktreeParent.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/providerAccounts/machineProviderLoginRunner.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/providerAccounts/refreshProviderAccounts.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/providerAccounts/signOutProviderAccount.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/proxy/proxyEnv.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/prs/prService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/pty/cliHookHttpServer.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/pty/pinnedProviderCli.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/pty/ptyService.ts": {
+      "ade-ui/no-cross-app-relative-import": 2,
+      "ade-ui/no-direct-env-path": 4
+    },
+    "apps/desktop/src/main/services/pty/supervisedPtyHost.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/remoteRuntime/machinesForgottenMarker.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/remoteRuntime/remoteBootstrap.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/remoteRuntime/remoteBrainStart.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/remoteRuntime/remoteSidecarCache.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/remoteRuntime/remoteTargetRegistry.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/remoteRuntime/runtimeDiscovery.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/remoteRuntime/runtimeRpcClient.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/remoteRuntime/syncPairedMachineStore.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/remoteRuntime/syncRuntimeTransport.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/runtime/machineStateMigration.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/runtime/machineTrustResetMigration.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/runtime/projectDataTrash.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/runtime/projectRecoveryService.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/scenes/sceneSnapshotIngest.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/scenes/sceneStills.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/secrets/projectSecretEnv.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/secrets/projectSecretService.ts": {
+      "ade-ui/no-cross-app-relative-import": 5
+    },
+    "apps/desktop/src/main/services/secrets/secretTempFiles.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/shared/externalLinks.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/shared/processExecution.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/startupRecovery/databaseCopies.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/startupRecovery/desktopStartupRecovery.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/storage/laneBuildOutput.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/storage/volume.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/sync/deviceRegistryService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/machineOnlySyncSnapshot.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/packagedSyncHostLaunchGate.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/resolveTailscaleCliPath.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/syncHostService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/syncPairingStore.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/syncPeerService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/syncPinStore.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/syncProtocol.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/syncRemoteCommandService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/sync/syncService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/tools/agentToolDemand.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/tools/agentToolSignInFetch.ts": {
+      "ade-ui/no-cross-app-relative-import": 4
+    },
+    "apps/desktop/src/main/services/tools/agentToolsCacheService.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/updates/autoUpdateService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/updates/debBackgroundInstall.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/main/services/updates/remoteUpdateInstall.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/updates/trackSwitchGuard.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/updates/windowsInstallProgress.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/usage/ledgers/ledgerScanCore.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/usage/providerUsageHomes.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/usage/spendCapAccount.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/usage/turnUsageLedger.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/usage/usagePriceOverrides.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/usage/usageTrackingService.ts": {
+      "ade-ui/no-cross-app-relative-import": 2
+    },
+    "apps/desktop/src/main/services/usage/windowAutoStart.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/services/userBrowser/userBrowserAttachService.ts": {
+      "ade-ui/no-cross-app-relative-import": 1
+    },
+    "apps/desktop/src/main/utils/codexComputerUse.ts": {
+      "ade-ui/no-missing-windows-hide": 1
+    },
+    "apps/desktop/src/renderer/components/android/AndroidRecordingReceipts.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/android/AndroidToolCardMenu.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 6
+    },
+    "apps/desktop/src/renderer/components/app/ResetAdeDialog.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/app/suggestions/useEnvImportSuggestion.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/apple/AppleToolCardMenu.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/automations/AutomationsWorkspace.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/automations/builder/NotifyStepEditor.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/automations/builder/TestRunControls.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/automations/history/RuleHistory.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/bots/BotChildChatPage.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
     "apps/desktop/src/renderer/components/capture/CaptureFlyIn.tsx": {
       "ade-ui/no-fixed-overlay": 1,
       "ade-ui/no-raw-z-index": 1
     },
+    "apps/desktop/src/renderer/components/chat/AgentChatMessageList.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 5
+    },
     "apps/desktop/src/renderer/components/chat/BrowserLoginImportDialog.tsx": {
       "ade-ui/no-fixed-overlay": 2
+    },
+    "apps/desktop/src/renderer/components/chat/ChatAppControlPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/chat/ChatAttachmentPreviewModal.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/ChatBuiltInBrowserPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/chat/ChatPrInlineCreator.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/ChatPrPane.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/ChatRuntimeScope.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
     },
     "apps/desktop/src/renderer/components/chat/ChatSurfaceShell.tsx": {
       "ade-ui/no-raw-z-index": 1
     },
+    "apps/desktop/src/renderer/components/chat/ChatTerminalDrawer.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/chat/ChatWorkLogBlock.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
     "apps/desktop/src/renderer/components/chat/ComposerSmartLinkMenu.tsx": {
       "ade-ui/no-fixed-overlay": 1
+    },
+    "apps/desktop/src/renderer/components/chat/DraftSchedulePopover.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/chat/McpAppFrame.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 5
+    },
+    "apps/desktop/src/renderer/components/chat/ProjectSecretCard.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/RewindFilesConfirmDialog.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/SceneFrame.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/chatWorkspacePaths.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/chat/cto/CtoSpawnRows.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/sceneStillStore.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/threadCommentsStore.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/useChatLinkContextMenu.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/useDraftLaneStart.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/chat/useMacDesktopPanelController.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/useMacDesktopRealInput.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/chat/useMacDesktopStatus.ts": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/cto/CtoLibrary.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
     },
     "apps/desktop/src/renderer/components/files/v2/ContextMenu.tsx": {
       "ade-ui/no-fixed-overlay": 1,
       "ade-ui/no-raw-z-index": 1
     },
+    "apps/desktop/src/renderer/components/github/GitHubAppInstallPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 5
+    },
+    "apps/desktop/src/renderer/components/history/CommitDetailPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/history/CommitHistoryView.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 5
+    },
+    "apps/desktop/src/renderer/components/history/CommitToolbarControls.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/history/TimelineToolbar.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2,
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/issues/GitHubIssuesButton.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/issues/issueViewerParts.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/lanes/CommitTimeline.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/lanes/LaneBranchDrift.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/lanes/LaneCatchUpMenu.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/lanes/LaneDiffPane.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/lanes/LaneGitActionsPane.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 6
+    },
+    "apps/desktop/src/renderer/components/lanes/LanesPage.tsx": {
+      "ade-ui/no-raw-lane-name": 2
+    },
+    "apps/desktop/src/renderer/components/lanes/ManageLaneDialog.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/lanes/laneCatchUp.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/lanes/laneContextMenuItems.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/lanes/sidebar/LaneSidebarBulkCatchUpDialog.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/lanes/useLaneTemplateSetupChat.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/onboarding/FirstRunAgentRail.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
     "apps/desktop/src/renderer/components/projects/MergeWorktreeProjectDialog.tsx": {
       "ade-ui/no-fixed-overlay": 2,
       "ade-ui/no-raw-z-index": 2
     },
+    "apps/desktop/src/renderer/components/projects/PublishToGitHubDialog.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
     "apps/desktop/src/renderer/components/projects/WorktreeOpenDialog.tsx": {
       "ade-ui/no-fixed-overlay": 2
+    },
+    "apps/desktop/src/renderer/components/prs/CreatePrModal.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/prs/detail/PrDetailPane.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/prs/detail/usePrDescriptionTaskToggle.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/prs/shared/PrActionsMenu.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/prs/shared/PrManageLaneDialogHost.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 5
     },
     "apps/desktop/src/renderer/components/prs/shared/PrReviewSubmitModal.tsx": {
       "ade-ui/no-fixed-overlay": 1,
       "ade-ui/no-raw-z-index": 1
     },
+    "apps/desktop/src/renderer/components/prs/shared/PrReviewThreadCard.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/prs/state/PrsContext.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/prs/state/prsReader.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/AiFeaturesSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/settings/BrowserLinksSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/GitHubSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/LaneTemplatesSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 5
+    },
+    "apps/desktop/src/renderer/components/settings/LinearAgentSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/settings/LinearSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 8
+    },
+    "apps/desktop/src/renderer/components/settings/NewLaneSettingsSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/OAuthConnectModal.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/settings/PiProvidersPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/settings/ProjectSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 14
+    },
+    "apps/desktop/src/renderer/components/settings/SyncDevicesSection.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/cloudDashboard/CloudDashboard.tsx": {
+      "ade-ui/no-raw-lane-name": 2
+    },
+    "apps/desktop/src/renderer/components/settings/cloudDashboard/CloudFreeUpSpace.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/settings/health/HealthSpace.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/settings/health/ProjectIgnore.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/settings/health/ProjectIssues.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/health/useHealthData.ts": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/settings/lanes/useLaneReclaim.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/providers/CliSignInSheet.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/providers/accounts/ProviderAccountsPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/settings/providers/accounts/useProviderInstances.ts": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/settings/providers/bodies/QwenBody.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/settings/providers/keys/OpenCodeCustomProvidersPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/settings/providers/keys/ProviderApiKeysPanel.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/settings/providers/keys/useApiCredentials.ts": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/settings/providers/opencode/OpenCodeAccounts.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/settings/storage/StorageCleanupDialog.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/settings/useChatConfigToggle.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/terminals/CliAgentPane.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/terminals/ForeignLaneContextMenu.tsx": {
+      "ade-ui/no-raw-lane-name": 1
+    },
+    "apps/desktop/src/renderer/components/terminals/SessionContextMenu.tsx": {
+      "ade-ui/no-primary-lane-copy": 1
+    },
     "apps/desktop/src/renderer/components/terminals/SessionSnoozeControl.tsx": {
       "ade-ui/no-fixed-overlay": 2,
+      "ade-ui/no-pin-object-effect-dep": 1,
       "ade-ui/no-raw-z-index": 1
+    },
+    "apps/desktop/src/renderer/components/terminals/WorkManageLaneDialogHost.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/terminals/WorkSidebar.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/terminals/WorkViewArea.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/components/terminals/importSessions/ImportSessionBrowser.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/terminals/importSessions/useExternalSessionDetail.ts": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/terminals/useWorkShowRequests.ts": {
+      "ade-ui/no-pin-object-effect-dep": 4
+    },
+    "apps/desktop/src/renderer/components/terminals/useWorkSidebarTool.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/terminals/workToolContextInsertion.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
     },
     "apps/desktop/src/renderer/components/ui/AnchoredMenu.tsx": {
       "ade-ui/no-fixed-overlay": 1
@@ -49,6 +1055,33 @@
     },
     "apps/desktop/src/renderer/components/ui/paneMenuTokens.ts": {
       "ade-ui/no-raw-z-index": 1
+    },
+    "apps/desktop/src/renderer/components/usage/UsageResetCredits.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/usage/useUsageSnapshot.ts": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/components/work/AndroidEmulatorRunningPill.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/components/work/ClaudeLoginPromptButton.tsx": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/lib/laneChatHandoff.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/lib/useGithubAppUserAuth.ts": {
+      "ade-ui/no-pin-object-effect-dep": 2
+    },
+    "apps/desktop/src/renderer/lib/workToolShowRequests.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
+    },
+    "apps/desktop/src/renderer/state/crossMachineLanes.ts": {
+      "ade-ui/no-pin-object-effect-dep": 3
+    },
+    "apps/desktop/src/renderer/state/repositoryScope.ts": {
+      "ade-ui/no-pin-object-effect-dep": 1
     },
     "apps/desktop/src/renderer/webclient/shell/ScreenShell.tsx": {
       "ade-ui/no-fixed-overlay": 2

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "files": {
+    "apps/ade-cli/src/multiProjectRpcServer.test.ts": {
+      "no-source-file-read": 2
+    },
+    "apps/desktop/src/main/services/automations/automationRuleAccountSync.test.ts": {
+      "no-source-file-read": 1
+    },
+    "apps/desktop/src/main/services/chat/claudeSubagentResultGate.test.ts": {
+      "no-over-mocked-test": 1
+    },
+    "apps/desktop/src/main/services/config/projectConfigService.test.ts": {
+      "no-source-file-read": 5
+    },
+    "apps/desktop/src/main/services/cto/ctoState.test.ts": {
+      "no-source-file-read": 1
+    },
+    "apps/desktop/src/main/services/files/fileService.test.ts": {
+      "no-source-file-read": 1
+    },
+    "apps/desktop/src/main/services/projects/projectIconResolver.test.ts": {
+      "no-source-file-read": 4
+    },
+    "apps/desktop/src/main/services/projects/projectLifecycle.test.ts": {
+      "no-source-file-read": 2
+    },
+    "apps/desktop/src/preload/preload.test.ts": {
+      "no-source-file-read": 3
+    },
+    "apps/desktop/src/renderer/tailwindTokens.test.ts": {
+      "no-source-file-read": 1
+    },
+    "apps/desktop/src/renderer/webclient/adapter/__tests__/adapter.test.ts": {
+      "no-source-file-read": 1
+    }
+  }
+}

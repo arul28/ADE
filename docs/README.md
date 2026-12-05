@@ -107,8 +107,7 @@ The folders `ade-cloud` and `ade-mcp` keep the old name on purpose.
 - [Automations](./features/automations/README.md): rules that run agents.
   [Triggers and actions](./features/automations/triggers-and-actions.md) ·
   [Guardrails](./features/automations/guardrails.md) ·
-  [UI](./features/automations/ui-design.md) ·
-  [Known gaps](./features/automations/known-gaps.md).
+  [UI](./features/automations/ui-design.md).
 - [DAEX MCP](./features/ade-mcp/README.md): AI apps run `daex` on a computer
   through DAEX Relay.
 - [SDK](./features/sdk/README.md): the embeddable `@daex-dev/sdk` and
@@ -212,8 +211,6 @@ The folders `ade-cloud` and `ade-mcp` keep the old name on purpose.
 - [windows-baseline.md](./perf/windows-baseline.md): the same for Windows.
 - [cloudflare-costs.md](./perf/cloudflare-costs.md): Worker and Durable Object
   cost notes.
-- [work-tab-action-inventory.md](./perf/work-tab-action-inventory.md): the
-  Work tab perf audit matrix.
 
 ### Design
 
@@ -223,8 +220,6 @@ The folders `ade-cloud` and `ade-mcp` keep the old name on purpose.
   ade-ui lint.
 - [keyboard.md](./design/keyboard.md): keyboard and focus rules.
 - [theming.md](./design/theming.md): theme format, engine, tokens.
-- [ask-question-redesign.md](./design/ask-question-redesign.md): the
-  ask-question surface contract (with its `.html` mock and `renders/`).
 
 ### Brand and analytics
 
@@ -232,8 +227,6 @@ The folders `ade-cloud` and `ade-mcp` keep the old name on purpose.
   identifiers.
 - [brand/desktop-packaging.md](./brand/desktop-packaging.md): showing DAEX
   without moving installs, per platform.
-- [brand/rebrand-checklist.md](./brand/rebrand-checklist.md): places a person
-  can still see "ADE".
 - [analytics/README.md](./analytics/README.md): PostHog setup, dashboards, how
   to add an event. The event catalog is `analytics/tracking-plan.json`
   (checked in CI).
@@ -250,17 +243,13 @@ The folders `ade-cloud` and `ade-mcp` keep the old name on purpose.
 
 ### Plans
 
-Only plans with open work, or contracts that code names, stay here.
+Only contracts that code still names stay here; new plans belong in Linear.
 
-- [ade-dev-home.md](./plans/ade-dev-home.md): the widget home page, Browser and
-  Music tabs.
 - [android-emulator.md](./plans/android-emulator.md): open Android items.
 - [apple-device-env.md](./plans/apple-device-env.md): Apple agent contracts.
 - [apple-device-env-contracts.md](./plans/apple-device-env-contracts.md): Apple
   error codes and settings keys.
 - [beta-track.md](./plans/beta-track.md): Beta track decisions and contracts.
-- [lane-sharing-real-ui.md](./plans/lane-sharing-real-ui.md): open lane sharing
-  work.
 
 ## Conventions
 

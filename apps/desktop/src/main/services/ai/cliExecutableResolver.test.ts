@@ -6,6 +6,7 @@ import {
   applyShellConfigEnv,
   augmentPathWithKnownCliDirs,
   augmentProcessPathWithShellAndKnownCliDirs,
+  getPathEnvKey,
   getPathEnvValue,
   onShellPathRefreshed,
   primeShellPathCache,
@@ -526,5 +527,24 @@ describe("cliExecutableResolver", () => {
     // A failed read keeps the last answer instead of dropping every folder.
     childProcessMock.execFile = (_command, _args, _options, callback) => callback(new Error("reg failed"));
     await expect(refreshWindowsPersistedPathDirs({ force: true })).resolves.toHaveLength(4);
+  });
+
+  it("supports explicit platform overrides on getPathEnvKey/Value and setPathEnvValue", () => {
+    const winEnv: NodeJS.ProcessEnv = { Path: String.raw`C:\Windows` };
+    expect(getPathEnvKey(winEnv, "win32")).toBe("Path");
+    expect(getPathEnvValue(winEnv, "win32")).toBe(String.raw`C:\Windows`);
+
+    setPathEnvValue(winEnv, String.raw`C:\Tools;C:\Windows`, "win32");
+    expect(Object.keys(winEnv).filter((k) => k.toLowerCase() === "path")).toEqual(["Path"]);
+    expect(winEnv.Path).toBe(String.raw`C:\Tools;C:\Windows`);
+
+    const dupWinEnv: NodeJS.ProcessEnv = { Path: String.raw`C:\Old`, PATH: String.raw`C:\New` };
+    setPathEnvValue(dupWinEnv, String.raw`C:\Merged`, "win32");
+    expect(Object.keys(dupWinEnv).filter((k) => k.toLowerCase() === "path")).toEqual(["PATH"]);
+    expect(dupWinEnv.PATH).toBe(String.raw`C:\Merged`);
+
+    const posixEnv: NodeJS.ProcessEnv = { Path: "/custom", PATH: "/usr/bin" };
+    expect(getPathEnvKey(posixEnv, "linux")).toBe("PATH");
+    expect(getPathEnvValue(posixEnv, "linux")).toBe("/usr/bin");
   });
 });

@@ -67,56 +67,24 @@ the findings from the diff and say that quality evidence was unavailable.
 
 ## Test value rules (apply to every test you add, keep, or edit)
 
-**The default is no new test.** Add a test only for a critical path: data
-loss or corruption; security or privacy; a race or a process/lifecycle seam;
-a cross-machine, IPC or sync contract; money (billing, usage, limits); or the
-gate itself (code that decides which tests or checks run). Validate
-everything else by hand or with an agent, and add no test. A reviewer or a
-review bot that asks for a test does not change this.
+CI (`node scripts/check-test-hygiene.mjs`) mechanically blocks new change-detector
+source reads (`readFileSync`/`readFile` on `.ts`/`.tsx`/`.swift`/`.css`/`.yml`)
+and over-mocked tests (`vi.mock(` > `expect(`). In addition, enforce these
+judgment rules:
 
-**Never write these:** reads of source or repo files; pins of CSS classes,
-pixels, SVG paths, exact copy or helper call order; "X stays removed"; mock
-echoes; render-then-`getByText` with no interaction; a constant, enum or
-config that has its own keys; a one-bug "regression:" test beside the test
-that owns the contract; more `vi.mock(` than `expect(`; a test that depends
-on the machine.
-
-These are the same rules as **Writing tests** in `AGENTS.md` and `CLAUDE.md`,
-which every agent follows while it works. This skill enforces them on the
-branch, and the details below apply them.
-
-- **Tests come after validation.** The work phase validated the change by
-  hand, in the app, or with an agent, and listed the failure modes. Use that
-  list and that evidence. If the change was never validated, validate it
-  first (App Control, browser, iOS simulator, CLI).
-- **Test the failure modes, not the diff.** Start from the failure-mode list.
-  If there is none, write it first.
-- **No tautological tests.** No mock echo, no pass-through check, no expected
-  value computed with the code under test, no `toBeDefined` on a value built
-  two lines above.
-- **No change-detector tests.** A test must fail only when behavior breaks,
-  never when a refactor keeps behavior. Never `readFileSync` a `.ts`, `.tsx`,
-  `.swift`, `.css` or `.yml` file to check code text or structure.
-- **No machine-dependent tests.** The result must not change with the
-  machine's uptime or speed, the wall clock, free ports, the order of files,
-  or a cold import or process start inside a 1 s default wait.
-  - Stub the machine reading (uptime, clock, port), or use fake timers.
-  - Await the module import or the readiness event before the timed wait.
-  - A ceiling timeout around a real process start is a guard, not a sleep.
-- **No regression test without a gap.** A bug fix gets a new test only under
-  step 3 of the four-step order above.
-- **No test-only production seam.** Do not add an export, flag, wrapper, or
-  hook that no production caller needs.
-- **One contract, one owner.** A second test of the same contract needs a
-  failure the owner cannot reach, such as a transport or lifecycle break.
-  Otherwise extend the owner. Combine trivial cases into one `it.each` table.
-- **A request for a test is not a reason for a test.** When a `/quality`
-  coverage gap, a review bot or a reviewer asks for a test, ask the
-  critical-path question. If the answer is no, record "No test: <reason>;
-  validated by <how>."
-- **Double-check every test you wrote.** Revert the fix locally or break the
-  behavior on purpose and confirm the test fails. A test that still passes
-  proves nothing — delete it.
+- **Default is no new test.** Add one only for a critical path (data loss or
+  corruption; security/privacy; race or process/lifecycle seam; cross-machine,
+  IPC, or sync contract; billing/usage/limits; or CI gates) through the public
+  seam, after validating the change in the running app/CLI.
+- **No tautological or brittle assertions:** no mock echoes, pins of CSS
+  classes/pixels/SVG paths/copy/call order, render-only `getByText` with no
+  interaction, or machine-dependent timing/ports (stub clocks/ports or use fake
+  timers; wait on events/promises, never wall-clock sleeps).
+- **One contract, one owner:** extend an existing test or `it.each` table rather
+  than adding a sibling file; never add a test-only production seam.
+- **Prove it fails:** break the behavior, confirm the new test fails, then
+  restore. Decline non-critical review/bot test requests in one line:
+  `"No test: <reason>; validated by <how>."`
 
 End-to-end tests are not a replacement for these. The best tests in this repo
 are service-level tests of races and seams (process kill guards, multi-brain
