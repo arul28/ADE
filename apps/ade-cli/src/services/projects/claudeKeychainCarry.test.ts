@@ -132,34 +132,42 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
 
   it("registers created Keychain path before unlock so unlock failure still runs delete-keychain cleanup", () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "daex-kc-cleanup-seam-")));
-    const localFixtures: KeychainFixture[] = [{ dir }];
-    const calls: string[][] = [];
-    const fakeRun = ((_cmd: string, args: string[]) => {
-      calls.push(args);
-      if (args[0] === "create-keychain") return { status: 0, stdout: "", stderr: "" };
-      if (args[0] === "unlock-keychain") throw new Error("unlock-keychain timed out");
-      if (args[0] === "delete-keychain") return { status: 0, stdout: "", stderr: "" };
-      return { status: 1, stdout: "", stderr: "unexpected" };
-    }) as unknown as FixtureCmdRunner;
+    try {
+      const localFixtures: KeychainFixture[] = [{ dir }];
+      const calls: string[][] = [];
+      const fakeRun = ((_cmd: string, args: string[]) => {
+        calls.push(args);
+        if (args[0] === "create-keychain") return { status: 0, stdout: "", stderr: "" };
+        if (args[0] === "unlock-keychain") throw new Error("unlock-keychain timed out");
+        if (args[0] === "delete-keychain") return { status: 0, stdout: "", stderr: "" };
+        return { status: 1, stdout: "", stderr: "unexpected" };
+      }) as unknown as FixtureCmdRunner;
 
-    expect(() => createThrowawayKeychain(dir, (kc) => { localFixtures[0]!.keychainPath = kc; }, fakeRun))
-      .toThrow("unlock-keychain timed out");
-    expect(localFixtures[0]!.keychainPath).toBe(path.join(dir, "throwaway.keychain-db"));
+      expect(() => createThrowawayKeychain(dir, (kc) => { localFixtures[0]!.keychainPath = kc; }, fakeRun))
+        .toThrow("unlock-keychain timed out");
+      expect(localFixtures[0]!.keychainPath).toBe(path.join(dir, "throwaway.keychain-db"));
 
-    cleanupKeychainFixtures(localFixtures, fakeRun);
-    expect(calls.map((a) => a[0])).toEqual(["create-keychain", "unlock-keychain", "delete-keychain"]);
-    expect(fs.existsSync(dir)).toBe(false);
+      cleanupKeychainFixtures(localFixtures, fakeRun);
+      expect(calls.map((a) => a[0])).toEqual(["create-keychain", "unlock-keychain", "delete-keychain"]);
+      expect(fs.existsSync(dir)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
 
     // Nonzero delete-keychain exit status fails cleanup while still removing the directory.
     const dir2 = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "daex-kc-cleanup-fail-")));
-    const failFixtures: KeychainFixture[] = [{ dir: dir2, keychainPath: path.join(dir2, "throwaway.keychain-db") }];
-    const failingDelete = ((_cmd: string, args: string[]) => (
-      args[0] === "delete-keychain"
-        ? { status: 50, stdout: "", stderr: "security: delete failed" }
-        : { status: 0, stdout: "", stderr: "" }
-    )) as unknown as FixtureCmdRunner;
-    expect(() => cleanupKeychainFixtures(failFixtures, failingDelete)).toThrow("delete-keychain exited 50");
-    expect(fs.existsSync(dir2)).toBe(false);
+    try {
+      const failFixtures: KeychainFixture[] = [{ dir: dir2, keychainPath: path.join(dir2, "throwaway.keychain-db") }];
+      const failingDelete = ((_cmd: string, args: string[]) => (
+        args[0] === "delete-keychain"
+          ? { status: 50, stdout: "", stderr: "security: delete failed" }
+          : { status: 0, stdout: "", stderr: "" }
+      )) as unknown as FixtureCmdRunner;
+      expect(() => cleanupKeychainFixtures(failFixtures, failingDelete)).toThrow("delete-keychain exited 50");
+      expect(fs.existsSync(dir2)).toBe(false);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
   });
 
   it("carries a >12 KB login, repairs a truncated v1 item, preserves working logins, and keeps /usr/bin/security ACL", () => {

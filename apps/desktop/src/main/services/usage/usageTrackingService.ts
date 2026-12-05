@@ -116,8 +116,9 @@ import {
   invalidateCachedClaudeCredentials,
   isClaudeTokenExpiredOrExpiring,
   isCodexTokenStale,
+  probeClaudeCredentialsFile,
   probeClaudeKeychainSecret,
-  readClaudeCredentials,
+  type ClaudeCredentialsFileProbe,
   type ClaudeKeychainSecretProbe,
   readClaudeLogin,
   readCodexCredentials,
@@ -1499,9 +1500,15 @@ async function noteClaudeCliAuthFailure(
   const secretProbe = await probeClaudeKeychainSecret(configHome)
     .catch((): ClaudeKeychainSecretProbe => ({ state: "unreadable" }));
   if (secretProbe.state === "unreadable") return "store_unreadable";
-  const observedToken = (secretProbe.state === "readable" && secretProbe.accessToken)
-    ? secretProbe.accessToken
-    : (await readClaudeCredentials({ allowKeychain: false, configHome }).catch(() => null))?.accessToken ?? null;
+  let observedToken: string | null;
+  if (secretProbe.state === "readable" && secretProbe.accessToken) {
+    observedToken = secretProbe.accessToken;
+  } else {
+    const fileProbe = await probeClaudeCredentialsFile(configHome)
+      .catch((): ClaudeCredentialsFileProbe => ({ state: "unreadable" }));
+    if (fileProbe.state === "unreadable") return "store_unreadable";
+    observedToken = fileProbe.state === "readable" ? (fileProbe.accessToken ?? null) : null;
+  }
   if ((accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRevBeforeAttempt) {
     return "superseded_by_recovery";
   }
@@ -1588,9 +1595,16 @@ async function refreshClaudeLoginInBackground(
           windows: [],
           source: "cli",
           extraUsage: null,
-          errors: ["claude: Keychain could not be read"],
+          errors: [process.platform === "darwin" ? "claude: Keychain could not be read" : "claude: credentials file could not be read"],
           errorKind: "unavailable",
         };
+      }
+      if (outcome === "confirmed_signed_out") {
+        logger.warn("usage.poll.claude_background_refresh_failed", {
+          instanceId,
+          errorKind: refreshed.errorKind ?? null,
+        });
+        return refreshed;
       }
     }
     if ((accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRev) {
@@ -1726,7 +1740,7 @@ async function pollClaudeInstance(
     windows: [],
     source,
     extraUsage: null,
-    errors: ["claude: Keychain could not be read"],
+    errors: [process.platform === "darwin" ? "claude: Keychain could not be read" : "claude: credentials file could not be read"],
     errorKind: "unavailable",
     ...(retryAfterMs != null ? { retryAfterMs } : {}),
   });
@@ -1849,8 +1863,11 @@ async function pollClaudeInstance(
   }
 
   try {
-    const httpAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
-    const httpRecoveryRev = accountRecoveryRevisions.get(accountId) ?? 0;
+    // Reuse the auth/recovery snapshot captured BEFORE `readClaudeLogin` so a
+    // failure or recovery that landed while credentials were being read cannot
+    // be overwritten by a stale HTTP 200 or 401 for those earlier credentials.
+    const httpAuthGen = readAuthGen;
+    const httpRecoveryRev = readRecoveryRev;
     const result = await measureUsagePhase(
       logger,
       { provider: "claude", phase: "oauth_http", reason: context.reason },

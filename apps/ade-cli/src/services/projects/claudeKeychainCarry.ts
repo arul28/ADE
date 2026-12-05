@@ -383,6 +383,7 @@ function rollbackOverflowSlotsIfMainUnused(
   if (mainItemMayReferenceStagedOverflow(currentMainRaw, oldSecret, options.expectedBrokenRaw)) {
     return "preserved";
   }
+  let anyFailed = false;
   for (let i = writtenSlots.length - 1; i >= 0; i -= 1) {
     const slot = writtenSlots[i]!;
     try {
@@ -391,11 +392,15 @@ function rollbackOverflowSlotsIfMainUnused(
       rollbackKeychain.remove(slot.service, account);
     } catch (error) {
       if (error instanceof KeychainDidNotAnswer) {
-        options.onRollbackFailed?.();
-        return "failed";
+        anyFailed = true;
+        continue;
       }
       throw error;
     }
+  }
+  if (anyFailed) {
+    options.onRollbackFailed?.();
+    return "failed";
   }
   return "cleaned";
 }
@@ -671,7 +676,8 @@ export function carryClaudeKeychainLoginsOnce(
   }
   if (!writeMarker(marker, { state: "trying", attempts })) return null;
   const result = carryClaudeKeychainLogins(oldHome, newHome, Date.now() + RUN_BUDGET_MS, options);
-  const state = !result.failed ? "done" : attempts >= MAX_CARRY_ATTEMPTS ? "gave-up" : "trying";
+  const attemptFailed = result.failed || (result.rollbackFailed ?? 0) > 0;
+  const state = !attemptFailed ? "done" : attempts >= MAX_CARRY_ATTEMPTS ? "gave-up" : "trying";
   writeMarker(marker, {
     state,
     attempts,

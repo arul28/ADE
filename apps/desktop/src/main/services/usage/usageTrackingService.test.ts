@@ -8104,6 +8104,12 @@ describe("per-account quota attribution", () => {
         const verifiedRestored = await recheckSignedOutLogins({ provider: "claude", instanceId: "work", afterLogin: true });
         expect(verifiedRestored).toEqual(["work"]);
         expect(brokenFlag).toBe(false);
+        // Restore the pre-CLI expired token in the store so `observedToken === tokenBeforeCli`,
+        // ensuring `accountRecoveryRevisions !== recoveryRevBeforeAttempt` is the sole guard
+        // preventing `oldCliPoll` from re-marking `signed_out`.
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "expired-before-replacement", refreshToken: "ref", expiresAt: Date.now() - 60_000 },
+        });
         releaseRecheckRaceProbe();
         await oldCliPoll;
         expect(brokenFlag).toBe(false);
@@ -8388,6 +8394,118 @@ describe("per-account quota attribution", () => {
         const restoredAfterNoBaseline = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
         expect(restoredAfterNoBaseline).toEqual(["work"]);
         expect(brokenFlag).toBe(false);
+
+        // L. Windows/Linux parity: an unreadable `.credentials.json` (`EACCES`) during post-CLI
+        // verification MUST stay inconclusive (`store_unreadable` / `unavailable`), never `signed_out`.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        Object.defineProperty(process, "platform", { value: "win32" });
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "win-expired-token", refreshToken: "ref-win", expiresAt: Date.now() - 60_000 },
+        });
+        const realReadFile = fs.promises.readFile.bind(fs.promises);
+        let failCredsFileNext = false;
+        const winReadSpy = vi.spyOn(fs.promises, "readFile").mockImplementation(async (filePath, ...rest) => {
+          if (failCredsFileNext && String(filePath).endsWith(".credentials.json")) {
+            throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+          }
+          return await (realReadFile as (...a: unknown[]) => Promise<unknown>)(filePath, ...rest) as never;
+        });
+        try {
+          mockState.ptySpawn.mockReset();
+          mockState.ptySpawn.mockImplementation(() => {
+            // Credentials file becomes unreadable (e.g., locked/EACCES) before post-CLI verification.
+            failCredsFileNext = true;
+            throw new Error("Claude CLI sign-in is required.");
+          });
+          const svcL = makeSvc();
+          services.push(svcL);
+          await svcL.forceRefresh({ allowInteractiveAuth: false });
+          expect(brokenFlag).toBe(false);
+          expect(svcL.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
+          expect(svcL.getUsageSnapshot().providerStatus?.claude).toMatchObject({
+            state: "error",
+            errorKind: "unavailable",
+          });
+        } finally {
+          winReadSpy.mockRestore();
+          Object.defineProperty(process, "platform", { value: "darwin" });
+        }
+
+        // M. Confirmed background CLI sign-out on an expired token MUST publish `unauthed`
+        // alongside `signed_out` rather than leaving `providerStatus.claude` stuck at `ok`.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        mockState.securityExitCode = 44;
+        mockState.securitySecretExitCode = 44;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "live-before-expiry", refreshToken: "ref-live", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        vi.stubGlobal("fetch", vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => claudeUsageBody(22),
+        })));
+        const svcM = makeSvc();
+        services.push(svcM);
+        await svcM.forceRefresh({ allowInteractiveAuth: false });
+        expect(svcM.getUsageSnapshot().providerStatus?.claude?.state).toBe("ok");
+        // Token expires and background CLI refresh confirms sign-out.
+        clearClaudeCredentialCache();
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "expired-bg-signed-out", refreshToken: "ref-exp", expiresAt: Date.now() - 60_000 },
+        });
+        mockState.ptySpawn.mockReset();
+        mockState.ptySpawn.mockImplementation(() => {
+          throw new Error("Claude CLI sign-in is required.");
+        });
+        await svcM.forceRefresh({ allowInteractiveAuth: false });
+        expect(brokenFlag).toBe(true);
+        expect(svcM.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+        expect(svcM.getUsageSnapshot().providerStatus?.claude?.state).toBe("unauthed");
+
+        // N. A runtime auth failure landing WHILE `readClaudeLogin` is pending MUST NOT be cleared
+        // by a stale HTTP 200 from those credentials (httpAuthGen reuses pre-read `readAuthGen`).
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        mockState.securityExitCode = 44;
+        mockState.securitySecretExitCode = 44;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "stale-read-token", refreshToken: "ref-stale", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        vi.stubGlobal("fetch", vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => claudeUsageBody(15),
+        })));
+        const svcN = makeSvc();
+        services.push(svcN);
+        let releaseReadDuringPoll!: () => void;
+        let markReadStarted!: () => void;
+        const readStarted = new Promise<void>((resolve) => { markReadStarted = resolve; });
+        mockState.onSecuritySpawn = (argv, finish) => {
+          if (argv.includes("-w")) {
+            releaseReadDuringPoll = finish;
+            markReadStarted();
+            return;
+          }
+          queueMicrotask(finish);
+        };
+        const pollDuringRead = svcN.forceRefresh({ allowInteractiveAuth: false });
+        await readStarted;
+        // Runtime auth failure arrives BEFORE `readClaudeLogin` resolves and BEFORE HTTP fetch begins.
+        mockState.onSecuritySpawn = null;
+        reportProviderAccountAuthFailure("claude", "work");
+        expect(brokenFlag).toBe(true);
+        releaseReadDuringPoll();
+        await pollDuringRead;
+        expect(brokenFlag).toBe(true);
+        expect(svcN.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
       } finally {
         listSpy.mockRestore();
         getSpy.mockRestore();

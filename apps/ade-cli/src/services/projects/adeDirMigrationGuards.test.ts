@@ -356,7 +356,7 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     }
   });
 
-  it("reports sanitized rollback failure when conflict cleanup cannot remove a staged overflow slot", async () => {
+  it("reports sanitized rollback failure, keeps marker retriable, and cleans up remaining slots when one slot delete fails", async () => {
     movedHome(["rollback-fail-log"]);
     keychain.set(oldName("rollback-fail-log"), login("old"));
     keychain.set(`${oldName("rollback-fail-log")}-overflow-a`, "staged-a");
@@ -372,14 +372,44 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
         (c) => c.args[0] === "delete-generic-password" && c.args.includes(`${newName("rollback-fail-log")}-overflow-a`),
       ),
     ).toBe(true);
-    expect(warn).toHaveBeenCalledWith(
-      "daex_dir.claude_keychain_carry_rollback_failed",
-      expect.objectContaining({
-        operation: "rollback_overflow_slot",
-        outcome: "keychain_did_not_answer",
-        rollbackFailed: 1,
-      }),
-    );
+    // Exact sanitized warning payload (no paths, service names, or secrets).
+    expect(warn).toHaveBeenCalledWith("daex_dir.claude_keychain_carry_rollback_failed", {
+      operation: "rollback_overflow_slot",
+      outcome: "keychain_did_not_answer",
+      rollbackFailed: 1,
+      attempts: 1,
+    });
+    expect(warn).toHaveBeenCalledWith("daex_dir.claude_keychain_carry_failed", { attempts: 1 });
+    // Rollback failure must NOT mark the carry permanently `"done"`.
+    const marker = JSON.parse(
+      fs.readFileSync(path.join(home, ".daex", "cache", "daex-claude-keychain-carry.json"), "utf8"),
+    ) as { state: string; attempts: number };
+    expect(marker.state).toBe("trying");
+    expect(marker.attempts).toBe(1);
+
+    // Multi-slot partial rollback: both slots A and B are staged, then a concurrent direct-token
+    // sign-in lands on the main item before `writeAndVerifyJson`. Rollback tries B then A; B's
+    // delete fails, and rollback MUST continue to clean up slot A under the remaining budget.
+    keychain.clear();
+    securityCalls.length = 0;
+    failingDeletes.clear();
+    keychain.set(oldName("rollback-fail-log"), login("old-multi"));
+    keychain.set(`${oldName("rollback-fail-log")}-overflow-a`, "multi-a");
+    keychain.set(`${oldName("rollback-fail-log")}-overflow-b`, "multi-b");
+    failingDeletes.add(`${newName("rollback-fail-log")}-overflow-b`);
+    onWriteService = (service) => {
+      if (service === `${newName("rollback-fail-log")}-overflow-b`) {
+        // Concurrent direct-token sign-in arrives right after slot B writes, aborting the carry
+        // and triggering rollback for both staged slots `[a, b]` (in reverse order: B, then A).
+        keychain.set(newName("rollback-fail-log"), login("concurrent-newer"));
+        onWriteService = null;
+      }
+    };
+    const partialRes = carryClaudeKeychainLogins(path.join(home, ".ade"), path.join(home, ".daex"), Date.now() + 10_000);
+    expect(partialRes.rollbackFailed).toBe(1);
+    expect(keychain.get(newName("rollback-fail-log"))).toBe(login("concurrent-newer"));
+    expect(keychain.has(`${newName("rollback-fail-log")}-overflow-b`)).toBe(true);
+    expect(keychain.has(`${newName("rollback-fail-log")}-overflow-a`)).toBe(false);
   });
 
   it("preserves verified overflow slots if writeAndVerifyJson returns false because a peer already installed the same main pointer", async () => {

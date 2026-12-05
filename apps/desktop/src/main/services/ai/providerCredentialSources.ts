@@ -576,6 +576,34 @@ async function readClaudeCredentialSource(
   }
 }
 
+export type ClaudeCredentialsFileProbe =
+  | { state: "readable"; accessToken?: string }
+  | { state: "absent" }
+  | { state: "unreadable" };
+
+/**
+ * Probes Claude's `.credentials.json` file, distinguishing a genuine missing
+ * file (`ENOENT`/`ENOTDIR` -> `"absent"`) from an unreadable file
+ * (`EACCES`/`EBUSY`/etc. -> `"unreadable"`).
+ */
+export async function probeClaudeCredentialsFile(
+  configHome?: string,
+): Promise<ClaudeCredentialsFileProbe> {
+  const credentialsPath = claudeCredentialsFile(configHome);
+  try {
+    const raw = await fs.promises.readFile(credentialsPath, "utf8");
+    const creds = parseClaudeCredentials(
+      safeJsonParse<Record<string, unknown>>(raw, {}),
+      "claude-credentials-file",
+    );
+    return { state: "readable", ...(creds?.accessToken ? { accessToken: creds.accessToken } : {}) };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { state: "absent" };
+    return { state: "unreadable" };
+  }
+}
+
 export async function readClaudeCredentials(
   options: ClaudeCredentialReadOptions = {},
 ): Promise<ClaudeLocalAuthCredentials | null> {

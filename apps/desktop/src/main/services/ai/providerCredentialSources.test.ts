@@ -18,6 +18,7 @@ import {
   claudeKeychainServiceName,
   clearClaudeCredentialCache,
   invalidateCachedClaudeCredentials,
+  probeClaudeCredentialsFile,
   probeClaudeKeychainSecret,
   readClaudeCredentials,
   readClaudeLogin,
@@ -403,6 +404,32 @@ describe("readClaudeLogin", () => {
       return fakeSecurityChild("", 1);
     });
     await expect(probeClaudeKeychainSecret()).resolves.toEqual({ state: "readable", accessToken: "secret-probe-tok" });
+  });
+
+  it("probeClaudeCredentialsFile distinguishes absent, unreadable (EACCES/EBUSY), and readable files", async () => {
+    const configHome = path.join(os.tmpdir(), "ade-claude-file-probe");
+    const readSpy = vi.spyOn(fs.promises, "readFile");
+    try {
+      readSpy.mockRejectedValueOnce(Object.assign(new Error("missing"), { code: "ENOENT" }));
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "absent" });
+
+      readSpy.mockRejectedValueOnce(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "unreadable" });
+
+      readSpy.mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EBUSY" }));
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "unreadable" });
+
+      readSpy.mockResolvedValueOnce(JSON.stringify({ claudeAiOauth: { accessToken: "file-probe-tok" } }));
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({
+        state: "readable",
+        accessToken: "file-probe-tok",
+      });
+
+      readSpy.mockResolvedValueOnce(JSON.stringify({}));
+      await expect(probeClaudeCredentialsFile(configHome)).resolves.toEqual({ state: "readable" });
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });
 
