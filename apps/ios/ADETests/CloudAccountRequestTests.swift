@@ -766,6 +766,30 @@ extension CloudAccountRequestTests {
 
     let tags = ConditionalETagStubProtocol.recorded.map { $0.value(forHTTPHeaderField: "If-None-Match") }
     XCTAssertEqual(tags, [nil, "\"m-etag-1\"", nil, "\"att-0-5-abc\""])
+
+    // Anti-resurrection: clearing the cache while a conditional request is in
+    // flight must prevent `recordSuccess` from re-inserting the old account's ETag.
+    var inFlightReq = URLRequest(url: URL(string: "https://dir.test/account/machines")!)
+    inFlightReq.httpMethod = "GET"
+    let lookup = AccountConditionalETagCache.shared.prepare(
+      request: &inFlightReq,
+      bearerToken: token,
+      enabled: true
+    )
+    AccountConditionalETagCache.shared.removeAll()
+    let okResp = HTTPURLResponse(
+      url: inFlightReq.url!,
+      statusCode: 200,
+      httpVersion: nil,
+      headerFields: ["ETag": "\"stale-after-signout\""]
+    )!
+    AccountConditionalETagCache.shared.recordSuccess(http: okResp, data: machinesJson, lookup: lookup)
+    XCTAssertNil(
+      AccountConditionalETagCache.shared.lookup(
+        subject: "user_cond_1",
+        url: "https://dir.test/account/machines"
+      )
+    )
   }
 
   func testOpenBundleUnsupportedErrorMatcherNeverMatchesNotFoundOrNotAllowed() {

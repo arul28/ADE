@@ -119,6 +119,32 @@ describe("fetchAccountMachines conditional ETag caching", () => {
       fetchImpl,
     });
 
-    expect(seenHeaders).toEqual([null, "\"etag-a1\"", null, null, null, null]);
+    // Clearing cache while a request is in flight must prevent resurrecting the cleared entry.
+    clearAccountDirectoryEtagCache();
+    let releaseInFlight!: () => void;
+    const inFlightGate = new Promise<void>((resolve) => { releaseInFlight = resolve; });
+    const delayedFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      seenHeaders.push(new Headers(init?.headers).get("if-none-match"));
+      await inFlightGate;
+      return new Response(
+        JSON.stringify({ machines: [{ ...base, machineKey: "machine-a" }] }),
+        { status: 200, headers: { etag: "\"etag-a-inflight\"" } },
+      );
+    }) as typeof fetch;
+    const inFlight = fetchAccountMachines({
+      baseUrl: "https://directory.example",
+      accessToken: jwtWithSub("user_a"),
+      fetchImpl: delayedFetch,
+    });
+    clearAccountDirectoryEtagCache();
+    releaseInFlight();
+    await inFlight;
+    await fetchAccountMachines({
+      baseUrl: "https://directory.example",
+      accessToken: jwtWithSub("user_a"),
+      fetchImpl,
+    });
+
+    expect(seenHeaders).toEqual([null, "\"etag-a1\"", null, null, null, null, null, null]);
   });
 });

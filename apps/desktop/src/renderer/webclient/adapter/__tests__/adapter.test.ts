@@ -1827,6 +1827,13 @@ describe("createAdeWebAdapter", () => {
       adapter.ade.agentChat.openBundle?.({ sessionId: "chat-bundle-2" }, TEST_PIN),
     ).rejects.toMatchObject({ code: "unsupported_action" });
 
+    // Before hello_ok delivers command descriptors, openBundle must return null
+    // instead of throwing unsupported_action and poisoning the pin cache.
+    fake.descriptors = [];
+    await expect(
+      adapter.ade.agentChat.openBundle?.({ sessionId: "chat-bundle-3" }, TEST_PIN),
+    ).resolves.toBeNull();
+
     adapter.dispose();
   });
 
