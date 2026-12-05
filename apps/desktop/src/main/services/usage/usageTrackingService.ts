@@ -981,6 +981,7 @@ function resetAccountRateLimitsForTest(): void {
   accountRateLimits.clear();
   accountLogins.clear();
   runtimeAuthFailedTokens.clear();
+  runtimeAuthFailureGenerations.clear();
   lastSeenClaudeTokens.clear();
   claudeBackgroundRefreshAt.clear();
   rejectedClaudeTokens.clear();
@@ -1003,6 +1004,12 @@ const accountLogins = new Map<string, UsageAccountLogin>();
  * the confirmed `signed_out` mark.
  */
 const runtimeAuthFailedTokens = new Map<string, string | null>();
+/**
+ * Monotonic per-account generation bumped on each confirmed runtime auth
+ * failure so an in-flight usage request that started before the failure can
+ * never clear it when its response lands later.
+ */
+const runtimeAuthFailureGenerations = new Map<string, number>();
 /** Last access token observed per account so `reportProviderAccountAuthFailure` can bind it synchronously. */
 const lastSeenClaudeTokens = new Map<string, string>();
 const accountLoginListeners = new Set<() => void>();
@@ -1054,6 +1061,7 @@ export function reportProviderAccountAuthFailure(
       invalidateCachedClaudeCredentials();
     }
   }
+  runtimeAuthFailureGenerations.set(accountId, (runtimeAuthFailureGenerations.get(accountId) ?? 0) + 1);
   runtimeAuthFailedTokens.set(accountId, lastSeenClaudeTokens.get(accountId) ?? null);
   noteAccountLogin(accountId, trimmedId, "signed_out");
 }
@@ -1102,6 +1110,8 @@ export async function recheckSignedOutLogins(
   ));
   const restored: string[] = [];
   await Promise.all(targets.map(async (instance) => {
+    const accountId = usageAccountId({ provider: "claude", instanceId: instance.id });
+    const authGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
     const configHome = isBaseProviderInstance(instance) ? undefined : instance.configHome;
     invalidateCachedClaudeCredentials(configHome);
     const login = await readClaudeLogin({
@@ -1110,7 +1120,7 @@ export async function recheckSignedOutLogins(
       ...(configHome ? { configHome } : {}),
     }).catch((): ClaudeLoginRead => ({ state: "unreadable" }));
     if (login.state === "unreadable") return;
-    const accountId = usageAccountId({ provider: "claude", instanceId: instance.id });
+    if ((runtimeAuthFailureGenerations.get(accountId) ?? 0) !== authGen) return;
     if (login.state === "ok") lastSeenClaudeTokens.set(accountId, login.credentials.accessToken);
     if (runtimeAuthFailedTokens.has(accountId)) {
       const rejectedToken = runtimeAuthFailedTokens.get(accountId) ?? null;
@@ -1425,20 +1435,25 @@ async function pollQuotaInstances(
 
 /**
  * Only records `signed_out` from a Claude CLI auth error when the local
- * Keychain is readable; a locked or unresponsive Keychain (`"unreadable"`)
- * must never turn into a confirmed sign-out.
+ * Keychain secret was actually readable; a prior Keychain secret-read failure
+ * (`keychainFailed`) or a locked/unresponsive Keychain (`"unreadable"`) must
+ * never turn into a confirmed sign-out. Returns `true` when the store was
+ * unreadable/failed so callers can avoid publishing an `unauthed` prompt.
  */
 async function noteClaudeCliAuthFailure(
   accountId: string,
   instanceId: string,
   configHome: string | undefined,
-): Promise<void> {
+  keychainFailed: boolean,
+): Promise<boolean> {
+  if (keychainFailed) return true;
   const storeState = await probeClaudeKeychainLogin(
     configHome,
     { bypassCache: true, checkUnlocked: true },
   ).catch(() => "unreadable" as const);
-  if (storeState === "unreadable") return;
+  if (storeState === "unreadable") return true;
   noteAccountLogin(accountId, instanceId, "signed_out");
+  return false;
 }
 
 /**
@@ -1458,10 +1473,12 @@ async function refreshClaudeLoginInBackground(
   instanceId: string,
   accountId: string,
   configHome: string | undefined,
+  keychainFailed = false,
 ): Promise<FreshUsageProviderPollResult | null> {
   if (context.reason === "user") return null;
   if (configHome === undefined && process.platform === "darwin" && !defaultClaudeKeychainRead) return null;
   if (!claimClaudeBackgroundRefresh(accountId)) return null;
+  const authGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
   const refreshed = await measureUsagePhase(
     logger,
     { provider: "claude", phase: "cli_fallback", reason: context.reason },
@@ -1469,7 +1486,7 @@ async function refreshClaudeLoginInBackground(
   );
   if (refreshed.windows.length === 0) {
     if (refreshed.errorKind === "auth") {
-      await noteClaudeCliAuthFailure(accountId, instanceId, configHome);
+      await noteClaudeCliAuthFailure(accountId, instanceId, configHome, keychainFailed);
     }
     logger.warn("usage.poll.claude_background_refresh_failed", {
       instanceId,
@@ -1477,9 +1494,11 @@ async function refreshClaudeLoginInBackground(
     });
     return null;
   }
-  rejectedClaudeTokens.delete(accountId);
-  runtimeAuthFailedTokens.delete(accountId);
-  noteAccountLogin(accountId, instanceId, "ok");
+  if ((runtimeAuthFailureGenerations.get(accountId) ?? 0) === authGen) {
+    rejectedClaudeTokens.delete(accountId);
+    runtimeAuthFailedTokens.delete(accountId);
+    noteAccountLogin(accountId, instanceId, "ok");
+  }
   return refreshed;
 }
 
@@ -1574,7 +1593,12 @@ async function pollClaudeInstance(
   ) {
     noteAccountLogin(accountId, instance.id, login.state);
   }
-  const markLiveLoginWorked = (): void => {
+  const keychainFailed = login.state === "unreadable"
+    || ((login.state === "ok" || login.state === "expired") && login.keychainFailed === true);
+  const markLiveLoginWorked = (requestAuthGen: number): void => {
+    // Never let an in-flight usage response that started before a confirmed
+    // runtime auth failure erase that newer signed-out mark.
+    if ((runtimeAuthFailureGenerations.get(accountId) ?? 0) !== requestAuthGen) return;
     rejectedClaudeTokens.delete(accountId);
     runtimeAuthFailedTokens.delete(accountId);
     noteAccountLogin(accountId, instance.id, "ok");
@@ -1583,19 +1607,21 @@ async function pollClaudeInstance(
     // The CLI refreshes and saves its own token. A user poll runs it every
     // time; a background poll on a per-account allowance.
     if (allowInteractiveSources) {
+      const cliAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
       const cliResult = await measureUsagePhase(
         logger,
         { provider: "claude", phase: "cli_fallback", reason: context.reason },
         () => pollClaudeViaCli(logger, configHome),
       );
       if (cliResult.windows.length > 0) {
-        markLiveLoginWorked();
+        markLiveLoginWorked(cliAuthGen);
       } else if (cliResult.errorKind === "auth") {
-        await noteClaudeCliAuthFailure(accountId, instance.id, configHome);
+        const storeUnreadable = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed);
+        if (storeUnreadable) return { ...cliResult, errorKind: "unavailable" };
       }
       return cliResult;
     }
-    const refreshed = await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome);
+    const refreshed = await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome, keychainFailed);
     if (refreshed) return refreshed;
     if (!instance.isDefault) return null;
     return {
@@ -1609,12 +1635,18 @@ async function pollClaudeInstance(
     // A secondary account with no credentials file is simply unsigned-in.
     // Spawning the Claude CLI for it holds a pty until the sign-in timeout.
     if (allowInteractiveSources && instance.isDefault) {
+      const cliAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
       const cliResult = await measureUsagePhase(
         logger,
         { provider: "claude", phase: "cli_fallback", reason: context.reason },
         () => pollClaudeViaCli(logger, configHome),
       );
-      if (cliResult.windows.length > 0) markLiveLoginWorked();
+      if (cliResult.windows.length > 0) {
+        markLiveLoginWorked(cliAuthGen);
+      } else if (cliResult.errorKind === "auth" && keychainFailed) {
+        // Keep an unreadable Keychain inconclusive instead of publishing `unauthed`.
+        return { ...cliResult, errorKind: "unavailable" };
+      }
       return cliResult;
     }
     if (!instance.isDefault) return null;
@@ -1637,10 +1669,11 @@ async function pollClaudeInstance(
     // Not cached either, so the next poll re-reads the login and sees the
     // token the CLI writes when it replaces this one.
     invalidateCachedClaudeCredentials(configHome);
-    return await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome) ?? rejected();
+    return await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome, keychainFailed) ?? rejected();
   }
 
   try {
+    const httpAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
     const result = await measureUsagePhase(
       logger,
       { provider: "claude", phase: "oauth_http", reason: context.reason },
@@ -1672,22 +1705,24 @@ async function pollClaudeInstance(
       // Codex already refuses its CLI fallback for 403/409/429; same rule here.
       const httpErrorKind = errorKindForHttpStatus(result.status);
       if (allowInteractiveSources && claudeCliFallbackFitsStatus(result.status)) {
+        const cliAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
         const fallback = await measureUsagePhase(
           logger,
           { provider: "claude", phase: "cli_fallback", reason: context.reason },
           () => pollClaudeViaCli(logger, configHome),
         );
         if (fallback.windows.length > 0) {
-          markLiveLoginWorked();
+          markLiveLoginWorked(cliAuthGen);
           return fallback;
         }
         if (fallback.errorKind === "auth") {
-          await noteClaudeCliAuthFailure(accountId, instance.id, configHome);
+          const storeUnreadable = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed);
+          if (storeUnreadable) return { ...fallback, errorKind: "unavailable" };
         }
       } else if (result.status === 401) {
         // Re-reading the login returns the same rejected token, so it never
         // reaches the `expired` branch; the CLI has to refresh it.
-        const refreshed = await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome);
+        const refreshed = await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome, keychainFailed);
         if (refreshed) return refreshed;
       }
       return {
@@ -1706,13 +1741,14 @@ async function pollClaudeInstance(
         keys: isRecord(result.data) ? Object.keys(result.data).slice(0, 12) : [],
       });
       if (allowInteractiveSources) {
+        const cliAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
         const fallback = await measureUsagePhase(
           logger,
           { provider: "claude", phase: "cli_fallback", reason: context.reason },
           () => pollClaudeViaCli(logger, configHome),
         );
         if (fallback.windows.length > 0) {
-          markLiveLoginWorked();
+          markLiveLoginWorked(cliAuthGen);
           return fallback;
         }
       }
@@ -1724,21 +1760,23 @@ async function pollClaudeInstance(
         errorKind: "invalid_response",
       };
     }
-    markLiveLoginWorked();
+    markLiveLoginWorked(httpAuthGen);
     return { windows: parsed.windows, source: "oauth", extraUsage: parsed.extraUsage, errors: [] };
   } catch (error) {
     if (allowInteractiveSources) {
+      const cliAuthGen = runtimeAuthFailureGenerations.get(accountId) ?? 0;
       const fallback = await measureUsagePhase(
         logger,
         { provider: "claude", phase: "cli_fallback", reason: context.reason },
         () => pollClaudeViaCli(logger, configHome),
       );
       if (fallback.windows.length > 0) {
-        markLiveLoginWorked();
+        markLiveLoginWorked(cliAuthGen);
         return fallback;
       }
       if (fallback.errorKind === "auth") {
-        await noteClaudeCliAuthFailure(accountId, instance.id, configHome);
+        const storeUnreadable = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed);
+        if (storeUnreadable) return { ...fallback, errorKind: "unavailable" };
       }
     }
     return {
@@ -1773,10 +1811,12 @@ async function pollCodexInstance(
   instance: QuotaInstance,
 ): Promise<FreshUsageProviderPollResult | null> {
   const configHome = scopedConfigHome("codex", instance);
+  const codexAccountId = usageAccountId({ provider: "codex", instanceId: instance.id });
+  const codexAuthGen = runtimeAuthFailureGenerations.get(codexAccountId) ?? 0;
   // Windows read with this account's own login prove the login works. A miss
   // proves nothing: a login kept in the keyring has no auth.json to read.
   const loginWorked = (): void => {
-    const codexAccountId = usageAccountId({ provider: "codex", instanceId: instance.id });
+    if ((runtimeAuthFailureGenerations.get(codexAccountId) ?? 0) !== codexAuthGen) return;
     runtimeAuthFailedTokens.delete(codexAccountId);
     noteAccountLogin(codexAccountId, instance.id, "ok");
   };

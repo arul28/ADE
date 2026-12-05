@@ -22,6 +22,7 @@ let corruptWrittenService: string | null = null;
 let onReadService: ((service: string) => void) | null = null;
 
 function formatSecurityGStderr(value: string): string {
+  if (value.length === 0) return "password: \n";
   const raw = Buffer.from(value, "utf8");
   const needsHex = raw.some((b) => b < 0x20 || b >= 0x7f || b === 0x22 || b === 0x5c);
   return needsHex ? `password: 0x${raw.toString("hex").toUpperCase()}  "..."\n` : `password: "${value}"\n`;
@@ -138,11 +139,13 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     expect(securityCalls).toEqual([]);
   });
 
-  it("copies a login's overflow items (including UTF-8 and ASCII hex text) before the main item that points at them", async () => {
+  it("copies a login's overflow items (including UTF-8, ASCII hex text, and replacing an empty destination slot) before the main item", async () => {
     movedHome(["org"]);
     keychain.set(oldName("org"), login("org"));
     keychain.set(`${oldName("org")}-overflow-a`, "sealed-part-café\nline2");
     keychain.set(`${oldName("org")}-overflow-b`, "deadbeef");
+    // Simulate a damaged empty destination overflow slot (`security -g` emits `password: \n`).
+    keychain.set(`${newName("org")}-overflow-a`, "");
 
     await start();
 
@@ -168,6 +171,52 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
 
     expect(keychain.get(newName("race"))).toBe(login("fresh-concurrent"));
     expect(written).toEqual([]);
+  });
+
+  it("preserves a concurrent fresh sign-in and its overflow parts when it lands before overflow migration", async () => {
+    movedHome(["overflow-race"]);
+    keychain.set(oldName("overflow-race"), login("old"));
+    keychain.set(`${oldName("overflow-race")}-overflow-a`, "old-part-a");
+    keychain.set(`${oldName("overflow-race")}-overflow-b`, "old-part-b");
+    keychain.set(newName("overflow-race"), '{"claudeAiOauth":{"accessToken":"truncated');
+    // After the initial snapshot of newName and oldName, inject a concurrent fresh
+    // Claude sign-in (new main item + fresh overflow parts) right as overflow-a is read.
+    onReadService = (service) => {
+      if (service !== `${oldName("overflow-race")}-overflow-a`) return;
+      keychain.set(newName("overflow-race"), login("fresh-signin"));
+      keychain.set(`${newName("overflow-race")}-overflow-a`, "fresh-part-a");
+      keychain.set(`${newName("overflow-race")}-overflow-b`, "fresh-part-b");
+      onReadService = null;
+    };
+
+    await start();
+
+    expect(keychain.get(newName("overflow-race"))).toBe(login("fresh-signin"));
+    expect(keychain.get(`${newName("overflow-race")}-overflow-a`)).toBe("fresh-part-a");
+    expect(keychain.get(`${newName("overflow-race")}-overflow-b`)).toBe("fresh-part-b");
+    expect(written).toEqual([]);
+  });
+
+  it("rolls back untouched old overflow parts if a concurrent fresh sign-in arrives mid-write before the main item", async () => {
+    movedHome(["mid-race"]);
+    keychain.set(oldName("mid-race"), login("old"));
+    keychain.set(`${oldName("mid-race")}-overflow-a`, "old-part-a");
+    keychain.set(`${oldName("mid-race")}-overflow-b`, "old-part-b");
+    // Simulate a concurrent fresh sign-in (writing a fresh main item + fresh -overflow-b,
+    // without touching -overflow-a) arriving right after carry wrote -overflow-a.
+    onReadService = (service) => {
+      if (service !== `${oldName("mid-race")}-overflow-b`) return;
+      keychain.set(newName("mid-race"), login("fresh-mid-write"));
+      keychain.set(`${newName("mid-race")}-overflow-b`, "fresh-part-b");
+      onReadService = null;
+    };
+
+    await start();
+
+    expect(keychain.get(newName("mid-race"))).toBe(login("fresh-mid-write"));
+    // Fresh sign-in's -overflow-b survives untouched, and carry's old -overflow-a was rolled back.
+    expect(keychain.get(`${newName("mid-race")}-overflow-b`)).toBe("fresh-part-b");
+    expect(keychain.has(`${newName("mid-race")}-overflow-a`)).toBe(false);
   });
 
   it("tries again at the next start when the Keychain did not answer", async () => {

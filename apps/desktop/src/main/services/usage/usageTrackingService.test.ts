@@ -29,7 +29,10 @@ const mockState = vi.hoisted(() => ({
   resolveCodexExecutable: vi.fn(),
   ptySpawn: vi.fn(),
   securityExitCode: 44,
+  securitySecretExitCode: null as number | null,
   keychainUnlockState: "unlocked" as "unlocked" | "locked" | "unreadable",
+  securityCalls: [] as string[][],
+  osascriptCalls: 0,
 }));
 
 const requireForTest = createRequire(path.join(process.cwd(), "usage-test.cjs"));
@@ -42,7 +45,12 @@ vi.mock("node:child_process", async () => {
       // file login is used), or a test-configured code (e.g. 0 = metadata present,
       // 36 = unreadable). No pid, so the reaper signals no real process group.
       if (args[0] === "/usr/bin/security") {
-        const code = mockState.securityExitCode;
+        const argv = Array.isArray(args[1]) ? (args[1] as string[]) : [];
+        mockState.securityCalls.push(argv);
+        const isSecretRead = argv.includes("-w");
+        const code = isSecretRead && mockState.securitySecretExitCode !== null
+          ? mockState.securitySecretExitCode
+          : mockState.securityExitCode;
         const stream = () => Object.assign(new EventEmitter(), { destroy: () => undefined });
         const child = Object.assign(new EventEmitter(), { stdout: stream(), stderr: stream(), pid: undefined, kill: () => true });
         queueMicrotask(() => {
@@ -52,6 +60,7 @@ vi.mock("node:child_process", async () => {
         return child;
       }
       if (args[0] === "/usr/bin/osascript") {
+        mockState.osascriptCalls += 1;
         const verdict = mockState.keychainUnlockState;
         const stdout = Object.assign(new EventEmitter(), { destroy: () => undefined });
         const stderr = Object.assign(new EventEmitter(), { destroy: () => undefined });
@@ -7516,11 +7525,179 @@ describe("per-account quota attribution", () => {
     }
   });
 
-  it("never turns usage exhaustion (429) or an unreadable Keychain into a confirmed signed_out state", async () => {
+  it("never turns usage exhaustion (429), a locked Keychain, or a failed Keychain secret read into a confirmed signed_out or unauthed state", async () => {
     vi.stubEnv("ADE_USAGE_FORCE_POLL", "1");
     vi.stubEnv("CLAUDE_CODE_EXECUTABLE_PATH", "/fake/claude");
     writeClaudeAccount(workHome, "work@example.com");
     const realPlatform = process.platform;
+    const work: ProviderInstance = {
+      ...workInstance(),
+      provider: "claude",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      signedIn: true,
+      account: { email: "work@example.com" },
+    };
+    const makeService = (instances: ProviderInstance[]) => createUsageTrackingService({
+      logger: logger as never,
+      dependencies: {
+        pollCodexUsage: vi.fn(async () => ({ windows: [] as never[], errors: [] as never[] })),
+        scanClaudeLogs: vi.fn(async () => [] as never[]),
+        scanCodexLogs: vi.fn(async () => [] as never[]),
+        scanCursorLogs: vi.fn(async () => [] as never[]),
+        scanCursorAgentLogs: vi.fn(async () => [] as never[]),
+        scanOpenClawLogs: vi.fn(async () => [] as never[]),
+        scanOpenCodeLogs: vi.fn(async () => [] as never[]),
+        scanDroidLogs: vi.fn(async () => [] as never[]),
+        scanCopilotLogs: vi.fn(async () => [] as never[]),
+        scanGeminiLogs: vi.fn(async () => [] as never[]),
+        listProviderInstances: (provider) => (provider === "claude" ? instances : []),
+        providerInstanceStore: {
+          getProviderSettings: (provider: string) => ({
+            smartBalance: provider === "claude",
+            autoStartWindows: false,
+          }),
+          list: (provider?: string) => (provider === "claude" ? instances : []),
+        },
+        pollClaudeUsage: (ctx) => _testing.pollClaudeUsage(logger as never, ctx, instances),
+      },
+    });
+    const services: Array<ReturnType<typeof makeService>> = [];
+    try {
+      // 1. Usage exhaustion / rate limit (HTTP 429) on its own service instance:
+      // stays ok with rate-limit notice, never signed_out.
+      writeJson(path.join(workHome, ".credentials.json"), {
+        claudeAiOauth: { accessToken: "valid-token", expiresAt: Date.now() + 60 * 60_000 },
+      });
+      let usageFetchCalls = 0;
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+        if (url.endsWith("/api/oauth/usage")) usageFetchCalls += 1;
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: () => "120" },
+          json: async () => ({}),
+        };
+      }));
+      const rateLimitService = makeService([work]);
+      services.push(rateLimitService);
+      await rateLimitService.forceRefresh({ allowInteractiveAuth: false });
+      expect(usageFetchCalls).toBe(1);
+      let snap = rateLimitService.getUsageSnapshot();
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.notice?.message).toBe("Rate-limited");
+      expect(snap.balanceIssues ?? []).toEqual([]);
+
+      // 2. Locked macOS Keychain (metadata exits 0, SecKeychainGetStatus reports "locked")
+      // on a fresh service instance with no preceding provider backoff: CLI fails with auth,
+      // attribute + unlock probe run, and neither signed_out nor unauthed is recorded.
+      _testing.resetAccountRateLimitsForTest();
+      clearClaudeCredentialCache();
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      mockState.securityExitCode = 0;
+      mockState.securitySecretExitCode = null;
+      mockState.keychainUnlockState = "locked";
+      mockState.securityCalls = [];
+      mockState.osascriptCalls = 0;
+      writeJson(path.join(workHome, ".credentials.json"), {
+        claudeAiOauth: { accessToken: "expired-token", refreshToken: "ref", expiresAt: Date.now() - 60_000 },
+      });
+      mockState.ptySpawn.mockReset();
+      mockState.ptySpawn.mockImplementation(() => {
+        throw new Error("Claude CLI sign-in is required.");
+      });
+      const lockedService = makeService([work]);
+      services.push(lockedService);
+      await lockedService.forceRefresh({ allowInteractiveAuth: true });
+      expect(mockState.ptySpawn).toHaveBeenCalledTimes(1);
+      expect(mockState.securityCalls.some((argv) => !argv.includes("-w"))).toBe(true);
+      expect(mockState.osascriptCalls).toBeGreaterThanOrEqual(1);
+      snap = lockedService.getUsageSnapshot();
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
+      expect(snap.providerStatus?.claude?.state).not.toBe("unauthed");
+      expect(snap.balanceIssues ?? []).toEqual([]);
+
+      // 3. Attributes-readable & unlocked Keychain whose secret read (-w) fails (exit 36)
+      // while a stale expired `.credentials.json` exists: CLI auth error must NOT mark signed_out
+      // or publish `unauthed`.
+      _testing.resetAccountRateLimitsForTest();
+      clearClaudeCredentialCache();
+      mockState.securityExitCode = 0;
+      mockState.securitySecretExitCode = 36;
+      mockState.keychainUnlockState = "unlocked";
+      mockState.ptySpawn.mockReset();
+      mockState.ptySpawn.mockImplementation(() => {
+        throw new Error("Claude CLI sign-in is required.");
+      });
+      const secretFailService = makeService([work]);
+      services.push(secretFailService);
+      await secretFailService.forceRefresh({ allowInteractiveAuth: true });
+      expect(mockState.ptySpawn).toHaveBeenCalledTimes(1);
+      snap = secretFailService.getUsageSnapshot();
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
+      expect(snap.providerStatus?.claude?.state).not.toBe("unauthed");
+      expect(snap.balanceIssues ?? []).toEqual([]);
+
+      // 4. Default account with unreadable Keychain and no file login on user refresh:
+      // CLI auth error must stay inconclusive instead of publishing `unauthed`.
+      _testing.resetAccountRateLimitsForTest();
+      clearClaudeCredentialCache();
+      mockState.securityExitCode = 36;
+      mockState.securitySecretExitCode = 36;
+      mockState.ptySpawn.mockReset();
+      mockState.ptySpawn.mockImplementation(() => {
+        throw new Error("Claude CLI sign-in is required.");
+      });
+      const def: ProviderInstance = {
+        ...defaultInstance(),
+        provider: "claude",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        signedIn: true,
+        account: { email: "default@example.com" },
+      };
+      const unreadableDefaultService = makeService([def]);
+      services.push(unreadableDefaultService);
+      await unreadableDefaultService.forceRefresh({ allowInteractiveAuth: true });
+      expect(mockState.ptySpawn).toHaveBeenCalledTimes(1);
+      snap = unreadableDefaultService.getUsageSnapshot();
+      expect(snap.accounts?.find((a) => a.id === "claude:claude")?.login).not.toBe("signed_out");
+      expect(snap.providerStatus?.claude?.state).not.toBe("unauthed");
+      expect(snap.balanceIssues ?? []).toEqual([]);
+    } finally {
+      Object.defineProperty(process, "platform", { value: realPlatform });
+      mockState.securityExitCode = 44;
+      mockState.securitySecretExitCode = null;
+      mockState.keychainUnlockState = "unlocked";
+      mockState.securityCalls = [];
+      mockState.osascriptCalls = 0;
+      _testing.resetAccountRateLimitsForTest();
+      clearClaudeCredentialCache();
+      for (const s of services) s.dispose();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not let an in-flight Claude usage response started before reportProviderAccountAuthFailure clear signed_out", async () => {
+    vi.stubEnv("ADE_USAGE_FORCE_POLL", "1");
+    writeClaudeAccount(workHome, "work@example.com");
+    writeJson(path.join(workHome, ".credentials.json"), {
+      claudeAiOauth: { accessToken: "live-token", expiresAt: Date.now() + 60 * 60_000 },
+    });
+    let resolveFirstFetch!: () => void;
+    let usageFetchCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/api/oauth/usage")) {
+        usageFetchCalls += 1;
+        if (usageFetchCalls === 1) {
+          await new Promise<void>((resolve) => { resolveFirstFetch = resolve; });
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => claudeUsageBody(25),
+      };
+    }));
     const work: ProviderInstance = {
       ...workInstance(),
       provider: "claude",
@@ -7553,42 +7730,25 @@ describe("per-account quota attribution", () => {
       },
     });
     try {
-      // 1. Usage exhaustion / rate limit (HTTP 429): stays ok with rate-limit notice, never signed_out.
-      writeJson(path.join(workHome, ".credentials.json"), {
-        claudeAiOauth: { accessToken: "valid-token", expiresAt: Date.now() + 60 * 60_000 },
-      });
-      vi.stubGlobal("fetch", vi.fn(async () => ({
-        ok: false,
-        status: 429,
-        headers: { get: () => "120" },
-        json: async () => ({}),
-      })));
-      await service.forceRefresh({ allowInteractiveAuth: false });
-      let snap = service.getUsageSnapshot();
-      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
-      expect(snap.balanceIssues ?? []).toEqual([]);
+      const inFlightPoll = service.forceRefresh({ allowInteractiveAuth: false });
+      // Wait until usage fetch #1 is actually in flight.
+      await vi.waitFor(() => expect(usageFetchCalls).toBe(1));
 
-      // 2. Locked macOS Keychain (metadata exits 0, SecKeychainGetStatus reports "locked")
-      // during CLI auth fallback: must NOT mark signed_out.
-      _testing.resetAccountRateLimitsForTest();
-      clearClaudeCredentialCache();
-      Object.defineProperty(process, "platform", { value: "darwin" });
-      mockState.securityExitCode = 0;
-      mockState.keychainUnlockState = "locked";
-      writeJson(path.join(workHome, ".credentials.json"), {
-        claudeAiOauth: { accessToken: "expired-token", refreshToken: "ref", expiresAt: Date.now() - 60_000 },
-      });
-      mockState.ptySpawn.mockImplementation(() => {
-        throw new Error("Claude CLI sign-in is required.");
-      });
-      await service.forceRefresh({ allowInteractiveAuth: true });
+      // A chat auth failure lands while the earlier usage request is still in flight.
+      reportProviderAccountAuthFailure("claude", "work");
+      resolveFirstFetch();
+      await inFlightPoll;
+
+      // The stale response that began BEFORE the auth failure MUST NOT clear signed_out.
+      let snap = service.getUsageSnapshot();
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+
+      // A new request started AFTER the auth failure that succeeds DOES clear signed_out.
+      await service.forceRefresh({ allowInteractiveAuth: false });
+      expect(usageFetchCalls).toBe(2);
       snap = service.getUsageSnapshot();
-      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
-      expect(snap.balanceIssues ?? []).toEqual([]);
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
     } finally {
-      Object.defineProperty(process, "platform", { value: realPlatform });
-      mockState.securityExitCode = 44;
-      mockState.keychainUnlockState = "unlocked";
       _testing.resetAccountRateLimitsForTest();
       clearClaudeCredentialCache();
       service.dispose();

@@ -489,9 +489,9 @@ export function cacheClaudeCredentials(
  * - `unreadable`: the Keychain read failed, so this read proves nothing.
  */
 export type ClaudeLoginRead =
-  | { state: "ok"; credentials: ClaudeLocalAuthCredentials }
+  | { state: "ok"; credentials: ClaudeLocalAuthCredentials; keychainFailed?: boolean }
   /** `source` says where the expired login was found (the Keychain, or the file). */
-  | { state: "expired"; source?: ClaudeLocalAuthCredentials["source"] }
+  | { state: "expired"; source?: ClaudeLocalAuthCredentials["source"]; keychainFailed?: boolean }
   | { state: "signed_out" }
   | { state: "unreadable" };
 
@@ -527,13 +527,20 @@ export async function readClaudeLogin(
 
   if (!isClaudeTokenExpiredOrExpiring(creds)) {
     cacheClaudeCredentials(creds, options.configHome);
-    return { state: "ok", credentials: creds };
+    return { state: "ok", credentials: creds, ...(keychainFailed ? { keychainFailed: true } : {}) };
   }
   claudeCacheEntry(cacheKey).credentials = null;
-  // Without a refresh token the CLI cannot renew it either.
-  return creds.refreshToken
-    ? { state: "expired", ...(creds.source ? { source: creds.source } : {}) }
-    : { state: "signed_out" };
+  // Without a refresh token the CLI cannot renew it either — unless the
+  // Keychain secret read itself failed, in which case the file fallback is
+  // inconclusive rather than a confirmed sign-out.
+  if (!creds.refreshToken) {
+    return keychainFailed ? { state: "unreadable" } : { state: "signed_out" };
+  }
+  return {
+    state: "expired",
+    ...(creds.source ? { source: creds.source } : {}),
+    ...(keychainFailed ? { keychainFailed: true } : {}),
+  };
 }
 
 /**

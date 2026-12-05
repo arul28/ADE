@@ -8,7 +8,7 @@ import {
   claudeKeychainServiceName,
 } from "../../../../desktop/src/main/services/ai/providerCredentialSources";
 import { decodeKeychainSecret } from "../../../../desktop/src/main/services/providerLogins/providerLoginKeychain";
-import { carryClaudeKeychainLogins } from "./claudeKeychainCarry";
+import { carryClaudeKeychainLogins, parseSecurityGenericPasswordStderr } from "./claudeKeychainCarry";
 
 const isMac = process.platform === "darwin";
 
@@ -61,6 +61,15 @@ function readItem(keychainPath: string, service: string, account: string): Buffe
   if (res.status === 44) return null;
   expect(res.status).toBe(0);
   return Buffer.from(res.stdout);
+}
+
+function readItemGStderr(keychainPath: string, service: string, account: string): string | null {
+  const res = spawnSync("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-g", keychainPath], {
+    maxBuffer: 1024 * 1024,
+  });
+  if (res.status === 44) return null;
+  expect(res.status).toBe(0);
+  return Buffer.from(res.stderr).toString("utf8");
 }
 
 describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychain)", () => {
@@ -135,8 +144,14 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
     const overflowHex = carriedOverflow!.toString("utf8").trim();
     expect(Buffer.from(overflowHex, "hex").toString("utf8")).toBe(longOverflow.toString("utf8"));
 
-    const carriedHexTextOverflow = readItem(keychainPath, `${newSvc("long-fresh")}-overflow-b`, account);
-    expect(carriedHexTextOverflow?.toString("utf8").trim()).toBe("deadbeef");
+    // Use unambiguous `-g` output: `security -w` prints both 8 ASCII bytes "deadbeef"
+    // and 4 binary bytes 0xDEADBEEF as "deadbeef", whereas `-g` prints `password: "deadbeef"`
+    // only for the exact 8 ASCII bytes (vs `password: 0xDEADBEEF  "..."` for binary).
+    const carriedHexTextStderr = readItemGStderr(keychainPath, `${newSvc("long-fresh")}-overflow-b`, account);
+    expect(carriedHexTextStderr).toContain('password: "deadbeef"');
+    const carriedHexTextBytes = parseSecurityGenericPasswordStderr(Buffer.from(carriedHexTextStderr!, "utf8"));
+    expect(carriedHexTextBytes).toEqual(asciiHexOverflow);
+    expect(carriedHexTextBytes?.length).toBe(8);
 
     const repairedMain = readItem(keychainPath, newSvc("truncated-repair"), account);
     expect(repairedMain).not.toBeNull();

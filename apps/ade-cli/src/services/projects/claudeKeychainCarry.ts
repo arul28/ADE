@@ -174,7 +174,7 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     if (result.status === 0 || result.status === NOT_FOUND_EXIT) return;
     throw new KeychainDidNotAnswer();
   };
-  const add = (service: string, account: string, secret: Buffer): void => {
+  const tryAdd = (service: string, account: string, secret: Buffer): boolean => {
     const payload = JSON.stringify({
       service,
       account,
@@ -182,27 +182,40 @@ function keychainForRun(deadline: number, keychainPath?: string) {
       ...(keychainPath ? { keychain: keychainPath } : {}),
     });
     const result = call(OSASCRIPT, ["-l", "JavaScript", "-e", JXA_ADD_KEYCHAIN_ITEM], payload);
-    if (result.status !== 0) throw new KeychainDidNotAnswer();
+    return result.status === 0;
+  };
+  const add = (service: string, account: string, secret: Buffer): void => {
+    if (!tryAdd(service, account, secret)) throw new KeychainDidNotAnswer();
   };
   const writeAndVerifyJson = (
     service: string,
     account: string,
     secret: Buffer,
-    options: { replace?: boolean; expectedBrokenRaw?: Buffer } = {},
+    options: { replace?: boolean; expectedBrokenRaw?: Buffer; mainStillExpected?: () => boolean } = {},
   ): boolean => {
+    if (options.mainStillExpected && !options.mainStillExpected()) return false;
+    const currentRaw = read(service, account);
     if (options.replace) {
       // Re-verify immediately before deleting so a concurrent sign-in under
       // the new name is never removed. (macOS legacy Keychain items created by
       // v1 `security -i` trust only `/usr/bin/security` in their ACL, so
       // `SecItemUpdate` from JXA cannot overwrite them non-interactively.)
-      const currentRaw = read(service, account);
       if (currentRaw !== null) {
         if (options.expectedBrokenRaw && Buffer.compare(currentRaw, options.expectedBrokenRaw) !== 0) return false;
         if (decodeKeychainSecret(currentRaw) !== null) return false;
         remove(service, account);
       }
+    } else if (currentRaw !== null) {
+      // A fresh login arrived under the new name before we wrote to it.
+      return false;
     }
-    add(service, account, secret);
+    if (!tryAdd(service, account, secret)) {
+      // If a concurrent sign-in won the race into `SecItemAdd`, abort cleanly
+      // without failing the carry run or touching the newer login.
+      const racedRaw = read(service, account);
+      if (racedRaw !== null) return false;
+      throw new KeychainDidNotAnswer();
+    }
     const verifyRaw = read(service, account);
     const verifyDecoded = verifyRaw ? decodeKeychainSecret(verifyRaw) : null;
     if (!verifyDecoded || Buffer.compare(verifyDecoded, secret) !== 0) {
@@ -214,23 +227,32 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     service: string,
     account: string,
     secret: Buffer,
-    options: { replace?: boolean; expectedRaw?: Buffer } = {},
+    options: { replace?: boolean; expectedRaw?: Buffer; mainStillExpected?: () => boolean } = {},
   ): boolean => {
+    if (options.mainStillExpected && !options.mainStillExpected()) return false;
+    const currentRaw = readRaw(service, account);
     if (options.replace) {
-      const currentRaw = readRaw(service, account);
       if (currentRaw !== null) {
         if (options.expectedRaw && Buffer.compare(currentRaw, options.expectedRaw) !== 0) return false;
+        if (options.mainStillExpected && !options.mainStillExpected()) return false;
         remove(service, account);
       }
+    } else if (currentRaw !== null) {
+      return false;
     }
-    add(service, account, secret);
+    if (!tryAdd(service, account, secret)) {
+      if (options.mainStillExpected && !options.mainStillExpected()) return false;
+      const racedRaw = readRaw(service, account);
+      if (racedRaw !== null) return false;
+      throw new KeychainDidNotAnswer();
+    }
     const verifyRaw = readRaw(service, account);
     if (verifyRaw === null || Buffer.compare(verifyRaw, secret) !== 0) {
       throw new KeychainDidNotAnswer();
     }
     return true;
   };
-  return { read, readRaw, remove, writeAndVerifyJson, writeAndVerifyRaw };
+  return { read, readRaw, remove, add, writeAndVerifyJson, writeAndVerifyRaw };
 }
 
 /**
@@ -243,8 +265,10 @@ function keychainForRun(deadline: number, keychainPath?: string) {
 export function parseSecurityGenericPasswordStderr(stderr: Buffer): Buffer | null {
   const lines = stderr.toString("utf8").split(/\r?\n/);
   for (const line of lines) {
+    if (line === "password:") return Buffer.alloc(0);
     if (!line.startsWith("password: ")) continue;
     const value = line.slice("password: ".length);
+    if (value === "" || value === '""') return Buffer.alloc(0);
     if (value.startsWith("0x")) {
       const match = /^0x([0-9a-fA-F]*)(?:\s|$)/.exec(value);
       if (!match || match[1]!.length % 2 !== 0) return null;
@@ -258,27 +282,65 @@ export function parseSecurityGenericPasswordStderr(stderr: Buffer): Buffer | nul
   return null;
 }
 
+type WrittenOverflowSlot = {
+  service: string;
+  previous: Buffer | null;
+  written: Buffer;
+};
+
+/**
+ * Reverts overflow slots written by an aborted carry/repair, touching a slot
+ * ONLY when it still holds the exact bytes we wrote (so bytes written by a
+ * concurrent fresh sign-in are always preserved).
+ */
+function rollbackOverflowSlots(
+  keychain: ReturnType<typeof keychainForRun>,
+  account: string,
+  writtenSlots: readonly WrittenOverflowSlot[],
+): void {
+  for (let i = writtenSlots.length - 1; i >= 0; i -= 1) {
+    const slot = writtenSlots[i]!;
+    const current = keychain.readRaw(slot.service, account);
+    if (current === null || Buffer.compare(current, slot.written) !== 0) continue;
+    keychain.remove(slot.service, account);
+    if (slot.previous !== null) keychain.add(slot.service, account, slot.previous);
+  }
+}
+
 function copyOverflowSlots(
   keychain: ReturnType<typeof keychainForRun>,
   oldService: string,
   newService: string,
   account: string,
-): boolean {
-  let wroteAny = false;
+  mainStillExpected: () => boolean,
+): { wroteAny: boolean; aborted: boolean; writtenSlots: WrittenOverflowSlot[] } {
+  const writtenSlots: WrittenOverflowSlot[] = [];
   for (const slot of OVERFLOW_SLOTS) {
     const expected = keychain.readRaw(`${oldService}-overflow-${slot}`, account);
     if (expected === null) continue;
+    if (!mainStillExpected()) {
+      rollbackOverflowSlots(keychain, account, writtenSlots);
+      return { wroteAny: false, aborted: true, writtenSlots: [] };
+    }
     const to = `${newService}-overflow-${slot}`;
     const existingOverflow = keychain.readRaw(to, account);
     if (existingOverflow !== null && Buffer.compare(existingOverflow, expected) === 0) continue;
-    if (keychain.writeAndVerifyRaw(to, account, expected, {
+    const wrote = keychain.writeAndVerifyRaw(to, account, expected, {
       replace: existingOverflow !== null,
       ...(existingOverflow !== null ? { expectedRaw: existingOverflow } : {}),
-    })) {
-      wroteAny = true;
+      mainStillExpected,
+    });
+    if (!wrote) {
+      rollbackOverflowSlots(keychain, account, writtenSlots);
+      return { wroteAny: false, aborted: true, writtenSlots: [] };
     }
+    writtenSlots.push({ service: to, previous: existingOverflow, written: expected });
   }
-  return wroteAny;
+  if (writtenSlots.length > 0 && !mainStillExpected()) {
+    rollbackOverflowSlots(keychain, account, writtenSlots);
+    return { wroteAny: false, aborted: true, writtenSlots: [] };
+  }
+  return { wroteAny: writtenSlots.length > 0, aborted: false, writtenSlots };
 }
 
 /** True when a decoded Claude Keychain JSON object directly carries an OAuth access token. */
@@ -338,7 +400,13 @@ export function carryClaudeKeychainLogins(
       // overflow slots when the new main item is an exact copy of the old one.
       if (existingNewDecoded) {
         if (Buffer.compare(existingNewDecoded, oldSecret) !== 0) continue;
-        if (copyOverflowSlots(keychain, oldService, newService, account)) {
+        const mainStillMatchesOld = (): boolean => {
+          const current = keychain.read(newService, account);
+          const decoded = current ? decodeKeychainSecret(current) : null;
+          return decoded !== null && Buffer.compare(decoded, oldSecret) === 0;
+        };
+        const overflow = copyOverflowSlots(keychain, oldService, newService, account, mainStillMatchesOld);
+        if (!overflow.aborted && overflow.wroteAny) {
           result.carried += 1;
           result.repaired += 1;
         }
@@ -347,17 +415,30 @@ export function carryClaudeKeychainLogins(
 
       // Either the new item is missing, or it exists but is truncated/unreadable
       // (e.g. cut off by the v1 `security -i` line limit). Copy/repair overflow
-      // items first so a reader never sees a pointer with missing parts.
+      // items first so a reader never sees a pointer with missing parts — while
+      // re-checking the main item before every write and rolling back untouched
+      // old overflow bytes if a fresh sign-in arrives mid-write.
       const replacingBroken = existingNewRaw !== null;
-      copyOverflowSlots(keychain, oldService, newService, account);
+      const mainStillExpected = (): boolean => {
+        const current = keychain.read(newService, account);
+        if (!replacingBroken) return current === null;
+        return current !== null
+          && Buffer.compare(current, existingNewRaw!) === 0
+          && decodeKeychainSecret(current) === null;
+      };
+      const overflow = copyOverflowSlots(keychain, oldService, newService, account, mainStillExpected);
+      if (overflow.aborted) continue;
       const wrote = keychain.writeAndVerifyJson(newService, account, oldSecret, {
         replace: replacingBroken,
         ...(existingNewRaw !== null ? { expectedBrokenRaw: existingNewRaw } : {}),
+        mainStillExpected,
       });
-      if (wrote) {
-        result.carried += 1;
-        if (replacingBroken) result.repaired += 1;
+      if (!wrote) {
+        rollbackOverflowSlots(keychain, account, overflow.writtenSlots);
+        continue;
       }
+      result.carried += 1;
+      if (replacingBroken) result.repaired += 1;
     }
   } catch (error) {
     if (!(error instanceof KeychainDidNotAnswer)) throw error;

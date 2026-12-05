@@ -170,7 +170,36 @@ describe("readClaudeLogin", () => {
     await expect(readClaudeLogin()).resolves.toEqual({
       state: "ok",
       credentials: expect.objectContaining({ accessToken: "file-access", source: "claude-credentials-file" }),
+      keychainFailed: true,
     });
+  });
+
+  it("carries keychainFailed on expired file fallback and returns unreadable when expired file lacks refreshToken", async () => {
+    setPlatform("darwin");
+    mockState.spawn.mockImplementation(() => fakeSecurityChild("", 1));
+    vi.spyOn(fs.promises, "readFile").mockResolvedValueOnce(JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "stale-access",
+        refreshToken: "stale-refresh",
+        expiresAt: Date.now() - 60_000,
+      },
+    }));
+
+    await expect(readClaudeLogin()).resolves.toEqual({
+      state: "expired",
+      source: "claude-credentials-file",
+      keychainFailed: true,
+    });
+
+    clearClaudeCredentialCache();
+    vi.spyOn(fs.promises, "readFile").mockResolvedValueOnce(JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "stale-access-no-refresh",
+        expiresAt: Date.now() - 60_000,
+      },
+    }));
+
+    await expect(readClaudeLogin()).resolves.toEqual({ state: "unreadable" });
   });
 
   it("lets background polls reuse credentials cached from a Keychain read", async () => {
