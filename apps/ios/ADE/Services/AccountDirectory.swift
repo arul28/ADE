@@ -29,10 +29,18 @@ final class AccountConditionalETagCache: @unchecked Sendable {
     let data: Data
   }
 
+  struct ConditionalLookup: Sendable {
+    let subject: String
+    let url: String
+    let epoch: UInt64
+    let cached: Entry?
+  }
+
   static let shared = AccountConditionalETagCache()
 
   private let lock = NSLock()
   private let maxEntries: Int
+  private var clearEpoch: UInt64 = 0
   private var entries: [String: Entry] = [:]
   private var order: [String] = []
 
@@ -64,29 +72,52 @@ final class AccountConditionalETagCache: @unchecked Sendable {
     "\(subject)\u{0}\(url)"
   }
 
+  func currentEpoch() -> UInt64 {
+    lock.withLock { clearEpoch }
+  }
+
   func lookup(subject: String, url: String) -> Entry? {
     let key = Self.cacheKey(subject: subject, url: url)
     return lock.withLock { entries[key] }
   }
 
-  func store(subject: String, url: String, etag: String, data: Data) {
-    let trimmed = etag.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    let key = Self.cacheKey(subject: subject, url: url)
-    lock.withLock {
-      entries[key] = Entry(etag: trimmed, data: data)
-      order.removeAll { $0 == key }
-      order.append(key)
-      while order.count > maxEntries {
-        let oldest = order.removeFirst()
-        entries.removeValue(forKey: oldest)
-      }
+  /// Captures the subject, epoch, and any cached entry BEFORE awaiting the
+  /// network call, attaching `If-None-Match` when a cached ETag exists.
+  func prepare(request: inout URLRequest, bearerToken: String, enabled: Bool) -> ConditionalLookup? {
+    guard enabled,
+          request.httpMethod?.uppercased() == "GET",
+          let urlKey = request.url?.absoluteString,
+          let subject = Self.jwtSubjectScope(from: bearerToken)
+    else { return nil }
+    let key = Self.cacheKey(subject: subject, url: urlKey)
+    let (epoch, cached) = lock.withLock { (clearEpoch, entries[key]) }
+    if let cached {
+      request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match")
     }
+    return ConditionalLookup(subject: subject, url: urlKey, epoch: epoch, cached: cached)
   }
 
-  func touch(subject: String, url: String, entry: Entry) {
+  func recordNotModified(_ lookup: ConditionalLookup?) -> Data? {
+    guard let lookup, let cached = lookup.cached else { return nil }
+    touch(subject: lookup.subject, url: lookup.url, entry: cached, expectedEpoch: lookup.epoch)
+    return cached.data
+  }
+
+  func recordSuccess(http: HTTPURLResponse, data: Data, lookup: ConditionalLookup?) {
+    guard let lookup, let etag = http.value(forHTTPHeaderField: "ETag") else { return }
+    store(subject: lookup.subject, url: lookup.url, etag: etag, data: data, expectedEpoch: lookup.epoch)
+  }
+
+  func store(subject: String, url: String, etag: String, data: Data, expectedEpoch: UInt64? = nil) {
+    let trimmed = etag.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    touch(subject: subject, url: url, entry: Entry(etag: trimmed, data: data), expectedEpoch: expectedEpoch)
+  }
+
+  func touch(subject: String, url: String, entry: Entry, expectedEpoch: UInt64? = nil) {
     let key = Self.cacheKey(subject: subject, url: url)
     lock.withLock {
+      if let expectedEpoch, expectedEpoch != clearEpoch { return }
       entries[key] = entry
       order.removeAll { $0 == key }
       order.append(key)
@@ -99,6 +130,7 @@ final class AccountConditionalETagCache: @unchecked Sendable {
 
   func removeAll() {
     lock.withLock {
+      clearEpoch &+= 1
       entries.removeAll(keepingCapacity: false)
       order.removeAll(keepingCapacity: false)
     }
@@ -817,26 +849,22 @@ struct AccountDirectoryClient {
   ) async throws -> AccountMachineList {
     let correlationID = UUID().uuidString.lowercased()
     let url = baseURL.appendingPathComponent("account/machines")
-    let urlKey = url.absoluteString
 
     func request(using accessToken: String) async throws -> (
       data: Data,
       http: HTTPURLResponse,
-      subject: String?,
-      cached: AccountConditionalETagCache.Entry?
+      conditionalLookup: AccountConditionalETagCache.ConditionalLookup?
     ) {
-      let subject = AccountConditionalETagCache.jwtSubjectScope(from: accessToken)
-      // Capture cached entry before awaiting network so mid-flight LRU eviction
-      // cannot turn a 304 Not Modified response into an error.
-      let cached = subject.flatMap { AccountConditionalETagCache.shared.lookup(subject: $0, url: urlKey) }
       var request = URLRequest(url: url)
       request.httpMethod = "GET"
       request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue(correlationID, forHTTPHeaderField: "X-ADE-Correlation-ID")
-      if let cached {
-        request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match")
-      }
+      let conditionalLookup = AccountConditionalETagCache.shared.prepare(
+        request: &request,
+        bearerToken: accessToken,
+        enabled: true
+      )
       request.timeoutInterval = 12
       request.cachePolicy = .reloadIgnoringLocalCacheData
 
@@ -851,7 +879,7 @@ struct AccountDirectoryClient {
       guard let http = response as? HTTPURLResponse else {
         throw DirectoryError.transport("The directory returned an unexpected response.")
       }
-      return (data, http, subject, cached)
+      return (data, http, conditionalLookup)
     }
 
     var attempt = try await request(using: token)
@@ -865,11 +893,10 @@ struct AccountDirectoryClient {
     let payloadData: Data
     switch attempt.http.statusCode {
     case 304:
-      guard let subject = attempt.subject, let cached = attempt.cached else {
+      guard let cachedData = AccountConditionalETagCache.shared.recordNotModified(attempt.conditionalLookup) else {
         throw DirectoryError.server(304)
       }
-      AccountConditionalETagCache.shared.touch(subject: subject, url: urlKey, entry: cached)
-      payloadData = cached.data
+      payloadData = cachedData
     case 200:
       payloadData = attempt.data
     case 401, 403:
@@ -880,10 +907,12 @@ struct AccountDirectoryClient {
 
     do {
       let decoded = try JSONDecoder().decode(AccountMachinesResponse.self, from: payloadData)
-      if attempt.http.statusCode == 200,
-         let subject = attempt.subject,
-         let etag = attempt.http.value(forHTTPHeaderField: "ETag") {
-        AccountConditionalETagCache.shared.store(subject: subject, url: urlKey, etag: etag, data: payloadData)
+      if attempt.http.statusCode == 200 {
+        AccountConditionalETagCache.shared.recordSuccess(
+          http: attempt.http,
+          data: payloadData,
+          lookup: attempt.conditionalLookup
+        )
       }
       return AccountMachineList(
         machines: decoded.machines,
@@ -1519,25 +1548,21 @@ struct AccountAttentionRelayClient {
     timeoutInterval: TimeInterval = 12,
     conditional: Bool = false
   ) async throws -> Data {
-    let urlKey = url.absoluteString
     func request(using accessToken: String) async throws -> (
       data: Data,
       response: HTTPURLResponse,
-      subject: String?,
-      cached: AccountConditionalETagCache.Entry?
+      conditionalLookup: AccountConditionalETagCache.ConditionalLookup?
     ) {
-      let subject = conditional && method == "GET"
-        ? AccountConditionalETagCache.jwtSubjectScope(from: accessToken)
-        : nil
-      let cached = subject.flatMap { AccountConditionalETagCache.shared.lookup(subject: $0, url: urlKey) }
       var request = URLRequest(url: url)
       request.httpMethod = method
       request.httpBody = body
       request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
       request.setValue("application/json", forHTTPHeaderField: "Accept")
-      if let cached {
-        request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match")
-      }
+      let conditionalLookup = AccountConditionalETagCache.shared.prepare(
+        request: &request,
+        bearerToken: accessToken,
+        enabled: conditional
+      )
       if body != nil {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       }
@@ -1549,7 +1574,7 @@ struct AccountAttentionRelayClient {
         guard let http = response as? HTTPURLResponse else {
           throw RelayError.transport
         }
-        return (data, http, subject, cached)
+        return (data, http, conditionalLookup)
       } catch let error as RelayError {
         throw error
       } catch {
@@ -1567,16 +1592,16 @@ struct AccountAttentionRelayClient {
     }
     switch attempt.response.statusCode {
     case 304:
-      guard let subject = attempt.subject, let cached = attempt.cached else {
+      guard let cachedData = AccountConditionalETagCache.shared.recordNotModified(attempt.conditionalLookup) else {
         throw RelayError.server(304)
       }
-      AccountConditionalETagCache.shared.touch(subject: subject, url: urlKey, entry: cached)
-      return cached.data
+      return cachedData
     case 200..<300:
-      if let subject = attempt.subject,
-         let etag = attempt.response.value(forHTTPHeaderField: "ETag") {
-        AccountConditionalETagCache.shared.store(subject: subject, url: urlKey, etag: etag, data: attempt.data)
-      }
+      AccountConditionalETagCache.shared.recordSuccess(
+        http: attempt.response,
+        data: attempt.data,
+        lookup: attempt.conditionalLookup
+      )
       return attempt.data
     case 401, 403: throw RelayError.unauthorized
     case 409: throw RelayError.staleOwnership

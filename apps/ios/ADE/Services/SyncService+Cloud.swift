@@ -1079,7 +1079,7 @@ extension SyncService {
     if !force, let at = latestMark, Date().timeIntervalSince(at) < Self.cloudServerReadFloor { return }
     cloudServerReadAt = Date()
     cloudServerReadTask = Task { @MainActor [weak self] in
-      await self?.readCloudServer()
+      await self?.readCloudServer(force: force)
       // A cancelled read (an account change) leaves a newer read in place.
       if !Task.isCancelled {
         self?.cloudServerReadCompletedAt = Date()
@@ -1167,24 +1167,34 @@ extension SyncService {
     ].compactMap { $0 }.max()
   }
 
-  private func readCloudServer() async {
+  private func readCloudServer(force: Bool) async {
     guard let client = await cloudServerClient(),
           let owner = AccountService.shared.currentPairingAuthorization else { return }
     // Lanes deleted after this tick are newer than this read's answer.
     let startTick = cloudLaneDeleteTick
     // The account's state (hours, deleting soon, lanes without a computer)
     // reads beside the computers, on the same trigger.
-    async let accountState: Void = AccountCloudStore.shared.refresh(client: client, owner: owner)
+    let instancesReadStartedAt = Date()
+    async let accountState: Void = AccountCloudStore.shared.refresh(client: client, owner: owner, force: force)
     let instances: [CloudServerInstance]?
-    if let seeded = bootstrappedCloudInstances,
+    if !force,
+       let seeded = bootstrappedCloudInstances,
        let seededAt = bootstrappedCloudInstancesAt,
        Date().timeIntervalSince(seededAt) < 10 {
       instances = seeded
       bootstrappedCloudInstances = nil
       bootstrappedCloudInstancesAt = nil
     } else {
+      if force {
+        bootstrappedCloudInstances = nil
+        bootstrappedCloudInstancesAt = nil
+      }
       do {
         instances = try await client.instances()
+        if let seededAt = bootstrappedCloudInstancesAt, seededAt <= instancesReadStartedAt {
+          bootstrappedCloudInstances = nil
+          bootstrappedCloudInstancesAt = nil
+        }
       } catch CloudServerClient.Failure.noAccess {
         instances = []
       } catch {

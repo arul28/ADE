@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { hostname as osHostname } from "node:os";
 import {
   ACCOUNT_MACHINE_KEY_HEADER,
+  clearAccountDirectoryEtagCache,
   DEFAULT_ADE_ACCOUNT_DIRECTORY_URL,
   DEFAULT_ADE_CLERK_ISSUER,
   DEFAULT_ADE_CLERK_OAUTH_CLIENT_ID,
@@ -3421,6 +3422,7 @@ export function createAccountAuthService(args: {
     // session, so anything still holding one is holding a stale claim about a
     // user who is no longer here.
     pairingGrant = null;
+    clearAccountDirectoryEtagCache();
     persistSession(null, "user_signed_out", "sign_out");
     for (const session of pendingSessions.values()) {
       finishPendingSession(session, "error", `${BRAND.NAME} account sign-in was cancelled.`);

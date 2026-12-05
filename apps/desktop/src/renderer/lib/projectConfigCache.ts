@@ -1,4 +1,5 @@
 import { cacheScopeKey } from "./tabBindingKey";
+import { createPendingSeedMap } from "./pendingSeedMap";
 import { NO_PROJECT_COMPUTER_ONLINE } from "./requirePin";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 import type { OpenProjectBinding } from "../../shared/types/core";
@@ -13,7 +14,7 @@ type CacheEntry = {
 
 const DEFAULT_TTL_MS = 10_000;
 const configCache = new Map<string, CacheEntry>();
-const pendingConfigSeeds = new Map<string, Promise<unknown>>();
+const pendingConfigSeeds = createPendingSeedMap();
 
 function getProjectRootKey(projectRoot: string | null | undefined, pin?: OpenProjectBinding | null): string {
   return projectRoot?.trim() || pin?.rootPath?.trim() || "__no_project__";
@@ -33,16 +34,10 @@ function getCacheKey(projectRoot: string | null | undefined, rawPin?: OpenProjec
 export function registerPendingProjectConfigSeed(args: {
   projectRoot?: string | null;
   pin: OpenProjectBinding | null;
-  pending: Promise<unknown>;
+  pending: Promise<void>;
 }): () => void {
   if (!args.pin) return () => undefined;
-  const key = getCacheKey(args.projectRoot, args.pin);
-  pendingConfigSeeds.set(key, args.pending);
-  return () => {
-    if (pendingConfigSeeds.get(key) === args.pending) {
-      pendingConfigSeeds.delete(key);
-    }
-  };
+  return pendingConfigSeeds.register(getCacheKey(args.projectRoot, args.pin), args.pending);
 }
 
 /** `pin`: the copy whose config to read. Null: none is online, so the read fails. */
@@ -56,26 +51,19 @@ export async function getProjectConfigCached(args: {
   if (!pin) throw new Error(NO_PROJECT_COMPUTER_ONLINE);
   const ttlMs = args?.ttlMs ?? DEFAULT_TTL_MS;
   const key = getCacheKey(args?.projectRoot, args?.pin);
-  const now = Date.now();
 
   if (!args?.force) {
-    const cached = configCache.get(key);
-    if (cached?.value !== undefined && cached.expiresAt > now) {
-      return cached.value;
-    }
-    if (cached?.promise) {
-      return cached.promise;
-    }
-    const pendingSeed = pendingConfigSeeds.get(key);
-    if (pendingSeed) {
-      await pendingSeed.catch(() => undefined);
-      const after = configCache.get(key);
-      if (after?.value !== undefined && after.expiresAt > Date.now()) {
-        return after.value;
-      }
-      if (after?.promise) {
-        return after.promise;
-      }
+    const readFreshOrInFlight = (): Promise<ProjectConfigSnapshot> | ProjectConfigSnapshot | undefined => {
+      const cached = configCache.get(key);
+      if (cached?.value !== undefined && cached.expiresAt > Date.now()) return cached.value;
+      if (cached?.promise) return cached.promise;
+      return undefined;
+    };
+    const immediate = readFreshOrInFlight();
+    if (immediate !== undefined) return immediate;
+    if (await pendingConfigSeeds.waitFor(key)) {
+      const seeded = readFreshOrInFlight();
+      if (seeded !== undefined) return seeded;
     }
   }
 
@@ -99,7 +87,7 @@ export async function getProjectConfigCached(args: {
 
   configCache.set(key, {
     promise,
-    expiresAt: now + ttlMs,
+    expiresAt: Date.now() + ttlMs,
   });
 
   return promise;

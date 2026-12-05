@@ -4,6 +4,7 @@ import type {
   OpenProjectBinding,
 } from "../../shared/types";
 import { cacheScopeKey } from "./tabBindingKey";
+import { createPendingSeedMap } from "./pendingSeedMap";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type CacheEntry = {
@@ -14,7 +15,7 @@ type CacheEntry = {
 
 const DEFAULT_TTL_MS = 5_000;
 const slashCommandCache = new Map<string, CacheEntry>();
-const pendingSlashCommandSeeds = new Map<string, Promise<unknown>>();
+const pendingSlashCommandSeeds = createPendingSeedMap();
 
 function cacheScope(args: AgentChatSlashCommandsArgs): string {
   const projectRoot = args.projectRoot?.trim() || "__active_project__";
@@ -33,16 +34,10 @@ function cacheKey(args: AgentChatSlashCommandsArgs, pin?: OpenProjectBinding | n
 export function registerPendingAgentChatSlashCommandsSeed(
   args: AgentChatSlashCommandsArgs,
   pin: OpenProjectBinding | null,
-  pending: Promise<unknown>,
+  pending: Promise<void>,
 ): () => void {
   if (!pin) return () => undefined;
-  const key = cacheKey(args, pin);
-  pendingSlashCommandSeeds.set(key, pending);
-  return () => {
-    if (pendingSlashCommandSeeds.get(key) === pending) {
-      pendingSlashCommandSeeds.delete(key);
-    }
-  };
+  return pendingSlashCommandSeeds.register(cacheKey(args, pin), pending);
 }
 
 export async function getAgentChatSlashCommandsCached(
@@ -54,25 +49,22 @@ export async function getAgentChatSlashCommandsCached(
   if (!pin) return [];
   const key = cacheKey(args, pin);
   const ttlMs = options?.ttlMs ?? DEFAULT_TTL_MS;
-  const now = Date.now();
-  let cached = slashCommandCache.get(key);
-
-  if (cached?.promise) return cached.promise;
-  if (!options?.force && cached?.value !== undefined && cached.expiresAt > now) {
-    return cached.value;
-  }
-
-  if (!options?.force) {
-    const pendingSeed = pendingSlashCommandSeeds.get(key);
-    if (pendingSeed) {
-      await pendingSeed.catch(() => undefined);
-      cached = slashCommandCache.get(key);
-      if (cached?.promise) return cached.promise;
-      if (cached?.value !== undefined && cached.expiresAt > Date.now()) {
-        return cached.value;
-      }
+  const readFreshOrInFlight = (): Promise<AgentChatSlashCommand[]> | AgentChatSlashCommand[] | undefined => {
+    const entry = slashCommandCache.get(key);
+    if (entry?.promise) return entry.promise;
+    if (!options?.force && entry?.value !== undefined && entry.expiresAt > Date.now()) {
+      return entry.value;
     }
+    return undefined;
+  };
+  const immediate = readFreshOrInFlight();
+  if (immediate !== undefined) return immediate;
+
+  if (!options?.force && await pendingSlashCommandSeeds.waitFor(key)) {
+    const seeded = readFreshOrInFlight();
+    if (seeded !== undefined) return seeded;
   }
+  const cached = slashCommandCache.get(key);
 
   const promise = window.ade.agentChat.slashCommands(args, pin).then((value) => {
     const current = slashCommandCache.get(key);
@@ -94,7 +86,7 @@ export async function getAgentChatSlashCommandsCached(
     // the new one is read.
     value: cached?.value,
     promise,
-    expiresAt: now + ttlMs,
+    expiresAt: Date.now() + ttlMs,
   });
   return promise;
 }

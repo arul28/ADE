@@ -225,7 +225,9 @@ const keptLaneUnsupported = (): Error =>
 
 export function createWebCloudNamespace(
   infra: Pick<AdapterInfra, "client" | "commands">,
-  accountClient: CloudBillingAccountClient & WebCloudApiHost,
+  accountClient: CloudBillingAccountClient
+    & WebCloudApiHost
+    & Partial<Pick<BrowserAccountClient, "applyBootstrapMachines" | "captureSessionLease" | "directoryMachinesEpoch">>,
 ): NonNullable<Window["ade"]["cloud"]> {
   const { client, commands } = infra;
   const billing = createWebCloudBilling(accountClient);
@@ -304,41 +306,55 @@ export function createWebCloudNamespace(
    */
   const accountOnly = async (): Promise<CloudMachinesResult> => {
     const api = webAccountCloudApi(accountClient);
-    const bootstrap = api && typeof api.bootstrap === "function"
-      ? await api.bootstrap({ includeInstances: true }).catch(() => null)
-      : null;
-    if (bootstrap?.account) {
-      if (bootstrap.machines && "applyBootstrapMachines" in accountClient && typeof accountClient.applyBootstrapMachines === "function") {
-        void accountClient.applyBootstrapMachines(bootstrap.machines).catch(() => undefined);
+    const bootstrapLease = accountClient.captureSessionLease?.() ?? null;
+    const machinesEpochAtStart = accountClient.directoryMachinesEpoch?.();
+    let bootstrap: Awaited<ReturnType<NonNullable<CloudApiClient["bootstrap"]>>> | null = null;
+    if (api && typeof api.bootstrap === "function") {
+      try {
+        bootstrap = await api.bootstrap({ includeInstances: true });
+      } catch (error) {
+        // 404 (older Worker) already returns null from api.bootstrap(). Any thrown
+        // error is a real transport/server failure: report it and avoid doubling
+        // outage waits by re-running the legacy calls after a timeout/network drop.
+        forwardSignalToSentry(
+          "web.cloud_bootstrap_failed",
+          { code: error instanceof CloudApiError ? error.code : null, status: error instanceof CloudApiError ? error.status : null },
+          "cloud_bootstrap_failed",
+          "info",
+        );
+        if (error instanceof CloudApiError && (error.code === "timeout" || error.code === "network")) {
+          throw error;
+        }
+        bootstrap = null;
       }
+    }
+    let account: CloudMachinesResult["account"];
+    let instances: CloudInstance[] | null;
+    if (bootstrap?.account) {
+      if (bootstrap.machines && bootstrapLease) {
+        void accountClient.applyBootstrapMachines?.(
+          bootstrap.machines,
+          bootstrapLease,
+          machinesEpochAtStart,
+        ).catch(() => undefined);
+      }
+      account = bootstrap.account;
       const listedInstances = !bootstrap.instancesError && Array.isArray(bootstrap.instances?.data)
         ? bootstrap.instances.data
         : null;
-      const instances = listedInstances && api
+      instances = listedInstances && api
         ? await withUnconfirmed(api, listedInstances).catch(() => listedInstances)
         : listedInstances;
-      const catalog = cloudCatalogOf(bootstrap.account);
-      const machines = instances
-        ? instances.filter((instance) => instance.status !== "deleted").map((instance) => cloudMachineOfInstance(instance, catalog))
-        : [];
-      return {
-        state: "ok",
-        machines,
-        instanceCount: bootstrap.account.computers?.total ?? (instances ? machines.length : null),
-        runningCount: bootstrap.account.computers?.awake ?? null,
-        account: bootstrap.account,
-        message: null,
-        ...(instances ? {} : { computersUnread: true }),
-      };
+    } else {
+      account = await billing.readAccount();
+      instances = api
+        ? await api.listComputers().then((listed) => withUnconfirmed(api, listed)).catch((error: unknown) => {
+          // The page still shows the plan and hours; the computers come on the next read.
+          forwardSignalToSentry("web.cloud_computers_read_failed", { code: error instanceof CloudApiError ? error.code : null }, "cloud_computers_read_failed", "info");
+          return null;
+        })
+        : null;
     }
-    const account = await billing.readAccount();
-    const instances = api
-      ? await api.listComputers().then((listed) => withUnconfirmed(api, listed)).catch((error: unknown) => {
-        // The page still shows the plan and hours; the computers come on the next read.
-        forwardSignalToSentry("web.cloud_computers_read_failed", { code: error instanceof CloudApiError ? error.code : null }, "cloud_computers_read_failed", "info");
-        return null;
-      })
-      : null;
     const catalog = cloudCatalogOf(account);
     const machines = instances
       ? instances.filter((instance) => instance.status !== "deleted").map((instance) => cloudMachineOfInstance(instance, catalog))

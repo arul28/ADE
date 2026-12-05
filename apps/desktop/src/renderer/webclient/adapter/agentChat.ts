@@ -867,6 +867,10 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
       call<{ icons: Record<string, string | null> }>("chat.resolveSourceFavicons", { domains: args.domains }, { icons: {} }),
     openBundle: async (args: unknown, pin?: RuntimePinArg) => {
       guardPin("openBundle", pin);
+      // Before `hello_ok` delivers command descriptors, a missing action proves
+      // nothing — return null so the caller falls back for this open without
+      // permanently poisoning `openBundleUnsupportedPinKeys`.
+      if (!commands.knowsActions()) return null;
       if (!commands.hasAction("chat.openBundle")) {
         throw new UnsupportedRemoteCommandError("chat.openBundle");
       }

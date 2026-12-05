@@ -67,6 +67,9 @@ export const MOBILE_SYNC_OPTIONAL_REMOTE_COMMAND_ACTIONS = [
   // Run a chat reply's shell code block in a new terminal of that chat.
   // Optional: a client hides or refuses Run against a brain without it.
   "work.runShellBlock",
+  // Single-RTT live chat open bundle (history + summary/aiStatus/config/slash commands).
+  // Optional: older brains omit it and clients fall back to individual reads.
+  "chat.openBundle",
   // Reorder one staged message. Optional: a phone hides the reorder controls
   // against a brain that does not advertise it.
   "chat.moveSteer",

@@ -1238,6 +1238,8 @@ final class AccountService: ObservableObject {
     forgottenMachines = []
     removedMachines = []
     machinesState = .idle
+    machinesLoadTask?.cancel()
+    machinesLoadTask = nil
     lastMachinesReadCompletedAt = nil
     AccountConditionalETagCache.shared.removeAll()
     // An owner signing out takes the saved project list with them.
@@ -1272,6 +1274,8 @@ final class AccountService: ObservableObject {
   /// lane names, the last computer per account project, and the Hub
   /// composer's last project and lane.
   private func purgeOwnerSessionData(_ ownerId: String) {
+    machinesLoadTask?.cancel()
+    machinesLoadTask = nil
     lastMachinesReadCompletedAt = nil
     AccountConditionalETagCache.shared.removeAll()
     attentionPendingAckStore.clear(for: ownerId)
@@ -2551,13 +2555,26 @@ final class AccountService: ObservableObject {
         refreshToken: refreshToken,
         session: directory.session
       )
+      // Capture save counters BEFORE awaiting `/cloud/bootstrap` so concurrent
+      // user consent/provider saves are preserved when the response lands.
+      let cloudSaveTokenAtStart = AccountCloudStore.shared.captureSaveToken()
       let list: AccountMachineList
       let bootstrapped: CloudServerClient.Bootstrap?
       do {
         bootstrapped = try await cloudClient.bootstrap(includeInstances: true)
+      } catch is CancellationError {
+        return
       } catch CloudServerClient.Failure.unauthorized {
         throw AccountDirectoryClient.DirectoryError.unauthorized
+      } catch CloudServerClient.Failure.transport {
+        // Don't double outage timeouts by issuing a second 12 s request to
+        // `/account/machines` after a network failure on `/cloud/bootstrap`.
+        throw AccountDirectoryClient.DirectoryError.transport("Couldn't reach the machine directory.")
       } catch {
+        // Older Workers return 404 (decoded as `nil` above); any other thrown
+        // error is an unexpected decode/server failure — capture it and fall
+        // back to `GET /account/machines` for resilience.
+        CrashReporting.capture(error, context: ["area": "account.cloud_bootstrap"])
         bootstrapped = nil
       }
       if let bootstrapped {
@@ -2567,7 +2584,8 @@ final class AccountService: ObservableObject {
         // triggers `MachineFleet.observeHiddenMachines()` -> `refreshCloudServerIfStale()`.
         AccountCloudStore.shared.applyBootstrappedAccount(
           bootstrapped.account,
-          owner: initialSession.authorization
+          owner: initialSession.authorization,
+          savesAtStart: cloudSaveTokenAtStart
         )
         SyncService.shared?.seedBootstrappedCloudInstances(
           bootstrapped.instances,

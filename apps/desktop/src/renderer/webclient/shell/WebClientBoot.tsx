@@ -169,7 +169,7 @@ export function WebClientBoot() {
       }
 
       const wasCallback = path === "/account/callback";
-      let signInGatePreload: Promise<typeof import("../../components/onboarding/WebSignInGate")> | null = null;
+      let signInGatePreload: Promise<unknown> | null = null;
       if (!wasCallback) {
         void accountClient.hasPersistedSession().then((restorable) => {
           if (disposed) return;

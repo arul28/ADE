@@ -173,12 +173,31 @@ final class AccountCloudStore: ObservableObject {
 
   // MARK: Reads
 
+  /// Watermark captured before starting a `GET /cloud/bootstrap` request so
+  /// concurrent user saves are not clobbered when the bootstrap answer lands.
+  struct SaveToken: Sendable {
+    let sponsoredSaves: Int
+    let providerSaves: Int
+  }
+
+  func captureSaveToken() -> SaveToken {
+    SaveToken(sponsoredSaves: sponsoredSaves, providerSaves: providerSaves)
+  }
+
   /// Applies the account state already returned by `GET /cloud/bootstrap` so
-  /// the subsequent `refresh(...)` skips a redundant `GET /cloud/account` call.
-  func applyBootstrappedAccount(_ incoming: CloudPhoneAccount, owner: AccountPairingAuthorization) {
+  /// the subsequent non-forced `refresh(...)` skips a redundant `GET /cloud/account` call.
+  func applyBootstrappedAccount(
+    _ incoming: CloudPhoneAccount,
+    owner: AccountPairingAuthorization,
+    savesAtStart: SaveToken
+  ) {
     guard AccountService.shared.isPairingCommitAuthorized(owner) else { return }
     var next = incoming
-    keepSavedAnswers(&next, sponsoredSavesAtStart: sponsoredSaves, providerSavesAtStart: providerSaves)
+    keepSavedAnswers(
+      &next,
+      sponsoredSavesAtStart: savesAtStart.sponsoredSaves,
+      providerSavesAtStart: savesAtStart.providerSaves
+    )
     if next != account { account = next }
     bootstrappedAccountAt = Date()
   }
@@ -187,12 +206,23 @@ final class AccountCloudStore: ObservableObject {
   /// the idle cleanup's warnings) and the lanes without a computer. Called
   /// with the account server read (`readCloudServer`); never on a timer.
   /// A read that fails keeps the last answer.
-  func refresh(client: CloudServerClient, owner: AccountPairingAuthorization) async {
+  func refresh(client: CloudServerClient, owner: AccountPairingAuthorization, force: Bool = true) async {
     let generation = accountGeneration
     let saves = sponsoredSaves
     let pickSaves = providerSaves
-    let reuseBootstrappedAccount = account != nil
-      && bootstrappedAccountAt.map { Date().timeIntervalSince($0) < Self.bootstrapReuseWindow } == true
+    let reuseBootstrappedAccount: Bool
+    if force {
+      bootstrappedAccountAt = nil
+      reuseBootstrappedAccount = false
+    } else if account != nil,
+              let at = bootstrappedAccountAt,
+              Date().timeIntervalSince(at) < Self.bootstrapReuseWindow {
+      // One-shot consumption so subsequent refreshes always fetch fresh data.
+      bootstrappedAccountAt = nil
+      reuseBootstrappedAccount = true
+    } else {
+      reuseBootstrappedAccount = false
+    }
     async let accessRead = readAccess(client)
     async let accountRead: CloudPhoneAccount? = reuseBootstrappedAccount ? nil : readAccount(client)
     lanesReadSeq &+= 1

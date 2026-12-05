@@ -1062,20 +1062,12 @@ struct CloudServerClient {
     var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
     if !query.isEmpty { components?.queryItems = query }
     guard let url = components?.url else { throw Failure.transport }
-    let urlKey = url.absoluteString
     let correlationID = UUID().uuidString.lowercased()
     func once(_ bearer: String) async throws -> (
       data: Data,
       http: HTTPURLResponse,
-      subject: String?,
-      cached: AccountConditionalETagCache.Entry?
+      conditionalLookup: AccountConditionalETagCache.ConditionalLookup?
     ) {
-      let subject = conditional && method == "GET"
-        ? AccountConditionalETagCache.jwtSubjectScope(from: bearer)
-        : nil
-      // Capture cached entry before awaiting network so mid-flight LRU eviction
-      // cannot turn a 304 Not Modified response into an error.
-      let cached = subject.flatMap { AccountConditionalETagCache.shared.lookup(subject: $0, url: urlKey) }
       var request = URLRequest(url: url)
       request.httpMethod = method
       request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -1084,9 +1076,11 @@ struct CloudServerClient {
       // Every call says this build knows Pricing v3: without it the server
       // answers as it does an older build (no `pricing`, Free's old ad rules).
       request.setValue(cloudPricingVersion, forHTTPHeaderField: cloudPricingHeader)
-      if let cached {
-        request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match")
-      }
+      let conditionalLookup = AccountConditionalETagCache.shared.prepare(
+        request: &request,
+        bearerToken: bearer,
+        enabled: conditional
+      )
       if let body {
         request.httpBody = body
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
@@ -1104,7 +1098,7 @@ struct CloudServerClient {
           (data, response) = try await session.data(for: request)
         }
         guard let http = response as? HTTPURLResponse else { throw Failure.transport }
-        return (data, http, subject, cached)
+        return (data, http, conditionalLookup)
       } catch let failure as Failure {
         throw failure
       } catch {
@@ -1118,15 +1112,16 @@ struct CloudServerClient {
       // The fresh token serves this client's next requests too.
       if attempt.http.statusCode != 401 { tokenStore.value = fresh }
     }
-    if attempt.http.statusCode == 304, let subject = attempt.subject, let cached = attempt.cached {
-      AccountConditionalETagCache.shared.touch(subject: subject, url: urlKey, entry: cached)
-      return (cached.data, attempt.http)
+    if attempt.http.statusCode == 304,
+       let cachedData = AccountConditionalETagCache.shared.recordNotModified(attempt.conditionalLookup) {
+      return (cachedData, attempt.http)
     }
     if (200..<300).contains(attempt.http.statusCode) {
-      if let subject = attempt.subject,
-         let etag = attempt.http.value(forHTTPHeaderField: "ETag") {
-        AccountConditionalETagCache.shared.store(subject: subject, url: urlKey, etag: etag, data: attempt.data)
-      }
+      AccountConditionalETagCache.shared.recordSuccess(
+        http: attempt.http,
+        data: attempt.data,
+        lookup: attempt.conditionalLookup
+      )
       return (attempt.data, attempt.http)
     }
     throw cloudServerFailure(status: attempt.http.statusCode, body: attempt.data)

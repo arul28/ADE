@@ -3235,12 +3235,6 @@ func syncIsOpenBundleUnsupportedError(_ error: Error) -> Bool {
   ) != nil
 }
 
-struct SyncChatOpenBundleResult {
-  let summary: AgentChatSessionSummary?
-  let aiStatus: [String: Any]?
-  let slashCommands: [HostSlashCommand]?
-}
-
 func syncClientHeartbeatIntervalNanoseconds(serverIntervalMs rawValue: Any?) -> UInt64 {
   let parsedMs: Double? = {
     if let number = rawValue as? NSNumber {
@@ -18110,11 +18104,18 @@ final class SyncService: ObservableObject {
     return nil
   }
 
-  /// Fresh `ai.getStatus` payload bundled by a recent `chat.openBundle` for `host`, if any.
-  func cachedBundledAiStatus(for host: ProviderAccountsHost) -> [String: Any]? {
-    guard let key = openBundleMachineKey(for: host),
-          let entry = bundledAiStatusByMachineKey[key]
-    else { return nil }
+  private func openBundleAiStatusCacheKey(machineKey: String, sessionId: String) -> String {
+    let scope = chatCommandScope(for: sessionId)
+    let projectScope = scope.projectId ?? scope.rootPath ?? ""
+    return "\(machineKey)|\(projectScope)"
+  }
+
+  /// Fresh `ai.getStatus` payload bundled by a recent `chat.openBundle`, scoped
+  /// by both machine and project so sibling projects on the same host never mix.
+  func cachedBundledAiStatus(for host: ProviderAccountsHost, sessionId: String) -> [String: Any]? {
+    guard let machineKey = openBundleMachineKey(for: host) else { return nil }
+    let key = openBundleAiStatusCacheKey(machineKey: machineKey, sessionId: sessionId)
+    guard let entry = bundledAiStatusByMachineKey[key] else { return nil }
     guard Date().timeIntervalSince(entry.fetchedAt) < Self.openBundleAuxCacheTTL else {
       bundledAiStatusByMachineKey.removeValue(forKey: key)
       return nil
@@ -18122,10 +18123,30 @@ final class SyncService: ObservableObject {
     return entry.status
   }
 
+  private static func openBundleSlashCacheKey(
+    machineKey: String,
+    provider: String?,
+    laneId: String?
+  ) -> String {
+    let normalizedProvider = provider?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let normalizedLaneId = laneId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return "\(machineKey)|\(normalizedProvider)|\(normalizedLaneId)"
+  }
+
   /// Fresh slash commands bundled by a recent `chat.openBundle`, if any.
-  func cachedBundledSlashCommands(provider: String, laneId: String?) -> [HostSlashCommand]? {
-    guard let machineKey = focusedMachineKey else { return nil }
-    let key = "\(machineKey)|\(provider)|\(laneId ?? "")"
+  func cachedBundledSlashCommands(
+    sessionId: String? = nil,
+    provider: String,
+    laneId: String?
+  ) -> [HostSlashCommand]? {
+    let machineKey: String?
+    if let sessionId, !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      machineKey = openBundleMachineKey(for: sessionId)
+    } else {
+      machineKey = focusedMachineKey
+    }
+    guard let machineKey else { return nil }
+    let key = Self.openBundleSlashCacheKey(machineKey: machineKey, provider: provider, laneId: laneId)
     guard let entry = bundledSlashCommandsByKey[key] else { return nil }
     guard Date().timeIntervalSince(entry.fetchedAt) < Self.openBundleAuxCacheTTL else {
       bundledSlashCommandsByKey.removeValue(forKey: key)
@@ -18141,11 +18162,8 @@ final class SyncService: ObservableObject {
   func fetchChatOpenBundle(
     sessionId: String,
     laneId: String? = nil,
-    provider: String? = nil,
-    includeSummary: Bool = true,
-    includeAiStatus: Bool = true,
-    includeSlashCommands: Bool = true
-  ) async -> SyncChatOpenBundleResult? {
+    provider: String? = nil
+  ) async -> AgentChatSessionSummary? {
     let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
           !isRestingCloudChat(sessionId: trimmed),
@@ -18157,13 +18175,18 @@ final class SyncService: ObservableObject {
     let authAtStart = AccountService.shared.currentPairingAuthorization
     let host: ProviderAccountsHost = remoteChatConnection(for: trimmed) ?? self
     let freeModelsGeneration = WorkFreeModelsStatusStore.shared.generation(for: host)
-    let needsAiStatus = includeAiStatus && cachedBundledAiStatus(for: host) == nil
+    let needsAiStatus = cachedBundledAiStatus(for: host, sessionId: trimmed) == nil
+    let aiStatusCacheKey = openBundleAiStatusCacheKey(machineKey: targetMachineKey, sessionId: trimmed)
     let normalizedProvider = provider?.trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedLaneId = laneId?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let slashCacheKey = "\(targetMachineKey)|\(normalizedProvider ?? "")|\(normalizedLaneId ?? "")"
-    let needsSlashCommands = includeSlashCommands && (
-      bundledSlashCommandsByKey[slashCacheKey].map { Date().timeIntervalSince($0.fetchedAt) >= Self.openBundleAuxCacheTTL } ?? true
+    let slashCacheKey = Self.openBundleSlashCacheKey(
+      machineKey: targetMachineKey,
+      provider: normalizedProvider,
+      laneId: normalizedLaneId
     )
+    let needsSlashCommands = bundledSlashCommandsByKey[slashCacheKey].map {
+      Date().timeIntervalSince($0.fetchedAt) >= Self.openBundleAuxCacheTTL
+    } ?? true
 
     var args: [String: Any] = [
       "sessionId": trimmed,
@@ -18171,7 +18194,7 @@ final class SyncService: ObservableObject {
       // in this bundle so summary + AI status + slash commands land in 1 RTT.
       "maxEvents": 1,
       "maxBytes": 4_096,
-      "includeSummary": includeSummary,
+      "includeSummary": true,
       "includeAiStatus": needsAiStatus,
       "includeSlashCommands": needsSlashCommands,
     ]
@@ -18194,29 +18217,21 @@ final class SyncService: ObservableObject {
          let summaryData = try? JSONSerialization.data(withJSONObject: summaryObj) {
         decodedSummary = try? JSONDecoder().decode(AgentChatSessionSummary.self, from: summaryData)
       }
-      var decodedAiStatus: [String: Any]?
       if let aiStatusObj = dict["aiStatus"] as? [String: Any] {
-        decodedAiStatus = aiStatusObj
-        bundledAiStatusByMachineKey[targetMachineKey] = (aiStatusObj, Date())
+        bundledAiStatusByMachineKey[aiStatusCacheKey] = (aiStatusObj, Date())
         WorkFreeModelsStatusStore.shared.record(
           aiStatus: aiStatusObj,
           for: host,
           readAtGeneration: freeModelsGeneration
         )
       }
-      var decodedSlashCommands: [HostSlashCommand]?
       if let slashObj = dict["slashCommands"], !(slashObj is NSNull),
          JSONSerialization.isValidJSONObject(slashObj),
          let slashData = try? JSONSerialization.data(withJSONObject: slashObj),
          let commands = try? JSONDecoder().decode([HostSlashCommand].self, from: slashData) {
-        decodedSlashCommands = commands
         bundledSlashCommandsByKey[slashCacheKey] = (commands, Date())
       }
-      return SyncChatOpenBundleResult(
-        summary: decodedSummary,
-        aiStatus: decodedAiStatus,
-        slashCommands: decodedSlashCommands
-      )
+      return decodedSummary
     } catch {
       if AccountService.shared.currentPairingAuthorization == authAtStart,
          syncIsOpenBundleUnsupportedError(error) {

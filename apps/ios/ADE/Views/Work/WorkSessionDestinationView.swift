@@ -3392,43 +3392,35 @@ struct WorkSessionDestinationView: View {
     let onOtherMachine = isRemoteMachineChat || syncService.isRemoteMachineChat(sessionId: sessionId)
     guard !isCrossProject || onOtherMachine || subagentProvider == "claude" else { return }
 
-    // On live connected/awake chats, prefer single-RTT `chat.openBundle` to
-    // fetch summary + AI status + slash commands together; older brains fall
-    // back cleanly to `chat.getSummary`.
-    if !personalChat,
-       let bundled = await syncService.fetchChatOpenBundle(
-         sessionId: sessionId,
-         laneId: (session ?? initialSession)?.laneId,
-         provider: (chatSummary ?? initialChatSummary)?.provider ?? (session ?? initialSession)?.toolType,
-         includeSummary: true,
-         includeAiStatus: true,
-         includeSlashCommands: true
-       ),
-       let rawBundledSummary = bundled.summary {
+    func applySummary(_ raw: AgentChatSessionSummary) {
       guard refreshGeneration == chatSummaryRefreshGeneration else { return }
+      // A fetch that started before the brain cleared the move still carries it.
       let fetchedSummary = settlingLiveModelChange(
         heardAfter: liveModelChangeStampAtStart,
-        over: syncService.withCrossMachineHandoffClearApplied(rawBundledSummary)
+        over: syncService.withCrossMachineHandoffClearApplied(raw)
       )
       if chatSummary != fetchedSummary {
         chatSummary = fetchedSummary
       }
       syncService.cacheChatSummary(fetchedSummary)
+    }
+
+    // On live connected/awake chats, prefer single-RTT `chat.openBundle` to
+    // fetch summary + AI status + slash commands together; older brains fall
+    // back cleanly to `chat.getSummary`.
+    if !personalChat,
+       let rawBundledSummary = await syncService.fetchChatOpenBundle(
+         sessionId: sessionId,
+         laneId: (session ?? initialSession)?.laneId,
+         provider: (chatSummary ?? initialChatSummary)?.provider ?? (session ?? initialSession)?.toolType
+       ) {
+      applySummary(rawBundledSummary)
       return
     }
 
     if syncService.supportsChatRemoteAction("chat.getSummary", sessionId: sessionId),
        let rawSummary = try? await syncService.fetchChatSummary(sessionId: sessionId) {
-      guard refreshGeneration == chatSummaryRefreshGeneration else { return }
-      // A fetch that started before the brain cleared the move still carries it.
-      let fetchedSummary = settlingLiveModelChange(
-        heardAfter: liveModelChangeStampAtStart,
-        over: syncService.withCrossMachineHandoffClearApplied(rawSummary)
-      )
-      if chatSummary != fetchedSummary {
-        chatSummary = fetchedSummary
-      }
-      syncService.cacheChatSummary(fetchedSummary)
+      applySummary(rawSummary)
       return
     }
 
@@ -3443,16 +3435,7 @@ struct WorkSessionDestinationView: View {
           let summaries = try? await syncService.listChatSessions(laneId: laneId),
           let rawFallback = summaries.first(where: { $0.sessionId == sessionId })
     else { return }
-    guard refreshGeneration == chatSummaryRefreshGeneration else { return }
-    let fallbackSummary = settlingLiveModelChange(
-      heardAfter: liveModelChangeStampAtStart,
-      over: syncService.withCrossMachineHandoffClearApplied(rawFallback)
-    )
-
-    if chatSummary != fallbackSummary {
-      chatSummary = fallbackSummary
-    }
-    syncService.cacheChatSummary(fallbackSummary)
+    applySummary(rawFallback)
   }
 
   /// A summary read's answer, with the model change heard while the read ran

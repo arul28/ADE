@@ -32,6 +32,7 @@ import {
   type DeeplinkTarget,
 } from "../../../shared/deeplinks";
 import { targetToWebUrl } from "../shell/webTargetPaths";
+import { ConditionalEtagCache, jwtSubjectScope, type ConditionalEtagLookup } from "../../../shared/conditionalEtagCache";
 import {
   browserAccountIsSignedIn,
   type BrowserAccountClient,
@@ -482,24 +483,7 @@ let relayNextAttemptAtMs = 0;
 /** `${userId}:${generation}` of the session the current backoff was earned under. */
 let relayBackoffSessionKey: string | null = null;
 
-const ATTENTION_ETAG_CACHE_MAX = 16;
-const attentionSnapshotEtagCache = new Map<string, { etag: string; body: unknown }>();
-
-function attentionJwtSubjectScope(token: string): string | null {
-  const parts = token.split(".");
-  if (parts.length < 2 || !parts[1]) return null;
-  try {
-    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const decoded = typeof atob === "function"
-      ? atob(padded)
-      : Buffer.from(padded, "base64").toString("utf8");
-    const parsed = JSON.parse(decoded) as { sub?: unknown };
-    return typeof parsed.sub === "string" && parsed.sub.trim() ? parsed.sub.trim() : null;
-  } catch {
-    return null;
-  }
-}
+const attentionSnapshotEtagCache = new ConditionalEtagCache<unknown>({ maxEntries: 16 });
 
 /** Drop cached conditional Activity snapshot responses (call on sign-out or account switch). */
 export function clearAttentionSnapshotEtagCache(): void {
@@ -514,7 +498,10 @@ export function resetRelayPushBackoff(): void {
 }
 
 function noteRelaySuccess(): void {
-  resetRelayPushBackoff();
+  // Keep `relayBackoffSessionKey` intact so subsequent polls under the same
+  // session do not look like an account switch and wipe the ETag cache.
+  relayConsecutiveFailures = 0;
+  relayNextAttemptAtMs = 0;
 }
 
 function noteRelayFailure(): void {
@@ -621,24 +608,25 @@ export function createAttentionNamespace(
     const requestUrl = `${relayBaseUrl()}${path}`;
     const requestOnce = async (forceRefresh: boolean): Promise<{
       result: RelayResult;
-      conditionalKey: string | null;
-      conditionalCached: { etag: string; body: unknown } | undefined;
+      subject: string | null;
+      startEpoch: number;
+      lookup: ConditionalEtagLookup<unknown> | null;
     }> => {
       const accessToken = await accountClient.getAccessToken({ forceRefresh });
       if (!accountClient.isSessionLeaseCurrent(lease)) {
         throw new Error(`The ${BRAND.NAME} account changed before Activity could load.`);
       }
-      const subject = conditionalSnapshot ? attentionJwtSubjectScope(accessToken) : null;
-      const conditionalKey = subject ? `${subject}\0${requestUrl}` : null;
+      const subject = conditionalSnapshot ? jwtSubjectScope(accessToken) : null;
+      const startEpoch = attentionSnapshotEtagCache.currentEpoch();
       // Capture cached entry before awaiting fetch so mid-flight LRU eviction
       // cannot turn a 304 Not Modified response into an error.
-      const conditionalCached = conditionalKey ? attentionSnapshotEtagCache.get(conditionalKey) : undefined;
+      const lookup = attentionSnapshotEtagCache.lookup(subject, requestUrl);
       const response = await fetch(requestUrl, {
         method,
         headers: {
           accept: "application/json",
           authorization: `Bearer ${accessToken}`,
-          ...(conditionalCached ? { "if-none-match": conditionalCached.etag } : {}),
+          ...(lookup ? { "if-none-match": lookup.etag } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -646,25 +634,28 @@ export function createAttentionNamespace(
         cache: "no-store",
         referrerPolicy: "no-referrer",
       });
-      if (response.status === 304 && conditionalKey && conditionalCached) {
+      if (response.status === 304 && lookup) {
         await response.body?.cancel().catch(() => undefined);
         return {
-          result: { response, body: conditionalCached.body },
-          conditionalKey,
-          conditionalCached,
+          result: { response, body: lookup.value },
+          subject,
+          startEpoch,
+          lookup,
         };
       }
       const parsed = await response.json().catch(() => null);
       return {
         result: { response, body: parsed },
-        conditionalKey,
-        conditionalCached,
+        subject,
+        startEpoch,
+        lookup,
       };
     };
     let attempt: {
       result: RelayResult;
-      conditionalKey: string | null;
-      conditionalCached: { etag: string; body: unknown } | undefined;
+      subject: string | null;
+      startEpoch: number;
+      lookup: ConditionalEtagLookup<unknown> | null;
     };
     try {
       attempt = await requestOnce(false);
@@ -676,16 +667,14 @@ export function createAttentionNamespace(
       noteRelayFailure();
       throw error;
     }
-    const { result, conditionalKey, conditionalCached } = attempt;
-    if (result.response.status === 304 && conditionalKey && conditionalCached) {
-      attentionSnapshotEtagCache.delete(conditionalKey);
-      attentionSnapshotEtagCache.set(conditionalKey, conditionalCached);
-      if (attentionSnapshotEtagCache.size > ATTENTION_ETAG_CACHE_MAX) {
-        const oldest = attentionSnapshotEtagCache.keys().next().value;
-        if (oldest !== undefined) attentionSnapshotEtagCache.delete(oldest);
-      }
+    if (!accountClient.isSessionLeaseCurrent(lease)) {
+      throw new Error(`The ${BRAND.NAME} account changed before Activity could load.`);
+    }
+    const { result, subject, startEpoch, lookup } = attempt;
+    if (result.response.status === 304 && lookup) {
+      const value = attentionSnapshotEtagCache.touch(lookup);
       noteRelaySuccess();
-      return conditionalCached.body ?? {};
+      return value ?? {};
     }
     if (!result.response.ok) {
       // 5xx and 429 are transient; other 4xx mean this client is not going to
@@ -694,16 +683,8 @@ export function createAttentionNamespace(
       noteRelayFailure();
       throw relayError(action, result);
     }
-    if (conditionalKey && result.body != null) {
-      const responseEtag = result.response.headers.get("etag")?.trim();
-      if (responseEtag) {
-        attentionSnapshotEtagCache.delete(conditionalKey);
-        attentionSnapshotEtagCache.set(conditionalKey, { etag: responseEtag, body: result.body });
-        if (attentionSnapshotEtagCache.size > ATTENTION_ETAG_CACHE_MAX) {
-          const oldest = attentionSnapshotEtagCache.keys().next().value;
-          if (oldest !== undefined) attentionSnapshotEtagCache.delete(oldest);
-        }
-      }
+    if (result.body != null) {
+      attentionSnapshotEtagCache.store(subject, requestUrl, result.response.headers.get("etag"), result.body, startEpoch);
     }
     noteRelaySuccess();
     return result.body ?? {};

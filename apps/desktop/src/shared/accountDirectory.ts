@@ -17,6 +17,7 @@ import { isTailnetHostname } from "./tailnet";
 import { displayLegacyDefaultName } from "./legacyDefaultNames";
 import { appPackageChannelDisplayName, packageChannelNameSuffix } from "./packageChannel";
 import { BRAND } from "./brand";
+import { ConditionalEtagCache, jwtSubjectScope, type ConditionalEtagLookup } from "./conditionalEtagCache";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_MACHINES = 500;
@@ -776,24 +777,20 @@ export function createAccountDirectoryCorrelationId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-const ACCOUNT_DIRECTORY_ETAG_CACHE_MAX = 32;
-const accountMachinesEtagCache = new Map<string, { etag: string; value: AdeAccountMachinesResult }>();
-
-function jwtSubjectScope(token: string): string | null {
-  const parts = token.split(".");
-  if (parts.length < 2 || !parts[1]) return null;
-  try {
-    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const decoded = typeof atob === "function"
-      ? atob(padded)
-      : Buffer.from(padded, "base64").toString("utf8");
-    const parsed = JSON.parse(decoded) as { sub?: unknown };
-    return typeof parsed.sub === "string" && parsed.sub.trim() ? parsed.sub.trim() : null;
-  } catch {
-    return null;
-  }
+function cloneMachinesResult(result: AdeAccountMachinesResult): AdeAccountMachinesResult {
+  return {
+    ...result,
+    machines: [...result.machines],
+    ...(result.forgotten ? { forgotten: [...result.forgotten] } : {}),
+    ...(result.removed ? { removed: [...result.removed] } : {}),
+    ...(result.wipes ? { wipes: [...result.wipes] } : {}),
+  };
 }
+
+const accountMachinesEtagCache = new ConditionalEtagCache<AdeAccountMachinesResult>({
+  maxEntries: 32,
+  clone: cloneMachinesResult,
+});
 
 /** Drop cached conditional `/account/machines` responses (call on sign-out or account switch). */
 export function clearAccountDirectoryEtagCache(): void {
@@ -811,16 +808,6 @@ export function parseAccountMachinesResultPayload(payload: unknown): AdeAccountM
     ...(removed.length > 0 ? { removed } : {}),
     message: null,
     ...(wipes.length > 0 ? { wipes } : {}),
-  };
-}
-
-function cloneMachinesResult(result: AdeAccountMachinesResult): AdeAccountMachinesResult {
-  return {
-    ...result,
-    machines: [...result.machines],
-    ...(result.forgotten ? { forgotten: [...result.forgotten] } : {}),
-    ...(result.removed ? { removed: [...result.removed] } : {}),
-    ...(result.wipes ? { wipes: [...result.wipes] } : {}),
   };
 }
 
@@ -865,21 +852,22 @@ export async function fetchAccountMachines(args: {
   try {
     const requestMachines = (accessToken: string): {
       promise: Promise<Response>;
-      conditionalKey: string | null;
-      conditionalCached: { etag: string; value: AdeAccountMachinesResult } | undefined;
+      subject: string | null;
+      startEpoch: number;
+      lookup: ConditionalEtagLookup<AdeAccountMachinesResult> | null;
     } => {
       const subject = jwtSubjectScope(accessToken);
-      const conditionalKey = subject ? `${subject}\0${machinesUrl}` : null;
+      const startEpoch = accountMachinesEtagCache.currentEpoch();
       // Capture cached entry before awaiting network so mid-flight LRU eviction
       // cannot turn a 304 Not Modified response into an error.
-      const conditionalCached = conditionalKey ? accountMachinesEtagCache.get(conditionalKey) : undefined;
+      const lookup = accountMachinesEtagCache.lookup(subject, machinesUrl);
       const promise = (args.fetchImpl ?? fetch)(machinesUrl, {
         method: "GET",
         headers: {
           accept: "application/json",
           authorization: `Bearer ${accessToken}`,
           "x-ade-correlation-id": correlationId,
-          ...(conditionalCached ? { "if-none-match": conditionalCached.etag } : {}),
+          ...(lookup ? { "if-none-match": lookup.etag } : {}),
           ...(args.machineKey?.trim() ? { [ACCOUNT_MACHINE_KEY_HEADER]: args.machineKey.trim() } : {}),
         },
         credentials: "omit",
@@ -888,7 +876,7 @@ export async function fetchAccountMachines(args: {
         redirect: "error",
         signal: controller.signal,
       });
-      return { promise, conditionalKey, conditionalCached };
+      return { promise, subject, startEpoch, lookup };
     };
     let attempt = requestMachines(token);
     let response = await attempt.promise;
@@ -906,15 +894,9 @@ export async function fetchAccountMachines(args: {
         response = await attempt.promise;
       }
     }
-    if (response.status === 304 && attempt.conditionalKey && attempt.conditionalCached) {
+    if (response.status === 304 && attempt.lookup) {
       await response.body?.cancel().catch(() => {});
-      accountMachinesEtagCache.delete(attempt.conditionalKey);
-      accountMachinesEtagCache.set(attempt.conditionalKey, attempt.conditionalCached);
-      if (accountMachinesEtagCache.size > ACCOUNT_DIRECTORY_ETAG_CACHE_MAX) {
-        const oldest = accountMachinesEtagCache.keys().next().value;
-        if (oldest !== undefined) accountMachinesEtagCache.delete(oldest);
-      }
-      return cloneMachinesResult(attempt.conditionalCached.value);
+      return accountMachinesEtagCache.touch(attempt.lookup);
     }
     if (response.status === 403 && args.onMachineSignedOut) {
       const body: unknown = await response.clone().json().catch(() => null);
@@ -946,17 +928,13 @@ export async function fetchAccountMachines(args: {
     }
     const payload = await readBoundedAccountDirectoryJson(response);
     const result = parseAccountMachinesResultPayload(payload);
-    if (attempt.conditionalKey) {
-      const responseEtag = response.headers.get("etag")?.trim();
-      if (responseEtag) {
-        accountMachinesEtagCache.delete(attempt.conditionalKey);
-        accountMachinesEtagCache.set(attempt.conditionalKey, { etag: responseEtag, value: result });
-        if (accountMachinesEtagCache.size > ACCOUNT_DIRECTORY_ETAG_CACHE_MAX) {
-          const oldest = accountMachinesEtagCache.keys().next().value;
-          if (oldest !== undefined) accountMachinesEtagCache.delete(oldest);
-        }
-      }
-    }
+    accountMachinesEtagCache.store(
+      attempt.subject,
+      machinesUrl,
+      response.headers.get("etag"),
+      result,
+      attempt.startEpoch,
+    );
     return cloneMachinesResult(result);
   } catch {
     if (args.signal?.aborted) {

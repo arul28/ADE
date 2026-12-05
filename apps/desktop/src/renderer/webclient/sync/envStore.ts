@@ -17,7 +17,7 @@ export type WebClientStorage = {
     mode: IDBTransactionMode,
     operation: (transaction: WebClientStorageTransaction) => Promise<T>,
   ): Promise<T>;
-  setVersionChangeHandler?(handler: () => void): void;
+  readonly versionChangeGeneration?: number;
 };
 
 export type WebClientStorageTransaction = {
@@ -153,7 +153,7 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 
 export class IndexedDbStorage implements WebClientStorage {
   private dbPromise: Promise<IDBDatabase> | null = null;
-  private readonly versionChangeHandlers = new Set<() => void>();
+  private _versionChangeGeneration = 0;
 
   constructor(private readonly options: {
     indexedDb?: Pick<IDBFactory, "open">;
@@ -161,8 +161,8 @@ export class IndexedDbStorage implements WebClientStorage {
     openTimeoutMs?: number;
   } = {}) {}
 
-  setVersionChangeHandler(handler: () => void): void {
-    this.versionChangeHandlers.add(handler);
+  get versionChangeGeneration(): number {
+    return this._versionChangeGeneration;
   }
 
   async get<T>(area: WebClientStorageArea, key: string): Promise<T | null> {
@@ -295,13 +295,17 @@ export class IndexedDbStorage implements WebClientStorage {
           settled = true;
           globalThis.clearTimeout(openTimer);
           clearBlockedTimer();
-          db.onversionchange = () => {
-            db.close();
+          const handleClosed = () => {
             if (this.dbPromise === attempt) {
               this.dbPromise = null;
-              for (const handler of this.versionChangeHandlers) handler();
+              this._versionChangeGeneration += 1;
             }
           };
+          db.onversionchange = () => {
+            db.close();
+            handleClosed();
+          };
+          db.onclose = handleClosed;
           resolve(db);
         };
         request.onerror = () => rejectOpen(new IndexedDbOpenError(
@@ -385,15 +389,14 @@ export function sharedDefaultIndexedDbStorage(): IndexedDbStorage {
 
 export class WebClientEnvStore {
   private trustResetPromise: Promise<void> | null = null;
+  private trustResetGeneration = -1;
 
-  constructor(private readonly storage: WebClientStorage = sharedDefaultIndexedDbStorage()) {
-    this.storage.setVersionChangeHandler?.(() => {
-      this.trustResetPromise = null;
-    });
-  }
+  constructor(private readonly storage: WebClientStorage = sharedDefaultIndexedDbStorage()) {}
 
   private async ensureTrustReset(): Promise<void> {
-    if (!this.trustResetPromise) {
+    const currentGeneration = this.storage.versionChangeGeneration ?? 0;
+    if (!this.trustResetPromise || this.trustResetGeneration !== currentGeneration) {
+      this.trustResetGeneration = currentGeneration;
       this.trustResetPromise = (async () => {
         const completedVersion = await this.storage.get<number>("meta", TRUST_RESET_VERSION_KEY);
         if (completedVersion === WEB_TRUST_RESET_VERSION) return;
@@ -472,15 +475,15 @@ export class WebClientEnvStore {
       return pruneResult([], environments);
     }
     await this.ensureTrustReset();
+    const shouldRemove = (environment: WebClientEnvironmentRecord): boolean =>
+      environment.accountOwnerUserId != null
+      && (options.removeCurrent
+        ? environment.accountOwnerUserId === currentOwnerUserId
+        : currentOwnerUserId != null && environment.accountOwnerUserId !== currentOwnerUserId);
     // Check readonly first so a clean profile avoids an unnecessary readwrite
     // fsync when nothing needs deletion.
     const existingEnvironments = await this.storage.list<WebClientEnvironmentRecord>("environments");
-    const matchingExisting = existingEnvironments
-      .filter((environment) => environment.accountOwnerUserId != null)
-      .filter((environment) => options.removeCurrent
-        ? environment.accountOwnerUserId === currentOwnerUserId
-        : environment.accountOwnerUserId !== currentOwnerUserId);
-    if (matchingExisting.length === 0) {
+    if (!existingEnvironments.some(shouldRemove)) {
       return pruneResult([], existingEnvironments);
     }
     return await this.storage.transaction(
@@ -488,13 +491,7 @@ export class WebClientEnvStore {
       "readwrite",
       async (transaction) => {
         const environments = await transaction.list<WebClientEnvironmentRecord>("environments");
-        const removedIds = environments
-          .filter((environment) => environment.accountOwnerUserId != null)
-          .filter((environment) => options.removeCurrent
-            ? environment.accountOwnerUserId === currentOwnerUserId
-            : currentOwnerUserId != null
-              && environment.accountOwnerUserId !== currentOwnerUserId)
-          .map((environment) => environment.envId);
+        const removedIds = environments.filter(shouldRemove).map((environment) => environment.envId);
         const removedIdSet = new Set(removedIds);
         for (const envId of removedIds) transaction.delete("environments", envId);
         const selected = await transaction.get<string>("meta", SELECTED_ENV_ID_KEY);
@@ -558,17 +555,17 @@ export class WebClientEnvStore {
    */
   async pruneMachineCatalogs(currentOwnerUserIdValue: string | null): Promise<string[]> {
     const currentOwnerUserId = currentOwnerUserIdValue?.trim() || null;
+    const shouldRemove = (record: WebClientMachineCatalogRecord): boolean =>
+      record?.ownerUserId != null && record.ownerUserId !== currentOwnerUserId;
     // Check readonly first so a fresh/empty profile never pays for a readwrite
     // IndexedDB transaction commit during signed-out cold boot.
     const existing = await this.storage.list<WebClientMachineCatalogRecord>("catalogs");
-    if (!existing.some((record) => record?.ownerUserId != null && record.ownerUserId !== currentOwnerUserId)) {
+    if (!existing.some(shouldRemove)) {
       return [];
     }
     return await this.storage.transaction(["catalogs"], "readwrite", async (transaction) => {
       const records = await transaction.list<WebClientMachineCatalogRecord>("catalogs");
-      const removed = records
-        .filter((record) => record?.ownerUserId != null && record.ownerUserId !== currentOwnerUserId)
-        .map((record) => record.machineKey);
+      const removed = records.filter(shouldRemove).map((record) => record.machineKey);
       for (const machineKey of removed) transaction.delete("catalogs", machineKey);
       return removed;
     });

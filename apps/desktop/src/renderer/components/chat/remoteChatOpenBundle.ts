@@ -155,7 +155,7 @@ export async function readChatHistoryWithRemoteOpenBundle(args: {
         return bundle.history;
       }
     } catch (bundleError) {
-      if (isOpenBundleUnsupportedError(bundleError)) {
+      if (isReadStillOwned(chatPin.key, accountStamp) && isOpenBundleUnsupportedError(bundleError)) {
         openBundleUnsupportedPinKeys.add(chatPin.key);
       }
     } finally {

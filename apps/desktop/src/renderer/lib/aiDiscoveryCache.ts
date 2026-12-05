@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types";
 import { arePathsEqual } from "./pathUtils";
 import { cacheScopeKey } from "./tabBindingKey";
+import { createPendingSeedMap } from "./pendingSeedMap";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type StatusCacheEntry = {
@@ -69,7 +70,7 @@ export function aiStatusUpdatedRoot(event: Event): string | null {
 
 const aiStatusCache = new Map<string, StatusCacheEntry>();
 const providerModelsCache = new Map<string, ModelsCacheEntry>();
-const pendingAiStatusSeeds = new Map<string, Promise<unknown>>();
+const pendingAiStatusSeeds = createPendingSeedMap();
 
 function detailEvent<T>(type: string, detail: T): Event {
   if (typeof CustomEvent !== "undefined") {
@@ -165,15 +166,9 @@ export function seedAiStatusCache(args: {
 export function registerPendingAiStatusSeed(args: {
   projectRoot: string | null | undefined;
   pin?: OpenProjectBinding | null;
-  pending: Promise<unknown>;
+  pending: Promise<void>;
 }): () => void {
-  const key = statusCacheKey(args.projectRoot, args.pin);
-  pendingAiStatusSeeds.set(key, args.pending);
-  return () => {
-    if (pendingAiStatusSeeds.get(key) === args.pending) {
-      pendingAiStatusSeeds.delete(key);
-    }
-  };
+  return pendingAiStatusSeeds.register(statusCacheKey(args.projectRoot, args.pin), args.pending);
 }
 
 export async function getAiStatusCached(args: {
@@ -188,43 +183,38 @@ export async function getAiStatusCached(args: {
 }): Promise<AiSettingsStatus> {
   const key = statusCacheKey(args.projectRoot, args.pin);
   const ttlMs = args.ttlMs ?? DEFAULT_AI_STATUS_TTL_MS;
-  const now = Date.now();
-  let existing = aiStatusCache.get(key);
   const requiresOpenCodeInventory = args.refreshOpenCodeInventory === true;
-
   const bypassCache = args.force === true || args.revalidate === true;
-  if (
-    !bypassCache
-    && existing?.value
-    && now - existing.timestamp < ttlMs
-    && (!requiresOpenCodeInventory || existing.includesOpenCodeInventory)
-  ) {
-    return existing.value;
-  }
-  if (
-    !bypassCache
-    && existing?.inFlight
-    && (!requiresOpenCodeInventory || existing.inFlightIncludesOpenCodeInventory)
-  ) {
-    return existing.inFlight;
-  }
+
+  const readFreshOrInFlight = (): Promise<AiSettingsStatus> | AiSettingsStatus | undefined => {
+    if (bypassCache) return undefined;
+    const entry = aiStatusCache.get(key);
+    if (
+      entry?.value
+      && Date.now() - entry.timestamp < ttlMs
+      && (!requiresOpenCodeInventory || entry.includesOpenCodeInventory)
+    ) {
+      return entry.value;
+    }
+    if (
+      entry?.inFlight
+      && (!requiresOpenCodeInventory || entry.inFlightIncludesOpenCodeInventory)
+    ) {
+      return entry.inFlight;
+    }
+    return undefined;
+  };
+
+  const immediate = readFreshOrInFlight();
+  if (immediate !== undefined) return immediate;
 
   // If a cold-open `chat.openBundle` is already in flight for this scope, await
   // it first so we reuse the seeded AI status instead of firing a duplicate RPC.
-  if (!bypassCache && !requiresOpenCodeInventory) {
-    const pendingSeed = pendingAiStatusSeeds.get(key);
-    if (pendingSeed) {
-      await pendingSeed.catch(() => undefined);
-      existing = aiStatusCache.get(key);
-      const afterNow = Date.now();
-      if (existing?.value && afterNow - existing.timestamp < ttlMs) {
-        return existing.value;
-      }
-      if (existing?.inFlight) {
-        return existing.inFlight;
-      }
-    }
+  if (!bypassCache && !requiresOpenCodeInventory && await pendingAiStatusSeeds.waitFor(key)) {
+    const seeded = readFreshOrInFlight();
+    if (seeded !== undefined) return seeded;
   }
+  const existing = aiStatusCache.get(key);
 
   // A read with no pin goes to the tab's copy as of when it lands. If the tab
   // moved to another copy meanwhile, the answer may be that copy's, so it is

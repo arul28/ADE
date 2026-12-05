@@ -1371,7 +1371,7 @@ struct WorkChatSessionView: View {
     let provider = chatSummaryContext.provider
     let generation = WorkFreeModelsStatusStore.shared.generation(for: host)
     let status: Any?
-    if let bundled = syncServiceReference.service?.cachedBundledAiStatus(for: host) {
+    if let bundled = syncServiceReference.service?.cachedBundledAiStatus(for: host, sessionId: session.id) {
       status = bundled
     } else {
       status = try? await host.runProviderAccountsCommand("ai.getStatus", args: [:])

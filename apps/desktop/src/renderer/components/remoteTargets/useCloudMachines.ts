@@ -50,8 +50,8 @@ let settlingSubscribers = 0;
 let generation = 0;
 let lastReadAt = 0;
 let lastCompletedAt = 0;
-let unsubscribedRefreshToken = 0;
-let unsubscribedRefreshInFlight = false;
+let unsubscribedRefreshPromise: Promise<void> | null = null;
+let unsubscribedRefreshQueued = false;
 let settlingSince: number | null = null;
 let settlingTimer: number | null = null;
 let stopWatching: (() => void) | null = null;
@@ -130,12 +130,14 @@ onAccountScopeChange(() => {
   retained = null;
   lastReadAt = 0;
   lastCompletedAt = 0;
+  unsubscribedRefreshPromise = null;
+  unsubscribedRefreshQueued = false;
   publish({ result: null, loadError: null });
   if (listeners.size > 0) load();
 });
 
 function onWindowFocus(): void {
-  if (snapshot.loading || unsubscribedRefreshInFlight) return;
+  if (snapshot.loading || unsubscribedRefreshPromise) return;
   if (Date.now() - Math.max(lastReadAt, lastCompletedAt) <= JOIN_LAST_READ_MS) return;
   load();
 }
@@ -207,17 +209,22 @@ export function refreshCloudMachines(): void {
     load();
     return;
   }
-  if (unsubscribedRefreshInFlight) return;
+  if (unsubscribedRefreshPromise) {
+    // Preserve post-mutation refreshes that arrive while a pre-mutation read is in flight.
+    unsubscribedRefreshQueued = true;
+    return;
+  }
   const listMachines = window.ade?.cloud?.listMachines;
   if (!listMachines) return;
   const account = accountScopeGeneration();
-  const refreshToken = ++unsubscribedRefreshToken;
-  unsubscribedRefreshInFlight = true;
   lastReadAt = Date.now();
-  void listMachines().then(
+  const run = listMachines().then(
     (result) => {
       if (account !== accountScopeGeneration()) {
-        if (unsubscribedRefreshToken === refreshToken) unsubscribedRefreshInFlight = false;
+        if (unsubscribedRefreshPromise === run) {
+          unsubscribedRefreshPromise = null;
+          unsubscribedRefreshQueued = false;
+        }
         refreshCloudMachines();
         return;
       }
@@ -227,13 +234,20 @@ export function refreshCloudMachines(): void {
       if (result?.state === "ok" && result.account) retained = result;
       else if (result?.state === "not_connected" || result?.state === "access_refused") retained = null;
     },
-    (error: unknown) => captureError(error, { fingerprint: ["cloud", "machines_refresh"], handled: true }),
+    (error: unknown) => {
+      captureError(error, { fingerprint: ["cloud", "machines_refresh"], handled: true });
+    },
   ).finally(() => {
-    if (unsubscribedRefreshToken === refreshToken) {
-      unsubscribedRefreshInFlight = false;
+    if (unsubscribedRefreshPromise !== run) return;
+    unsubscribedRefreshPromise = null;
+    const runTrailing = unsubscribedRefreshQueued;
+    unsubscribedRefreshQueued = false;
+    if (account === accountScopeGeneration()) {
       lastCompletedAt = Date.now();
     }
+    if (runTrailing) refreshCloudMachines();
   });
+  unsubscribedRefreshPromise = run;
 }
 
 /**

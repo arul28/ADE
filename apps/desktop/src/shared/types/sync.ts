@@ -3255,6 +3255,7 @@ export type SyncRemoteCommandAction =
   | "work.sendToSession"
   | "work.stopRuntime"
   | "chat.getSlashCommands"
+  | "chat.openBundle"
   | "chat.getSkillInstructions"
   | "chat.listMentionSuggestions"
   | "chat.resolveSmartLinkPreview"
