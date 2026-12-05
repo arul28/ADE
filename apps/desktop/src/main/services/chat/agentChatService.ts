@@ -53184,14 +53184,23 @@ export function createAgentChatService(args: {
       const trimmed = messageText.trim();
       if (!trimmed) return;
       // Codex startup config diagnostics (`configWarning`, `deprecationNotice`,
-      // and `project_doc_max_bytes` / `AGENTS.md` instruction-budget lines)
-      // belong in structured diagnostics, not dumped into the chat timeline.
-      if (
+      // and recognized config/deprecation/instruction-budget lines that Codex
+      // emits over the generic `warning` channel) belong in structured
+      // diagnostics, not in the chat timeline. Guardian/security warnings are
+      // never filtered by these patterns.
+      const isStartupConfigDiagnostic =
         method === "configWarning"
         || method === "deprecationNotice"
-        || /\bproject_doc_max_bytes\b/i.test(trimmed)
-        || /project instruction budget/i.test(trimmed)
-      ) {
+        || (
+          method === "warning"
+          && (
+            /\bproject_doc_max_bytes\b/i.test(trimmed)
+            || /project instruction budget/i.test(trimmed)
+            || /^Codex is ignoring \d+ unrecognized configuration settings?\b/i.test(trimmed)
+            || /^`?\[[a-z0-9_.-]+\](?:\.[a-z0-9_.-]+)?`?\s+is deprecated\b/i.test(trimmed)
+          )
+        );
+      if (isStartupConfigDiagnostic) {
         logger.info("agent_chat.codex_startup_diagnostic", {
           sessionId: managed.session.id,
           method,

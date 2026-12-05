@@ -539,8 +539,27 @@ describe("createAgentChatService", () => {
       });
       mockState.emitCodexPayload({
         jsonrpc: "2.0",
+        method: "warning",
+        params: {
+          message: "`[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.",
+        },
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "warning",
+        params: {
+          message: "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (/Users/example/.codex/config.toml): `features.rmcp_client` is ignored.",
+        },
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "warning",
+        params: { message: "Model endpoint is deprecated and will disconnect soon" },
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
         method: "guardianWarning",
-        params: { message: "sandbox tripped" },
+        params: { message: "sandbox tripped on project_doc_max_bytes" },
       });
       mockState.emitCodexPayload({
         jsonrpc: "2.0",
@@ -555,7 +574,8 @@ describe("createAgentChatService", () => {
         const messages = notices.map((env: any) => env.event.message);
         expect(messages).toEqual(expect.arrayContaining([
           "⚠ watch out",
-          "🛡 guardian: sandbox tripped",
+          "⚠ Model endpoint is deprecated and will disconnect soon",
+          "🛡 guardian: sandbox tripped on project_doc_max_bytes",
         ]));
       });
 
@@ -565,7 +585,9 @@ describe("createAgentChatService", () => {
         .map((env: any) => env.event.message);
       expect(allNoticeMessages.some((m: string) => m.includes("old feature gone"))).toBe(false);
       expect(allNoticeMessages.some((m: string) => m.includes("config layer stale"))).toBe(false);
-      expect(allNoticeMessages.some((m: string) => m.includes("project_doc_max_bytes"))).toBe(false);
+      expect(allNoticeMessages.some((m: string) => m.includes("project_doc_max_bytes") && !m.startsWith("🛡 guardian:"))).toBe(false);
+      expect(allNoticeMessages.some((m: string) => m.includes("[features].multi_agent"))).toBe(false);
+      expect(allNoticeMessages.some((m: string) => m.includes("unrecognized configuration setting"))).toBe(false);
 
       const diagnosticLogs = logger.info.mock.calls
         .filter((call) => call[0] === "agent_chat.codex_startup_diagnostic")
@@ -574,6 +596,8 @@ describe("createAgentChatService", () => {
         expect.objectContaining({ method: "deprecationNotice", message: "old feature gone" }),
         expect.objectContaining({ method: "configWarning", message: "config layer stale" }),
         expect.objectContaining({ method: "warning", message: expect.stringContaining("project_doc_max_bytes") }),
+        expect.objectContaining({ method: "warning", message: expect.stringContaining("[features].multi_agent") }),
+        expect.objectContaining({ method: "warning", message: expect.stringContaining("unrecognized configuration setting") }),
       ]));
 
       const guardianNotice = onEvent.mock.calls
