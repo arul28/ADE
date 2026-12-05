@@ -20,7 +20,10 @@ type Entry = {
  * Callers must `dispose(modelKey)` when a tab closes everywhere and `disposeAll()`
  * on unmount, otherwise detached models leak.
  */
-export function createMonacoModelRegistry() {
+const DEFAULT_MAX_CLEAN_MODELS = 24;
+
+export function createMonacoModelRegistry(options?: { maxCleanModels?: number }) {
+  const maxCleanModels = Math.max(1, options?.maxCleanModels ?? DEFAULT_MAX_CLEAN_MODELS);
   const models = new Map<string, Entry>();
 
   const setLanguage = (monaco: typeof Monaco, entry: Entry, languageId: string): void => {
@@ -35,6 +38,42 @@ export function createMonacoModelRegistry() {
       if (!model.isDisposed()) model.dispose();
     } catch {
       // already disposed / monaco torn down
+    }
+  };
+
+  const isEntryDirty = (entry: Entry): boolean => (
+    !entry.model.isDisposed() && entry.model.getAlternativeVersionId() !== entry.baseVersionId
+  );
+
+  const touch = (modelKey: string, entry: Entry): void => {
+    models.delete(modelKey);
+    models.set(modelKey, entry);
+  };
+
+  /**
+   * Cap retained clean, unattached background models so browsing dozens of
+   * files in the Files tab does not hold unbounded Monaco tokenization state.
+   * Dirty models and any model currently attached to an editor are never evicted.
+   */
+  const evictOverflowCleanModels = (protectedKey: string): void => {
+    let cleanCount = 0;
+    for (const [key, entry] of models) {
+      if (entry.model.isDisposed()) {
+        models.delete(key);
+        continue;
+      }
+      if (!isEntryDirty(entry)) cleanCount += 1;
+    }
+    if (cleanCount <= maxCleanModels) return;
+    for (const [key, entry] of models) {
+      if (cleanCount <= maxCleanModels) break;
+      if (key === protectedKey) continue;
+      if (isEntryDirty(entry)) continue;
+      const attached = typeof entry.model.isAttachedToEditor === "function" && entry.model.isAttachedToEditor();
+      if (attached) continue;
+      models.delete(key);
+      safeDispose(entry.model);
+      cleanCount -= 1;
     }
   };
 
@@ -53,10 +92,12 @@ export function createMonacoModelRegistry() {
       const existing = models.get(modelKey);
       if (existing && !existing.model.isDisposed()) {
         setLanguage(monaco, existing, languageId);
+        touch(modelKey, existing);
         return existing.model;
       }
       const model = monaco.editor.createModel(content, languageId);
       models.set(modelKey, { model, languageId, baseVersionId: model.getAlternativeVersionId() });
+      evictOverflowCleanModels(modelKey);
       return model;
     },
 

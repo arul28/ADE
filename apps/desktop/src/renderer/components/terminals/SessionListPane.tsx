@@ -50,6 +50,7 @@ import { LaneCloudMarker } from "./LaneMachineMarker";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import { laneCloudProvider } from "../../../shared/cloudLanes";
 import { SessionCard, SessionListProjectContext } from "./SessionCard";
+import { SessionListViewportProvider, VirtualizedSessionChunk } from "./SessionListVirtualizer";
 import type { PressUndo } from "../../lib/pressActivation";
 import { ToolLogo } from "./ToolLogos";
 import { LaneNamingLabel } from "./LaneNamingLabel";
@@ -2701,10 +2702,24 @@ export const SessionListPane = React.memo(function SessionListPane({
     canStartLaneDrag,
   );
   // The session rows on screen, top to bottom: local and other machines' alike.
+  // Includes off-screen virtualized chunk placeholders so Shift+click range
+  // selection spans the full list in exact DOM order.
   const onScreenSessionIds = (): string[] | null => {
-    const rows = listScrollRef.current?.querySelectorAll<HTMLElement>("[data-session-row][data-session-id]");
-    if (!rows?.length) return null;
-    return [...new Set(Array.from(rows, (row) => row.dataset.sessionId!))];
+    const nodes = listScrollRef.current?.querySelectorAll<HTMLElement>(
+      "[data-session-row][data-session-id], [data-virtual-session-ids]",
+    );
+    if (!nodes?.length) return null;
+    const ids: string[] = [];
+    for (const node of nodes) {
+      if (node.dataset.sessionId) {
+        ids.push(node.dataset.sessionId);
+      } else if (node.dataset.virtualSessionIds) {
+        for (const id of node.dataset.virtualSessionIds.split("\n")) {
+          if (id) ids.push(id);
+        }
+      }
+    }
+    return ids.length ? [...new Set(ids)] : null;
   };
 
   const pendingLaunchLaneIds = usePendingChatLaunchLaneIds();
@@ -3121,6 +3136,15 @@ export const SessionListPane = React.memo(function SessionListPane({
     return mark;
   };
 
+  const SESSION_LIST_VIRTUALIZE_THRESHOLD = 48;
+  const SESSION_LIST_VIRTUAL_CHUNK_SIZE = 10;
+  const totalSessionCountForVirtualization =
+    allSessionsUnfiltered.length + foreignRows.reduce((sum, row) => sum + row.sessions.length, 0);
+  const virtualizeSessionList = !boardReplacesList && totalSessionCountForVirtualization > SESSION_LIST_VIRTUALIZE_THRESHOLD;
+  // First ~24 cards in the active list start mounted so above-the-fold paint is immediate.
+  let remainingInitialMountBudget = 24;
+  let firstChunkClaimed = false;
+
   const renderCards = (list: TerminalSessionSummary[], options?: RenderCardOptions) => {
     const nesting = options?.nesting ?? workNesting;
     const markNesting = options?.markNesting ?? unfilteredNesting;
@@ -3133,16 +3157,44 @@ export const SessionListPane = React.memo(function SessionListPane({
       : options;
     // Filed subagents leave the list: the parent row carries one mark for
     // them, and its chat's actions pane lists them.
-    return list
-      .filter((session) => !nesting.excludedTopLevelIds.has(session.id))
-      .map((session) => {
-        const subagents = markNesting.subagentsByParentId.get(session.id);
-        if (!subagents?.length) return renderCardCore(session, cardOptions);
-        return renderCardCore(session, {
-          ...cardOptions,
-          subagentMark: stableSubagentMark(session.id, nestedSubagentMark(subagents, foreignFilingNowMs)),
-        });
+    const visibleItems = list.filter((session) => !nesting.excludedTopLevelIds.has(session.id));
+    if (visibleItems.length === 0) return null;
+
+    const renderSingleCard = (session: TerminalSessionSummary) => {
+      const subagents = markNesting.subagentsByParentId.get(session.id);
+      if (!subagents?.length) return renderCardCore(session, cardOptions);
+      return renderCardCore(session, {
+        ...cardOptions,
+        subagentMark: stableSubagentMark(session.id, nestedSubagentMark(subagents, foreignFilingNowMs)),
       });
+    };
+
+    if (!virtualizeSessionList || options?.boardCard) {
+      return visibleItems.map(renderSingleCard);
+    }
+
+    const chunks: React.ReactNode[] = [];
+    for (let offset = 0; offset < visibleItems.length; offset += SESSION_LIST_VIRTUAL_CHUNK_SIZE) {
+      const slice = visibleItems.slice(offset, offset + SESSION_LIST_VIRTUAL_CHUNK_SIZE);
+      const ids = slice.map((session) => session.id);
+      const containsFirst = !firstChunkClaimed;
+      if (containsFirst) firstChunkClaimed = true;
+      const defaultMounted = remainingInitialMountBudget > 0;
+      if (defaultMounted) remainingInitialMountBudget -= slice.length;
+      const forceMounted =
+        containsFirst
+        || slice.some((session) => session.id === selectedSessionId || Boolean(selectedSessionIds?.has(session.id)));
+      chunks.push(
+        <VirtualizedSessionChunk
+          key={`chunk:${ids[0]}:${ids.length}`}
+          sessionIds={ids}
+          forceMounted={forceMounted}
+          defaultMounted={defaultMounted}
+          render={() => slice.map(renderSingleCard)}
+        />,
+      );
+    }
+    return chunks;
   };
 
   /**
@@ -3331,13 +3383,16 @@ export const SessionListPane = React.memo(function SessionListPane({
     [boardUnion.sessionRow, resolveSessionRuntimePin],
   );
 
-  const renderHandoffCards = (jobs: HandoffLaunchJob[]) => (
-    <AnimatePresence initial={false}>
-      {jobs.map((job) => (
-        <HandoffSessionPlaceholderCard key={job.id} job={job} lane={laneById.get(job.laneId) ?? null} showLaneIdentity={!isByLane} />
-      ))}
-    </AnimatePresence>
-  );
+  const renderHandoffCards = (jobs: HandoffLaunchJob[]) => {
+    if (jobs.length === 0) return null;
+    return (
+      <AnimatePresence initial={false}>
+        {jobs.map((job) => (
+          <HandoffSessionPlaceholderCard key={job.id} job={job} lane={laneById.get(job.laneId) ?? null} showLaneIdentity={!isByLane} />
+        ))}
+      </AnimatePresence>
+    );
+  };
 
   // Hollow ring — the settled tier's dot language (visually "less than" every
   // filled status dot).
@@ -3504,7 +3559,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   ) : null);
 
   // Snoozed sits directly ABOVE Settled: hidden-for-now ranks above done.
-  const snoozedStatusSection = flatLists.snoozed.length > 0 ? (
+  const snoozedStatusSection = !isByLane && flatLists.snoozed.length > 0 ? (
     <StickyGroupHeader
       sectionId="status:snoozed"
       icon={snoozedSectionIcon}
@@ -3521,7 +3576,7 @@ export const SessionListPane = React.memo(function SessionListPane({
     </StickyGroupHeader>
   ) : null;
 
-  const settledStatusSection = flatLists.settled.length > 0 ? (
+  const settledStatusSection = !isByLane && flatLists.settled.length > 0 ? (
     <StickyGroupHeader
       sectionId="status:settled"
       icon={settledSectionIcon}
@@ -3545,7 +3600,7 @@ export const SessionListPane = React.memo(function SessionListPane({
     ? endedFiltered.filter((session) => !session.pinned)
     : endedFiltered;
 
-  const pinnedStatusSection = flatLists.pinned.length > 0 ? (
+  const pinnedStatusSection = !isByLane && flatLists.pinned.length > 0 ? (
     <StickyGroupHeader
       sectionId="status:pinned"
       icon={<PushPin size={11} weight="fill" className="shrink-0 text-muted-fg/60" />}
@@ -3558,7 +3613,7 @@ export const SessionListPane = React.memo(function SessionListPane({
     </StickyGroupHeader>
   ) : null;
 
-  const groupedByStatusList = (
+  const renderGroupedByStatusList = () => (
     // Single rhythm, container-owned (see StickyGroupHeader): with the borders
     // gone, whitespace IS the grouping, so the gap between groups is the large
     // one and active and quiet groups get the SAME air.
@@ -4138,7 +4193,7 @@ export const SessionListPane = React.memo(function SessionListPane({
     ),
   }));
 
-  const byLaneList = (
+  const renderByLaneList = () => (
     // `pb-2` matches the status/time stacks: the quiet zone closes this column,
     // so any extra bottom padding reads as dead space under the last shelf row
     // rather than as the deliberate breathing room above the footer rule.
@@ -4340,7 +4395,7 @@ export const SessionListPane = React.memo(function SessionListPane({
     </div>
   );
 
-  const byTimeList = (
+  const renderByTimeList = () => (
     <div className={cn(GROUP_STACK_CLASS, SESSION_LIST_BLEED_CLASS, "px-1 pb-2")}>
       {pinnedStatusSection}
       <StickyGroupHeader
@@ -4762,12 +4817,14 @@ export const SessionListPane = React.memo(function SessionListPane({
               </button>
             ) : null}
           </div>
-        ) : isByTime ? (
-          byTimeList
-        ) : isByLane ? (
-          byLaneList
         ) : (
-          groupedByStatusList
+          <SessionListViewportProvider scrollContainerRef={listScrollRef} enabled={virtualizeSessionList}>
+            {isByTime
+              ? renderByTimeList()
+              : isByLane
+                ? renderByLaneList()
+                : renderGroupedByStatusList()}
+          </SessionListViewportProvider>
         )}
         {/* Lanes other accounts share with this one. Their own group, keyed by
             grant, never mixed with this project's lanes. Absent with no share. */}

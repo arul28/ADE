@@ -18,6 +18,7 @@ import {
 } from "../../state/appStore";
 import { useTypeAheadRoundTripMs } from "../../state/projectMachines";
 import { WORK_SURFACE_REVEALED_EVENT } from "./workSurfaceVisibility";
+import { isInParkedSurface } from "../../lib/parkedSurface";
 import { installMacShiftSelectionBridge } from "./terminalMacShiftSelection";
 import { TERMINAL_BRACKETED_PASTE_END, TERMINAL_BRACKETED_PASTE_START } from "./terminalBracketedPaste";
 import {
@@ -199,6 +200,8 @@ type CachedRuntime = {
   deferredInputDuringPasteWrite: DeferredInputDuringPasteWrite[];
   liveStreamPaused: boolean;
   flushRafId: number | null;
+  visibleRefreshRafId: number | null;
+  visibleRefreshScrollToBottom: boolean;
   flushTimer: ReturnType<typeof setTimeout> | null;
   disposeTimer: ReturnType<typeof setTimeout> | null;
   lastFitSafetyAt: number;
@@ -1071,8 +1074,8 @@ function notifyRuntime(runtime: CachedRuntime) {
   }
 }
 
-function incrementHealth(runtime: CachedRuntime, key: keyof TerminalHealthCounters) {
-  runtime.health[key] += 1;
+function incrementHealth(runtime: CachedRuntime, key: keyof TerminalHealthCounters, delta = 1) {
+  runtime.health[key] += delta;
   notifyRuntime(runtime);
 }
 
@@ -1695,6 +1698,7 @@ function teardownRuntime(runtime: CachedRuntime) {
   clearWebglReleaseTimer(runtime);
   if (runtime.fitRafId != null) cancelAnimationFrame(runtime.fitRafId);
   if (runtime.flushRafId != null) cancelAnimationFrame(runtime.flushRafId);
+  if (runtime.visibleRefreshRafId != null) cancelAnimationFrame(runtime.visibleRefreshRafId);
   if (runtime.flushTimer) clearTimeout(runtime.flushTimer);
   clearPtyInputFlushTimer(runtime);
   if (runtime.settleTimer1) clearTimeout(runtime.settleTimer1);
@@ -1989,11 +1993,16 @@ function shouldFollowTerminalOutput(runtime: CachedRuntime): boolean {
 function scheduleVisibleFrameRefresh(runtime: CachedRuntime, options: { scrollToBottom: boolean }) {
   if (runtime.disposed || runtime.refs === 0 || !runtime.visible || !runtime.active) return;
   if (document.visibilityState !== "visible") return;
-  requestAnimationFrame(() => {
+  if (options.scrollToBottom) runtime.visibleRefreshScrollToBottom = true;
+  if (runtime.visibleRefreshRafId != null) return;
+  runtime.visibleRefreshRafId = requestAnimationFrame(() => {
+    runtime.visibleRefreshRafId = null;
+    const scrollToBottom = runtime.visibleRefreshScrollToBottom;
+    runtime.visibleRefreshScrollToBottom = false;
     if (runtime.disposed || runtime.refs === 0 || !runtime.visible || !runtime.active) return;
     if (document.visibilityState !== "visible") return;
     try {
-      if (options.scrollToBottom) {
+      if (scrollToBottom) {
         runtime.term.scrollToBottom();
       }
       runtime.term.refresh(0, Math.max(0, runtime.term.rows - 1));
@@ -2030,10 +2039,17 @@ function enqueueFrameWrite(runtime: CachedRuntime, chunk: string) {
   if (!chunk) return;
   runtime.frameWriteChunks.push(chunk);
   runtime.frameWriteBytes += chunk.length;
-  while (runtime.frameWriteBytes > MAX_FRAME_WRITE_BYTES && runtime.frameWriteChunks.length > 1) {
-    const dropped = runtime.frameWriteChunks.shift();
-    runtime.frameWriteBytes -= dropped?.length ?? 0;
-    incrementHealth(runtime, "droppedChunks");
+  if (runtime.frameWriteBytes > MAX_FRAME_WRITE_BYTES && runtime.frameWriteChunks.length > 1) {
+    let dropCount = 0;
+    const maxDrop = runtime.frameWriteChunks.length - 1;
+    while (dropCount < maxDrop && runtime.frameWriteBytes > MAX_FRAME_WRITE_BYTES) {
+      runtime.frameWriteBytes -= runtime.frameWriteChunks[dropCount]!.length;
+      dropCount += 1;
+    }
+    if (dropCount > 0) {
+      runtime.frameWriteChunks.splice(0, dropCount);
+      incrementHealth(runtime, "droppedChunks", dropCount);
+    }
   }
   scheduleFrameWriteFlush(runtime);
 }
@@ -3281,6 +3297,8 @@ function createRuntime(args: {
     deferredInputDuringPasteWrite: [],
     liveStreamPaused: false,
     flushRafId: null,
+    visibleRefreshRafId: null,
+    visibleRefreshScrollToBottom: false,
     flushTimer: null,
     disposeTimer: null,
     lastFitSafetyAt: 0,
@@ -3754,7 +3772,17 @@ export function TerminalView({
     startHydration(runtime);
     if (runtime.hydrationCompleted) consumePendingTerminalOffsetAnchor(runtime);
 
-    const obs = new ResizeObserver(() => {
+    let lastObsWidth = Math.round(el.clientWidth);
+    let lastObsHeight = Math.round(el.clientHeight);
+    const obs = new ResizeObserver((entries) => {
+      if (runtime.disposed || !runtime.visible || isInParkedSurface(el)) return;
+      const entry = entries[0];
+      const w = Math.round(entry?.contentRect.width ?? el.clientWidth);
+      const h = Math.round(entry?.contentRect.height ?? el.clientHeight);
+      if (w <= 0 || h <= 0) return;
+      if (w === lastObsWidth && h === lastObsHeight) return;
+      lastObsWidth = w;
+      lastObsHeight = h;
       clearTextureAtlas(runtime);
       schedule();
     });

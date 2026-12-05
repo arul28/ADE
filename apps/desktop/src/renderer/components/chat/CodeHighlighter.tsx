@@ -111,7 +111,8 @@ type StreamingHighlight = {
   themeName: string;
   /** The complete lines already tokenized, each ending in "\n". */
   settled: string;
-  linesHtml: string[];
+  /** Pre-joined HTML of all settled lines so each streamed token appends in O(1). */
+  settledHtml: string;
   state: ShikiGrammarState | undefined;
 };
 
@@ -154,7 +155,7 @@ function renderIncrementally(highlighter: ShikiHighlighter, code: string, lang: 
     if (!base || entry.settled.length > base.settled.length) base = entry;
   }
 
-  let linesHtml = base?.linesHtml ?? [];
+  let settledHtml = base?.settledHtml ?? "";
   let state = base?.state;
   const fresh = settled.slice(base?.settled.length ?? 0);
   if (fresh) {
@@ -162,11 +163,12 @@ function renderIncrementally(highlighter: ShikiHighlighter, code: string, lang: 
     const lines = lineElements(hast);
     if (!lines) return null;
     state = highlighter.getLastGrammarState(hast);
-    linesHtml = linesHtml.concat(lines.map((line) => highlighter.hastToHtml(line)));
+    const freshHtml = lines.map((line) => highlighter.hastToHtml(line)).join("\n");
+    settledHtml = settledHtml ? `${settledHtml}\n${freshHtml}` : freshHtml;
   }
 
   if (base) streamingHighlights.splice(streamingHighlights.indexOf(base), 1);
-  streamingHighlights.push({ lang, themeName, settled, linesHtml, state });
+  streamingHighlights.push({ lang, themeName, settled, settledHtml, state });
   if (streamingHighlights.length > MAX_STREAMING_HIGHLIGHTS) streamingHighlights.shift();
 
   const tailHast = highlighter.codeToHast(tail, { lang, theme: themeName, grammarState: state });
@@ -180,7 +182,8 @@ function renderIncrementally(highlighter: ShikiHighlighter, code: string, lang: 
   const shell = highlighter.hastToHtml(tailHast);
   const closeAt = shell.lastIndexOf("</code>");
   if (closeAt < 0) return null;
-  return `${shell.slice(0, closeAt)}${linesHtml.concat(tailLineHtml).join("\n")}${shell.slice(closeAt)}`;
+  const bodyHtml = settledHtml ? `${settledHtml}\n${tailLineHtml}` : tailLineHtml;
+  return `${shell.slice(0, closeAt)}${bodyHtml}${shell.slice(closeAt)}`;
 }
 
 /* ── Highlight function ── */

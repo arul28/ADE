@@ -579,7 +579,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       const before = event?.type === "pointerdown"
         ? { selectedIds: selectedSessionIds, anchorId: selectionAnchorId, restoreWork: work.selectionRestorer(id) }
         : null;
-      setSelectedSessionIds(new Set());
+      setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
       setSelectionAnchorId(id);
       work.setSelectedSessionId(id);
       work.openSessionTab(id);
@@ -1218,7 +1218,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
         if (failed > 0) {
           setSessionActionError(`Stop failed for ${failed} selected runtime${failed === 1 ? "" : "s"}.`);
         }
-        setSelectedSessionIds(new Set());
+        setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
         setSelectionAnchorId(null);
         invalidateSessionListCache();
         return work.refresh({ showLoading: false, force: true });
@@ -1264,7 +1264,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
           work.removeSessionFromList(sessionId);
           work.closeTab(sessionId);
         }
-        setSelectedSessionIds(new Set());
+        setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
         setSelectionAnchorId(null);
         setContextMenu(null);
         setInfoPopover(null);
@@ -1338,7 +1338,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
           work.removeSessionFromList(sessionId);
           work.closeTab(sessionId);
         }
-        setSelectedSessionIds(new Set());
+        setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
         setSelectionAnchorId(null);
         setContextMenu(null);
         setInfoPopover(null);
@@ -2257,7 +2257,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
 
   /** Leave the grid and open this chat in the normal view, where Tools live. */
   const openFocusChatInWork = useLatestCallback((sessionId: string) => {
-    setSelectedSessionIds(new Set());
+    setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
     setSelectionAnchorId(sessionId);
     work.setSelectedSessionId(sessionId);
     work.openSessionTab(sessionId);
@@ -2337,7 +2337,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     return sidebarClickDiagnostics.afterRowSelect(args[0].id, args[2], args[1], handleSelectForeignRuntimeSession(...args));
   });
   const listClearSelection = useLatestCallback(() => {
-    setSelectedSessionIds(new Set());
+    setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
     setSelectionAnchorId(null);
   });
   const listBulkClose = useLatestCallback(handleBulkCloseSelected);
@@ -2707,7 +2707,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
         onCopySessionIds={(ids) => copyToClipboard(ids.join("\n"), "session IDs")}
         onLanes={handleBulkLanes}
         onClearSelection={() => {
-          setSelectedSessionIds(new Set());
+          setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
           setSelectionAnchorId(null);
         }}
       />

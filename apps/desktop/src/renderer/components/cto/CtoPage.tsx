@@ -270,7 +270,11 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
     try {
       const snapshot = await ctoApi.getState({}, pin);
       if (isCurrentCto(key)) {
-        setCtoIdentity(snapshot.identity);
+        setCtoIdentity((prev) => (
+          prev && JSON.stringify(prev) === JSON.stringify(snapshot.identity)
+            ? prev
+            : snapshot.identity
+        ));
         setHomeCrossMachine(readCrossMachineCapability(snapshot));
       }
     } catch {

@@ -264,7 +264,8 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       const picked = pickChatLanePrs(laneForPr, lanePrs, sessionId);
       const pr = picked?.pr ?? null;
       if (!requestIsCurrent()) return null;
-      setLiveLinkedPrs(picked?.prs ?? []);
+      const nextPrs = picked?.prs ?? [];
+      setLiveLinkedPrs((prev) => (nextPrs.length === 0 && prev.length === 0 ? prev : nextPrs));
       setLiveLinkedPr(pr);
       setLiveRead("answered");
       setPrLoaded(true);
@@ -290,7 +291,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       return pr;
     } catch {
       if (requestIsCurrent()) {
-        setLiveLinkedPrs([]);
+        setLiveLinkedPrs((prev) => (prev.length === 0 ? prev : []));
         setLiveLinkedPr(null);
         setLiveRead("failed");
         setPrLoaded(true);
@@ -305,7 +306,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
 
   useEffect(() => {
     setDirtyCount(0);
-    setLiveLinkedPrs([]);
+    setLiveLinkedPrs((prev) => (prev.length === 0 ? prev : []));
     setLiveLinkedPr(null);
     setLiveRead("pending");
     setPrLoaded(false);

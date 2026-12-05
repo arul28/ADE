@@ -173,7 +173,14 @@ function DraftImageThumbnail({
 }
 
 export type ComposerDraftsProps = {
-  draft: string;
+  /** Raw draft text (used by direct callers/tests when `hasDraftText`/`getDraft` are omitted). */
+  draft?: string;
+  /** Boolean presence of non-whitespace draft text; decouples re-renders from per-keystroke edits. */
+  hasDraftText?: boolean;
+  /** Imperative reader for the latest draft text when saving. */
+  getDraft?: () => string;
+  /** Optional change subscription used only while an error banner is visible. */
+  subscribeDraftChange?: (listener: () => void) => () => void;
   attachments?: AgentChatFileRef[];
   composerMachineBinding?: OpenProjectBinding | null;
   provider?: string | null;
@@ -189,8 +196,11 @@ export type ComposerDraftsProps = {
   onRequestSchedule?: ((entry: DraftEntry) => void) | undefined;
 };
 
-export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsProps>(function ComposerDrafts({
+const ComposerDraftsInner = forwardRef<ComposerDraftsHandle, ComposerDraftsProps>(function ComposerDrafts({
   draft,
+  hasDraftText,
+  getDraft,
+  subscribeDraftChange,
   attachments = [],
   composerMachineBinding = null,
   provider,
@@ -208,8 +218,11 @@ export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsPro
   const menuRef = useRef<HTMLDivElement>(null);
   const operationInFlightRef = useRef(false);
   const refreshSequenceRef = useRef(0);
-  const latestDraftRef = useRef(draft);
-  latestDraftRef.current = draft;
+  const latestDraftRef = useRef(draft ?? "");
+  if (draft !== undefined) latestDraftRef.current = draft;
+  const latestGetDraftRef = useRef(getDraft);
+  latestGetDraftRef.current = getDraft;
+  const readCurrentDraft = () => (latestGetDraftRef.current ? latestGetDraftRef.current() : latestDraftRef.current);
   const latestAttachmentsRef = useRef(attachments);
   latestAttachmentsRef.current = attachments;
   const latestComposerMachineBindingRef = useRef(composerMachineBinding);
@@ -243,7 +256,8 @@ export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsPro
   const entriesOwnerBinding = draftSnapshot.ownerBinding;
   const entriesOwnerBindingKey = entriesOwnerBinding?.key ?? null;
   const entries = entriesOwnerBindingKey === currentBindingKey ? draftSnapshot.entries : [];
-  const hasComposerContent = draft.trim().length > 0 || draftableComposerAttachments.length > 0;
+  const hasDraft = hasDraftText !== undefined ? hasDraftText : (draft ?? "").trim().length > 0;
+  const hasComposerContent = hasDraft || draftableComposerAttachments.length > 0;
   // The slot is always held, so the icons beside it never jump while typing;
   // with nothing to save and nothing saved, the button sits there inactive.
   const renderButton = buttonVisible;
@@ -296,8 +310,8 @@ export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsPro
   }, [composerMachineBinding, setError]);
 
   useEffect(() => {
-    if (active) void refresh(composerMachineBinding);
-  }, [active, composerMachineBinding, refresh]);
+    if (active) void refresh(latestComposerMachineBindingRef.current);
+  }, [active, currentBindingKey, refresh]);
 
   useEffect(() => {
     if (!saveReceiptVisible) return;
@@ -307,7 +321,12 @@ export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsPro
 
   useEffect(() => {
     setError(null);
-  }, [attachmentSignature, draft, setError]);
+  }, [attachmentSignature, draft, hasDraft, setError]);
+
+  useEffect(() => {
+    if (!error || !subscribeDraftChange) return;
+    return subscribeDraftChange(() => setError(null));
+  }, [error, setError, subscribeDraftChange]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -392,7 +411,7 @@ export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsPro
   ): Promise<DraftEntry | null> => {
     if (disabled || operationInFlightRef.current) return null;
     const operationBinding = composerMachineBinding;
-    const savedText = latestDraftRef.current;
+    const savedText = readCurrentDraft();
     const savedComposerAttachments = [...latestAttachmentsRef.current];
     const savedAttachments = savedComposerAttachments.filter(isDraftableAttachment);
     if (savedAttachments.length > MAX_DRAFT_ATTACHMENTS) {
@@ -468,7 +487,7 @@ export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsPro
       // clear the exact text that was saved. Input typed while a remote
       // runtime acknowledged the write belongs to a newer draft and stays.
       const composerUnchanged = (latestComposerMachineBindingRef.current?.key ?? null) === operationBindingKey
-        && latestDraftRef.current === savedText
+        && readCurrentDraft() === savedText
         && latestAttachmentsRef.current.length === savedComposerAttachments.length
         && latestAttachmentsRef.current.every((current, index) => (
           Boolean(savedComposerAttachments[index] && sameAttachment(current, savedComposerAttachments[index]!))
@@ -953,4 +972,7 @@ export const ComposerDrafts = forwardRef<ComposerDraftsHandle, ComposerDraftsPro
   );
 });
 
+ComposerDraftsInner.displayName = "ComposerDrafts";
+
+export const ComposerDrafts = React.memo(ComposerDraftsInner);
 ComposerDrafts.displayName = "ComposerDrafts";

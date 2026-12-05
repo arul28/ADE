@@ -6,6 +6,7 @@ import { applyMonacoTheme } from "../../theme/codeTheme";
 import { useActiveResolvedTheme } from "../../theme/useActiveTheme";
 import { claimAppMenuCommands } from "../../lib/appMenuCommands";
 import { findScopeOwnsTarget, trackFindTargets } from "../../lib/findScope";
+import { isInParkedSurface } from "../../lib/parkedSurface";
 import { loadMonaco } from "../../lib/monacoLoader";
 
 /** The longest a new file waits hidden for its change markers. */
@@ -126,14 +127,16 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
 
     useEffect(() => {
       let cancelled = false;
+      let resizeObserver: ResizeObserver | null = null;
       loadMonaco()
         .then((monaco) => {
           if (cancelled) return;
-          if (!containerRef.current) return;
+          const container = containerRef.current;
+          if (!container) return;
 
-          const editor = monaco.editor.createDiffEditor(containerRef.current, {
+          const editor = monaco.editor.createDiffEditor(container, {
             readOnly: !editableRef.current,
-            automaticLayout: true,
+            automaticLayout: false,
             renderSideBySide: true,
             minimap: { enabled: false },
             scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
@@ -145,6 +148,21 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
           });
 
           diffEditorRef.current = editor;
+          if (typeof ResizeObserver !== "undefined") {
+            let lastWidth = 0;
+            let lastHeight = 0;
+            resizeObserver = new ResizeObserver((entries) => {
+              if (cancelled || isInParkedSurface(container)) return;
+              const entry = entries[0];
+              const width = Math.round(entry?.contentRect.width ?? container.clientWidth);
+              const height = Math.round(entry?.contentRect.height ?? container.clientHeight);
+              if (width <= 0 || height <= 0 || (width === lastWidth && height === lastHeight)) return;
+              lastWidth = width;
+              lastHeight = height;
+              editor.layout({ width, height });
+            });
+            resizeObserver.observe(container);
+          }
           // Fires with no diff too (a new model clears it), so it checks for one.
           editor.onDidUpdateDiff(() => {
             if (editor.getLineChanges() !== null) settleDiffPending();
@@ -158,6 +176,8 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
 
       return () => {
         cancelled = true;
+        resizeObserver?.disconnect();
+        resizeObserver = null;
         if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
         disposeDiffModels(diffEditorRef.current, modelsRef.current);

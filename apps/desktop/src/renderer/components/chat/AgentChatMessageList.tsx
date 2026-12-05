@@ -1,4 +1,5 @@
 import React, { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isInParkedSurface } from "../../lib/parkedSurface";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AssistantReplyFooter,
@@ -6482,7 +6483,7 @@ const MeasuredEventRow = React.memo(function MeasuredEventRow({
     const el = rowRef.current;
     if (!el) return;
     let raf: number | null = null;
-    const isParked = () => Boolean(el.closest("[data-ade-surface-hidden]"));
+    const isParked = () => isInParkedSurface(el);
     const measureNow = (fallbackHeight = 0) => {
       // Never force synchronous layout reads (`offsetHeight`/`getBoundingClientRect`)
       // when this chat sits inside a parked (`content-visibility: hidden`) surface.
@@ -6509,10 +6510,12 @@ const MeasuredEventRow = React.memo(function MeasuredEventRow({
       if (isParked()) return;
       const entry = entries[0];
       if (!entry) return;
-      const measuredHeight = entry.target instanceof HTMLElement
-        ? Math.max(entry.target.offsetHeight, toLayoutPx(entry.target.getBoundingClientRect().height), entry.contentRect.height)
-        : entry.contentRect.height;
-      measureNow(measuredHeight);
+      const boxHeight = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+      if (boxHeight > 0) {
+        onMeasure(rowKey, boxHeight);
+        return;
+      }
+      measureNow(boxHeight);
     });
     observer.observe(el);
     return () => {
@@ -6879,6 +6882,7 @@ export function resetTurnFoldMemoryForTests(): void {
 
 /** Viewport-relative top of a rendered transcript row, or null when unmounted. */
 function readChatRowTop(container: HTMLElement, rowKey: string): number | null {
+  if (isInParkedSurface(container)) return null;
   const containerTop = container.getBoundingClientRect().top;
   for (const node of container.querySelectorAll<HTMLElement>("[data-chat-row-key]")) {
     if (node.dataset.chatRowKey === rowKey) return toLayoutPx(node.getBoundingClientRect().top - containerTop);
@@ -6898,6 +6902,7 @@ function readFirstVisibleChatRow(container: HTMLElement): { key: string; top: nu
  * the seam row's activity group gives that group a new first key).
  */
 function readVisibleChatRows(container: HTMLElement, limit: number): { key: string; top: number }[] {
+  if (isInParkedSurface(container)) return [];
   const containerTop = container.getBoundingClientRect().top;
   const visible: { key: string; top: number }[] = [];
   for (const node of container.querySelectorAll<HTMLElement>("[data-chat-row-key]")) {
@@ -6916,6 +6921,7 @@ function readVisibleChatRows(container: HTMLElement, limit: number): { key: stri
  * to, so it reads as unmounted and the caller falls back to the height model.
  */
 function readLaidOutChatRowTop(container: HTMLElement, rowKey: string): number | null {
+  if (isInParkedSurface(container)) return null;
   const containerTop = container.getBoundingClientRect().top;
   for (const node of container.querySelectorAll<HTMLElement>("[data-chat-row-key]")) {
     if (node.dataset.chatRowKey !== rowKey) continue;
@@ -8896,12 +8902,12 @@ function AgentChatMessageListMain({
     el.style.paddingBottom = px > 0 ? `calc(var(--chat-timeline-pad-bottom) + ${px}px)` : "";
     el.style.scrollPaddingBottom = px > 0 ? `${px}px` : "";
     // A taller composer must not cover the line a pinned reader is on.
-    if (stickToBottomRef.current) pinScrollToBottomNow(el);
+    if (stickToBottomRef.current && !isInParkedSurface(el)) pinScrollToBottomNow(el);
   });
 
   const measureScrollContainerHeight = useCallback(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || isInParkedSurface(el)) return;
     const nextHeight = el.clientHeight;
     if (lastScrollClientHeightRef.current <= 0) {
       lastScrollClientHeightRef.current = nextHeight;
@@ -8914,7 +8920,7 @@ function AgentChatMessageListMain({
   // its gutter maths need that element's box — nothing else measures it.
   const measureListRootBox = useCallback(() => {
     const el = listRootRef.current;
-    if (!el) return;
+    if (!el || isInParkedSurface(el)) return;
     const rect = el.getBoundingClientRect();
     const width = Math.max(el.clientWidth, toLayoutPx(rect.width));
     const height = Math.max(el.clientHeight, toLayoutPx(rect.height));
@@ -8929,7 +8935,7 @@ function AgentChatMessageListMain({
   /** Centered column width — the other half of the rail's gutter maths. */
   const measureContentColumnWidth = useCallback(() => {
     const el = contentWrapperRef.current;
-    if (!el) return;
+    if (!el || isInParkedSurface(el)) return;
     const width = Math.max(el.clientWidth, toLayoutPx(el.getBoundingClientRect().width));
     setColumnWidthPx((current) => (movedByAPixel(current, width) ? width : current));
   }, []);
@@ -9078,6 +9084,7 @@ function AgentChatMessageListMain({
       return;
     }
     const ro = new ResizeObserver(() => {
+      if (isInParkedSurface(wrapper)) return;
       // One observation, two consumers: bottom-follow and the minimap's gutter
       // maths. The rail costs no extra observer, and the width setter has a 1px
       // deadband so streaming height churn never re-renders for it.
@@ -9104,6 +9111,7 @@ function AgentChatMessageListMain({
       return;
     }
     const ro = new ResizeObserver((entries) => {
+      if (isInParkedSurface(el)) return;
       const entry = entries[0];
       const nextHeight = Math.max(entry?.contentRect.height ?? 0, el.clientHeight);
       const previousHeight = lastScrollClientHeightRef.current;
