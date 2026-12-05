@@ -140,33 +140,33 @@
       "targets": {
         "darwin-arm64": {
           "package": "@microsoft/copilot-sdk-darwin-arm64",
-          "version": "2.0.7",
-          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-darwin-arm64/-/copilot-sdk-darwin-arm64-2.0.7.tgz",
-          "integrity": "sha512-wxIzdrREgeD0vTeR4gdycaJMgOBqV0hlOY6wnLtj/CiXSvcWKkGKkjIqhVBl1ZtuxS9HNwqvZObOq/v6e0yuhA=="
+          "version": "2.0.8",
+          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-darwin-arm64/-/copilot-sdk-darwin-arm64-2.0.8.tgz",
+          "integrity": "sha512-+F1XOGPKUPbGQDVgel9Dx1vzHMC3Y5g4XPv/qLM0Xb+WJcNTeoC/LnCvzkE26Bd2jDQwyP9LTkqFx+sXlJqEIQ=="
         },
         "darwin-x64": {
           "package": "@microsoft/copilot-sdk-darwin-x64",
-          "version": "2.0.7",
-          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-darwin-x64/-/copilot-sdk-darwin-x64-2.0.7.tgz",
-          "integrity": "sha512-Wb2yEp2znymMJ4xo/pBvzt5pQzFsEtSvUbSAMuAX1mjThOKaeQYzQSy54qgd3g7sNoM97j3JcV3u4olmQEJIAg=="
+          "version": "2.0.8",
+          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-darwin-x64/-/copilot-sdk-darwin-x64-2.0.8.tgz",
+          "integrity": "sha512-NaMdpPTEikOJ2dLnuudqyyO+ebcMztFbHRHSvhgUOfed96IF1JZXeHFSPr1QOa2FZ3eGQHAKABKy5bka5CrDlw=="
         },
         "linux-arm64": {
           "package": "@microsoft/copilot-sdk-linux-arm64",
-          "version": "2.0.7",
-          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-linux-arm64/-/copilot-sdk-linux-arm64-2.0.7.tgz",
-          "integrity": "sha512-bAzeMbSO2A306IXDlvP6Z2F/ftwniwUMOypdE2Vy9FEqOcDn2uYqmqAU1Kuo6ixi349uh5T01Mg2yea4FocRcA=="
+          "version": "2.0.8",
+          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-linux-arm64/-/copilot-sdk-linux-arm64-2.0.8.tgz",
+          "integrity": "sha512-EN5dGfNfCu2nmPyAD4Paip1F5+xLUCdv9EKqab5AL09/nnMQdhtfc5zrf0VbikCpjsO8dMjpH7MuhilWdNpTdg=="
         },
         "linux-x64": {
           "package": "@microsoft/copilot-sdk-linux-x64",
-          "version": "2.0.7",
-          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-linux-x64/-/copilot-sdk-linux-x64-2.0.7.tgz",
-          "integrity": "sha512-0RqmameeADlt4aU0RsGkZAJgKx7LsKHbezk82ly+XgXL3qqwV+hEl43O80enKdu7DoxF4+VK6dsDeqbQWDYNvA=="
+          "version": "2.0.8",
+          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-linux-x64/-/copilot-sdk-linux-x64-2.0.8.tgz",
+          "integrity": "sha512-3U1x8GtDAPhioLD5EXYI2MMaC7uPB1mmlfU2MMpb9N7NqhqZkEV6a4aGFBF+yvT1oDOq8PrhfKhCAmPI+dux/g=="
         },
         "win32-x64": {
           "package": "@microsoft/copilot-sdk-win32-x64",
-          "version": "2.0.7",
-          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-win32-x64/-/copilot-sdk-win32-x64-2.0.7.tgz",
-          "integrity": "sha512-QbE3VZ7ElttiUy8bq2qI3Hys7xNxgXV2lZQVjPNr0dBQIlCEAxkffEP6WM3dV24oEiFm1tcgQR2Rnu5X91I8DQ=="
+          "version": "2.0.8",
+          "tarball": "https://registry.npmjs.org/@microsoft/copilot-sdk-win32-x64/-/copilot-sdk-win32-x64-2.0.8.tgz",
+          "integrity": "sha512-C9m/YBG3CqY+zB1CgtsXTJcQdY53V2yAzrxWWe2Pn2RbYqZZPCbQ3QD1tHa6s5P52sURUHGXO7YOR7XYfDWMsg=="
         }
       }
     },
