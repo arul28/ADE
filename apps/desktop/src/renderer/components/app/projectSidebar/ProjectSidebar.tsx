@@ -20,6 +20,7 @@ import { StarRepoPill } from "./StarRepoPill";
 import { InviteFriendsPill } from "./InviteFriendsPill";
 import { lastSettingsRoute, rememberProjectRoute, settingsReturnRoute } from "./settingsReturnRoute";
 import {
+  isCtoPathname,
   PROJECT_SIDEBAR_FOOTER_TABS,
   PROJECT_SIDEBAR_TABS,
   projectSidebarShortcutLabel,
@@ -117,7 +118,8 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   // Under History no top tab is selected: the open footer item is the page you
   // are on, even while the held page's list fills the sidebar. The CTO is part
   // of Work, so Work is selected with it, but never over another page's list.
-  const overOtherPage = pathname === "/cto" && heldTab != null && heldTab !== "/work";
+  const onCtoRoute = isCtoPathname(pathname);
+  const overOtherPage = onCtoRoute && heldTab != null && heldTab !== "/work";
   const shownTab = pendingTab ?? (overOtherPage ? null : activeTab);
   useEffect(() => {
     setPendingTab(null);
@@ -250,7 +252,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
             tab.to !== "/work"
               ? null
               // The CTO is a start mode of Work: one that waits on you shows here.
-              : workIndicator === "running-needs-attention" || (ctoAwaitingInput && pathname !== "/cto")
+              : workIndicator === "running-needs-attention" || (ctoAwaitingInput && !onCtoRoute)
                 ? "warning"
                 : workIndicator !== "none" ? "active" : null;
           const shortcut = projectSidebarShortcutLabel(keybindings, tab.keybinding);

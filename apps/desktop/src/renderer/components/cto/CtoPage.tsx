@@ -208,7 +208,8 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
   const [panelTab, setPanelTab] = useState<CtoPanelTab>("activity");
   const wakingRetriesRef = useRef(0);
 
-  const { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings } = useCtoModelOptions(ctoPin);
+  // Model options are only shown on the active welcome/settings views, never while warm in the background.
+  const { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings } = useCtoModelOptions(active ? ctoPin : null);
 
   const primaryLaneId = useMemo(() => resolveCtoPrimaryLaneId(lanes), [lanes]);
 
@@ -615,6 +616,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
   const [saved, setSaved] = useState<{ key: string; summary: AgentChatSessionSummary } | null>(null);
   useEffect(() => {
     if (!warm || active || session || !savedSessionId || !ctoPin) return undefined;
+    if (saved?.key === sessionCacheKey && saved.summary.sessionId === savedSessionId) return undefined;
     let cancelled = false;
     void window.ade?.agentChat?.getSummary?.({ sessionId: savedSessionId }, ctoPin)
       .then((summary) => {
@@ -625,7 +627,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the pin's key
-  }, [active, ctoPin?.key, savedSessionId, session, sessionCacheKey, warm]);
+  }, [active, ctoPin?.key, saved?.key, saved?.summary.sessionId, savedSessionId, session, sessionCacheKey, warm]);
 
   const lockedSessionSummary = useMemo<AgentChatSessionSummary | null>(() => {
     if (!session) return saved?.key === sessionCacheKey ? saved.summary : null;

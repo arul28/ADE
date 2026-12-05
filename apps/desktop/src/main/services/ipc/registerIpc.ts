@@ -4031,7 +4031,7 @@ export function registerIpc({
     // A relative path names a file in the project. With no project open there
     // is nothing to resolve it against (not the process's working directory).
     if (!projectRoot?.trim()) throw pathOutsideAllowedDirsError();
-    return path.resolve(projectRoot, inputPath);
+    return path.resolve(projectRoot, inputPath.replace(/\\/g, "/"));
   };
 
   const resolveAllowedRendererPath = (rawPath: string): string => {

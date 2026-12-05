@@ -1,4 +1,5 @@
 import { isMachineScopedSettingsRoute } from "../../settings/settingsManifest";
+import { isCtoPathname } from "./projectSidebarTabs";
 
 /**
  * Settings is a place you visit and leave. For each project this remembers
@@ -28,7 +29,7 @@ export function isSettingsRoute(route: string): boolean {
 /** CTO and History cover the page underneath. They are not a place Settings returns to. */
 function isOverlayRoute(route: string): boolean {
   const pathname = routePathname(route);
-  return pathname === "/cto" || pathname === "/history";
+  return isCtoPathname(pathname) || pathname === "/history";
 }
 
 /** Records the route on screen for a project. */
