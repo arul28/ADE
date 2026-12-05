@@ -21,6 +21,11 @@ describe("createLocalHttpMcpServer", () => {
           inputSchema: { value: z.string() },
           handler: async (args) => `echo:${String(args.value ?? "")}`,
         },
+        {
+          name: "no_args_tool",
+          description: "Tool without an explicit inputSchema",
+          handler: async (args) => `keys:${Object.keys(args).join(",")}`,
+        },
       ],
     });
     servers.push(server);
@@ -73,6 +78,27 @@ describe("createLocalHttpMcpServer", () => {
     expect(callRes.status).toBe(200);
     const text = await callRes.text();
     expect(text).toContain("echo:hello");
+
+    // Tool registered without inputSchema receives empty args, never MCP SDK's internal extra object.
+    const noArgsRes = await fetch(cfg1.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: authHeader,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "no_args_tool", arguments: {} },
+      }),
+    });
+    expect(noArgsRes.status).toBe(200);
+    const noArgsText = await noArgsRes.text();
+    expect(noArgsText).toContain("keys:");
+    expect(noArgsText).not.toContain("signal");
+    expect(noArgsText).not.toContain("requestId");
 
     await server.close();
     expect(server.config).toBeNull();
