@@ -5,7 +5,8 @@
  */
 export interface PendingSeedMap {
   register(key: string, pending: Promise<void>): () => void;
-  waitFor(key: string): Promise<boolean>;
+  /** Synchronous lookup so callers never yield a microtask when no bundle is pending. */
+  get(key: string): Promise<void> | undefined;
   clear(): void;
 }
 
@@ -20,15 +21,8 @@ export function createPendingSeedMap(): PendingSeedMap {
         }
       };
     },
-    async waitFor(key: string): Promise<boolean> {
-      const pending = pendingByKey.get(key);
-      if (!pending) return false;
-      try {
-        await pending;
-      } catch {
-        // The caller will fall through to its normal fetch if the bundle failed.
-      }
-      return true;
+    get(key: string): Promise<void> | undefined {
+      return pendingByKey.get(key);
     },
     clear(): void {
       pendingByKey.clear();

@@ -210,9 +210,15 @@ export async function getAiStatusCached(args: {
 
   // If a cold-open `chat.openBundle` is already in flight for this scope, await
   // it first so we reuse the seeded AI status instead of firing a duplicate RPC.
-  if (!bypassCache && !requiresOpenCodeInventory && await pendingAiStatusSeeds.waitFor(key)) {
-    const seeded = readFreshOrInFlight();
-    if (seeded !== undefined) return seeded;
+  // Check synchronously so concurrent callers without a pending bundle do not
+  // yield before recording `inFlight`.
+  if (!bypassCache && !requiresOpenCodeInventory) {
+    const pendingSeed = pendingAiStatusSeeds.get(key);
+    if (pendingSeed) {
+      await pendingSeed.catch(() => undefined);
+      const seeded = readFreshOrInFlight();
+      if (seeded !== undefined) return seeded;
+    }
   }
   const existing = aiStatusCache.get(key);
 

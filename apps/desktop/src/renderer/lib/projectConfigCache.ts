@@ -61,7 +61,9 @@ export async function getProjectConfigCached(args: {
     };
     const immediate = readFreshOrInFlight();
     if (immediate !== undefined) return immediate;
-    if (await pendingConfigSeeds.waitFor(key)) {
+    const pendingSeed = pendingConfigSeeds.get(key);
+    if (pendingSeed) {
+      await pendingSeed.catch(() => undefined);
       const seeded = readFreshOrInFlight();
       if (seeded !== undefined) return seeded;
     }

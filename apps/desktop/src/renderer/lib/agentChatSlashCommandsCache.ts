@@ -60,9 +60,13 @@ export async function getAgentChatSlashCommandsCached(
   const immediate = readFreshOrInFlight();
   if (immediate !== undefined) return immediate;
 
-  if (!options?.force && await pendingSlashCommandSeeds.waitFor(key)) {
-    const seeded = readFreshOrInFlight();
-    if (seeded !== undefined) return seeded;
+  if (!options?.force) {
+    const pendingSeed = pendingSlashCommandSeeds.get(key);
+    if (pendingSeed) {
+      await pendingSeed.catch(() => undefined);
+      const seeded = readFreshOrInFlight();
+      if (seeded !== undefined) return seeded;
+    }
   }
   const cached = slashCommandCache.get(key);
 
