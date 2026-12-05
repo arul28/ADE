@@ -631,6 +631,7 @@ describe("derivePreviewFromChunk", () => {
     const padding = "x".repeat(260);
     const positioned = derivePreviewFromChunk({
       previousLine: "",
+      previousPreview: null,
       previousCursor: createPreviewCursorState(),
       chunk: `\u001b[1;1H${padding}\nhello`,
     });
@@ -639,6 +640,7 @@ describe("derivePreviewFromChunk", () => {
 
     const moved = derivePreviewFromChunk({
       previousLine: positioned.nextLine,
+      previousPreview: positioned.preview,
       previousCursor: positioned.nextCursor,
       chunk: "\u001b[3;1HX",
     });
@@ -647,6 +649,7 @@ describe("derivePreviewFromChunk", () => {
 
     const sgrBurst = derivePreviewFromChunk({
       previousLine: "",
+      previousPreview: null,
       previousCursor: createPreviewCursorState(),
       chunk: `${"\u001b[32mcompiling module.ts ok\u001b[0m\n".repeat(12)}\u001b[1mfinal status line\u001b[0m`,
     });

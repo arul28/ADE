@@ -2571,14 +2571,14 @@ describe("RemoteConnectionPool", () => {
 
   it("captures sender id before window destroy and invalidates filter signature after timeout/failure", async () => {
     let destroyed = false;
-    let onDestroy: (() => void) | null = null;
+    const destroyListeners: Array<() => void> = [];
     const sender = {
       get id() {
         if (destroyed) throw new Error("Object has been destroyed");
         return 707;
       },
       once: (_event: string, listener: () => void) => {
-        onDestroy = listener;
+        destroyListeners.push(listener);
       },
     } as unknown as import("electron").WebContents;
     setPtyDataSubscriptionsForSender(sender, new Set(["pty-a"]));
@@ -2607,7 +2607,7 @@ describe("RemoteConnectionPool", () => {
     // Window close destroys WebContents before cleanup runs; release() and
     // current() must never read `sender.id` lazily or throw.
     destroyed = true;
-    onDestroy?.();
+    for (const listener of destroyListeners) listener();
     expect(() => opened.filter.current()).not.toThrow();
     expect(() => opened.release()).not.toThrow();
   });

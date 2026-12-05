@@ -79,9 +79,14 @@ export function detectDevServersInChunk(
     const rawCarry = carry.length > 0 ? `${carry}${chunk}` : chunk;
     return { detections: EMPTY_DETECTIONS, carry: trimCarry(rawCarry) };
   }
+  const hasAnsiSplitScheme =
+    chunk.includes("\u001B")
+    && chunk.includes("/")
+    && (chunk.includes(":\u001B") || chunk.includes("/\u001B") || ((carry.endsWith(":") || carry.endsWith(":/")) && chunk.startsWith("\u001B")));
   const hasSchemeSignal =
     chunk.includes("://")
     || carry.includes("://")
+    || hasAnsiSplitScheme
     || (carry.length > 0 && ((carry.endsWith(":") && chunk.startsWith("//")) || (carry.endsWith(":/") && chunk.startsWith("/"))));
   if (!hasSchemeSignal) {
     return { detections: EMPTY_DETECTIONS, carry: trimCarry(chunk.slice(lastNewline + 1)) };
