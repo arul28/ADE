@@ -11,13 +11,34 @@ import { decodeKeychainSecret } from "../../../../desktop/src/main/services/prov
 import { carryClaudeKeychainLogins, parseSecurityGenericPasswordStderr } from "./claudeKeychainCarry";
 
 const isMac = process.platform === "darwin";
+const FIXTURE_CMD_TIMEOUT_MS = 5_000;
+
+function runFixtureCmd(
+  command: string,
+  args: string[],
+  options: { input?: string; encoding?: "utf8" } = {},
+) {
+  const res = spawnSync(command, args, {
+    ...options,
+    timeout: FIXTURE_CMD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: 1024 * 1024,
+    windowsHide: true,
+  });
+  const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
+  if (errCode === "ETIMEDOUT" || res.signal === "SIGKILL") {
+    throw new Error(`${command} ${args[0] ?? ""} timed out after ${FIXTURE_CMD_TIMEOUT_MS}ms`);
+  }
+  if (res.error) throw res.error;
+  return res;
+}
 
 function createThrowawayKeychain(dir: string): string {
   const keychainPath = path.join(dir, "throwaway.keychain-db");
   const password = "daex-throwaway-test-pass";
-  const created = spawnSync("/usr/bin/security", ["create-keychain", "-p", password, keychainPath], { encoding: "utf8" });
+  const created = runFixtureCmd("/usr/bin/security", ["create-keychain", "-p", password, keychainPath], { encoding: "utf8" });
   expect(created.status).toBe(0);
-  const unlocked = spawnSync("/usr/bin/security", ["unlock-keychain", "-p", password, keychainPath], { encoding: "utf8" });
+  const unlocked = runFixtureCmd("/usr/bin/security", ["unlock-keychain", "-p", password, keychainPath], { encoding: "utf8" });
   expect(unlocked.status).toBe(0);
   return keychainPath;
 }
@@ -47,7 +68,7 @@ function seedItem(keychainPath: string, service: string, account: string, secret
     "d.setObjectForKey(ObjC.castRefToObject(kcRef[0]), ObjC.castRefToObject($.kSecUseKeychain));",
     "if ($.SecItemAdd(d, null) !== 0) $.exit(4);",
   ].join("\n");
-  const res = spawnSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa], {
+  const res = runFixtureCmd("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa], {
     input: JSON.stringify({ kc: keychainPath, svc: service, acct: account, b64: secret.toString("base64") }),
     encoding: "utf8",
   });
@@ -55,18 +76,14 @@ function seedItem(keychainPath: string, service: string, account: string, secret
 }
 
 function readItem(keychainPath: string, service: string, account: string): Buffer | null {
-  const res = spawnSync("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-w", keychainPath], {
-    maxBuffer: 1024 * 1024,
-  });
+  const res = runFixtureCmd("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-w", keychainPath]);
   if (res.status === 44) return null;
   expect(res.status).toBe(0);
   return Buffer.from(res.stdout);
 }
 
 function readItemGStderr(keychainPath: string, service: string, account: string): string | null {
-  const res = spawnSync("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-g", keychainPath], {
-    maxBuffer: 1024 * 1024,
-  });
+  const res = runFixtureCmd("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-g", keychainPath]);
   if (res.status === 44) return null;
   expect(res.status).toBe(0);
   return Buffer.from(res.stderr).toString("utf8");
@@ -76,10 +93,17 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
   const dirs: string[] = [];
 
   afterEach(() => {
+    const cleanupErrors: Error[] = [];
     for (const dir of dirs.splice(0)) {
-      spawnSync("/usr/bin/security", ["delete-keychain", path.join(dir, "throwaway.keychain-db")]);
-      fs.rmSync(dir, { recursive: true, force: true });
+      try {
+        runFixtureCmd("/usr/bin/security", ["delete-keychain", path.join(dir, "throwaway.keychain-db")]);
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     }
+    if (cleanupErrors.length > 0) throw cleanupErrors[0];
   });
 
   it("carries a >12 KB login, repairs a truncated v1 item, preserves working logins, and keeps /usr/bin/security ACL", () => {

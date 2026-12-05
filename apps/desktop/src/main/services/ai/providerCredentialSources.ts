@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createDecipheriv, createHash } from "node:crypto";
 import { isRecord, safeJsonParse } from "../shared/utils";
 import { runReapedCommand } from "../shared/runReapedCommand";
 import { pathKey } from "../shared/pathCompare";
@@ -176,6 +176,84 @@ function claudeCacheKey(configHome?: string): string {
 
 /** `security find-generic-password` exit code for "no such item". */
 const KEYCHAIN_ITEM_NOT_FOUND_EXIT = 44;
+const CLAUDE_OVERFLOW_KEY_BYTES = 32;
+const CLAUDE_OVERFLOW_IV_BYTES = 12;
+const CLAUDE_OVERFLOW_AUTH_TAG_BYTES = 16;
+
+type ClaudeOverflowPointer =
+  | { valid: true; slot: "a" | "b"; key: Buffer; organizationUuid?: string }
+  | { valid: false };
+
+function extractClaudeKeychainOverflowPointer(parsed: Record<string, unknown>): ClaudeOverflowPointer | null {
+  if (!("keychainOverflow" in parsed) || parsed.keychainOverflow == null) return null;
+  const ptr = parsed.keychainOverflow;
+  if (!isRecord(ptr)) return { valid: false };
+  if ((ptr.slot !== "a" && ptr.slot !== "b") || typeof ptr.key !== "string") return { valid: false };
+  const key = Buffer.from(ptr.key, "base64");
+  if (key.length !== CLAUDE_OVERFLOW_KEY_BYTES) return { valid: false };
+  return {
+    valid: true,
+    slot: ptr.slot,
+    key,
+    ...(typeof ptr.organizationUuid === "string" ? { organizationUuid: ptr.organizationUuid } : {}),
+  };
+}
+
+function decryptClaudeOverflowSections(key: Buffer, sealedText: string): Record<string, unknown> | null {
+  const trimmed = sealedText.trim();
+  if (!trimmed) return null;
+  // `security -w` prints printable ASCII base64 directly; decode hex only if an
+  // unexpected byte caused hex output.
+  const base64Text = /^[A-Za-z0-9+/=\s]+$/.test(trimmed)
+    ? trimmed
+    : /^(?:[0-9a-fA-F]{2})+$/.test(trimmed)
+      ? Buffer.from(trimmed, "hex").toString("utf8").trim()
+      : "";
+  if (!base64Text) return null;
+  try {
+    const sealed = Buffer.from(base64Text, "base64");
+    if (sealed.length < CLAUDE_OVERFLOW_IV_BYTES + CLAUDE_OVERFLOW_AUTH_TAG_BYTES) return null;
+    const iv = sealed.subarray(0, CLAUDE_OVERFLOW_IV_BYTES);
+    const authTag = sealed.subarray(sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
+    const ciphertext = sealed.subarray(CLAUDE_OVERFLOW_IV_BYTES, sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: CLAUDE_OVERFLOW_AUTH_TAG_BYTES });
+    decipher.setAuthTag(authTag);
+    const plaintext = decipher.update(ciphertext, undefined, "utf8") + decipher.final("utf8");
+    const parsed = JSON.parse(plaintext) as unknown;
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveClaudeKeychainOverflowCredentials(
+  service: string,
+  account: string,
+  mainParsed: Record<string, unknown>,
+  pointer: ClaudeOverflowPointer,
+): Promise<{ resolved: true; credentials: ClaudeLocalAuthCredentials | null } | { resolved: false }> {
+  if (!pointer.valid) return { resolved: false };
+  const overflowService = `${service}-overflow-${pointer.slot}`;
+  const overflowArgs = ["find-generic-password", "-a", account, "-s", overflowService, "-w"];
+  const readKey = `overflow\0${overflowArgs.join("\0")}`;
+  try {
+    const overflowRes = await coalesceInFlight(inFlightKeychainReads, readKey, () => (
+      runReapedCommand("/usr/bin/security", overflowArgs, { timeoutMs: 5_000, maxBuffer: 1024 * 1024 })
+    ));
+    if (overflowRes.exitCode !== 0 || !overflowRes.stdout.trim()) return { resolved: false };
+    const sections = decryptClaudeOverflowSections(pointer.key, overflowRes.stdout);
+    if (!sections) return { resolved: false };
+    if (pointer.organizationUuid !== undefined && pointer.organizationUuid !== mainParsed.organizationUuid) {
+      return { resolved: false };
+    }
+    return {
+      resolved: true,
+      credentials: parseClaudeCredentials(sections, "macos-keychain"),
+    };
+  } catch {
+    return { resolved: false };
+  }
+}
 
 /**
  * Keychain answers that only a keychain write can change, kept while the
@@ -334,6 +412,58 @@ export async function probeClaudeKeychainLogin(
   return itemStatus;
 }
 
+export type ClaudeKeychainSecretProbe =
+  | { state: "readable"; accessToken?: string }
+  | { state: "absent" }
+  | { state: "unreadable" };
+
+/**
+ * Verifies whether this Claude account's macOS Keychain secret is currently
+ * readable, genuinely absent (exit 44), or unreadable (locked Keychain, ACL
+ * denial, timeout, or unresolvable overflow pointer).
+ *
+ * Checks attributes and unlock status first so a locked Keychain never opens a
+ * `SecurityAgent` prompt, then performs a live `-w` secret read only when the
+ * item is present in an unlocked Keychain. Not macOS: `{ state: "readable" }`.
+ */
+export async function probeClaudeKeychainSecret(
+  configHome?: string,
+): Promise<ClaudeKeychainSecretProbe> {
+  if (process.platform !== "darwin") return { state: "readable" };
+  const attrState = await probeClaudeKeychainLogin(configHome, { bypassCache: true, checkUnlocked: true });
+  if (attrState === "unreadable") return { state: "unreadable" };
+  if (attrState === "absent") return { state: "absent" };
+
+  const service = claudeKeychainServiceName(configHome);
+  const account = claudeKeychainAccountName();
+  const secretArgs = ["find-generic-password", "-a", account, "-s", service, "-w"];
+  const readKey = `probe-secret\0${secretArgs.join("\0")}`;
+  try {
+    const res = await coalesceInFlight(inFlightKeychainReads, readKey, () => (
+      runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 1024 * 1024 })
+    ));
+    if (res.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) return { state: "absent" };
+    if (res.exitCode !== 0) return { state: "unreadable" };
+    if (!res.stdout.trim()) return { state: "readable" };
+
+    const decoded = decodeKeychainSecret(Buffer.from(res.stdout, "utf8"));
+    const rawJson = decoded ? decoded.toString("utf8") : res.stdout.trim();
+    const mainParsed = safeJsonParse<Record<string, unknown>>(rawJson, {});
+    let creds = parseClaudeCredentials(mainParsed, "macos-keychain");
+    if (!creds) {
+      const pointer = extractClaudeKeychainOverflowPointer(mainParsed);
+      if (pointer) {
+        const overflow = await resolveClaudeKeychainOverflowCredentials(service, account, mainParsed, pointer);
+        if (!overflow.resolved) return { state: "unreadable" };
+        creds = overflow.credentials;
+      }
+    }
+    return { state: "readable", ...(creds?.accessToken ? { accessToken: creds.accessToken } : {}) };
+  } catch {
+    return { state: "unreadable" };
+  }
+}
+
 type ClaudeCredentialSourceRead = {
   credentials: ClaudeLocalAuthCredentials | null;
   /**
@@ -379,10 +509,26 @@ async function readClaudeCredentialSource(
         // newlines; decode before parsing so valid long/UTF-8 logins still read.
         const decoded = decodeKeychainSecret(Buffer.from(result.stdout, "utf8"));
         const rawJson = decoded ? decoded.toString("utf8") : result.stdout.trim();
-        const credentials = parseClaudeCredentials(
-          safeJsonParse<Record<string, unknown>>(rawJson, {}),
-          "macos-keychain",
-        );
+        const mainParsed = safeJsonParse<Record<string, unknown>>(rawJson, {});
+        let credentials = parseClaudeCredentials(mainParsed, "macos-keychain");
+        if (!credentials) {
+          const pointer = extractClaudeKeychainOverflowPointer(mainParsed);
+          if (pointer) {
+            const overflow = await resolveClaudeKeychainOverflowCredentials(
+              service,
+              claudeKeychainAccountName(),
+              mainParsed,
+              pointer,
+            );
+            if (!overflow.resolved) {
+              // Pointer-only login whose overflow part could not be read or
+              // decrypted: treat as unreadable rather than `signed_out`.
+              keychainFailed = true;
+            } else {
+              credentials = overflow.credentials;
+            }
+          }
+        }
         if (credentials) {
           // The Keychain holds the CLI's live login while the credentials file
           // can be a stale leftover from an older install. Cache every valid

@@ -27,11 +27,18 @@ import { decodeKeychainSecret } from "../../../../desktop/src/main/services/prov
  * and written via macOS's built-in `/usr/bin/osascript -l JavaScript` calling
  * `Security.framework`'s `SecItemAdd` with the payload on stdin (base64).
  * Unlike `security -i`, which splits input lines around 4,095 bytes and saved
- * long logins truncated, `SecItemAdd` writes secrets of any length atomically,
+ * long logins truncated, `SecItemAdd` writes secrets of any length as a single
+ * create-if-absent call (`errSecDuplicateItem` if an item already exists),
  * attaches the same `/usr/bin/security` trusted-application ACL so Claude Code
  * and DAEX read the item without a Keychain prompt, and disables Keychain UI
  * interaction so it can never hang on a dialog. Every written item is read
  * back and compared byte-for-byte before the carry counts it as done.
+ *
+ * macOS Keychain has no compare-and-delete primitive, so existing non-matching
+ * overflow slots are never deleted or replaced (destination credentials are
+ * preserved and recovery remains available via Sign in). Repairing a provably
+ * truncated v1 main item still re-checks the item right before delete to narrow
+ * the race window, without claiming atomic compare-and-swap.
  *
  * DAEX-WINDOW: runs after the move until it finishes, at most
  * `MAX_CARRY_ATTEMPTS` starts per home; delete with
@@ -127,6 +134,11 @@ export function candidateFolders(root: string): string[] {
  */
 const RUN_BUDGET_MS = 10_000;
 /**
+ * Separate bounded cleanup budget for rolling back newly staged overflow slots
+ * if an account carry aborts or the forward deadline expires mid-account.
+ */
+const ROLLBACK_BUDGET_MS = 3_000;
+/**
  * Runs that did not finish (a call failed, or the budget ran out) before the
  * carry gives up for good.
  */
@@ -191,20 +203,18 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     service: string,
     account: string,
     secret: Buffer,
-    options: { replace?: boolean; expectedBrokenRaw?: Buffer; mainStillExpected?: () => boolean } = {},
+    options: { replace?: boolean; expectedBrokenRaw?: Buffer } = {},
   ): boolean => {
-    if (options.mainStillExpected && !options.mainStillExpected()) return false;
     const currentRaw = read(service, account);
     if (options.replace) {
-      // Re-verify immediately before deleting so a concurrent sign-in under
-      // the new name is never removed. (macOS legacy Keychain items created by
-      // v1 `security -i` trust only `/usr/bin/security` in their ACL, so
-      // `SecItemUpdate` from JXA cannot overwrite them non-interactively.)
-      if (currentRaw !== null) {
-        if (options.expectedBrokenRaw && Buffer.compare(currentRaw, options.expectedBrokenRaw) !== 0) return false;
-        if (decodeKeychainSecret(currentRaw) !== null) return false;
-        remove(service, account);
-      }
+      // Best-effort pre-delete check right before removing a provably broken v1
+      // item (macOS Keychain has no atomic compare-and-delete, and legacy items
+      // created by v1 `security -i` trust only `/usr/bin/security` in their ACL
+      // so `SecItemUpdate` from JXA cannot overwrite them non-interactively).
+      if (currentRaw === null) return false;
+      if (options.expectedBrokenRaw && Buffer.compare(currentRaw, options.expectedBrokenRaw) !== 0) return false;
+      if (decodeKeychainSecret(currentRaw) !== null) return false;
+      remove(service, account);
     } else if (currentRaw !== null) {
       // A fresh login arrived under the new name before we wrote to it.
       return false;
@@ -223,25 +233,23 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     }
     return true;
   };
-  const writeAndVerifyRaw = (
+  /**
+   * Create-if-absent write for raw overflow bytes via `SecItemAdd`. Never
+   * deletes or overwrites an existing destination slot: macOS Keychain has no
+   * compare-and-delete, and overflow bytes are opaque, so any existing
+   * non-matching slot is preserved untouched.
+   */
+  const createAndVerifyRaw = (
     service: string,
     account: string,
     secret: Buffer,
-    options: { replace?: boolean; expectedRaw?: Buffer; mainStillExpected?: () => boolean } = {},
+    mainStillExpected?: () => boolean,
   ): boolean => {
-    if (options.mainStillExpected && !options.mainStillExpected()) return false;
-    const currentRaw = readRaw(service, account);
-    if (options.replace) {
-      if (currentRaw !== null) {
-        if (options.expectedRaw && Buffer.compare(currentRaw, options.expectedRaw) !== 0) return false;
-        if (options.mainStillExpected && !options.mainStillExpected()) return false;
-        remove(service, account);
-      }
-    } else if (currentRaw !== null) {
-      return false;
-    }
+    if (mainStillExpected && !mainStillExpected()) return false;
     if (!tryAdd(service, account, secret)) {
-      if (options.mainStillExpected && !options.mainStillExpected()) return false;
+      // `SecItemAdd` fails atomically (`errSecDuplicateItem`) if a concurrent
+      // writer created the slot first; preserve destination bytes untouched.
+      if (mainStillExpected && !mainStillExpected()) return false;
       const racedRaw = readRaw(service, account);
       if (racedRaw !== null) return false;
       throw new KeychainDidNotAnswer();
@@ -252,7 +260,7 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     }
     return true;
   };
-  return { read, readRaw, remove, add, writeAndVerifyJson, writeAndVerifyRaw };
+  return { read, readRaw, remove, add, writeAndVerifyJson, createAndVerifyRaw };
 }
 
 /**
@@ -284,26 +292,27 @@ export function parseSecurityGenericPasswordStderr(stderr: Buffer): Buffer | nul
 
 type WrittenOverflowSlot = {
   service: string;
-  previous: Buffer | null;
   written: Buffer;
 };
 
 /**
- * Reverts overflow slots written by an aborted carry/repair, touching a slot
- * ONLY when it still holds the exact bytes we wrote (so bytes written by a
- * concurrent fresh sign-in are always preserved).
+ * Reverts newly created overflow slots staged by an aborted or timed-out carry,
+ * running under its own bounded cleanup budget so an expired forward deadline
+ * never leaves staged slots orphaned. Only removes a slot that still holds the
+ * exact bytes we wrote (leaving any slot touched by another writer intact).
  */
 function rollbackOverflowSlots(
-  keychain: ReturnType<typeof keychainForRun>,
   account: string,
   writtenSlots: readonly WrittenOverflowSlot[],
+  keychainPath?: string,
 ): void {
+  if (writtenSlots.length === 0) return;
+  const rollbackKeychain = keychainForRun(Date.now() + ROLLBACK_BUDGET_MS, keychainPath);
   for (let i = writtenSlots.length - 1; i >= 0; i -= 1) {
     const slot = writtenSlots[i]!;
-    const current = keychain.readRaw(slot.service, account);
+    const current = rollbackKeychain.readRaw(slot.service, account);
     if (current === null || Buffer.compare(current, slot.written) !== 0) continue;
-    keychain.remove(slot.service, account);
-    if (slot.previous !== null) keychain.add(slot.service, account, slot.previous);
+    rollbackKeychain.remove(slot.service, account);
   }
 }
 
@@ -313,34 +322,51 @@ function copyOverflowSlots(
   newService: string,
   account: string,
   mainStillExpected: () => boolean,
+  keychainPath?: string,
 ): { wroteAny: boolean; aborted: boolean; writtenSlots: WrittenOverflowSlot[] } {
   const writtenSlots: WrittenOverflowSlot[] = [];
-  for (const slot of OVERFLOW_SLOTS) {
-    const expected = keychain.readRaw(`${oldService}-overflow-${slot}`, account);
-    if (expected === null) continue;
-    if (!mainStillExpected()) {
-      rollbackOverflowSlots(keychain, account, writtenSlots);
+  try {
+    for (const slot of OVERFLOW_SLOTS) {
+      const expected = keychain.readRaw(`${oldService}-overflow-${slot}`, account);
+      if (expected === null) continue;
+      if (!mainStillExpected()) {
+        rollbackOverflowSlots(account, writtenSlots, keychainPath);
+        return { wroteAny: false, aborted: true, writtenSlots: [] };
+      }
+      const to = `${newService}-overflow-${slot}`;
+      const existingOverflow = keychain.readRaw(to, account);
+      if (existingOverflow !== null) {
+        // Identical bytes already present: nothing to write.
+        if (Buffer.compare(existingOverflow, expected) === 0) continue;
+        // Never delete or replace an existing non-matching overflow slot:
+        // macOS Keychain has no compare-and-delete and overflow bytes are
+        // opaque (a concurrent sign-in writes overflow slots before the main
+        // item). Preserve destination credentials and leave recovery available.
+        rollbackOverflowSlots(account, writtenSlots, keychainPath);
+        return { wroteAny: false, aborted: true, writtenSlots: [] };
+      }
+      const wrote = keychain.createAndVerifyRaw(to, account, expected, mainStillExpected);
+      if (!wrote) {
+        rollbackOverflowSlots(account, writtenSlots, keychainPath);
+        return { wroteAny: false, aborted: true, writtenSlots: [] };
+      }
+      writtenSlots.push({ service: to, written: expected });
+    }
+    if (writtenSlots.length > 0 && !mainStillExpected()) {
+      rollbackOverflowSlots(account, writtenSlots, keychainPath);
       return { wroteAny: false, aborted: true, writtenSlots: [] };
     }
-    const to = `${newService}-overflow-${slot}`;
-    const existingOverflow = keychain.readRaw(to, account);
-    if (existingOverflow !== null && Buffer.compare(existingOverflow, expected) === 0) continue;
-    const wrote = keychain.writeAndVerifyRaw(to, account, expected, {
-      replace: existingOverflow !== null,
-      ...(existingOverflow !== null ? { expectedRaw: existingOverflow } : {}),
-      mainStillExpected,
-    });
-    if (!wrote) {
-      rollbackOverflowSlots(keychain, account, writtenSlots);
-      return { wroteAny: false, aborted: true, writtenSlots: [] };
+    return { wroteAny: writtenSlots.length > 0, aborted: false, writtenSlots };
+  } catch (error) {
+    if (writtenSlots.length > 0) {
+      try {
+        rollbackOverflowSlots(account, writtenSlots, keychainPath);
+      } catch {
+        // Best-effort bounded cleanup before propagating the forward failure.
+      }
     }
-    writtenSlots.push({ service: to, previous: existingOverflow, written: expected });
+    throw error;
   }
-  if (writtenSlots.length > 0 && !mainStillExpected()) {
-    rollbackOverflowSlots(keychain, account, writtenSlots);
-    return { wroteAny: false, aborted: true, writtenSlots: [] };
-  }
-  return { wroteAny: writtenSlots.length > 0, aborted: false, writtenSlots };
 }
 
 /** True when a decoded Claude Keychain JSON object directly carries an OAuth access token. */
@@ -405,7 +431,7 @@ export function carryClaudeKeychainLogins(
           const decoded = current ? decodeKeychainSecret(current) : null;
           return decoded !== null && Buffer.compare(decoded, oldSecret) === 0;
         };
-        const overflow = copyOverflowSlots(keychain, oldService, newService, account, mainStillMatchesOld);
+        const overflow = copyOverflowSlots(keychain, oldService, newService, account, mainStillMatchesOld, options.keychainPath);
         if (!overflow.aborted && overflow.wroteAny) {
           result.carried += 1;
           result.repaired += 1;
@@ -414,10 +440,11 @@ export function carryClaudeKeychainLogins(
       }
 
       // Either the new item is missing, or it exists but is truncated/unreadable
-      // (e.g. cut off by the v1 `security -i` line limit). Copy/repair overflow
-      // items first so a reader never sees a pointer with missing parts — while
-      // re-checking the main item before every write and rolling back untouched
-      // old overflow bytes if a fresh sign-in arrives mid-write.
+      // (e.g. cut off by the v1 `security -i` line limit). Copy missing overflow
+      // items first (strictly create-if-absent) so a reader never sees a pointer
+      // with missing parts — while re-checking the main item and rolling back
+      // newly staged old overflow bytes under a bounded cleanup budget if a
+      // fresh sign-in arrives or the main write fails.
       const replacingBroken = existingNewRaw !== null;
       const mainStillExpected = (): boolean => {
         const current = keychain.read(newService, account);
@@ -426,15 +453,26 @@ export function carryClaudeKeychainLogins(
           && Buffer.compare(current, existingNewRaw!) === 0
           && decodeKeychainSecret(current) === null;
       };
-      const overflow = copyOverflowSlots(keychain, oldService, newService, account, mainStillExpected);
+      const overflow = copyOverflowSlots(keychain, oldService, newService, account, mainStillExpected, options.keychainPath);
       if (overflow.aborted) continue;
-      const wrote = keychain.writeAndVerifyJson(newService, account, oldSecret, {
-        replace: replacingBroken,
-        ...(existingNewRaw !== null ? { expectedBrokenRaw: existingNewRaw } : {}),
-        mainStillExpected,
-      });
+      let wrote: boolean;
+      try {
+        wrote = keychain.writeAndVerifyJson(newService, account, oldSecret, {
+          replace: replacingBroken,
+          ...(existingNewRaw !== null ? { expectedBrokenRaw: existingNewRaw } : {}),
+        });
+      } catch (error) {
+        if (overflow.writtenSlots.length > 0) {
+          try {
+            rollbackOverflowSlots(account, overflow.writtenSlots, options.keychainPath);
+          } catch {
+            // Best-effort bounded cleanup before propagating the forward failure.
+          }
+        }
+        throw error;
+      }
       if (!wrote) {
-        rollbackOverflowSlots(keychain, account, overflow.writtenSlots);
+        rollbackOverflowSlots(account, overflow.writtenSlots, options.keychainPath);
         continue;
       }
       result.carried += 1;

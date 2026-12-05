@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { createCipheriv, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,6 +18,7 @@ import {
   claudeKeychainServiceName,
   clearClaudeCredentialCache,
   invalidateCachedClaudeCredentials,
+  probeClaudeKeychainSecret,
   readClaudeCredentials,
   readClaudeLogin,
   readCodexCredentials,
@@ -251,6 +253,136 @@ describe("readClaudeLogin", () => {
       credentials: expect.objectContaining({ accessToken: "live-access" }),
     });
     expect(readFileSpy).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds pointer-only Claude Keychain logins from sealed overflow items and classifies unreadable pointers as unreadable", async () => {
+    setPlatform("darwin");
+    vi.spyOn(fs.promises, "readFile").mockRejectedValue(
+      Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
+    );
+    const sealOverflow = (key: Buffer, sections: Record<string, unknown>): string => {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+      const sealed = Buffer.concat([
+        iv,
+        cipher.update(JSON.stringify(sections), "utf8"),
+        cipher.final(),
+        cipher.getAuthTag(),
+      ]);
+      return sealed.toString("base64");
+    };
+
+    const key = randomBytes(32);
+    const mainPointer = JSON.stringify({
+      organizationUuid: "org-123",
+      keychainOverflow: {
+        slot: "a",
+        key: key.toString("base64"),
+        organizationUuid: "org-123",
+        login: "0123456789abcdef",
+      },
+    });
+    const sealedLogin = sealOverflow(key, {
+      claudeAiOauth: {
+        accessToken: "overflow-access-token",
+        refreshToken: "overflow-refresh-token",
+        expiresAt: Date.now() + 8 * 60 * 60_000,
+      },
+    });
+
+    const service = claudeKeychainServiceName();
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd !== "/usr/bin/security") return fakeSecurityChild("", 1);
+      const svc = args[args.indexOf("-s") + 1];
+      if (svc === service) return fakeSecurityChild(mainPointer, 0);
+      if (svc === `${service}-overflow-a`) return fakeSecurityChild(sealedLogin, 0);
+      return fakeSecurityChild("", 44);
+    });
+
+    await expect(readClaudeLogin()).resolves.toEqual({
+      state: "ok",
+      credentials: expect.objectContaining({
+        accessToken: "overflow-access-token",
+        refreshToken: "overflow-refresh-token",
+        source: "macos-keychain",
+      }),
+    });
+
+    // Missing overflow part must stay `unreadable`, never `signed_out`.
+    clearClaudeCredentialCache();
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd !== "/usr/bin/security") return fakeSecurityChild("", 1);
+      const svc = args[args.indexOf("-s") + 1];
+      if (svc === service) return fakeSecurityChild(mainPointer, 0);
+      return fakeSecurityChild("", 44);
+    });
+    await expect(readClaudeLogin()).resolves.toEqual({ state: "unreadable" });
+
+    // Corrupt/tampered overflow payload must stay `unreadable`.
+    clearClaudeCredentialCache();
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd !== "/usr/bin/security") return fakeSecurityChild("", 1);
+      const svc = args[args.indexOf("-s") + 1];
+      if (svc === service) return fakeSecurityChild(mainPointer, 0);
+      if (svc === `${service}-overflow-a`) return fakeSecurityChild(Buffer.alloc(40, 0xaa).toString("base64"), 0);
+      return fakeSecurityChild("", 44);
+    });
+    await expect(readClaudeLogin()).resolves.toEqual({ state: "unreadable" });
+
+    // Unrecognized pointer shape must stay `unreadable`.
+    clearClaudeCredentialCache();
+    mockState.spawn.mockImplementation(() => fakeSecurityChild(JSON.stringify({ keychainOverflow: { slot: "z" } }), 0));
+    await expect(readClaudeLogin()).resolves.toEqual({ state: "unreadable" });
+
+    // Valid decrypted overflow with no claudeAiOauth (only non-OAuth sections) -> genuinely signed_out.
+    clearClaudeCredentialCache();
+    const sealedNoOauth = sealOverflow(key, { mcpOAuth: { srv: { token: "mcp" } } });
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd !== "/usr/bin/security") return fakeSecurityChild("", 1);
+      const svc = args[args.indexOf("-s") + 1];
+      if (svc === service) return fakeSecurityChild(mainPointer, 0);
+      if (svc === `${service}-overflow-a`) return fakeSecurityChild(sealedNoOauth, 0);
+      return fakeSecurityChild("", 44);
+    });
+    await expect(readClaudeLogin()).resolves.toEqual({ state: "signed_out" });
+  });
+
+  it("probeClaudeKeychainSecret distinguishes unlocked-but-unreadable secrets from readable and absent items", async () => {
+    setPlatform("darwin");
+    // Attributes present + Keychain unlocked, but secret `-w` read denied (exit 36) -> unreadable.
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "/usr/bin/osascript") return fakeSecurityChild("unlocked\n", 0);
+      if (cmd === "/usr/bin/security") {
+        return args.includes("-w") ? fakeSecurityChild("", 36) : fakeSecurityChild("", 0);
+      }
+      return fakeSecurityChild("", 1);
+    });
+    await expect(probeClaudeKeychainSecret()).resolves.toEqual({ state: "unreadable" });
+
+    // Attributes absent (exit 44) -> absent without calling `-w`.
+    clearClaudeCredentialCache();
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "/usr/bin/security") {
+        expect(args.includes("-w")).toBe(false);
+        return fakeSecurityChild("", 44);
+      }
+      return fakeSecurityChild("", 1);
+    });
+    await expect(probeClaudeKeychainSecret()).resolves.toEqual({ state: "absent" });
+
+    // Readable item returns accessToken.
+    clearClaudeCredentialCache();
+    mockState.spawn.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "/usr/bin/osascript") return fakeSecurityChild("unlocked\n", 0);
+      if (cmd === "/usr/bin/security") {
+        if (args.includes("-w")) {
+          return fakeSecurityChild(JSON.stringify({ claudeAiOauth: { accessToken: "secret-probe-tok" } }), 0);
+        }
+        return fakeSecurityChild("", 0);
+      }
+      return fakeSecurityChild("", 1);
+    });
+    await expect(probeClaudeKeychainSecret()).resolves.toEqual({ state: "readable", accessToken: "secret-probe-tok" });
   });
 });
 

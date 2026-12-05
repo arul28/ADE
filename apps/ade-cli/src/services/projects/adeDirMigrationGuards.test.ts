@@ -73,6 +73,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { migrateMachineHomeAtStart, migrateProjectAdeDirAtOpen } = await import("./adeDirMigrationGuards");
+const { carryClaudeKeychainLogins } = await import("./claudeKeychainCarry");
 
 let scratch: string;
 let home: string;
@@ -139,23 +140,32 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     expect(securityCalls).toEqual([]);
   });
 
-  it("copies a login's overflow items (including UTF-8, ASCII hex text, and replacing an empty destination slot) before the main item", async () => {
-    movedHome(["org"]);
+  it("copies a login's overflow items (including UTF-8 and ASCII hex text) before the main item without touching existing non-matching slots", async () => {
+    movedHome(["org", "existing-overflow"]);
     keychain.set(oldName("org"), login("org"));
     keychain.set(`${oldName("org")}-overflow-a`, "sealed-part-café\nline2");
     keychain.set(`${oldName("org")}-overflow-b`, "deadbeef");
-    // Simulate a damaged empty destination overflow slot (`security -g` emits `password: \n`).
-    keychain.set(`${newName("org")}-overflow-a`, "");
+
+    // Existing non-matching destination overflow slot must be preserved untouched
+    // (never deleted via compare-then-delete) and must abort carrying that account.
+    keychain.set(oldName("existing-overflow"), login("old-overflow"));
+    keychain.set(`${oldName("existing-overflow")}-overflow-a`, "old-slot-a");
+    keychain.set(`${oldName("existing-overflow")}-overflow-b`, "old-slot-b");
+    keychain.set(`${newName("existing-overflow")}-overflow-b`, "concurrent-fresh-slot-b");
 
     await start();
 
-    expect(written).toEqual([`${newName("org")}-overflow-a`, `${newName("org")}-overflow-b`, newName("org")]);
     expect(keychain.get(`${newName("org")}-overflow-a`)).toBe("sealed-part-café\nline2");
     expect(keychain.get(`${newName("org")}-overflow-b`)).toBe("deadbeef");
     expect(keychain.get(newName("org"))).toBe(login("org"));
+    // Existing non-matching overflow-b was preserved, newly staged overflow-a rolled back, main untouched.
+    expect(keychain.get(`${newName("existing-overflow")}-overflow-b`)).toBe("concurrent-fresh-slot-b");
+    expect(keychain.has(`${newName("existing-overflow")}-overflow-a`)).toBe(false);
+    expect(keychain.has(newName("existing-overflow"))).toBe(false);
+    expect(securityCalls.some((c) => c.args[0] === "delete-generic-password" && c.args.includes(`${newName("existing-overflow")}-overflow-b`))).toBe(false);
   });
 
-  it("aborts replacing a broken item if a concurrent sign-in updates it before delete", async () => {
+  it("aborts replacing a broken item when a concurrent sign-in lands before writeAndVerifyJson's pre-delete read", async () => {
     movedHome(["race"]);
     keychain.set(oldName("race"), login("old"));
     keychain.set(newName("race"), '{"claudeAiOauth":{"accessToken":"truncated');
@@ -163,14 +173,18 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     onReadService = (service) => {
       if (service !== newName("race")) return;
       readsOfNew += 1;
-      // On the pre-delete re-read, simulate a fresh sign-in landing concurrently.
+      // Read 1 is the initial destination snapshot; Read 2 is writeAndVerifyJson's
+      // final pre-delete read (no duplicate mainStillExpected read precedes it).
+      // Injecting here exercises writeAndVerifyJson's own pre-delete check directly.
       if (readsOfNew === 2) keychain.set(newName("race"), login("fresh-concurrent"));
     };
 
     await start();
 
+    expect(readsOfNew).toBe(2);
     expect(keychain.get(newName("race"))).toBe(login("fresh-concurrent"));
     expect(written).toEqual([]);
+    expect(securityCalls.some((c) => c.args[0] === "delete-generic-password")).toBe(false);
   });
 
   it("preserves a concurrent fresh sign-in and its overflow parts when it lands before overflow migration", async () => {
@@ -217,6 +231,32 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     // Fresh sign-in's -overflow-b survives untouched, and carry's old -overflow-a was rolled back.
     expect(keychain.get(`${newName("mid-race")}-overflow-b`)).toBe("fresh-part-b");
     expect(keychain.has(`${newName("mid-race")}-overflow-a`)).toBe(false);
+  });
+
+  it("still rolls back staged overflow slots under its bounded cleanup budget when the forward run deadline expires", () => {
+    movedHome(["deadline-rollback"]);
+    keychain.set(oldName("deadline-rollback"), login("old"));
+    keychain.set(`${oldName("deadline-rollback")}-overflow-a`, "old-part-a");
+    keychain.set(`${oldName("deadline-rollback")}-overflow-b`, "old-part-b");
+    let nowMs = 1_000_000;
+    const deadline = nowMs + 500;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    try {
+      // Let overflow-a stage and verify, then expire the forward run deadline right as
+      // overflow-b is read so the forward run aborts with KeychainDidNotAnswer.
+      onReadService = (service) => {
+        if (service !== `${oldName("deadline-rollback")}-overflow-b`) return;
+        nowMs = deadline + 50;
+        onReadService = null;
+      };
+      const res = carryClaudeKeychainLogins(path.join(home, ".ade"), path.join(home, ".daex"), deadline);
+      expect(res.failed).toBe(true);
+      // Rollback used its own bounded cleanup budget and removed the orphaned overflow-a slot.
+      expect(keychain.has(`${newName("deadline-rollback")}-overflow-a`)).toBe(false);
+      expect(keychain.has(newName("deadline-rollback"))).toBe(false);
+    } finally {
+      dateSpy.mockRestore();
+    }
   });
 
   it("tries again at the next start when the Keychain did not answer", async () => {
