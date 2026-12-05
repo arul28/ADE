@@ -43733,6 +43733,7 @@ export function createAgentChatService(args: {
     runtime.busy = true;
     runtime.activeTurnId = turnId;
     runtime.interrupted = false;
+    runtime.stopClearsQueue = false;
     setSessionActive(managed);
 
     if (!shownEarly) {
@@ -56573,14 +56574,16 @@ export function createAgentChatService(args: {
   const deliverNextQueuedSteer = async (
     managed: ManagedChatSession,
     runtime: CodexRuntime | ClaudeRuntime | OpenCodeRuntime | CursorRuntime | DroidRuntime | CopilotRuntime | PiRuntime | AcpRuntime | MuseRuntime,
+    options?: { targetSteerId?: string },
   ): Promise<boolean> => withDirectiveDispatch(
     managed,
-    () => deliverNextQueuedSteerInner(managed, runtime),
+    () => deliverNextQueuedSteerInner(managed, runtime, options),
   );
 
   const deliverNextQueuedSteerInner = async (
     managed: ManagedChatSession,
     runtime: CodexRuntime | ClaudeRuntime | OpenCodeRuntime | CursorRuntime | DroidRuntime | CopilotRuntime | PiRuntime | AcpRuntime | MuseRuntime,
+    options?: { targetSteerId?: string },
   ): Promise<boolean> => {
     // A compaction can land before the current send has finished its delivery
     // bookkeeping. Flush after that bookkeeping, but before composing the next
@@ -56593,20 +56596,33 @@ export function createAgentChatService(args: {
       liftUsageLimitHeldSteers(managed, runtime);
       return false;
     }
+    const targetSteerId = options?.targetSteerId;
     // A user-selected priority dispatch owns the staged queue while its SDK
     // message is being built. Do not auto-deliver another row at the parent
     // turn boundary; the idle reader will consume the explicit dispatch, then
     // remaining staged rows can proceed in order.
-    if ("dispatchingSteerIds" in runtime && runtime.dispatchingSteerIds.size > 0) return false;
+    if ("dispatchingSteerIds" in runtime && runtime.dispatchingSteerIds.size > 0) {
+      const ownsExplicitDispatch = Boolean(
+        targetSteerId
+        && runtime.dispatchingSteerIds.size === 1
+        && runtime.dispatchingSteerIds.has(targetSteerId),
+      );
+      if (!ownsExplicitDispatch) return false;
+    }
 
-    const nextSteer = runtime.pendingSteers.shift();
+    const nextSteer = targetSteerId
+      ? (() => {
+        const idx = runtime.pendingSteers.findIndex((entry) => entry.steerId === targetSteerId);
+        return idx >= 0 ? runtime.pendingSteers.splice(idx, 1)[0] : undefined;
+      })()
+      : runtime.pendingSteers.shift();
     if (!nextSteer) return false;
     // A guest's message is checked against the share again as it starts: a
     // revoke, an end date or lost rights while it waited drop it here.
     if (!queuedSteerMayStart(managed, nextSteer)) {
       if (runtime.kind === "claude") runtime.knownQueuedMessages.delete(nextSteer.uuid);
       finalizeCancelledSteer(managed, nextSteer.steerId, runtime.activeTurnId, { removedSteer: nextSteer });
-      return deliverNextQueuedSteerInner(managed, runtime);
+      return targetSteerId ? false : deliverNextQueuedSteerInner(managed, runtime);
     }
     // Taken at the shift, so a Cursor refusal still awaiting its answer sees
     // the steer as taken, not lost.
@@ -69827,6 +69843,14 @@ export function createAgentChatService(args: {
     prepared: PreparedSendMessage,
     steerId: string,
     fallbackPrepared?: PreparedSendMessage,
+    hooks?: {
+      /** Abort before `sendMidTurn` if the row was cancelled while awaiting attachments. */
+      shouldAbort?: () => boolean;
+      /** Called once the agent accepted the message, before emitting `inline`. */
+      onDelivered?: () => void;
+      /** Put an already-staged row back at its original slot on late refusal or drop. */
+      onRestage?: () => boolean;
+    },
   ): Promise<"delivered" | "declined" | "refused"> => {
     if (managed.closed || managed.runtime !== runtime || !runtime.busy) return "declined";
     if (!runtime.session.midTurnAvailable) return "declined";
@@ -69857,25 +69881,40 @@ export function createAgentChatService(args: {
         agentReadsBinaryFiles: runtime.dialect.readsBinaryAttachments === true,
       })
       : [];
+    // A clearing Stop, user cancel, runtime teardown, or turn end may have
+    // landed while reading attachments. Refuse before sending so a cancelled
+    // message never reaches the agent.
+    if (
+      managed.closed
+      || managed.deleted
+      || managed.runtime !== runtime
+      || !runtime.busy
+      || runtime.stopClearsQueue
+      || hooks?.shouldAbort?.()
+    ) {
+      return "refused";
+    }
     /** Set once the session handed the message back; the row is then theirs. */
     let handedBack = false;
     /** Put the message back on DAEX's queue, sent after the turn. */
     const restage = (): void => {
       reopenSteerSettlement(managed, steerId);
-      const queued = enqueueSteerOrDrop(
-        managed,
-        runtime,
-        managed.session.id,
-        steerId,
-        restageSource.submittedText,
-        restageSource.attachments,
-        restageSource.contextAttachments,
-        restageSource.resolvedAttachments,
-        restageSource.metadata,
-        restageSource.visibleText !== restageSource.submittedText
-          ? { displayText: restageSource.visibleText }
-          : undefined,
-      );
+      const queued = hooks?.onRestage
+        ? hooks.onRestage()
+        : enqueueSteerOrDrop(
+            managed,
+            runtime,
+            managed.session.id,
+            steerId,
+            restageSource.submittedText,
+            restageSource.attachments,
+            restageSource.contextAttachments,
+            restageSource.resolvedAttachments,
+            restageSource.metadata,
+            restageSource.visibleText !== restageSource.submittedText
+              ? { displayText: restageSource.visibleText }
+              : undefined,
+          );
       // Past the turn's own drain: send it now.
       if (queued && !runtime.busy) {
         void deliverNextQueuedSteer(managed, runtime).catch((error) => {
@@ -69893,6 +69932,11 @@ export function createAgentChatService(args: {
       onLateRefusal: () => {
         handedBack = true;
         if (managed.closed || managed.deleted || managed.runtime !== runtime) return;
+        if (runtime.stopClearsQueue) {
+          emitSteerUserRow(managed, row, "failed", turnId);
+          persistChatState(managed);
+          return;
+        }
         emitInlineSteerFallbackNotice(managed, runtime);
         restage();
       },
@@ -69913,7 +69957,11 @@ export function createAgentChatService(args: {
     });
     if (!result.delivered || managed.runtime !== runtime) return "refused";
     // A hand-back that beat this line already moved the row on.
-    if (managed.deleted || handedBack) return "delivered";
+    if (handedBack) return "delivered";
+    // Bookkeeping runs even if the session closed meanwhile, matching Cursor:
+    // leaving a delivered row on `pendingSteers` would resend it on reopen.
+    hooks?.onDelivered?.();
+    if (managed.deleted) return "delivered";
     emitSteerUserRow(managed, row, "inline", runtime.activeTurnId ?? turnId);
     persistChatState(managed);
     return "delivered";
@@ -79384,9 +79432,11 @@ export function createAgentChatService(args: {
       });
     }
     // ACP (Antigravity, Qwen, Grok, Devin): promote a staged row inline into
-    // the running turn via `tryAcpInlineSteer`. If declined or refused, put the
-    // row back at its queue slot (or drain if the turn ended meanwhile) so the
-    // message is never duplicated or lost.
+    // the running turn via `tryAcpInlineSteer`. The row stays staged until the
+    // agent takes it (`onDelivered`), matching Cursor's inline promotion: a
+    // clearing Stop or user cancel still finds it on the queue, and a late
+    // refusal or drain drop returns it to its original slot without losing
+    // accepted-row tracking or stranding idle queued messages.
     if (runtime.kind === "acp" && mode === "inline") {
       const acpQueue = runtime.pendingSteers;
       const acpIdx = acpQueue.findIndex((entry) => entry.steerId === steerId);
@@ -79394,47 +79444,111 @@ export function createAgentChatService(args: {
       if (runtime.dispatchingSteerIds.has(steerId)) {
         throw new Error("This queued message is already being dispatched.");
       }
+      const drainAcpQueueIfIdle = (): void => {
+        if (
+          !managed.closed
+          && managed.runtime === runtime
+          && !runtime.busy
+          && runtime.dispatchingSteerIds.size === 0
+          && acpQueue.length > 0
+        ) {
+          void deliverNextQueuedSteer(managed, runtime).catch((error) => {
+            logger.warn("agent_chat.acp_deliver_queued_steer_failed", {
+              sessionId: managed.session.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
+      };
       if (!runtime.busy) {
-        const drained = await deliverNextQueuedSteer(managed, runtime);
+        if (runtime.dispatchingSteerIds.size > 0) return { dispatchedAt: null };
+        const selected = acpQueue[acpIdx];
+        const selectedRow = managed.acceptedSteerRows?.get(steerId);
+        runtime.dispatchingSteerIds.add(steerId);
+        let drained = false;
+        try {
+          drained = await deliverNextQueuedSteer(managed, runtime, { targetSteerId: steerId });
+        } catch (error) {
+          if (
+            !managed.closed
+            && managed.runtime === runtime
+            && !runtime.stopClearsQueue
+            && !acpQueue.some((entry) => entry.steerId === steerId)
+          ) {
+            acpQueue.splice(Math.min(acpIdx, acpQueue.length), 0, selected);
+            reopenSteerSettlement(managed, steerId);
+            restoreAcceptedSteerRow(managed, steerId, selectedRow);
+            emitSteerUserRow(managed, selected, "queued", runtime.activeTurnId ?? undefined);
+            persistChatState(managed);
+          }
+          throw error;
+        } finally {
+          runtime.dispatchingSteerIds.delete(steerId);
+        }
+        drainAcpQueueIfIdle();
         return {
           dispatchedAt: drained && !acpQueue.some((entry) => entry.steerId === steerId) ? Date.now() : null,
         };
       }
-      const [promoted] = acpQueue.splice(acpIdx, 1);
-      claimSteerSettlement(managed, steerId);
+      const staged = acpQueue[acpIdx];
+      let removedIdx: number | null = null;
+      let deliveredToAgent = false;
+      // Held across the whole attempt so the turn boundary cannot drain this
+      // row underneath the inline steer. Released in `finally`, before any
+      // idle-queue drain below.
       runtime.dispatchingSteerIds.add(steerId);
-      const acceptedRow = takeAcceptedSteerRow(managed, steerId);
-      const restorePromoted = (): void => {
-        if (!acpQueue.some((entry) => entry.steerId === steerId)) {
-          acpQueue.splice(Math.min(acpIdx, acpQueue.length), 0, promoted);
-          reopenSteerSettlement(managed, steerId);
-          restoreAcceptedSteerRow(managed, steerId, acceptedRow);
-          emitSteerUserRow(managed, promoted, "queued", runtime.activeTurnId ?? undefined);
-          persistChatState(managed);
-        }
-      };
       let inline: "delivered" | "declined" | "refused" = "declined";
       try {
         const prepared = prepareSendMessage({
           sessionId,
-          text: promoted.text,
-          ...(promoted.displayText != null && promoted.displayText !== promoted.text
-            ? { displayText: promoted.displayText }
+          text: staged.text,
+          ...(staged.displayText != null && staged.displayText !== staged.text
+            ? { displayText: staged.displayText }
             : {}),
-          attachments: promoted.attachments,
-          contextAttachments: promoted.contextAttachments,
-          ...(promoted.metadata ? { metadata: promoted.metadata } : {}),
-          reasoningEffort: promoted.reasoningEffort,
-          executionMode: promoted.executionMode,
-          interactionMode: promoted.interactionMode,
+          attachments: staged.attachments,
+          contextAttachments: staged.contextAttachments,
+          ...(staged.metadata ? { metadata: staged.metadata } : {}),
+          reasoningEffort: staged.reasoningEffort,
+          executionMode: staged.executionMode,
+          interactionMode: staged.interactionMode,
         });
-        if (!prepared) {
-          restorePromoted();
-          return { dispatchedAt: null };
-        }
-        inline = await tryAcpInlineSteer(managed, runtime, prepared, steerId);
+        if (!prepared) return { dispatchedAt: null };
+        inline = await tryAcpInlineSteer(managed, runtime, prepared, steerId, undefined, {
+          shouldAbort: () =>
+            managed.cancelledInFlightSteerIds?.has(steerId) === true
+            || !acpQueue.some((entry) => entry.steerId === steerId),
+          onDelivered: () => {
+            deliveredToAgent = true;
+            const acceptedIdx = acpQueue.findIndex((entry) => entry.steerId === steerId);
+            if (acceptedIdx >= 0) {
+              removedIdx = acceptedIdx;
+              acpQueue.splice(acceptedIdx, 1);
+            }
+            claimSteerSettlement(managed, steerId);
+          },
+          onRestage: () => {
+            if (managed.closed || managed.deleted || managed.runtime !== runtime) return false;
+            if (!acpQueue.some((entry) => entry.steerId === steerId)) {
+              const insertAt = Math.min(removedIdx ?? acpIdx, acpQueue.length);
+              acpQueue.splice(insertAt, 0, staged);
+            }
+            emitSteerUserRow(managed, staged, "queued", runtime.activeTurnId ?? undefined);
+            persistChatState(managed);
+            return true;
+          },
+        });
       } catch (error) {
-        restorePromoted();
+        runtime.dispatchingSteerIds.delete(steerId);
+        const cancelledInFlight = managed.cancelledInFlightSteerIds?.delete(steerId) === true;
+        if (!cancelledInFlight && !runtime.stopClearsQueue && managed.runtime === runtime) {
+          if (acpQueue.some((entry) => entry.steerId === steerId)) {
+            emitSteerUserRow(managed, staged, "queued", runtime.activeTurnId ?? undefined);
+            persistChatState(managed);
+          } else if (managed.acceptedSteerRows?.has(steerId)) {
+            failAcceptedSteerRow(managed, staged, runtime.activeTurnId ?? undefined);
+          }
+          drainAcpQueueIfIdle();
+        }
         logger.warn("agent_chat.dispatch_steer_failed", {
           sessionId,
           steerId,
@@ -79446,14 +79560,37 @@ export function createAgentChatService(args: {
       } finally {
         runtime.dispatchingSteerIds.delete(steerId);
       }
+      const cancelledInFlight = managed.cancelledInFlightSteerIds?.delete(steerId) === true;
       if (inline === "delivered") {
         persistChatState(managed);
-        return { dispatchedAt: Date.now() };
+        // If the turn finished while `sendMidTurn` was awaiting, its turn-end
+        // drain deferred because `dispatchingSteerIds` was non-empty.
+        drainAcpQueueIfIdle();
+        return { dispatchedAt: deliveredToAgent ? Date.now() : null };
       }
-      restorePromoted();
+      if (inline === "refused") {
+        const stillStaged = !managed.closed && managed.runtime === runtime
+          ? acpQueue.find((entry) => entry.steerId === steerId)
+          : undefined;
+        if (!stillStaged) {
+          // A clearing Stop or user cancel removed the row while in flight.
+          // Do not re-queue or drain a cancelled message.
+          if (cancelledInFlight) return { dispatchedAt: null, reason: "dropped" };
+          if (!managed.acceptedSteerRows?.has(steerId)) return { dispatchedAt: null };
+          failAcceptedSteerRow(managed, staged, undefined);
+          return { dispatchedAt: null, reason: "dropped" };
+        }
+        emitSteerUserRow(managed, stillStaged, "queued", runtime.activeTurnId ?? undefined);
+      }
       emitInlineSteerFallbackNotice(managed, runtime);
       persistChatState(managed);
-      if (managed.runtime === runtime && !runtime.busy && acpQueue.length > 0) {
+      if (
+        !managed.closed
+        && managed.runtime === runtime
+        && !runtime.busy
+        && runtime.dispatchingSteerIds.size === 0
+        && acpQueue.length > 0
+      ) {
         const drained = await deliverNextQueuedSteer(managed, runtime);
         if (drained && !acpQueue.some((entry) => entry.steerId === steerId)) {
           return { dispatchedAt: Date.now() };
