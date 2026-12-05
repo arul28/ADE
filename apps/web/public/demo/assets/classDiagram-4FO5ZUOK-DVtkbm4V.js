@@ -1,1 +1,0 @@
-import{dNt as e}from"./demo-shared-BCdTraUP.js";import{i as t,n,r,t as i}from"./chunk-727SXJPM-BCNfFKK2.js";var a={parser:n,get db(){return new i},renderer:r,styles:t,init:e(e=>{e.class||={},e.class.arrowMarkerAbsolute=e.arrowMarkerAbsolute},`init`)};export{a as diagram};
