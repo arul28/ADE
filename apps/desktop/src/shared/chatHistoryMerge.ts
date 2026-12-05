@@ -391,14 +391,103 @@ export function orderAgentChatEventsChronologically(
 }
 
 /**
+ * Lazy exact-identity membership index keyed directly by `entry.timestamp`
+ * (reusing the existing timestamp string with zero allocations). Most events
+ * have a unique timestamp, so building the index from a large transcript skips
+ * both string allocation and `JSON.stringify(entry.event)`, only computing
+ * full identity keys on same-timestamp + same-type collisions.
+ */
+class LiveIdentityIndex {
+  private readonly buckets = new Map<string, AgentChatEventEnvelope | AgentChatEventEnvelope[]>();
+
+  constructor(existing: readonly AgentChatEventEnvelope[]) {
+    for (let i = 0; i < existing.length; i += 1) {
+      this.insertRaw(existing[i]!);
+    }
+  }
+
+  insertRaw(entry: AgentChatEventEnvelope): void {
+    const bKey = entry.timestamp;
+    const current = this.buckets.get(bKey);
+    if (current === undefined) {
+      this.buckets.set(bKey, entry);
+    } else if (Array.isArray(current)) {
+      current.push(entry);
+    } else {
+      this.buckets.set(bKey, [current, entry]);
+    }
+  }
+
+  has(entry: AgentChatEventEnvelope): boolean {
+    const current = this.buckets.get(entry.timestamp);
+    if (current === undefined) return false;
+    const type = entry.event.type;
+    if (!Array.isArray(current)) {
+      if (current === entry) return true;
+      if (current.event.type !== type) return false;
+      return agentChatEventIdentityKey(current) === agentChatEventIdentityKey(entry);
+    }
+    let target: string | null = null;
+    for (let i = 0; i < current.length; i += 1) {
+      const candidate = current[i]!;
+      if (candidate === entry) return true;
+      if (candidate.event.type !== type) continue;
+      target ??= agentChatEventIdentityKey(entry);
+      if (agentChatEventIdentityKey(candidate) === target) return true;
+    }
+    return false;
+  }
+
+  add(entry: AgentChatEventEnvelope): void {
+    if (this.has(entry)) return;
+    this.insertRaw(entry);
+  }
+
+  delete(entry: AgentChatEventEnvelope): void {
+    const bKey = entry.timestamp;
+    const current = this.buckets.get(bKey);
+    if (current === undefined) return;
+    const type = entry.event.type;
+    if (!Array.isArray(current)) {
+      if (
+        current === entry
+        || (current.event.type === type && agentChatEventIdentityKey(current) === agentChatEventIdentityKey(entry))
+      ) {
+        this.buckets.delete(bKey);
+      }
+      return;
+    }
+    let target: string | null = null;
+    let remaining: AgentChatEventEnvelope[] | null = null;
+    for (let i = 0; i < current.length; i += 1) {
+      const candidate = current[i]!;
+      let matches = candidate === entry;
+      if (!matches && candidate.event.type === type) {
+        target ??= agentChatEventIdentityKey(entry);
+        matches = agentChatEventIdentityKey(candidate) === target;
+      }
+      if (matches) {
+        if (remaining === null) remaining = current.slice(0, i);
+      } else if (remaining !== null) {
+        remaining.push(candidate);
+      }
+    }
+    if (remaining === null) return;
+    if (remaining.length === 0) this.buckets.delete(bKey);
+    else if (remaining.length === 1) this.buckets.set(bKey, remaining[0]!);
+    else this.buckets.set(bKey, remaining);
+  }
+}
+
+/**
  * What the live merge knows about a list it produced, so the next merge costs
- * the new events and not the whole transcript: every identity key in the list,
- * and where each tool call sits by logical item key. A list hands this on to
- * the list made from it and gives it up (the maps then describe the longer
+ * the new events and not the whole transcript: an exact-identity index of the
+ * list, and where each tool call sits by logical item key. A list hands this on
+ * to the list made from it and gives it up (the maps then describe the longer
  * list), so a list merged a second time rebuilds from scratch.
  */
 type LiveMergeIndex = {
-  identityKeys: Set<string>;
+  identityIndex: LiveIdentityIndex;
   /** Null until a tool event first needs it. */
   toolCallIndexByKey: Map<string, number> | null;
   /** Where each saved row sits (`savedCopyIndexOf`); empty unless the chat showed its saved copy. */
@@ -542,10 +631,10 @@ function appendToToolCallDedupedList(
     // A resend: it updates the stored call and takes no row of its own.
     const kept = result[earlier]!;
     const resend = applyToolCallResend(kept, sources.get(key) ?? kept, entry);
-    index.identityKeys.delete(agentChatEventIdentityKey(entry));
+    index.identityIndex.delete(entry);
     if (resend) {
-      index.identityKeys.delete(agentChatEventIdentityKey(kept));
-      index.identityKeys.add(agentChatEventIdentityKey(resend.call));
+      index.identityIndex.delete(kept);
+      index.identityIndex.add(resend.call);
       result[earlier] = resend.call;
       // A call first seen in this same batch sits in the appended part.
       if (earlier < existing.length && !replacedIndexes.includes(earlier)) replacedIndexes.push(earlier);
@@ -568,25 +657,24 @@ export function mergeAgentChatLiveEvents(
   if (!incoming.length) return existing;
 
   const carried = liveMergeIndexByList.get(existing);
-  const seen = carried?.identityKeys ?? new Set(existing.map(agentChatEventIdentityKey));
+  const seen = carried?.identityIndex ?? new LiveIdentityIndex(existing);
   const savedCopies = carried?.savedCopies ?? savedCopyIndexOf(existing);
   const fresh: AgentChatEventEnvelope[] = [];
   // The held list with each saved copy whose live row just arrived replaced
   // by that row (an ADE Cloud computer woke and sent what its saved copy holds).
   let held = existing;
   for (const entry of incoming) {
-    const key = agentChatEventIdentityKey(entry);
     const copyAt = savedCopies.size ? savedCopies.get(savedCopyKey(entry)) : undefined;
     if (copyAt !== undefined && isSavedCopyOf(held[copyAt]!, entry)) {
       if (held === existing) held = [...existing];
-      seen.delete(agentChatEventIdentityKey(held[copyAt]!));
+      seen.delete(held[copyAt]!);
       savedCopies.delete(savedCopyKey(entry));
       held[copyAt] = entry;
-      seen.add(key);
+      seen.add(entry);
       continue;
     }
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(entry)) continue;
+    seen.insertRaw(entry);
     fresh.push(entry);
   }
   if (!fresh.length && held === existing) return existing;
@@ -596,7 +684,7 @@ export function mergeAgentChatLiveEvents(
   // Rare (right after a wake), so it takes the full path: the carried values
   // only know appends and tool-call resends.
   if (held !== existing) return upsertRepeatedToolCalls(orderAgentChatEventsChronologically([...held, ...fresh]), held);
-  const index: LiveMergeIndex = { identityKeys: seen, toolCallIndexByKey: carried?.toolCallIndexByKey ?? null, savedCopies };
+  const index: LiveMergeIndex = { identityIndex: seen, toolCallIndexByKey: carried?.toolCallIndexByKey ?? null, savedCopies };
 
   let appendAnchor = existing[existing.length - 1];
   let appendOnly = true;

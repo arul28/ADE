@@ -670,13 +670,17 @@ machines and GitHub reads**.
   first page 3.7 ms → 3.5 ms, with identical pages, resident events and
   resident rows. What is left is one linear collapse pass plus the list's
   commit per page. The app-level numbers above were not re-measured.
-- **Remote browser host, not measured:** a desktop that has shown a chat
+- **Remote browser host, passive keepalive:** a desktop that has shown a chat
   from another machine keeps one runtime event subscription for that machine
   after the chat leaves the front, so it can run that chat's browser commands
   (`remoteBrowserCallHost.ts`, the four most recently shown machines). While
-  the chat is in front the subscription is one the pane already holds. The
-  idle cost with the chat in the background needs two machines to measure and
-  was not measured when this was added (2026-10-13).
+  the chat is in front the subscription is one the pane already holds. With the
+  chat in the background, `preload.ts` now marks those subscriptions
+  `passiveKeepalive: true`, slowing the remote backstop poll from 5 s
+  (12 RPCs/min/machine = 48/min across 4 machines) to 45 s
+  (`REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS`, 1.33 RPCs/min/machine =
+  5.3/min, -89% Relay RPCs) while keeping instant push delivery and immediate
+  wake-up when an interactive pane joins the same pump.
 - **GitHub calls:** `pr.getChecks` and `pr.getStatus` take 1–1.5 s each
   (network) and dominate the Lanes and PRs IPC totals.
 - **Prewarmed Claude processes:** 150–420 MB each until they are reaped
@@ -4106,3 +4110,20 @@ The hidden route made zero calls to `cto.ensureSession`, `cto.getState`,
 `cto.getIdentity`, or to save the scout home. A displayed scout adopts its
 live event stream on arrival. The hidden page reads from the saved chat once
 and reuses the transcript if it is already in memory.
+
+## Brain bundle diet, startup, NTFS hot paths, and idle polls (2026-12-04)
+
+Measured on the Mac Studio (Apple M4 Max, 14 cores, 36 GB, macOS 27.0, Node v26.3.0), comparing branch base `main` (`8abb6d5b7e`) against `perf/perf-brain-bundle-windows-mem` under identical isolated conditions (`no-github.cjs` and `no-agents.cjs`). Ceilings are unchanged.
+
+| Metric | How | Before (`8abb6d5b7e`) | After (`perf/perf-brain-bundle-windows-mem`) |
+| --- | --- | ---: | ---: |
+| `apps/ade-cli/dist/cli.cjs` size | `npm --prefix apps/ade-cli run build` | 18,914,422 B (18.04 MB) | **16,930,958 B (16.15 MB, -1.98 MB / -10.5%)** |
+| `apps/ade-cli/dist/bootstrap.cjs` size | same | 14.09 MB | **12.70 MB (-1.39 MB / -9.9%)** |
+| Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` (loadavg ~13) | 462.0 / 257.1 ms (`stopMs` ~41 ms) | **420.8 / 216.4 ms (-8.9% / -15.8%, `stopMs` ~27 ms)** |
+| Brain boot compile-cache modules / size | same | 197 files / 5.46 MB | **17 files / 4.43 MB (-91.4% files)** |
+| Files quick-open index build | `file-index.bench.mts` | 143 ms | **107 ms** (-25.2%, `git status --porcelain=v1 -z`) |
+| `sessions.list` (`unscoped` / `lane` / `chat`) | `session-list.bench.mts` | 21.54 / 9.23 / 0.03 ms | 22.40 / 10.07 / 0.04 ms (1 batched SQLite Claude pointer query vs N+1) |
+| Transcript live merge, 5 largest chats (`mergeMsPerEvent` / `worstStepMs`) | `chat-transcript.bench.mts` (`mismatches: 0`) | 0.128 ms/ev | **0.083 ms/ev (-35.2%)**, `at-byte-cap` 0.035 ms/ev (`worstStepMs` 28.2 ms), `at-count-cap` `openMs` 84.0 ms |
+| Background `remoteBrowserCallHost` idle poll cadence | `preload.test.ts` (4 background remote machines) | 5 s idle poll (12 RPCs/min/machine = 48/min) | **45 s passive keepalive (1.33 RPCs/min/machine = 5.3/min, -89% Relay RPCs)**; instant push & immediate wake on interactive join |
+
+Key changes: replaced `loadDroidSdk().createSdkMcpServer` in `agentChatService.ts` with lazy `@modelcontextprotocol/sdk` `localHttpMcpServer.ts` (stripping `@factory/droid-sdk`, `zod` v3, and `libsodium-sumo` from `cli.cjs`, `bootstrap.cjs`, and desktop `main.cjs`); moved `droid`/`copilot`/`cursor`/`pi` SDK workers out of `cli.cjs` into SEA assets + sibling CJS via `sdkWorkerLoader.ts` (`build-static.mjs` embeds them as `node:sea` assets); extracted `legacyBundledSkillsCleanup.ts` so `daex serve` no longer eagerly evaluates `bootstrap.ts`; lazy-loaded `jose`, `bonjour-service`, `node-pty`, `@xterm/headless`, `@xterm/addon-serialize`, `chokidar`, and `ctoOperatorTools` (`zod`) off brain boot; memoized streaming SHA-256 in `runtimeBuildIdentity.ts` / `serviceManager/common.ts` to remove double 18 MB hashing at boot; switched worktree-root `fileService.listVisibleFilesForRoot` from single-threaded `git ls-files -t` to multi-threaded `git status --porcelain=v1 -z --untracked-files=all --no-renames --ignore-submodules=all`; batched `sessionService.listClaudeSessionPointersByChatSessionId()` in `agentChatService.createSummaryCallScope()`; replaced eager `JSON.stringify` set build in `chatHistoryMerge.ts` with zero-alloc `entry.timestamp`-bucketed `LiveIdentityIndex`; added `REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS` (45 s) in `pinnedRuntimeEvents.ts` for background `remoteBrowserCallHost` subscriptions; added pure-fs `readHeadSymbolicRefViaFs` in `gitHeadFs.ts` and wired `readHeadSymbolicRefViaFs` / `resolveGitDirViaFs` / `readRefShaViaFs` into `laneService.ts` and `gitOperationsService.ts`; and wired `fileService.releaseIdleCaches()` into `brainIdleMemory.ts`.

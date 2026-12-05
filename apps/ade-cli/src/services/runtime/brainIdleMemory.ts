@@ -254,6 +254,11 @@ function releaseIdleMemory(runtimes: AdeRuntime[]): void {
     } catch {
       // Memory only.
     }
+    try {
+      runtime.fileService?.releaseIdleCaches?.();
+    } catch {
+      // Memory only.
+    }
     desktopHelpers += releaseDesktopHelpers(runtime);
   }
   const collection = collectGarbage();

@@ -18,6 +18,15 @@ export const REMOTE_RUNTIME_EVENT_ACTIVE_POLL_MS = 750;
 export const REMOTE_RUNTIME_EVENT_IDLE_POLL_MS = 5_000;
 export const REMOTE_RUNTIME_EVENT_CATCH_UP_POLL_MS = 50;
 /**
+ * Idle backstop for a remote pump whose listeners are all passive keepalives
+ * (such as background `remoteBrowserCallHost` machines waiting for a pushed
+ * `built_in_browser_remote_call`). Events still arrive immediately via main's
+ * push subscription; polling only renews the 180 s subscription and catches
+ * dropped pushes (9x fewer Relay RPCs than the 5 s active idle poll). Joining
+ * a non-passive listener on the same pump immediately polls at the active pace.
+ */
+export const REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS = 45_000;
+/**
  * How often a pump on this computer's runtime polls. Its events come by push
  * (main answers a local poll with no events), so a poll only renews main's
  * subscription, whose idle expiry is 180 s, and reads the runtime's epoch.
@@ -52,11 +61,13 @@ function windowHidden(): boolean {
 function pinnedRuntimeBatchDelayMs(
   pin: OpenProjectBinding,
   batch: RemoteRuntimeStreamEventsResult,
+  passiveKeepalive = false,
 ): number {
   if (batch.hasMore) return REMOTE_RUNTIME_EVENT_CATCH_UP_POLL_MS;
   // A remote poll can return events the push lost on the way; a local one never does.
   if (pin.kind === "local") return LOCAL_RUNTIME_EVENT_KEEPALIVE_POLL_MS;
   if (batch.events?.length) return REMOTE_RUNTIME_EVENT_ACTIVE_POLL_MS;
+  if (passiveKeepalive) return REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS;
   return windowHidden() ? REMOTE_RUNTIME_EVENT_HIDDEN_IDLE_POLL_MS : REMOTE_RUNTIME_EVENT_IDLE_POLL_MS;
 }
 
@@ -132,11 +143,17 @@ type PinnedRuntimeEventPumpOptions = {
   dispatch: (event: RemoteRuntimeBufferedEvent) => void;
   /** The stream may have dropped events: a gap, an epoch change, or the first good poll after a failure or a park. */
   onResync?: () => void;
+  /**
+   * Background listener waiting on push-delivered events (for example
+   * `remoteBrowserCallHost`). When every listener on a remote pump is passive,
+   * the idle poll backstop slows to `REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS`.
+   */
+  passiveKeepalive?: boolean;
 };
 
 type PinnedRuntimeEventListener = Pick<
   PinnedRuntimeEventPumpOptions,
-  "label" | "dispatch" | "onResync"
+  "label" | "dispatch" | "onResync" | "passiveKeepalive"
 >;
 
 /**
@@ -331,6 +348,14 @@ export function createPinnedRuntimeEvents(deps: PinnedRuntimeEventsDeps) {
     }
   };
 
+  const isPassiveKeepalivePump = (state: PinnedRuntimeEventPumpState): boolean => {
+    if (state.listeners.size === 0) return false;
+    for (const listener of state.listeners) {
+      if (!listener.passiveKeepalive) return false;
+    }
+    return true;
+  };
+
   const pollPinnedRuntimeEventsNow = (state: PinnedRuntimeEventPumpState): void => {
     if (state.cancelled || state.parked) return;
     if (state.inFlight) {
@@ -393,7 +418,7 @@ export function createPinnedRuntimeEvents(deps: PinnedRuntimeEventsDeps) {
           : state.cursor;
         if (request.replay === false) state.replaySuppressed = false;
         for (const event of batch.events ?? []) deliverPinnedRuntimeEvent(state, event);
-        delay = pinnedRuntimeBatchDelayMs(pin, batch);
+        delay = pinnedRuntimeBatchDelayMs(pin, batch, isPassiveKeepalivePump(state));
       }
       if (epochChanged || batch.gap === true || recovered) resyncPinnedRuntimeEventListeners(state);
     } catch (error) {
@@ -481,6 +506,7 @@ export function createPinnedRuntimeEvents(deps: PinnedRuntimeEventsDeps) {
     suppressReplay,
     dispatch,
     onResync,
+    passiveKeepalive,
   }: PinnedRuntimeEventPumpOptions): (() => void) => {
     const key = pinnedRuntimeEventPumpKey(pin, suppressReplay);
     let state = pinnedRuntimeEventPumps.get(key);
@@ -494,9 +520,21 @@ export function createPinnedRuntimeEvents(deps: PinnedRuntimeEventsDeps) {
       pinnedPumpPushHandlers.set(pin.key, pushHandlers);
     }
     const pump = state;
-    const listener: PinnedRuntimeEventListener = { label, dispatch, ...(onResync ? { onResync } : {}) };
+    const wasPassive = !startsPump && isPassiveKeepalivePump(pump);
+    const listener: PinnedRuntimeEventListener = {
+      label,
+      dispatch,
+      ...(onResync ? { onResync } : {}),
+      ...(passiveKeepalive ? { passiveKeepalive: true } : {}),
+    };
     pump.listeners.add(listener);
-    if (startsPump) void pollPinnedRuntimeEvents(pump);
+    if (startsPump) {
+      void pollPinnedRuntimeEvents(pump);
+    } else if (wasPassive && !listener.passiveKeepalive) {
+      // An interactive listener joined a passive keepalive pump: poll at once
+      // so it does not wait up to REMOTE_RUNTIME_EVENT_PASSIVE_KEEPALIVE_POLL_MS.
+      pollPinnedRuntimeEventsNow(pump);
+    }
     let removed = false;
     return () => {
       if (removed) return;

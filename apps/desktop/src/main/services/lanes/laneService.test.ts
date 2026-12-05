@@ -852,14 +852,25 @@ describe("laneService list repairs", () => {
 
       expect(await primaryBranch()).toBe("main");
       expect(await primaryBranch()).toBe("main");
-      expect(headReads).toBe(1);
+      // Standard `.git/HEAD` reads resolve purely via fs with zero git spawns.
+      expect(headReads).toBe(0);
 
       // A checkout writes HEAD.lock and renames it over HEAD.
       fs.writeFileSync(`${headFile}.lock`, "ref: refs/heads/feature/next\n");
       fs.renameSync(`${headFile}.lock`, headFile);
 
       expect(await primaryBranch()).toBe("feature/next");
-      expect(headReads).toBe(2);
+      expect(headReads).toBe(0);
+
+      // Under reftable (where fs lookup must fall back to git), HEAD stat caching
+      // still prevents spawning git again until HEAD changes.
+      fs.mkdirSync(path.join(repoRoot, ".git", "reftable"), { recursive: true });
+      fs.writeFileSync(`${headFile}.lock`, "ref: refs/heads/feature/reftable\n");
+      fs.renameSync(`${headFile}.lock`, headFile);
+
+      expect(await primaryBranch()).toBe("feature/reftable");
+      expect(await primaryBranch()).toBe("feature/reftable");
+      expect(headReads).toBe(1);
     } finally {
       db.close();
       fs.rmSync(repoRoot, { recursive: true, force: true });

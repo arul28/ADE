@@ -73,7 +73,7 @@ import {
   type SessionHomeLane,
 } from "../../desktop/src/main/services/externalSessions/sessionHome";
 import { REMOTE_RUNTIME_EVENT_CATEGORIES } from "../../desktop/src/shared/types/remoteRuntime";
-import { createCtoOperatorTools, type CtoScoutToolDeps } from "../../desktop/src/main/services/ai/tools/ctoOperatorTools";
+import type { CtoScoutToolDeps } from "../../desktop/src/main/services/ai/tools/ctoOperatorTools";
 import { createCtoExecutionLaneResolver } from "../../desktop/src/main/services/ai/tools/ctoExecutionLane";
 import { resolveClaudeCodeExecutable } from "../../desktop/src/main/services/ai/claudeCodeExecutable";
 import { resolveCodexExecutable } from "../../desktop/src/main/services/ai/codexExecutable";
@@ -6175,6 +6175,7 @@ async function runCtoOperatorBridgeTool(
   const scoutDeps = (agentChatService as {
     ctoScoutToolDeps?: (sessionId: string) => CtoScoutToolDeps | null;
   }).ctoScoutToolDeps?.(ctoChatSessionId) ?? null;
+  const { createCtoOperatorTools } = await import("../../desktop/src/main/services/ai/tools/ctoOperatorTools");
   const tools = createCtoOperatorTools({
     ...(scoutDeps ?? {}),
     currentSessionId: session.identity.callerId || "ade-cli-cto",

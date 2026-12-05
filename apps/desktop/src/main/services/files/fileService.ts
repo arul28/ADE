@@ -821,12 +821,30 @@ export function createFileService({
     };
     // `-v --stage` reads `.git/index` directly with both status tag (`H` normal
     // tracked vs `S`/`s` skip-worktree or `h` assume-unchanged) and file mode
-    // (excluding symlinks 120000 and submodules 160000 without Node `lstatSync`);
-    // `-t` with `--deleted --modified --others` uses git's multi-threaded C stat
-    // pass to isolate the small set of paths that changed or are untracked on disk.
+    // (excluding symlinks 120000 and submodules 160000 without Node `lstatSync`).
+    // When `rootPath` is the worktree root (`.git` dir or worktree `.git` file
+    // present), `git status --porcelain=v1 -z` uses Git's multi-threaded
+    // `core.preloadIndex` + fsmonitor path instead of `ls-files`'s single-threaded
+    // stat loop (3-5x faster on Windows NTFS); subdirectory workspaces fall back
+    // to `ls-files -t` so paths remain relative to `rootPath`.
+    const useGitStatus = nonAsarFs.existsSync(path.join(rootPath, ".git"));
     const [stageResult, statusResult] = await Promise.all([
       runGit(["ls-files", "-z", "-v", "--stage"], gitOpts),
-      runGit(["ls-files", "-z", "-t", "--deleted", "--modified", "--others", "--exclude-standard"], gitOpts),
+      useGitStatus
+        ? runGit(
+            [
+              "-c",
+              "core.quotePath=false",
+              "status",
+              "--porcelain=v1",
+              "-z",
+              "--untracked-files=all",
+              "--no-renames",
+              "--ignore-submodules=all",
+            ],
+            gitOpts,
+          )
+        : runGit(["ls-files", "-z", "-t", "--deleted", "--modified", "--others", "--exclude-standard"], gitOpts),
     ]);
     // A cut-off list would silently drop files; walk instead.
     if (
@@ -846,14 +864,36 @@ export function createFileService({
       unverifiedPaths.push(relPath);
     };
 
-    for (const record of statusResult.stdout.split("\0")) {
-      if (record.length < 3) continue;
-      const tag = record[0];
-      const relPath = record.slice(2);
-      if (!relPath) continue;
-      if (tag === "R") deletedPaths.add(relPath);
-      else if (tag === "C") modifiedPaths.add(relPath);
-      else if (tag === "?") addUnverified(relPath);
+    if (useGitStatus) {
+      const records = statusResult.stdout.split("\0");
+      for (let i = 0; i < records.length; i += 1) {
+        const record = records[i]!;
+        if (record.length < 4 || record[2] !== " ") continue;
+        const x = record[0];
+        const y = record[1];
+        const relPath = record.slice(3);
+        // Defensive: `--no-renames` suppresses R/C records, but skip the extra
+        // NUL-terminated source path if git config ever emits one.
+        if (x === "R" || x === "C") i += 1;
+        if (!relPath) continue;
+        // Unmerged codes (`UD`, `DD`, etc.) may still exist on disk (e.g. `UD`
+        // modify/delete conflict keeps our working-tree file) and stay verified
+        // through `ls-files --stage` (`stage !== "0"` -> `addUnverified`).
+        const isUnmerged = x === "U" || y === "U" || (x === "D" && y === "D") || (x === "A" && y === "A");
+        if (x === "?" && y === "?") addUnverified(relPath);
+        else if (!isUnmerged && y === "D") deletedPaths.add(relPath);
+        else if (y === "M" || y === "T") modifiedPaths.add(relPath);
+      }
+    } else {
+      for (const record of statusResult.stdout.split("\0")) {
+        if (record.length < 3) continue;
+        const tag = record[0];
+        const relPath = record.slice(2);
+        if (!relPath) continue;
+        if (tag === "R") deletedPaths.add(relPath);
+        else if (tag === "C") modifiedPaths.add(relPath);
+        else if (tag === "?") addUnverified(relPath);
+      }
     }
 
     const verifiedRegularFiles: string[] = [];
@@ -891,6 +931,12 @@ export function createFileService({
     } catch {
       return false;
     }
+  };
+
+  const releaseIdleCaches = (): void => {
+    indexService.dispose();
+    ignoreCache.clear();
+    ignoredPrefixCache.clear();
   };
 
   const emitLaneMutation = (workspaceId: string, reason: string) => {
@@ -1798,10 +1844,11 @@ export function createFileService({
       });
     },
 
+    releaseIdleCaches,
+
     dispose(): void {
       watcherService.disposeAll();
-      indexService.dispose();
-      ignoreCache.clear();
+      releaseIdleCaches();
     }
   };
 }

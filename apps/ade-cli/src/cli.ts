@@ -47295,9 +47295,9 @@ async function runParsedCli(
     )
   ) {
     try {
-      // Only here and on demand: evaluating bootstrap took more than half of
-      // every `ade` command's startup, and cheap commands never need it.
-      const { cleanupLegacyBundledAdeSkillsForCli } = await import("./bootstrap");
+      // Kept in its own tiny module (`lib/legacyBundledSkillsCleanup`) so `daex serve`
+      // and agent-launch CLI commands do not evaluate `bootstrap.ts` at startup.
+      const { cleanupLegacyBundledAdeSkillsForCli } = await import("./lib/legacyBundledSkillsCleanup");
       cleanupLegacyBundledAdeSkillsForCli();
     } catch (error) {
       process.stderr.write(`daex: skipped legacy skill cleanup: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -47398,7 +47398,8 @@ async function runParsedCli(
       // Before the worker opens any connection: a SEA spawn takes no Node flags.
       extendSdkWorkerConnectAttemptTimeout();
       // Each worker module serves its IPC channel as soon as it loads.
-      await SDK_WORKER_MODULES[plan.worker]();
+      const { loadSdkWorkerModule } = await import("./lib/sdkWorkerLoader");
+      await loadSdkWorkerModule(plan.worker, typeof require === "function" ? require : undefined);
       await new Promise<void>((resolve) => {
         if (typeof process.send !== "function") {
           resolve();
@@ -47735,14 +47736,6 @@ async function writeProcessOutput(
     stream.write(output, () => resolve());
   });
 }
-
-/** The module each hidden `__ade-*-sdk-worker` command loads (`SDK_WORKER_COMMANDS`). */
-const SDK_WORKER_MODULES: Record<SdkWorkerName, () => Promise<unknown>> = {
-  copilot: () => import("../../desktop/src/main/services/chat/copilotSdkWorker"),
-  cursor: () => import("../../desktop/src/main/services/chat/cursorSdkWorker"),
-  droid: () => import("../../desktop/src/main/services/chat/droidSdkWorker"),
-  pi: () => import("../../desktop/src/main/services/chat/piSdkWorker"),
-};
 
 /**
  * A network setup failure (an unusable proxy setting, an unreadable OS trust

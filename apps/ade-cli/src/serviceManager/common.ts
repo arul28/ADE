@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import { withDaexEnvAliases } from "../../../desktop/src/shared/envAliases";
 import os from "node:os";
-import { createHash } from "node:crypto";
 import path from "node:path";
+import { computeRuntimeBuildHash } from "../services/runtime/runtimeBuildIdentity";
 import { execFile, spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { resolveTrustedWindowsTool } from "../lib/trustedWindowsTools";
 import {
@@ -319,27 +319,6 @@ function runtimeEnvironment(entry?: string): Record<string, string> | undefined 
   return Object.keys(env).length > 0 ? withDaexEnvAliases({ ...env }) as Record<string, string> : undefined;
 }
 
-function fileSha256(filePath: string): string | null {
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const hash = createHash("sha256");
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
-    for (;;) {
-      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
-      hash.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
-    }
-    return hash.digest("hex");
-  } catch {
-    return null;
-  } finally {
-    if (fd != null) {
-      try { fs.closeSync(fd); } catch {}
-    }
-  }
-}
-
 function resolveCliPackageRoot(entryPath: string): string | null {
   const seen = new Set<string>();
   const starts = entryPath ? [path.dirname(entryPath)] : [process.cwd()];
@@ -381,13 +360,13 @@ export function resolveAdeServiceCommandBuildHash(command: AdeServiceCommand): s
       ? path.resolve(process.argv[1])
       : "";
     const distPath = resolveCliDistPath(entry);
-    return distPath ? fileSha256(distPath) : null;
+    return distPath ? computeRuntimeBuildHash(distPath) : null;
   }
   if (runsThisNode && firstArg && fs.existsSync(firstArg)) {
-    return fileSha256(firstArg);
+    return computeRuntimeBuildHash(firstArg);
   }
   if (!runsThisNode && fs.existsSync(command.command)) {
-    return fileSha256(path.resolve(command.command));
+    return computeRuntimeBuildHash(path.resolve(command.command));
   }
   return null;
 }
