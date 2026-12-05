@@ -1,5 +1,5 @@
 import React, { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isInParkedSurface } from "../../lib/parkedSurface";
+import { isInParkedSurface, observeSurfaceUnparked } from "../../lib/parkedSurface";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AssistantReplyFooter,
@@ -9083,8 +9083,9 @@ function AgentChatMessageListMain({
       if (stickToBottomRef.current) scrollToBottomSoon();
       return;
     }
-    const ro = new ResizeObserver(() => {
-      if (isInParkedSurface(wrapper)) return;
+    let skippedWhileParked = false;
+    let unparkFrame = 0;
+    const applyContentResize = () => {
       // One observation, two consumers: bottom-follow and the minimap's gutter
       // maths. The rail costs no extra observer, and the width setter has a 1px
       // deadband so streaming height churn never re-renders for it.
@@ -9095,10 +9096,32 @@ function AgentChatMessageListMain({
       // streamed update a frame late and kept two more frames running after it.
       const el = scrollRef.current;
       if (stickToBottomRef.current && el) pinScrollToBottomNow(el);
+    };
+    const ro = new ResizeObserver(() => {
+      if (isInParkedSurface(wrapper)) {
+        skippedWhileParked = true;
+        return;
+      }
+      skippedWhileParked = false;
+      applyContentResize();
     });
     ro.observe(wrapper);
+    const stopUnpark = observeSurfaceUnparked(wrapper, () => {
+      if (unparkFrame) return;
+      unparkFrame = requestAnimationFrame(() => {
+        unparkFrame = 0;
+        if (isInParkedSurface(wrapper)) return;
+        if (!skippedWhileParked && !stickToBottomRef.current) return;
+        skippedWhileParked = false;
+        applyContentResize();
+      });
+    });
     measureContentColumnWidth();
-    return () => ro.disconnect();
+    return () => {
+      if (unparkFrame) cancelAnimationFrame(unparkFrame);
+      stopUnpark();
+      ro.disconnect();
+    };
   }, [measureContentColumnWidth, pinScrollToBottomNow, scrollToBottomSoon]);
 
   // Observe the scroll container's size so we know the viewport height.
@@ -9110,10 +9133,9 @@ function AgentChatMessageListMain({
       measureScrollContainerHeight();
       return;
     }
-    const ro = new ResizeObserver((entries) => {
-      if (isInParkedSurface(el)) return;
-      const entry = entries[0];
-      const nextHeight = Math.max(entry?.contentRect.height ?? 0, el.clientHeight);
+    let skippedWhileParked = false;
+    let unparkFrame = 0;
+    const applyScrollHeight = (nextHeight: number) => {
       const previousHeight = lastScrollClientHeightRef.current;
       if (shouldKeepPinnedThroughViewportShrink({
         wasStuckToBottom: stickToBottomRef.current,
@@ -9126,10 +9148,36 @@ function AgentChatMessageListMain({
       lastScrollClientHeightRef.current = nextHeight;
       if (nextHeight > 0) lastMeasuredChatPaneHeightPx = nextHeight;
       setContainerHeight((current) => (movedByAPixel(current, nextHeight) ? nextHeight : current));
+    };
+    const ro = new ResizeObserver((entries) => {
+      if (isInParkedSurface(el)) {
+        skippedWhileParked = true;
+        return;
+      }
+      skippedWhileParked = false;
+      const entry = entries[0];
+      const nextHeight = Math.max(entry?.contentRect.height ?? 0, el.clientHeight);
+      applyScrollHeight(nextHeight);
     });
     ro.observe(el);
+    const stopUnpark = observeSurfaceUnparked(el, () => {
+      if (unparkFrame) return;
+      unparkFrame = requestAnimationFrame(() => {
+        unparkFrame = 0;
+        if (isInParkedSurface(el)) return;
+        const nextHeight = el.clientHeight;
+        if (skippedWhileParked || movedByAPixel(lastScrollClientHeightRef.current, nextHeight)) {
+          skippedWhileParked = false;
+          applyScrollHeight(nextHeight);
+        }
+      });
+    });
     measureScrollContainerHeight();
-    return () => ro.disconnect();
+    return () => {
+      if (unparkFrame) cancelAnimationFrame(unparkFrame);
+      stopUnpark();
+      ro.disconnect();
+    };
   }, [measureScrollContainerHeight, pinScrollToBottomNow, scrollToBottomSoon]);
 
   // A short initial tail may not create a scrollbar, so no scroll event can

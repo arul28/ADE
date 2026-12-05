@@ -1275,7 +1275,6 @@ function handlePortalMenuKeyDown(
  * contents; this owns the overlay mechanics.
  */
 function ComposerAnchorMenu({
-  open,
   anchorRef,
   ariaLabel,
   onClose,
@@ -1283,7 +1282,6 @@ function ComposerAnchorMenu({
   remeasureKey,
   children,
 }: {
-  open: boolean;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   ariaLabel: string;
   /** Dismiss without moving focus (outside click, scroll, resize). */
@@ -1297,19 +1295,18 @@ function ComposerAnchorMenu({
   // The portal lives at the end of <body>; put the keyboard on the current
   // choice instead of making the person Tab across the whole app to reach it.
   useEffect(() => {
-    if (!open) return;
     const frame = requestAnimationFrame(() => {
       const checked = menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
       const first = menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
       (checked ?? first)?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [open]);
-  if (!open || !anchorRef.current) return null;
+  }, []);
+  if (!anchorRef.current) return null;
   const closeFromKeyboard = onCloseWithFocus ?? onClose;
   return (
     <AnchoredMenu
-      open={open}
+      open
       anchorRef={anchorRef}
       onClose={onClose}
       remeasureKey={remeasureKey}
@@ -8776,7 +8773,6 @@ function AgentChatComposerImpl({
   );
   const issueContextMenu = issueContextMenuOpen ? (
     <ComposerAnchorMenu
-      open={issueContextMenuOpen}
       anchorRef={issueContextButtonRef}
       ariaLabel="Attach issue context"
       onClose={() => setIssueContextMenuOpen(false)}
@@ -8860,7 +8856,6 @@ function AgentChatComposerImpl({
   // provider's own sign-ins dressed up as a choice.
   const accountMenu = showLaunchAccountMenu && onLaunchAccountChange && accountMenuOpen ? (
     <ComposerAnchorMenu
-      open={accountMenuOpen}
       anchorRef={issueContextButtonRef}
       ariaLabel="Account for the next launch"
       onClose={() => setAccountMenuOpen(false)}
@@ -10370,6 +10365,7 @@ function AgentChatComposerImpl({
 
           {draftsAvailable ? <ComposerDrafts
             ref={draftsRef}
+            draft={draftStore ? undefined : draft}
             hasDraftText={hasDraftText}
             getDraft={getComposerDraft}
             subscribeDraftChange={draftStore?.subscribe}

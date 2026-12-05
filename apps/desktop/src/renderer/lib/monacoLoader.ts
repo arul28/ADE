@@ -1,4 +1,5 @@
 import type * as Monaco from "monaco-editor";
+import { isInParkedSurface, observeSurfaceUnparked } from "./parkedSurface";
 
 /**
  * Lazy Monaco loader with worker wiring, shared by the v2 code editor and any
@@ -104,4 +105,51 @@ function defineAdeThemes(monaco: typeof Monaco): void {
 
 export function adeMonacoTheme(theme: "light" | "dark"): string {
   return theme === "light" ? ADE_MONACO_LIGHT_THEME : ADE_MONACO_DARK_THEME;
+}
+
+/**
+ * Replaces Monaco's `automaticLayout: true` (which polls container geometry on
+ * an interval even inside hidden tabs) with a `ResizeObserver` that skips
+ * parked surfaces and unchanged dimensions.
+ */
+export function observeMonacoContainerLayout(
+  container: HTMLElement,
+  editor: { layout(dimension?: { width: number; height: number }): void },
+): () => void {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  let disposed = false;
+  let lastWidth = 0;
+  let lastHeight = 0;
+  let unparkFrame = 0;
+  const applyLayout = (rawWidth: number, rawHeight: number) => {
+    const width = Math.round(rawWidth);
+    const height = Math.round(rawHeight);
+    if (width <= 0 || height <= 0 || (width === lastWidth && height === lastHeight)) return;
+    lastWidth = width;
+    lastHeight = height;
+    editor.layout({ width, height });
+  };
+  const observer = new ResizeObserver((entries) => {
+    if (disposed || isInParkedSurface(container)) return;
+    const entry = entries[0];
+    applyLayout(entry?.contentRect.width ?? container.clientWidth, entry?.contentRect.height ?? container.clientHeight);
+  });
+  observer.observe(container);
+  const stopUnpark = observeSurfaceUnparked(container, () => {
+    if (disposed || unparkFrame) return;
+    unparkFrame = requestAnimationFrame(() => {
+      unparkFrame = 0;
+      if (disposed || isInParkedSurface(container)) return;
+      applyLayout(container.clientWidth, container.clientHeight);
+    });
+  });
+  return () => {
+    disposed = true;
+    if (unparkFrame) {
+      cancelAnimationFrame(unparkFrame);
+      unparkFrame = 0;
+    }
+    stopUnpark();
+    observer.disconnect();
+  };
 }

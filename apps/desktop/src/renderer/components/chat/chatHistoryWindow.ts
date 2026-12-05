@@ -211,22 +211,26 @@ export function trimChatEventHistory(
   // view-cache write does not re-walk the entire kept window.
   if (Number.isFinite(maxBytes)) {
     const extraPinned = result.length - sliced.length;
-    let resultBytes: number;
+    let resultBytes: number | null = null;
     if (overBytes && start === byteStart) {
-      resultBytes = keptBytesAtByteStart;
-    } else {
+      resultBytes = Number.isFinite(keptBytesAtByteStart) ? keptBytesAtByteStart : null;
+    } else if (Number.isFinite(totalBytes)) {
       let droppedBytes = 0;
       for (let index = 0; index < start; index += 1) {
         droppedBytes += estimatedChatEventResidentBytes(events[index]!);
       }
-      resultBytes = Math.max(0, totalBytes - droppedBytes);
+      if (Number.isFinite(droppedBytes)) {
+        resultBytes = Math.max(0, totalBytes - droppedBytes);
+      }
     }
-    if (extraPinned > 0) {
+    if (resultBytes !== null && extraPinned > 0) {
       for (let index = 0; index < extraPinned; index += 1) {
         resultBytes += estimatedChatEventResidentBytes(result[index]!);
       }
     }
-    residentChatEventBytesByEvents.set(result, { value: resultBytes });
+    if (resultBytes !== null && Number.isFinite(resultBytes)) {
+      residentChatEventBytesByEvents.set(result, { value: resultBytes });
+    }
   }
   return result;
 }

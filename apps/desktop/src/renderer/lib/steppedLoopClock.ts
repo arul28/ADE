@@ -247,11 +247,18 @@ function schedule(): void {
   }
   if (loops.size === 0 || document.visibilityState === "hidden") return;
   let next = Infinity;
+  let pruned = false;
   for (const [animation, loop] of loops) {
     const target = loopTarget(animation);
-    if (!target?.isConnected || isLoopTargetParked(target)) continue;
+    if (!target?.isConnected) {
+      loops.delete(animation);
+      pruned = true;
+      continue;
+    }
+    if (isLoopTargetParked(target)) continue;
     next = Math.min(next, loop.nextAtMs);
   }
+  if (pruned) syncParkedObserver();
   if (!Number.isFinite(next)) return;
   // Rounded up: setTimeout drops the fraction, and a wake just before the
   // step instant would seek to the old value and need a second wake.
@@ -303,6 +310,17 @@ export function adoptSteppedLoop(animation: CSSAnimation): void {
   seek(loop, now);
   loop.nextAtMs = nextChangeAt(loop, now + SEEK_EPSILON_MS);
   loops.set(animation, loop);
+  if (typeof animation.addEventListener === "function") {
+    animation.addEventListener(
+      "cancel",
+      () => {
+        if (!loops.delete(animation)) return;
+        syncParkedObserver();
+        schedule();
+      },
+      { once: true },
+    );
+  }
   if (!visibilityListening) {
     visibilityListening = true;
     document.addEventListener("visibilitychange", onVisibilityChange);

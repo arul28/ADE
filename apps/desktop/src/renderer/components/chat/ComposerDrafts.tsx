@@ -283,7 +283,7 @@ const ComposerDraftsInner = forwardRef<ComposerDraftsHandle, ComposerDraftsProps
     bindingOverride?: OpenProjectBinding | null,
   ) => {
     const capturedBinding = bindingOverride === undefined
-      ? composerMachineBinding
+      ? latestComposerMachineBindingRef.current
       : bindingOverride;
     const sequence = ++refreshSequenceRef.current;
     try {
@@ -307,10 +307,10 @@ const ComposerDraftsInner = forwardRef<ComposerDraftsHandle, ComposerDraftsProps
       if (sequence !== refreshSequenceRef.current) return;
       setError(draftErrorMessage(refreshError, "Could not load drafts."));
     }
-  }, [composerMachineBinding, setError]);
+  }, [setError]);
 
   useEffect(() => {
-    if (active) void refresh(latestComposerMachineBindingRef.current);
+    if (active) void refresh();
   }, [active, currentBindingKey, refresh]);
 
   useEffect(() => {

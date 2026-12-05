@@ -18,7 +18,7 @@ import {
 } from "../../state/appStore";
 import { useTypeAheadRoundTripMs } from "../../state/projectMachines";
 import { WORK_SURFACE_REVEALED_EVENT } from "./workSurfaceVisibility";
-import { isInParkedSurface } from "../../lib/parkedSurface";
+import { isInParkedSurface, observeSurfaceUnparked } from "../../lib/parkedSurface";
 import { installMacShiftSelectionBridge } from "./terminalMacShiftSelection";
 import { TERMINAL_BRACKETED_PASTE_END, TERMINAL_BRACKETED_PASTE_START } from "./terminalBracketedPaste";
 import {
@@ -3774,19 +3774,31 @@ export function TerminalView({
 
     let lastObsWidth = Math.round(el.clientWidth);
     let lastObsHeight = Math.round(el.clientHeight);
-    const obs = new ResizeObserver((entries) => {
-      if (runtime.disposed || !runtime.visible || isInParkedSurface(el)) return;
-      const entry = entries[0];
-      const w = Math.round(entry?.contentRect.width ?? el.clientWidth);
-      const h = Math.round(entry?.contentRect.height ?? el.clientHeight);
+    let unparkResizeFrame = 0;
+    const applyObservedResize = (rawW: number, rawH: number) => {
+      const w = Math.round(rawW);
+      const h = Math.round(rawH);
       if (w <= 0 || h <= 0) return;
       if (w === lastObsWidth && h === lastObsHeight) return;
       lastObsWidth = w;
       lastObsHeight = h;
       clearTextureAtlas(runtime);
       schedule();
+    };
+    const obs = new ResizeObserver((entries) => {
+      if (runtime.disposed || !runtime.visible || isInParkedSurface(el)) return;
+      const entry = entries[0];
+      applyObservedResize(entry?.contentRect.width ?? el.clientWidth, entry?.contentRect.height ?? el.clientHeight);
     });
     obs.observe(el);
+    const stopUnparkResize = observeSurfaceUnparked(el, () => {
+      if (runtime.disposed || unparkResizeFrame) return;
+      unparkResizeFrame = requestAnimationFrame(() => {
+        unparkResizeFrame = 0;
+        if (runtime.disposed || !runtime.visible || isInParkedSurface(el)) return;
+        applyObservedResize(el.clientWidth, el.clientHeight);
+      });
+    });
 
     // Wheel routing, matching what every real terminal emulator does
     // (iTerm2, kitty, VS Code's terminal):
@@ -3958,6 +3970,11 @@ export function TerminalView({
     return () => {
       runtime.listeners.delete(onRuntimeSnapshot);
 
+      if (unparkResizeFrame) {
+        cancelAnimationFrame(unparkResizeFrame);
+        unparkResizeFrame = 0;
+      }
+      stopUnparkResize();
       try {
         obs.disconnect();
       } catch {

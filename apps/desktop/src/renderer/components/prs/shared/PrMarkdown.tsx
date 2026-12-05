@@ -200,11 +200,8 @@ function PrDetails({
   const onToggle = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       event.preventDefault();
-      setOpen((prev) => {
-        const next = !prev;
-        if (next) setHasOpened(true);
-        return next;
-      });
+      setHasOpened(true);
+      setOpen((prev) => !prev);
     },
     [],
   );

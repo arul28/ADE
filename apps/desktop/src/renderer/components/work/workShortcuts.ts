@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { isInParkedSurface } from "../../lib/parkedSurface";
+import { revealVirtualizedSessionPlaceholder } from "../terminals/SessionListVirtualizer";
 import type { KeybindingsSnapshot } from "../../../shared/types";
 import { eventMatchesBinding, getEffectiveBinding } from "../../lib/keybindings";
 import { caretChordIsClaimed, keyChordIsClaimed } from "../../lib/keyboardClaims";
@@ -94,10 +96,35 @@ function readWorkBindings(snapshot: KeybindingsSnapshot | null): WorkBindings {
   };
 }
 
-/** Visible list rows, in the order the page shows them. */
-function visibleWorkSessionRows(root: ParentNode = document): HTMLElement[] {
-  const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-session-row][data-session-id]"));
-  return rows.filter((row) => row.getClientRects().length > 0);
+type WorkSessionShortcutTarget = {
+  sessionId: string;
+  row: HTMLElement | null;
+  placeholder: HTMLElement | null;
+};
+
+/**
+ * Visible list rows — including off-screen sessions represented by virtualized
+ * chunk placeholders (`[data-virtual-session-ids]`) — in the exact order the
+ * page shows them, so Previous/Next shortcuts wrap across the full list.
+ */
+function visibleWorkSessionTargets(root: ParentNode = document): WorkSessionShortcutTarget[] {
+  const nodes = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-session-row][data-session-id], [data-virtual-session-ids]"),
+  );
+  const targets: WorkSessionShortcutTarget[] = [];
+  for (const node of nodes) {
+    if (isInParkedSurface(node) || node.getClientRects().length === 0) continue;
+    const virtualIds = node.getAttribute("data-virtual-session-ids");
+    if (virtualIds) {
+      for (const sessionId of virtualIds.split("\n")) {
+        if (sessionId) targets.push({ sessionId, row: null, placeholder: node });
+      }
+      continue;
+    }
+    const sessionId = node.getAttribute("data-session-id");
+    if (sessionId) targets.push({ sessionId, row: node, placeholder: null });
+  }
+  return targets;
 }
 
 /**
@@ -377,17 +404,27 @@ export function useWorkShortcuts(args: WorkShortcutArgs): WorkShortcuts {
   const keybindings = useLatestCallback(() => args.keybindings);
 
   const moveSession = useCallback((direction: 1 | -1) => {
-    const rows = visibleWorkSessionRows();
-    if (rows.length === 0) return;
+    const targets = visibleWorkSessionTargets();
+    if (targets.length === 0) return;
     const currentId = selectedSessionId();
-    const currentIndex = rows.findIndex((row) => row.getAttribute("data-session-id") === currentId);
+    const currentIndex = targets.findIndex((target) => target.sessionId === currentId);
     // Wraps at both ends, like switching browser tabs: past the last chat is
     // the first, before the first is the last.
     const nextIndex = currentIndex < 0
-      ? (direction > 0 ? 0 : rows.length - 1)
-      : (currentIndex + direction + rows.length) % rows.length;
-    const nextRow = rows[nextIndex];
-    if (nextRow) pressSessionRow(nextRow);
+      ? (direction > 0 ? 0 : targets.length - 1)
+      : (currentIndex + direction + targets.length) % targets.length;
+    const nextTarget = targets[nextIndex];
+    if (!nextTarget) return;
+    if (nextTarget.row) {
+      pressSessionRow(nextTarget.row);
+      return;
+    }
+    if (nextTarget.placeholder && revealVirtualizedSessionPlaceholder(nextTarget.placeholder)) {
+      const mountedRow = Array.from(
+        nextTarget.placeholder.querySelectorAll<HTMLElement>("[data-session-row][data-session-id]"),
+      ).find((row) => row.getAttribute("data-session-id") === nextTarget.sessionId);
+      if (mountedRow) pressSessionRow(mountedRow);
+    }
   }, [selectedSessionId]);
 
   const openChatActions = useLatestCallback(() => {

@@ -23,6 +23,7 @@ import { compareTextInsensitive } from "../../../shared/formatting";
 import { isQueuedSteer } from "../../../shared/chatUserMessageStatus";
 import { useNavigate } from "react-router-dom";
 import {
+  isStructurallyEqual,
   keepEmptyArray,
   keepEmptyRecord,
   orKeepEmptyArray,
@@ -6128,7 +6129,7 @@ export function AgentChatPane({
   const companionHydrationKeyRef = useRef<string | null>(initialCompanionStateKey);
   const composerDraftHydratingRef = useRef(false);
   const composerDraftHydratingTextRef = useRef<string | null>(null);
-  const [hydratedComposerDraftStorageKey, setHydratedComposerDraftStorageKey] = useState<string | null>(null);
+  const [hydratedComposerDraftStorageKey, setHydratedComposerDraftStorageKey] = useStateSkippingSameValue<string | null>(null);
   const [sessionDelta, setSessionDelta] = useState<{ insertions: number; deletions: number } | null>(null);
   const [sessionMutationKind, setSessionMutationKind] = useState<"model" | "permission" | "computer-use" | null>(null);
   const [promptSuggestionsBySession, setPromptSuggestionsBySession] = useState<Record<string, string>>({});
@@ -10449,31 +10450,11 @@ export function AgentChatPane({
         writeComputerUseSnapshotCache(pinKey, sessionId, snapshot, readSequence);
         // A read that a newer one replaced writes nothing: its data is older.
         if (selectedSessionIdRef.current === sessionId && computerUseSnapshotInFlightRef.current?.promise === request) {
-          setComputerUseSnapshot((current) => {
-            if (!current || current.pinKey !== pinKey) return { snapshot, pinKey };
-            if (current.snapshot === snapshot) return current;
-            if (
-              current.snapshot.owner?.kind === snapshot.owner?.kind
-              && current.snapshot.owner?.id === snapshot.owner?.id
-              && current.snapshot.summary === snapshot.summary
-              && current.snapshot.artifacts.length === 0
-              && snapshot.artifacts.length === 0
-              && current.snapshot.recentArtifacts.length === 0
-              && snapshot.recentArtifacts.length === 0
-              && current.snapshot.activity.length === 0
-              && snapshot.activity.length === 0
-              && current.snapshot.activeBackend?.name === snapshot.activeBackend?.name
-              && current.snapshot.activeBackend?.detail === snapshot.activeBackend?.detail
-              && current.snapshot.activeBackend?.source === snapshot.activeBackend?.source
-              && JSON.stringify(current.snapshot.backendStatus) === JSON.stringify(snapshot.backendStatus)
-            ) {
-              return current;
-            }
-            if (JSON.stringify(current.snapshot) === JSON.stringify(snapshot)) {
-              return current;
-            }
-            return { snapshot, pinKey };
-          });
+          setComputerUseSnapshot((current) => (
+            current && current.pinKey === pinKey && isStructurallyEqual(current.snapshot, snapshot)
+              ? current
+              : { snapshot, pinKey }
+          ));
         }
       } catch {
         // A failed read drops this chat's cached proof, unless keepOnError keeps it.
@@ -10647,41 +10628,59 @@ export function AgentChatPane({
     setPendingSteersBySession((prev) => ({ ...prev, [sessionId]: [] }));
   }, [applyNewerHistoryCursor, applyOlderHistoryCursor]);
 
-  const applyCachedSessionView = useCallback((sessionId: string): boolean => {
-    const cached = readAgentChatSessionViewCache(sessionId);
-    if (!cached) return false;
-    eventsBySessionRef.current = eventsBySessionRef.current[sessionId] === cached.events
+  const commitSessionViewState = useCallback((
+    sessionId: string,
+    events: AgentChatEventEnvelope[],
+    turnActive: boolean,
+    pendingInputs: DerivedPendingInput[],
+    pendingSteers: PendingSteerEntry[],
+    sessionSummary: AgentChatSessionSummary | null,
+  ) => {
+    eventsBySessionRef.current = eventsBySessionRef.current[sessionId] === events
       ? eventsBySessionRef.current
-      : { ...eventsBySessionRef.current, [sessionId]: cached.events };
-    loadedHistoryRef.current.add(sessionId);
-    applyOlderHistoryCursor(
-      sessionId,
-      typeof cached.historyCursor === "number" ? cached.historyCursor : null,
-      cached.headTrimmed === true,
-    );
-    setEventsBySession((prev) => (prev[sessionId] === cached.events ? prev : { ...prev, [sessionId]: cached.events }));
-    const sessionSummary = sessionsRef.current.find((entry) => entry.sessionId === sessionId)
-      ?? (initialSessionSummary?.sessionId === sessionId ? initialSessionSummary : null);
-    const nextTurnActive = resolveTurnActive(cached.events, cached.turnActive, sessionSummary);
+      : { ...eventsBySessionRef.current, [sessionId]: events };
+    setEventsBySession((prev) => (prev[sessionId] === events ? prev : { ...prev, [sessionId]: events }));
+    const nextTurnActive = resolveTurnActive(events, turnActive, sessionSummary);
     setTurnActiveBySession((prev) => (
       prev[sessionId] === nextTurnActive
         ? prev
         : { ...prev, [sessionId]: nextTurnActive }
     ));
     setPendingInputsBySession((prev) => (
-      prev[sessionId] === cached.pendingInputs
-      || (prev[sessionId]?.length === 0 && cached.pendingInputs.length === 0)
+      prev[sessionId] === pendingInputs
+      || (prev[sessionId]?.length === 0 && pendingInputs.length === 0)
         ? prev
-        : { ...prev, [sessionId]: cached.pendingInputs }
+        : { ...prev, [sessionId]: pendingInputs }
     ));
     setPendingSteersBySession((prev) => (
-      prev[sessionId] === cached.pendingSteers
-      || (prev[sessionId]?.length === 0 && cached.pendingSteers.length === 0)
+      prev[sessionId] === pendingSteers
+      || (prev[sessionId]?.length === 0 && pendingSteers.length === 0)
         ? prev
-        : { ...prev, [sessionId]: cached.pendingSteers }
+        : { ...prev, [sessionId]: pendingSteers }
     ));
+  }, []);
+
+  const applyCachedSessionView = useCallback((sessionId: string): boolean => {
+    const cached = readAgentChatSessionViewCache(sessionId);
+    if (!cached) return false;
+    loadedHistoryRef.current.add(sessionId);
+    applyOlderHistoryCursor(
+      sessionId,
+      typeof cached.historyCursor === "number" ? cached.historyCursor : null,
+      cached.headTrimmed === true,
+    );
+    const sessionSummary = sessionsRef.current.find((entry) => entry.sessionId === sessionId)
+      ?? (initialSessionSummary?.sessionId === sessionId ? initialSessionSummary : null);
+    commitSessionViewState(
+      sessionId,
+      cached.events,
+      cached.turnActive,
+      cached.pendingInputs,
+      cached.pendingSteers,
+      sessionSummary,
+    );
     return true;
-  }, [applyOlderHistoryCursor, initialSessionSummary]);
+  }, [applyOlderHistoryCursor, commitSessionViewState, initialSessionSummary]);
 
   const loadHistory = useCallback(async (
     sessionId: string,
@@ -10942,28 +10941,14 @@ export function AgentChatPane({
         detachedHistorySessionsRef.current.has(sessionId),
         trimmedHeadSessionsRef.current.has(sessionId),
       );
-      eventsBySessionRef.current = eventsBySessionRef.current[sessionId] === merged
-        ? eventsBySessionRef.current
-        : { ...eventsBySessionRef.current, [sessionId]: merged };
-      setEventsBySession((prev) => (prev[sessionId] === merged ? prev : { ...prev, [sessionId]: merged }));
-      const nextTurnActive = resolveTurnActive(merged, derived.turnActive, sessionSummary);
-      setTurnActiveBySession((prev) => (
-        prev[sessionId] === nextTurnActive
-          ? prev
-          : { ...prev, [sessionId]: nextTurnActive }
-      ));
-      setPendingInputsBySession((prev) => (
-        prev[sessionId] === derived.pendingInputs
-        || (prev[sessionId]?.length === 0 && derived.pendingInputs.length === 0)
-          ? prev
-          : { ...prev, [sessionId]: derived.pendingInputs }
-      ));
-      setPendingSteersBySession((prev) => (
-        prev[sessionId] === derived.pendingSteers
-        || (prev[sessionId]?.length === 0 && derived.pendingSteers.length === 0)
-          ? prev
-          : { ...prev, [sessionId]: derived.pendingSteers }
-      ));
+      commitSessionViewState(
+        sessionId,
+        merged,
+        derived.turnActive,
+        derived.pendingInputs,
+        derived.pendingSteers,
+        sessionSummary,
+      );
     } catch {
       // Clear the loaded flag so the caller can retry on next remount or tab
       // switch — otherwise a transient failure leaves the UI stuck with no
@@ -10971,7 +10956,7 @@ export function AgentChatPane({
       // permanently blocked re-entry until the chat received a new event.
       loadedHistoryRef.current.delete(sessionId);
     }
-  }, [isBoundScopePane, applyNewerHistoryCursor, applyOlderHistoryCursor, bumpHeadTrim, clearSessionView, initialSessionSummary, keepsSelectedResidentWindow, lockSessionId]);
+  }, [isBoundScopePane, applyNewerHistoryCursor, applyOlderHistoryCursor, bumpHeadTrim, clearSessionView, commitSessionViewState, initialSessionSummary, keepsSelectedResidentWindow, lockSessionId]);
 
   /**
    * Resolves `true` once the backoff elapses, or `false` if the wait was
@@ -14934,9 +14919,9 @@ export function AgentChatPane({
         // person's pick is remembered.
         draftKeepsMachineDefaultsRef.current = saved.keepsMachineDefaults === true;
       }
-      if (isWorkDraftComposer || forceDraft) {
-        setHydratedComposerDraftStorageKey(composerDraftStorageKeyValue);
-      }
+      setHydratedComposerDraftStorageKey(
+        isWorkDraftComposer || forceDraft ? composerDraftStorageKeyValue : null,
+      );
       return;
     }
     // No saved draft to read (storage full, or none yet), or one older than
@@ -14954,9 +14939,9 @@ export function AgentChatPane({
     setBuiltInBrowserContextItems(remembered?.builtInBrowserContextItems?.length ? remembered.builtInBrowserContextItems : keepEmptyArray);
     setDraftLaunchTargetId(null);
     if (!sameDraftReload) clearNewLaneConfig();
-    if (isWorkDraftComposer || forceDraft) {
-      setHydratedComposerDraftStorageKey(composerDraftStorageKeyValue);
-    }
+    setHydratedComposerDraftStorageKey(
+      isWorkDraftComposer || forceDraft ? composerDraftStorageKeyValue : null,
+    );
   }, [
     applyLaunchConfigToComposer,
     clearNewLaneConfig,

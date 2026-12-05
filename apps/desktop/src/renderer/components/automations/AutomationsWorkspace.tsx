@@ -57,12 +57,13 @@ import {
 import { automationRunLaneNeed } from "../../../shared/automationRunLane";
 import { BRAND } from "../../../shared/brand";
 import { isWebClientMode } from "../../lib/webClientMode";
+import { reuseStructurallyEqualArray, reuseStructurallyEqualValue } from "../../lib/stableIdentity";
 import {
   deleteAccountOwnedKeys,
-  isAccountOwnedCopyKey,
   isReadStillOwned,
   registerAccountOwnedCache,
-  useAccountOwnedDropEpoch,
+  useAccountOwnedReadEpoch,
+  useOnAccountOwnedDrop,
 } from "../../state/accountOwnedCaches";
 import { accountReadStamp } from "../../state/accountScopedStorage";
 
@@ -88,15 +89,6 @@ function readAutomationsWarmCache(copyKey: string | null | undefined): Automatio
 function writeAutomationsWarmCache(copyKey: string, snapshot: AutomationsWarmSnapshot): void {
   if (AUTOMATIONS_WARM_CACHE_DISABLED || isWebClientMode() || !copyKey) return;
   automationsWarmCacheByCopyKey.set(copyKey, snapshot);
-}
-
-function keepSameJsonValue<T>(prev: T, next: T): T {
-  try {
-    if (prev === next || JSON.stringify(prev) === JSON.stringify(next)) return prev;
-  } catch {
-    // fall through
-  }
-  return next;
 }
 
 const CHOOSE_MACHINE_HINT = "Choose the machine this automation runs on.";
@@ -227,8 +219,11 @@ export function AutomationsWorkspace({
   const tabPin = useTabCopyPin();
   const tabPinRef = useRef(tabPin);
   tabPinRef.current = tabPin;
-  const accountDropEpoch = useAccountOwnedDropEpoch();
-  const initialWarm = readAutomationsWarmCache(tabPin?.key);
+  const tabPinKey = tabPin?.key ?? null;
+  const accountReadEpoch = useAccountOwnedReadEpoch(tabPinKey);
+  const initialWarm = readAutomationsWarmCache(tabPinKey);
+  const refreshSeqRef = useRef(0);
+  const lastTabPinKeyRef = useRef<string | null>(tabPinKey);
 
   const [detailView, setDetailView] = useState<DetailView>("builder");
   const [rules, setRules] = useState<AutomationRuleSummary[]>(() => initialWarm?.rules ?? []);
@@ -274,8 +269,8 @@ export function AutomationsWorkspace({
   // so it survives the tab moving to another copy.
   const repositoryTab = useActiveRepositoryTab();
   const draftScope = useMemo(() => automationDraftScope(repositoryTab, projectRoot), [projectRoot, repositoryTab]);
-  /** True once the first rule list has loaded, so a stored draft can find its rule. */
-  const [rulesLoadedOnce, setRulesLoadedOnce] = useState(() => initialWarm != null);
+  /** True once a live rule list has loaded, so stored-draft pruning never trusts a stale warm snapshot. */
+  const [rulesLoadedOnce, setRulesLoadedOnce] = useState(false);
   /** Set once the stored draft was restored or found absent; persisting waits for it. */
   const draftRestoreDoneRef = useRef(false);
 
@@ -397,6 +392,7 @@ export function AutomationsWorkspace({
   }, [draftOrigin, isDirty]);
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     const pin = tabPinRef.current;
     if (!pin) {
       // No computer with this project is online: show the empty state, call nothing.
@@ -424,7 +420,9 @@ export function AutomationsWorkspace({
         Promise.resolve()
           .then(() => readCursorCloudConnectionForAutomation(() => window.ade.ai.getStatus(undefined, pin))),
       ]);
-      if (tabPinRef.current?.key !== pin.key || !isReadStillOwned(pin.key, readStamp)) return;
+      if (refreshSeqRef.current !== seq || tabPinRef.current?.key !== pin.key || !isReadStillOwned(pin.key, readStamp)) {
+        return;
+      }
       writeAutomationsWarmCache(pin.key, {
         rules: nextRules,
         suites: nextSuites,
@@ -432,10 +430,10 @@ export function AutomationsWorkspace({
         ingressStatus: nextIngress,
         cursorCloudConnected: aiStatus,
       });
-      setRules((prev) => keepSameJsonValue(prev, nextRules));
-      setSuites((prev) => keepSameJsonValue(prev, nextSuites));
-      setLanes((prev) => keepSameJsonValue(prev, nextLanes));
-      setIngressStatus((prev) => keepSameJsonValue(prev, nextIngress));
+      setRules((prev) => reuseStructurallyEqualArray(nextRules, prev));
+      setSuites((prev) => reuseStructurallyEqualArray(nextSuites, prev));
+      setLanes((prev) => reuseStructurallyEqualArray(nextLanes, prev));
+      setIngressStatus((prev) => reuseStructurallyEqualValue(nextIngress, prev));
       setCursorCloudConnected((prev) => (prev === aiStatus ? prev : aiStatus));
       setRulesLoadedOnce(true);
       setSelectedRuleId((current) => {
@@ -448,11 +446,15 @@ export function AutomationsWorkspace({
         return nextRules[0]?.id ?? null;
       });
     } catch (err) {
-      if (tabPinRef.current?.key !== pin.key || !isReadStillOwned(pin.key, readStamp)) return;
+      if (refreshSeqRef.current !== seq || tabPinRef.current?.key !== pin.key || !isReadStillOwned(pin.key, readStamp)) {
+        return;
+      }
       setCursorCloudConnected(false);
       setError(explainError(err));
     } finally {
-      setLoading(false);
+      if (refreshSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, []);
   loadRef.current = refresh;
@@ -467,7 +469,7 @@ export function AutomationsWorkspace({
     try {
       const next = await window.ade.automations.getIngressStatus(pin);
       if (tabPinRef.current?.key !== pin.key) return;
-      setIngressStatus((current) => (current && JSON.stringify(current) === JSON.stringify(next) ? current : next));
+      setIngressStatus((current) => reuseStructurallyEqualValue(next, current));
     } catch {
       // The next full refresh reads it again.
     }
@@ -483,18 +485,44 @@ export function AutomationsWorkspace({
     setSelectedRuleId(rules[0]?.id ?? null);
   }, [foreignRuleKeyState, rules, selectedRuleId]);
 
-  // On sign-out or account change, drop any remote-copy state held on screen
+  // On sign-out or account change, drop all remote-copy state held on screen
   // so nothing from the previous account lingers before the next read lands.
-  useEffect(() => {
-    if (accountDropEpoch === 0) return;
-    if (!isAccountOwnedCopyKey(tabPinRef.current?.key)) return;
+  useOnAccountOwnedDrop(tabPinKey, () => {
+    refreshSeqRef.current += 1;
     setRules([]);
     setSuites([]);
     setLanes([]);
     setIngressStatus(null);
     setCursorCloudConnected(false);
     setRulesLoadedOnce(false);
-  }, [accountDropEpoch]);
+    setSelectedRuleId(null);
+    setDraft(null);
+    savedSnapshotRef.current = null;
+    loadedRuleKeyRef.current = null;
+    loadedRuleMachineRef.current = null;
+    setDraftOrigin(null);
+    setDraftTarget(null);
+    setLinkedRun(null);
+    setManualRunRule(null);
+    setError(null);
+    setLoading(false);
+  });
+
+  // Switching the tab to another copy while mounted swaps to that copy's warm
+  // cache (or empties prior copy state) before the live refresh runs.
+  useEffect(() => {
+    if (lastTabPinKeyRef.current === tabPinKey) return;
+    lastTabPinKeyRef.current = tabPinKey;
+    refreshSeqRef.current += 1;
+    const warm = readAutomationsWarmCache(tabPinKey);
+    setRules(warm?.rules ?? []);
+    setSuites(warm?.suites ?? []);
+    setLanes(warm?.lanes ?? []);
+    setIngressStatus(warm?.ingressStatus ?? null);
+    setCursorCloudConnected(warm?.cursorCloudConnected ?? false);
+    setRulesLoadedOnce(false);
+    setError(null);
+  }, [tabPinKey]);
 
   // The tab machine's events refresh its rules. Other machines' rules come
   // from the shared foreign-read loop, so they add no event pump here.
@@ -514,7 +542,7 @@ export function AutomationsWorkspace({
         // ignore
       }
     };
-  }, [active, accountDropEpoch, refresh, tabPin?.key]);
+  }, [active, accountReadEpoch, refresh, tabPinKey]);
 
   /**
    * A new draft names its machine in the recipe ("Runs on"), not in a popup.

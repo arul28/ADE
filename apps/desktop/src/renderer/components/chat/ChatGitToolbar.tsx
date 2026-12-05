@@ -36,6 +36,7 @@ import { GitHubStackBadge } from "../prs/shared/GitHubStackBadge";
 import { PrWatchPill } from "./PrWatchPill";
 import { withChatPin } from "./chatMachinePin";
 import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
+import { keepEmptyArray, orKeepEmptyArray } from "../../lib/stableIdentity";
 import { BRAND } from "../../../shared/brand";
 
 // ---------------------------------------------------------------------------
@@ -265,7 +266,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       const pr = picked?.pr ?? null;
       if (!requestIsCurrent()) return null;
       const nextPrs = picked?.prs ?? [];
-      setLiveLinkedPrs((prev) => (nextPrs.length === 0 && prev.length === 0 ? prev : nextPrs));
+      setLiveLinkedPrs(orKeepEmptyArray(nextPrs));
       setLiveLinkedPr(pr);
       setLiveRead("answered");
       setPrLoaded(true);
@@ -291,7 +292,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       return pr;
     } catch {
       if (requestIsCurrent()) {
-        setLiveLinkedPrs((prev) => (prev.length === 0 ? prev : []));
+        setLiveLinkedPrs(keepEmptyArray);
         setLiveLinkedPr(null);
         setLiveRead("failed");
         setPrLoaded(true);
@@ -306,7 +307,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
 
   useEffect(() => {
     setDirtyCount(0);
-    setLiveLinkedPrs((prev) => (prev.length === 0 ? prev : []));
+    setLiveLinkedPrs(keepEmptyArray);
     setLiveLinkedPr(null);
     setLiveRead("pending");
     setPrLoaded(false);

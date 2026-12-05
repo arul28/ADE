@@ -3,11 +3,13 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { isInParkedSurface } from "../../lib/parkedSurface";
 
 type VisibilityCallback = (visible: boolean) => void;
@@ -28,6 +30,29 @@ const OVERSCAN_PX = 420;
 /** Average compact SessionCard height + 4px row gap (used only before first measurement). */
 const DEFAULT_ROW_HEIGHT_PX = 54;
 
+/** Maps each virtualized chunk container element to a synchronous reveal trigger. */
+const placeholderRevealers = new WeakMap<Element, () => void>();
+
+/**
+ * Synchronously mounts a collapsed `VirtualizedSessionChunk` placeholder so
+ * keyboard shortcuts (`workShortcuts.ts`) can scroll to and activate an
+ * off-screen session row with its real click handler and runtime pin.
+ */
+export function revealVirtualizedSessionPlaceholder(placeholder: Element): boolean {
+  const reveal = placeholderRevealers.get(placeholder);
+  if (!reveal) return false;
+  reveal();
+  return true;
+}
+
+/**
+ * Parked tabs (`content-visibility: hidden`) and collapsed sidebars (`<aside hidden>`)
+ * both collapse layout geometry to 0; skip layout reads and IO transitions in both.
+ */
+function isHiddenOrParked(el: Element): boolean {
+  return isInParkedSurface(el) || el.closest("[hidden]") != null;
+}
+
 /**
  * Shared viewport observer for the Work session sidebar.
  *
@@ -35,13 +60,15 @@ const DEFAULT_ROW_HEIGHT_PX = 54;
  * `SessionCard` at once puts 10k–15k DOM nodes into the kept-alive Work tab.
  * One shared `IntersectionObserver` rooted on `listScrollRef` lets off-screen
  * chunks of cards collapse to a single height-preserving placeholder `<div>`,
- * cutting sidebar DOM by ~90% while keeping smooth scrolling and Shift+click
- * range selection intact.
+ * cutting sidebar DOM by ~90% while keeping smooth scrolling, keyboard
+ * navigation, and Shift+click range selection intact.
  *
- * Automatically stays inactive when `enabled` is false (small projects) or
- * when the scroll root has no layout box (`clientHeight === 0`, e.g. JSDOM
- * unit tests), and ignores callbacks while the Work surface is parked
- * (`content-visibility: hidden`) so tab switches never unmount visible cards.
+ * Starts active on first paint whenever `enabled` and `IntersectionObserver`
+ * are present (so large sidebars never mount and immediately unmount hundreds
+ * of cards), then falls back synchronously before paint if a test DOM has no
+ * layout box (`clientHeight === 0` while visible). Ignores callbacks while the
+ * Work surface is parked (`content-visibility: hidden`) or the sidebar is
+ * collapsed (`[hidden]`).
  */
 export function SessionListViewportProvider({
   scrollContainerRef,
@@ -52,25 +79,26 @@ export function SessionListViewportProvider({
   enabled: boolean;
   children: React.ReactNode;
 }) {
-  const [hasLayoutBox, setHasLayoutBox] = useState(false);
+  const [hasLayoutBox, setHasLayoutBox] = useState(() => typeof IntersectionObserver === "function");
   const observerRef = useRef<IntersectionObserver | null>(null);
   const callbacksRef = useRef(new Map<Element, VisibilityCallback>());
 
-  useEffect(() => {
-    if (!enabled) {
-      setHasLayoutBox(false);
-      return;
-    }
+  useLayoutEffect(() => {
+    if (!enabled || typeof IntersectionObserver !== "function") return;
     const root = scrollContainerRef.current;
     if (!root) return;
-    const syncLayout = () => {
-      if (isInParkedSurface(root)) return;
-      const ready = root.clientHeight > 0;
-      setHasLayoutBox((prev) => (prev === ready ? prev : ready));
-    };
-    syncLayout();
+    if (!isHiddenOrParked(root) && root.clientHeight === 0) {
+      setHasLayoutBox(false);
+    } else {
+      setHasLayoutBox(true);
+    }
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(syncLayout);
+    const ro = new ResizeObserver(() => {
+      if (isInParkedSurface(root)) return;
+      if (root.clientHeight > 0 || root.closest("[hidden]") != null) {
+        setHasLayoutBox(true);
+      }
+    });
     ro.observe(root);
     return () => ro.disconnect();
   }, [enabled, scrollContainerRef]);
@@ -87,7 +115,7 @@ export function SessionListViewportProvider({
     if (!root) return;
     const io = new IntersectionObserver(
       (entries) => {
-        if (isInParkedSurface(root)) return;
+        if (isHiddenOrParked(root)) return;
         const callbacks = callbacksRef.current;
         for (const entry of entries) {
           const cb = callbacks.get(entry.target);
@@ -158,13 +186,20 @@ export function VirtualizedSessionChunk({
     if (!viewport.active) return;
     const el = containerRef.current;
     if (!el) return;
-    return viewport.observe(el, (nextVisible) => {
-      if (!nextVisible && !isInParkedSurface(el)) {
+    placeholderRevealers.set(el, () => {
+      flushSync(() => setVisible(true));
+    });
+    const unobserve = viewport.observe(el, (nextVisible) => {
+      if (!nextVisible && !isHiddenOrParked(el)) {
         const h = el.offsetHeight;
         if (h > 0) measuredHeightRef.current = h;
       }
       setVisible((prev) => (prev === nextVisible ? prev : nextVisible));
     });
+    return () => {
+      placeholderRevealers.delete(el);
+      unobserve();
+    };
   }, [viewport]);
 
   if (!viewport.active) {

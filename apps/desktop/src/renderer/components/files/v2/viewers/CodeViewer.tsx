@@ -2,9 +2,8 @@ import React, { useEffect, useRef } from "react";
 import type * as Monaco from "monaco-editor";
 import { claimAppMenuCommands } from "../../../../lib/appMenuCommands";
 import { findScopeOwnsTarget, isLiveFindScope, trackFindTargets } from "../../../../lib/findScope";
-import { isInParkedSurface } from "../../../../lib/parkedSurface";
 import { resolveLanguageId } from "../../filePresentation";
-import { adeMonacoTheme, loadMonaco } from "../../../../lib/monacoLoader";
+import { adeMonacoTheme, loadMonaco, observeMonacoContainerLayout } from "../../../../lib/monacoLoader";
 import { applyMonacoTheme } from "../../../../theme/codeTheme";
 import { useActiveResolvedTheme } from "../../../../theme/useActiveTheme";
 import { subscribePendingReveals, takePendingReveal } from "../pendingReveals";
@@ -83,7 +82,7 @@ export function CodeViewer({
   // Create the editor once per mount.
   useEffect(() => {
     let disposed = false;
-    let resizeObserver: ResizeObserver | null = null;
+    let stopLayoutObserver: (() => void) | null = null;
     void loadMonaco().then((monaco) => {
       if (disposed || !hostRef.current) return;
       const host = hostRef.current;
@@ -104,21 +103,7 @@ export function CodeViewer({
         tabSize: 2,
       });
       editorRef.current = editor;
-      if (typeof ResizeObserver !== "undefined") {
-        let lastWidth = 0;
-        let lastHeight = 0;
-        resizeObserver = new ResizeObserver((entries) => {
-          if (disposed || isInParkedSurface(host)) return;
-          const entry = entries[0];
-          const width = Math.round(entry?.contentRect.width ?? host.clientWidth);
-          const height = Math.round(entry?.contentRect.height ?? host.clientHeight);
-          if (width <= 0 || height <= 0 || (width === lastWidth && height === lastHeight)) return;
-          lastWidth = width;
-          lastHeight = height;
-          editor.layout({ width, height });
-        });
-        resizeObserver.observe(host);
-      }
+      stopLayoutObserver = observeMonacoContainerLayout(host, editor);
 
       // Cmd/Ctrl+S → format + save on the focused editor.
       editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -150,8 +135,8 @@ export function CodeViewer({
 
     return () => {
       disposed = true;
-      resizeObserver?.disconnect();
-      resizeObserver = null;
+      stopLayoutObserver?.();
+      stopLayoutObserver = null;
       changeSubRef.current?.dispose();
       changeSubRef.current = null;
       if (registeredTabIdRef.current) {
