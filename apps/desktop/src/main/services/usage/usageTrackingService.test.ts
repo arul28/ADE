@@ -7875,6 +7875,7 @@ describe("per-account quota attribution", () => {
 
   it("prevents stale recheck reads, CLI probes, and older HTTP 401s from overwriting newer confirmed auth state", async () => {
     vi.stubEnv("ADE_USAGE_FORCE_POLL", "1");
+    vi.stubEnv("CLAUDE_CODE_EXECUTABLE_PATH", "/fake/claude");
     const realPlatform = process.platform;
     writeClaudeAccount(workHome, "work@example.com");
     const work: ProviderInstance = {
@@ -7942,13 +7943,14 @@ describe("per-account quota attribution", () => {
         services.push(svcA);
         await svcA.forceRefresh({ allowInteractiveAuth: false });
         let releaseRecheckRead!: () => void;
-        let recheckReadStarted = false;
+        let markRecheckStarted!: () => void;
+        const recheckReadStarted = new Promise<void>((resolve) => { markRecheckStarted = resolve; });
         mockState.onSecuritySpawn = (_argv, finish) => {
-          recheckReadStarted = true;
           releaseRecheckRead = finish;
+          markRecheckStarted();
         };
         const recheckPromise = recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
-        await vi.waitFor(() => expect(recheckReadStarted).toBe(true));
+        await recheckReadStarted;
         // Live turn recovers while recheck's Keychain read is still in flight.
         reportProviderAccountAuthRestored("claude", "work");
         mockState.onSecuritySpawn = null;
@@ -7971,18 +7973,14 @@ describe("per-account quota attribution", () => {
           throw new Error("Claude CLI sign-in is required.");
         });
         let releaseProbe!: () => void;
-        let probeStarted = false;
-        let securityCallNum = 0;
+        let markProbeStarted!: () => void;
+        const probeStarted = new Promise<void>((resolve) => { markProbeStarted = resolve; });
         mockState.onSecuritySpawn = (argv, finish) => {
-          securityCallNum += 1;
-          // Call 1 is readClaudeLogin's `-w` (finish immediately); Call 2 is noteClaudeCliAuthFailure's probe.
-          if (securityCallNum === 1) {
-            queueMicrotask(finish);
-            return;
-          }
+          // `readClaudeLogin` runs with `-w` (finish immediately); `noteClaudeCliAuthFailure`'s
+          // `probeClaudeKeychainSecret` runs its attribute probe without `-w` (hold at barrier).
           if (!argv.includes("-w")) {
-            probeStarted = true;
             releaseProbe = finish;
+            markProbeStarted();
             return;
           }
           queueMicrotask(finish);
@@ -7990,12 +7988,14 @@ describe("per-account quota attribution", () => {
         const svcB = makeSvc();
         services.push(svcB);
         const cliRacePoll = svcB.forceRefresh({ allowInteractiveAuth: true });
-        await vi.waitFor(() => expect(probeStarted).toBe(true));
+        await probeStarted;
+        expect(mockState.ptySpawn).toHaveBeenCalledTimes(1);
         // A live turn succeeds while the CLI auth probe is pending (account is currently `ok`).
         reportProviderAccountAuthRestored("claude", "work");
         mockState.onSecuritySpawn = null;
         releaseProbe();
         await cliRacePoll;
+        expect(brokenFlag).toBe(false);
         expect(svcB.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).not.toBe("signed_out");
         expect(svcB.getUsageSnapshot().providerStatus?.claude?.state).not.toBe("unauthed");
 
@@ -8007,11 +8007,13 @@ describe("per-account quota attribution", () => {
           claudeAiOauth: { accessToken: "token-A", refreshToken: "ref-A", expiresAt: Date.now() + 60 * 60_000 },
         });
         let release401!: () => void;
-        let fetchStarted = false;
+        let markFetchStarted!: () => void;
+        const fetchStarted = new Promise<void>((resolve) => { markFetchStarted = resolve; });
         vi.stubGlobal("fetch", vi.fn(async (url: string) => {
           if (url.endsWith("/api/oauth/usage")) {
-            fetchStarted = true;
-            await new Promise<void>((resolve) => { release401 = resolve; });
+            const wait = new Promise<void>((resolve) => { release401 = resolve; });
+            markFetchStarted();
+            await wait;
             return { ok: false, status: 401, headers: { get: () => null }, json: async () => ({}) };
           }
           return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) };
@@ -8019,7 +8021,7 @@ describe("per-account quota attribution", () => {
         const svcC = makeSvc();
         services.push(svcC);
         const pollA = svcC.forceRefresh({ allowInteractiveAuth: false });
-        await vi.waitFor(() => expect(fetchStarted).toBe(true));
+        await fetchStarted;
         // While token-A's usage HTTP request is in flight, token-B arrives, recheck sees it,
         // and a real chat fails on token-B.
         writeJson(path.join(workHome, ".credentials.json"), {

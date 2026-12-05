@@ -20,6 +20,8 @@ const failing = new Set<string>();
 let corruptWrittenService: string | null = null;
 /** Optional hook invoked right before a `find-generic-password` read returns (e.g. concurrent sign-in). */
 let onReadService: ((service: string) => void) | null = null;
+/** Optional hook invoked right after `osascript` (`SecItemAdd`) writes a service. */
+let onWriteService: ((service: string) => void) | null = null;
 
 function formatSecurityGStderr(value: string): string {
   if (value.length === 0) return "password: \n";
@@ -43,6 +45,7 @@ function fakeKeychainCall(command: string, args: string[], input?: string): { st
       corruptWrittenService === payload.service ? decoded.slice(0, 24) : decoded,
     );
     written.push(payload.service);
+    onWriteService?.(payload.service);
     return { status: 0, stdout: "", stderr: "" };
   }
   const subcommand = args[0];
@@ -109,6 +112,7 @@ beforeEach(() => {
   failing.clear();
   corruptWrittenService = null;
   onReadService = null;
+  onWriteService = null;
   forgetResolvedAdeDirs();
 });
 
@@ -257,6 +261,102 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     } finally {
       dateSpy.mockRestore();
     }
+  });
+
+  it("preserves verified overflow slots when main pointer write lands but read-back times out, and succeeds on retry", () => {
+    movedHome(["readback-timeout"]);
+    const pointerMain = JSON.stringify({
+      organizationUuid: "org-1",
+      keychainOverflow: { slot: "a", key: Buffer.alloc(32, 7).toString("base64"), organizationUuid: "org-1" },
+    });
+    keychain.set(oldName("readback-timeout"), pointerMain);
+    keychain.set(`${oldName("readback-timeout")}-overflow-a`, "sealed-part-a");
+    keychain.set(`${oldName("readback-timeout")}-overflow-b`, "sealed-part-b");
+    let nowMs = 2_000_000;
+    const deadline = nowMs + 500;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    try {
+      // Let overflow-a, overflow-b, and main pointer write succeed, then expire the
+      // forward deadline immediately before writeAndVerifyJson's read-back verification.
+      onWriteService = (service) => {
+        if (service === newName("readback-timeout")) {
+          nowMs = deadline + 50;
+          onWriteService = null;
+        }
+      };
+      const first = carryClaudeKeychainLogins(path.join(home, ".ade"), path.join(home, ".daex"), deadline);
+      expect(first.failed).toBe(true);
+      // Main pointer landed, so conservative cleanup MUST preserve both already-verified overflow slots.
+      expect(keychain.get(newName("readback-timeout"))).toBe(pointerMain);
+      expect(keychain.get(`${newName("readback-timeout")}-overflow-a`)).toBe("sealed-part-a");
+      expect(keychain.get(`${newName("readback-timeout")}-overflow-b`)).toBe("sealed-part-b");
+
+      // Next startup retry sees the intact pointer + overflow slots and finishes cleanly.
+      const retry = carryClaudeKeychainLogins(path.join(home, ".ade"), path.join(home, ".daex"), nowMs + 10_000);
+      expect(retry).toEqual({ carried: 0, repaired: 0, failed: false });
+      expect(keychain.get(newName("readback-timeout"))).toBe(pointerMain);
+      expect(keychain.get(`${newName("readback-timeout")}-overflow-a`)).toBe("sealed-part-a");
+      expect(keychain.get(`${newName("readback-timeout")}-overflow-b`)).toBe("sealed-part-b");
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("preserves verified overflow slots when cleanup cannot read the main item (inconclusive state)", () => {
+    movedHome(["inconclusive-cleanup"]);
+    const pointerMain = JSON.stringify({
+      organizationUuid: "org-2",
+      keychainOverflow: { slot: "a", key: Buffer.alloc(32, 9).toString("base64"), organizationUuid: "org-2" },
+    });
+    keychain.set(oldName("inconclusive-cleanup"), pointerMain);
+    keychain.set(`${oldName("inconclusive-cleanup")}-overflow-a`, "sealed-inconclusive-a");
+    // Right after main pointer writes, make all subsequent reads of newName fail (both
+    // writeAndVerifyJson's read-back and rollbackOverflowSlotsIfMainUnused's main check).
+    onWriteService = (service) => {
+      if (service === newName("inconclusive-cleanup")) {
+        failing.add(newName("inconclusive-cleanup"));
+        onWriteService = null;
+      }
+    };
+    const res = carryClaudeKeychainLogins(path.join(home, ".ade"), path.join(home, ".daex"), Date.now() + 10_000);
+    expect(res.failed).toBe(true);
+    expect(keychain.get(newName("inconclusive-cleanup"))).toBe(pointerMain);
+    expect(keychain.get(`${newName("inconclusive-cleanup")}-overflow-a`)).toBe("sealed-inconclusive-a");
+  });
+
+  it("preserves verified overflow slots if writeAndVerifyJson returns false because a peer already installed the same main pointer", async () => {
+    movedHome(["peer-installed"]);
+    const pointerMain = JSON.stringify({
+      organizationUuid: "org-3",
+      keychainOverflow: { slot: "a", key: Buffer.alloc(32, 11).toString("base64"), organizationUuid: "org-3" },
+    });
+    keychain.set(oldName("peer-installed"), pointerMain);
+    keychain.set(`${oldName("peer-installed")}-overflow-a`, "sealed-peer-a");
+    let overflowWritten = false;
+    let readsAfterOverflow = 0;
+    onWriteService = (service) => {
+      if (service === `${newName("peer-installed")}-overflow-a`) overflowWritten = true;
+    };
+    onReadService = (service) => {
+      if (!overflowWritten || service !== newName("peer-installed")) return;
+      readsAfterOverflow += 1;
+      // Read 1 after overflow write is copyOverflowSlots' post-write mainStillExpected (still absent).
+      // Read 2 after overflow write is writeAndVerifyJson's pre-write read -> peer installed pointerMain!
+      if (readsAfterOverflow === 2) {
+        keychain.set(newName("peer-installed"), pointerMain);
+        onReadService = null;
+      }
+    };
+
+    await start();
+
+    expect(overflowWritten).toBe(true);
+    expect(readsAfterOverflow).toBe(2);
+    expect(keychain.get(newName("peer-installed"))).toBe(pointerMain);
+    expect(keychain.get(`${newName("peer-installed")}-overflow-a`)).toBe("sealed-peer-a");
+    // Ensure writeAndVerifyJson returned false (did not write main) and rollback did NOT delete overflow-a.
+    expect(written).toEqual([`${newName("peer-installed")}-overflow-a`]);
+    expect(securityCalls.some((c) => c.args[0] === "delete-generic-password")).toBe(false);
   });
 
   it("tries again at the next start when the Keychain did not answer", async () => {
