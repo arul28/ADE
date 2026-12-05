@@ -39,14 +39,26 @@ export function LiveDemo({
   const [pointer, setPointer] = useState<{ x: number; y: number; flipX: boolean; flipY: boolean } | null>(null);
 
   // The app runs on the same origin, so its own document reports the first
-  // click; the hint leaves for good after it.
+  // click; the hint leaves for good after it. Keep the poster up until the
+  // demo sidebar has painted (not the boot splash), capped so it never stalls.
   const onFrameLoad = () => {
-    watchMarketingFrameForHuman(iframeRef.current?.contentWindow);
-    window.setTimeout(() => {
+    const app = iframeRef.current?.contentWindow;
+    watchMarketingFrameForHuman(app);
+    const finish = () => {
       setReady(true);
-      const app = iframeRef.current?.contentWindow;
       if (app && onReady) onReady(app);
-    }, 700);
+    };
+    const started = Date.now();
+    const poll = () => {
+      const doc = iframeRef.current?.contentWindow?.document;
+      const painted = Boolean(doc?.querySelector('[data-testid="project-sidebar"]'));
+      if (painted || Date.now() - started >= 2400) {
+        window.setTimeout(finish, 180);
+        return;
+      }
+      window.setTimeout(poll, 120);
+    };
+    window.setTimeout(poll, 450);
     if (!interactive) return;
     const doc = iframeRef.current?.contentWindow?.document;
     if (!doc) return;

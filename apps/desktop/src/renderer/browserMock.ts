@@ -208,6 +208,8 @@ import { ADE_SUGGESTIONS } from "./onboarding/adeTipsSuggestions";
 import { EMPTY_SUGGESTIONS_STATE, SUGGESTIONS_STORAGE_KEY, type SuggestionsState } from "./onboarding/situationalSuggestions";
 import { ONBOARDING_PROGRESS_STORAGE_KEY, type OnboardingProgress } from "./onboarding/onboardingProgress";
 import { resetOnboardingTiers } from "./onboarding/resetOnboardingTiers";
+import { markPrivacyPolicyNoticeSeen } from "./lib/privacyPolicyNotice";
+import { markUnaskedShown } from "./onboarding/unaskedBudget";
 import { MOCK_STREAM_URL, createMockAndroidEmulator } from "./browserMockAndroid";
 import { createMockMacScreen } from "./browserMockMacScreen";
 import { applyBrowserMockCloud } from "./browserMockCloud";
@@ -1361,9 +1363,11 @@ if (BROWSER_MOCK_DEMO && typeof window !== "undefined") {
         updatedAt: at,
       }];
     }
-    // The demo has no clipboard hand-off to explain.
+    // The demo has no clipboard hand-off to explain, and never shows unasked notices or "What's new" modals.
     prefs.launchPromptClipboardNoticeEnabled = false;
     window.localStorage.setItem(key, JSON.stringify(prefs));
+    markPrivacyPolicyNoticeSeen();
+    markUnaskedShown();
     // One fixed window picture, so every visit (and every captured frame)
     // looks the same, unless the visitor picked one. The preference stores
     // keep their own copy, so the picture is set through them once they exist.
@@ -1665,15 +1669,16 @@ function browserMockBotRows(): BotRegistryRowInput[] {
       needsYouSince: null, working: false, activity: null, updatedAt: at(1), ...patch,
     });
   const { cto, release, inbox, research } = BROWSER_MOCK_BOT_IDS;
-  bot(cto, "cto", "ADE CTO", { animal: "owl", color: "indigo" }, 60 * 24 * 30);
-  add("project", cto, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: "ADE" });
+  const projectLabel = BROWSER_MOCK_DEMO ? MOCK_PROJECT.name : "ADE";
+  bot(cto, "cto", BROWSER_MOCK_DEMO ? "Build Scout" : "ADE CTO", { animal: "owl", color: "indigo" }, 60 * 24 * 30);
+  add("project", cto, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: projectLabel });
   add("home", cto, { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: at(60 * 24 * 30) });
   status(cto, "browser-mock-device", { working: true, activity: "Started a lane for the login fix" });
   // `?mockNoScouts`: only the project's CTO, so the DAEX Scouts icon shows its fixed trio.
   if (browserMockFlag("mockNoScouts")) return rows;
 
   bot(release, "bot", "Release Scout", { animal: "fox", color: "orange" }, 60 * 24 * 7);
-  add("project", release, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: "ADE" });
+  add("project", release, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: projectLabel });
   add("home", release, { kind: "machine", deviceId: "mock-studio", name: "Studio Mac", chosenAt: at(60 * 24 * 7) });
   // `?mockNoNeedsYou`: nothing waits on the person (no count on the Scouts entry points).
   status(release, "mock-studio", browserMockFlag("mockNoNeedsYou") ? { lastReplySeq: 9 } : { needsYou: true, needsYouSince: at(20), lastReplySeq: 9 });

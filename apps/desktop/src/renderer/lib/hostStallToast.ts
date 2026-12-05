@@ -20,6 +20,7 @@ export function announceHostStall(args: {
   machineName: string | null | undefined;
   now?: number;
 }): void {
+  if (import.meta.env?.MODE === "demo") return;
   const { stall } = args;
   if (!stall || !args.machineKey) return;
   const now = args.now ?? Date.now();
@@ -52,6 +53,7 @@ export function announceHostStorageWait(args: {
   machineKey: string | null | undefined;
   machineName: string | null | undefined;
 }): void {
+  if (import.meta.env?.MODE === "demo") return;
   const { wait } = args;
   if (!wait || !args.machineKey) return;
   // The start travels as an age through two clocks; 30 s buckets keep one wait one toast.

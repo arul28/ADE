@@ -1,0 +1,1 @@
+import{wPt as e}from"./demo-shared-BCdTraUP.js";export{e as createInfoServices};

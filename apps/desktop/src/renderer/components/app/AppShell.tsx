@@ -1482,16 +1482,20 @@ ${githubReaderPin.key}`;
         and dismissal. With a project open it draws into that project's
         content column instead, to the right of the project sidebar.
       */}
-      <AppBannerHost />
+      {import.meta.env.MODE !== "demo" ? <AppBannerHost /> : null}
       <React.Suspense fallback={null}>
         {!isWebClientMode() ? <ProjectMoveHost /> : null}
         <ProjectNameDialogHost />
       </React.Suspense>
       <ProjectTransitionErrorAlert />
-      <AccountSignedOutBanner navigate={navigate} />
-      <PrivacyPolicyUpdateNotice />
-      <CloudSignInEndNotice navigate={navigate} />
-      {!isWebClientMode() ? (
+      {import.meta.env.MODE !== "demo" ? (
+        <>
+          <AccountSignedOutBanner navigate={navigate} />
+          <PrivacyPolicyUpdateNotice />
+          <CloudSignInEndNotice navigate={navigate} />
+        </>
+      ) : null}
+      {!isWebClientMode() && import.meta.env.MODE !== "demo" ? (
         <React.Suspense fallback={null}>
           <AutoUpdateBanner />
           <AppBundleOwnershipBanner />
@@ -1499,10 +1503,10 @@ ${githubReaderPin.key}`;
           <BrainRestartNotice />
         </React.Suspense>
       ) : null}
-      <AppFallbackBanner />
+      {import.meta.env.MODE !== "demo" ? <AppFallbackBanner /> : null}
       {/* Not keyed by the tab: it keys its own App reads by folder and reader
           copy, so a tab switch re-registers nothing that did not change. */}
-      {!showWelcome && project?.rootPath ? (
+      {import.meta.env.MODE !== "demo" && !showWelcome && project?.rootPath ? (
         <IntegrationBanners
           machineId={machineIdForBinding(projectBinding)}
           currentProjectRoot={currentProjectRoot}
@@ -1515,7 +1519,7 @@ ${githubReaderPin.key}`;
           navigate={navigate}
         />
       ) : null}
-      {!showWelcome && project?.rootPath ? (
+      {import.meta.env.MODE !== "demo" && !showWelcome && project?.rootPath ? (
         <AppShellSituationalSuggestions
           projectRoot={project.rootPath}
           projectBinding={projectBinding}
@@ -1534,13 +1538,13 @@ ${githubReaderPin.key}`;
         navigate={navigate}
       />
       {/* One ask after ten minutes of use; desktop-only (web has no surveys bridge). */}
-      {!isWebClientMode() ? (
+      {!isWebClientMode() && import.meta.env.MODE !== "demo" ? (
         <React.Suspense fallback={null}>
           <SurveyHost />
         </React.Suspense>
       ) : null}
       {/* "You're on Plus": once, when an ADE Cloud plan is bought or moved up. Renders nothing. */}
-      <CloudPlanMomentWatcher />
+      {import.meta.env.MODE !== "demo" ? <CloudPlanMomentWatcher /> : null}
 
       <div className="flex-1 flex min-h-0">
         <main className={cn("relative flex flex-col min-h-0 min-w-0 flex-1", tintClass)}>
