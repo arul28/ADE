@@ -1,6 +1,6 @@
 import { useLayoutEffect, type RefObject } from "react";
 import type { AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
-import { findDraftComposerHandoffElement, shouldPlaySendHandoff } from "../chat/launch/chatLaunchDock";
+import { findDraftComposerHandoffElement, prefersReducedMotion } from "../chat/launch/chatLaunchDock";
 import { isInParkedSurface } from "../../lib/parkedSurface";
 import { slideStartModeThumb } from "./startModeThumb";
 import "./startMode.css";
@@ -111,6 +111,15 @@ function glideBox(from: DOMRect, at: DOMRect, radius: string): void {
   move("new", [from, at].map((rect) => ({ clipPath: clip(at.width, rect.width) })));
 }
 
+// This switch is a local compositor transition. The send handoff also checks
+// machine-wide resource usage, which includes running chats and terminals.
+function canAnimateStartModeSwitch(): boolean {
+  return typeof document.startViewTransition === "function"
+    && document.visibilityState !== "hidden"
+    && document.documentElement.dataset.motion !== "reduced"
+    && !prefersReducedMotion();
+}
+
 let rehearsed = false;
 
 /**
@@ -120,7 +129,7 @@ let rehearsed = false;
  */
 export function rehearseStartModeSwitch(root: Element | null): void {
   const box = visibleBox(findDraftComposerHandoffElement(root));
-  if (rehearsed || playing || !box || typeof document.startViewTransition !== "function" || !shouldPlaySendHandoff()) return;
+  if (rehearsed || playing || !box || !canAnimateStartModeSwitch()) return;
   rehearsed = true;
   const run = { parts: partsOf("draft", root, box) };
   playing = run;
@@ -156,11 +165,12 @@ export function switchStartModePage(
     expires: window.setTimeout(() => clearPendingCarry(carry), GIVE_UP_MS),
     arrived: (nextRoot, nextBox) => {
       newPage = { root: nextRoot, box: nextBox };
-      release();
+      // A loading scout can report its page before its composer mounts.
+      if (visibleBox(nextBox)) release();
     },
   };
   pending = carry;
-  if (typeof document.startViewTransition !== "function" || !shouldPlaySendHandoff()) {
+  if (!canAnimateStartModeSwitch()) {
     go();
     return;
   }
@@ -228,7 +238,7 @@ export function useStartModeArrival(
       const element = findDraftComposerHandoffElement(rootRef.current);
       const box = boxRef.current;
       if (!element || !box || carry.from?.moveDraftTo(box) === false) {
-        // A scout that is not up yet: show its page now, the draft follows.
+        // Keep the new page as the fallback if the wait for its composer expires.
         carry.arrived(rootRef.current, element);
         timer = window.setTimeout(arrive, 50);
         return;

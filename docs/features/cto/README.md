@@ -18,8 +18,11 @@ page's start switch, a profile panel that opens over the page, quiet chips
 instead of tool rows) with a settings page of
 five sections: Look, Brain, Memory, Routines, Instructions.
 
-The start switch (`components/work/StartModeSwitch.tsx`) opens this page from the
-new-chat page and back. The prompt carries its text, attachments, issues, and
+The start switch opens the CTO conversation inside Work. The session list stays
+available for filters, dragging, and chat menus. Selecting another chat opens
+it in the same area. A link to `/cto` opens Work with the CTO selected. The
+switch moves the prompt box between the new-chat and CTO views when motion is
+enabled. The prompt carries its text, attachments, issues, and
 selected elements. Files staged on another machine are copied when their bytes
 can travel. Machine-specific selections and files that cannot be copied stay in
 their original composer. Each composer keeps its own model, permissions, lane,

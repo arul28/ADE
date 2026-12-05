@@ -790,6 +790,7 @@ type StoppedRuntimeSession = {
 
 type UseWorkSessionsOptions = {
   active?: boolean;
+  scoutOpen?: boolean;
 };
 
 // Safety nets only. The list stays live from `sessions.onChanged` (desktop: the
@@ -841,7 +842,7 @@ function captureWorkFocusMode(mode: "focus" | "focus_grid"): void {
   }).catch(() => undefined);
 }
 
-export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) {
+export function useWorkSessions({ active = true, scoutOpen = false }: UseWorkSessionsOptions = {}) {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -1391,6 +1392,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     (nextKind: WorkDraftKind) => {
       // A send still on its way from the new-chat box must not open its chat
       // over the draft asked for now (`launchMayOpenItsSession`).
+      if (scoutOpen) navigate("/work");
       noteNewDraftRequested(projectStateKey);
       setProjectViewState((prev) => ({
         ...prev,
@@ -1403,7 +1405,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         workSidebarOpen: false,
       }));
     },
-    [projectStateKey, setProjectViewState],
+    [navigate, projectStateKey, scoutOpen, setProjectViewState],
   );
 
   const setDraftLaneId = useCallback(
@@ -1867,6 +1869,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
 
   const setActiveItemId = useCallback(
     (sessionId: string | null) => {
+      if (sessionId && scoutOpen) navigate("/work");
       selectLaneForActiveTab(sessionId);
       setProjectViewState((prev) => {
         if (!sessionId) {
@@ -1887,11 +1890,12 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         };
       });
     },
-    [selectLaneForActiveTab, setProjectViewState],
+    [navigate, scoutOpen, selectLaneForActiveTab, setProjectViewState],
   );
 
   const openSessionTab = useCallback(
     (sessionId: string) => {
+      if (scoutOpen) navigate("/work");
       selectLaneForActiveTab(sessionId);
       setProjectViewState((prev) => {
         const nextOpen = prev.openItemIds.includes(sessionId)
@@ -1905,7 +1909,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         };
       });
     },
-    [selectLaneForActiveTab, setProjectViewState],
+    [navigate, scoutOpen, selectLaneForActiveTab, setProjectViewState],
   );
 
   /**

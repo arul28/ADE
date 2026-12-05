@@ -9,6 +9,7 @@ import { useLaneShareGuestShelfShares } from "../laneShare/guest/LaneShareGuestS
 import { clearLaneShareWorkSelection, selectLaneShareInWork, useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
 import { Trash } from "@phosphor-icons/react";
 import { keepEmptySet, useLatestCallback } from "../../lib/stableIdentity";
+import { parkedSurfaceProps, useParkedSurfaceFocus } from "../../lib/parkedSurface";
 import { useAutoDismiss } from "../../lib/useAutoDismiss";
 import { AnimatePresence, motion } from "motion/react";
 import { paneTransition } from "../../lib/motion";
@@ -292,8 +293,17 @@ function hasPendingChatLaunch(sessionId: string): boolean {
   return Boolean(launch && launch.kind === "chat" && isChatLaunchPending(launch));
 }
 
-export function TerminalsPage({ active = true }: { active?: boolean }) {
-  const work = useWorkSessions({ active });
+export function TerminalsPage({ active = true, scoutOpen = false, scout }: {
+  active?: boolean;
+  scoutOpen?: boolean;
+  scout?: React.ReactNode;
+}) {
+  const work = useWorkSessions({ active, scoutOpen });
+  const workContentActive = active && !scoutOpen;
+  const regularViewRef = useRef<HTMLDivElement>(null);
+  const scoutViewRef = useRef<HTMLDivElement>(null);
+  useParkedSurfaceFocus(regularViewRef, scoutOpen);
+  useParkedSurfaceFocus(scoutViewRef, !scoutOpen, Boolean(scout));
   // New-lane CLI launches this window started: open their PTY once the brain
   // reports the lane ready. Lives here, beside the roster that owns
   // `launchPtySession`, so it outlives the draft pane that sent the launch.
@@ -341,7 +351,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   const workContentPaneRef = useRef<HTMLDivElement | null>(null);
   const hasProjectSidebar = useHasProjectSidebar();
   const projectSidebarHidden = useProjectSidebarHidden();
-  const focusGridMode = work.workViewMode !== "board" && work.workFoldBusyLanes && work.workFocusGrid;
+  const focusGridMode = !scoutOpen && work.workViewMode !== "board" && work.workFoldBusyLanes && work.workFocusGrid;
   const focus = useWorkFocusGrid({
     enabled: focusGridMode,
     // With the sessions sidebar on screen, the sidebar is the grid's roster.
@@ -1547,7 +1557,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     contextDisabledReason = null;
   }
 
-  const workSidebarVisible = active && work.workSidebarOpen;
+  const workSidebarVisible = workContentActive && work.workSidebarOpen;
   // The tools pane at page size, its tab strip included. Page-owned so the
   // columns beside it can be hidden without remounting the pane. Closing the
   // pane always restores the columns.
@@ -1604,7 +1614,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   }, [setWorkSidebarTool]);
 
   const appleMiniPlayerSurface = useWorkShowRequests({
-    active,
+    active: workContentActive,
     activeWorkSession,
     runtimePin: activeWorkSessionRuntimePin,
     projectBinding,
@@ -2014,7 +2024,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   const workViewArea = useMemo(
     () => (
       <WorkViewArea
-        pageActive={active}
+        pageActive={workContentActive}
         lanes={sortedLanes}
         sessions={work.visibleSessions}
         visibleSessions={work.visibleSessions}
@@ -2053,7 +2063,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     ),
     [
       sortedLanes,
-      active,
+      workContentActive,
       work.gridSets,
       handleAddSessionToGrid,
       handleCreateGridFromSingle,
@@ -2098,7 +2108,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
         six subscriptions, and two `offline` values that disagreed. The provider
         is the single owner; both children read `useNativeToolFeeds()`.
       */
-      <NativeToolFeedsProvider active={active} runtimePin={activeWorkSessionRuntimePin} laneId={activeLaneId}>
+      <NativeToolFeedsProvider active={workContentActive} runtimePin={activeWorkSessionRuntimePin} laneId={activeLaneId}>
         <div
           className="relative flex h-full min-h-0 min-w-0 overflow-hidden"
           data-work-tools-maximized={workToolsMaximized ? "true" : undefined}
@@ -2121,7 +2131,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
               anything may show.
             */}
             <WorkLiveCornerCard
-              active={active}
+              active={workContentActive}
               laneId={activeLaneId}
               activeTool={workSidebarVisible ? workSidebarTool : null}
               closedTools={closedWorkTools}
@@ -2182,7 +2192,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
                 transition={paneTransition}
               >
                 <WorkSidebar
-                  active={active}
+                  active={workContentActive}
                   laneId={activeLaneId}
                   lanes={sortedLanes}
                   activeSession={activeWorkSession}
@@ -2221,7 +2231,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       activeLaneId,
       activeWorkSession,
       activeWorkSessionRuntimePin,
-      active,
+      workContentActive,
       contextTarget,
       contextDisabledReason,
       handleWorkSidebarResizeMouseDown,
@@ -2252,7 +2262,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     the pane itself takes the main area and becomes the board, toolbar and all,
     so the List/Board toggle is still one click away.
   */
-  const boardMode = work.workViewMode === "board";
+  const boardMode = !scoutOpen && work.workViewMode === "board";
   const boardBesideList = boardMode && hasProjectSidebar && !projectSidebarHidden;
 
   /** Leave the grid and open this chat in the normal view, where Tools live. */
@@ -2347,7 +2357,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
 
   // In the Focus grid the sidebar's one filled row is the focused tile, not
   // the chat that was last open in the normal view (it may be on another page).
-  const listSelectedSessionId = focus.selectedSessionId ?? work.selectedSessionId;
+  const listSelectedSessionId = scoutOpen ? null : focus.selectedSessionId ?? work.selectedSessionId;
 
   /**
    * The Work page's shortcuts: ⌘↑/⌘↓ move the chat selection, ⌘I goes to the
@@ -2362,9 +2372,9 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     keybindings,
     selectedSessionId: listSelectedSessionId,
     onNewChat: () => listShowDraftKind("chat"),
-    onToggleTools: () => work.setWorkSidebarOpen(!work.workSidebarOpen),
+    onToggleTools: () => { if (!scoutOpen) work.setWorkSidebarOpen(!work.workSidebarOpen); },
     onCloseTools: () => work.setWorkSidebarOpen(false),
-    toolsOpen: () => work.workSidebarOpen,
+    toolsOpen: () => workSidebarVisible,
   });
 
   /**
@@ -2409,12 +2419,12 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             gridSets={work.gridSets}
             activeItemId={work.activeItemId}
             draftKind={work.draftKind}
-            showingDraft={work.activeItemId == null}
+            showingDraft={!scoutOpen && work.activeItemId == null}
             onShowDraftKind={listShowDraftKind}
             onSelectSession={listSelectSession}
-            // The board and the Focus grid have more than a selection to put
-            // back when a press becomes a drag, so there a row waits for the click.
-            selectOnPress={work.workViewMode !== "board" && !focusGridMode}
+            // Wait for a click when opening a row would leave the current view.
+            // A press that becomes a drag should leave it in place.
+            selectOnPress={!scoutOpen && work.workViewMode !== "board" && !focusGridMode}
             onSelectForeignRuntimeSession={listSelectForeignRuntimeSession}
             onClearSelection={listClearSelection}
             onBulkClose={listBulkClose}
@@ -2425,7 +2435,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             onContextMenu={handleContextMenu}
             sessionListOrganization={work.sessionListOrganization}
             setSessionListOrganization={work.setSessionListOrganization}
-            workViewMode={work.workViewMode}
+            workViewMode={scoutOpen ? "list" : work.workViewMode}
             setWorkViewMode={work.setWorkViewMode}
             workBoardBuckets={work.workBoardBuckets}
             workBoardWaitingReasons={work.workBoardWaitingReasons}
@@ -2470,6 +2480,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       listSelectForeignRuntimeSession,
       listClearSelection,
       selectedSessionIds,
+      scoutOpen,
       listSelectedSessionId,
       listBulkClose,
       listBulkDelete,
@@ -2488,15 +2499,22 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   // Stable automation anchor for the whole view area. `ade-work-surface` keeps
   // the chat header on the same rail height as the tools pane header.
   const viewArea = (
-    <div className="ade-work-surface min-h-0 min-w-0 flex-1 overflow-hidden" data-tour="work.viewArea">
-      {guestSelectionEntry && guestSelection ? (
-        <LaneShareGuestView
-          entry={guestSelectionEntry}
-          sessionId={guestSelection.sessionId}
-          onSelectSession={(sessionId) => selectLaneShareInWork(guestSelectionEntry.grantId, sessionId)}
-          onClose={clearLaneShareWorkSelection}
-        />
-      ) : workViewWithSidebar}
+    <div className="ade-work-surface relative min-h-0 min-w-0 flex-1 overflow-hidden" data-tour="work.viewArea">
+      <div ref={regularViewRef} className="h-full min-h-0" {...parkedSurfaceProps(scoutOpen)}>
+        {guestSelectionEntry && guestSelection ? (
+          <LaneShareGuestView
+            entry={guestSelectionEntry}
+            sessionId={guestSelection.sessionId}
+            onSelectSession={(sessionId) => selectLaneShareInWork(guestSelectionEntry.grantId, sessionId)}
+            onClose={clearLaneShareWorkSelection}
+          />
+        ) : workViewWithSidebar}
+      </div>
+      {scout ? (
+        <div ref={scoutViewRef} className="ade-project-page h-full min-h-0" {...parkedSurfaceProps(!scoutOpen)}>
+          {scout}
+        </div>
+      ) : null}
     </div>
   );
 

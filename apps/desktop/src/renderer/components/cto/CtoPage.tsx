@@ -1003,7 +1003,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
               if (!scopeKey) return;
               switchStartModePage(scopeKey, "draft", pageRootRef.current, boxRef.current, () => {
                 noteNewDraftRequested(scopeKey);
-                setWorkViewState(scopeKey, (prev) => ({ ...prev, draftKind: kind, activeItemId: null, selectedItemId: null, workSidebarOpen: false }));
+                setWorkViewState(scopeKey, (prev) => ({ ...prev, draftKind: kind, activeItemId: null, selectedItemId: null, workSidebarOpen: false, workViewMode: "list", workFocusGrid: false }));
                 navigate("/work");
               });
             }}
