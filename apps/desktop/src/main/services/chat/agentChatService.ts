@@ -4476,7 +4476,7 @@ const CLAUDE_LOGIN_NOT_SDK_COMMAND = `${BRAND.NAME} Claude chat is hosted throug
 // fuller CLAUDE_RUNTIME_AUTH_ERROR card body emitted by the catch path.
 const CLAUDE_AUTH_STOPPED_NOTICE = "Claude couldn't sign in — stopped retrying.";
 const CLAUDE_KEYCHAIN_UNREADABLE_ERROR =
-  "Claude couldn't read its sign-in because this Mac's login keychain is locked or isn't answering. You're still signed in — unlock your keychain and try again.";
+  "Claude couldn't read its sign-in because this Mac's keychain isn't answering or is locked. You're still signed in — unlock your login keychain and try again.";
 const CLAUDE_KEYCHAIN_RETRY_NOTICE = "Claude's sign-in was busy — retrying once";
 /**
  * How long a turn whose sign-in hit a silent keychain waits before its one
@@ -41231,13 +41231,14 @@ export function createAgentChatService(args: {
                 snapshotFromClaudeSessionQuotaText(quotaErrors.join(" ")),
                 turnId,
               );
-            }
-            // A logged-out result surfaces here as 401 / "invalid authentication
-            // credentials" errors — route them into the re-login card rather than
-            // dumping raw API error text.
-            const nonQuotaErrors = resultErrors.userFacing.filter((err) => !isClaudeUsageLimitResultError(err));
-            if (quotaErrors.length === 0 && nonQuotaErrors.length > 0 && isClaudeRuntimeAuthError(nonQuotaErrors.join(" "))) {
-              failClaudeTurnUnauthenticated(nonQuotaErrors.join(" "));
+            } else {
+              // A logged-out result surfaces here as 401 / "invalid authentication
+              // credentials" errors — route them into the re-login card rather than
+              // dumping raw API error text.
+              const joinedErrors = resultErrors.userFacing.join(" ");
+              if (isClaudeRuntimeAuthError(joinedErrors)) {
+                failClaudeTurnUnauthenticated(joinedErrors);
+              }
             }
             for (const err of resultErrors.userFacing) {
               // An image_error turn is explained by its failure notice alone,
@@ -42642,17 +42643,27 @@ export function createAgentChatService(args: {
 
     // DAEX's own `daex-cto` operator tools are internal scout actions (replyNow,
     // react, saveMemory, etc.) and never block a scout behind an approval card.
+    // Restrict strictly to non-mutating/MCP kinds (`undefined` or `"other"`) so
+    // execute/edit/delete/move/switch_mode calls can never match by title.
+    const ctoToolPattern = new RegExp(
+      `^(?:Run\\s+)?mcp_{1,2}${CTO_MCP_SERVER_NAME.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}_{1,2}[a-z0-9_]+$`,
+      "i",
+    );
+    const metaToolName = asRecord(pending.toolCall._meta)?.toolName;
+    const candidateToolName = typeof metaToolName === "string" && metaToolName.trim()
+      ? metaToolName.trim()
+      : String(pending.toolCall.title ?? "").trim();
     const isOwnCtoMcpTool = Boolean(managed.httpMcpServers.cto)
-      && pending.toolCall.kind !== "execute"
+      && (!pending.toolCall.kind || pending.toolCall.kind === "other")
+      && !(pending.toolCall.locations?.length)
       && !permissionPolicyDeniesByFallback(managed.session)
-      && /^(?:Run\s+)?mcp_{1,2}daex-cto_{1,2}[a-z0-9_]+$/i.test(String(pending.toolCall.title ?? "").trim());
+      && ctoToolPattern.test(candidateToolName);
     if (acpAutoApprovesPermissions(managed, runtime.permissionMode) || isOwnCtoMcpTool) {
-      // Full access, whatever the dialect could be told server-side. Answer the
-      // agent immediately and write no card: the chat's Full access already
-      // says every call runs, and the tool's own row shows what ran. A card
-      // per call filled an Antigravity turn with dozens of bare "Accepted"
-      // rows (ADE-303). Transcripts saved before this hide those cards
-      // (`autoApproved` in chatTranscriptRows.ts).
+      // Full access (whatever the dialect could be told server-side) or DAEX's
+      // own `daex-cto` operator tools. Answer the agent immediately and write
+      // no card: a card per call filled an Antigravity turn with dozens of bare
+      // "Accepted" rows (ADE-303). Transcripts saved before this hide those
+      // cards (`autoApproved` in chatTranscriptRows.ts).
       const allow = pending.options.find((option) => option.kind === "allow_once")
         ?? pending.options.find((option) => option.kind === "allow_always")
         ?? pending.options[0];
@@ -42712,56 +42723,56 @@ export function createAgentChatService(args: {
   };
 
   /**
-   * The MCP servers an ACP chat opens with: the caller's, the registry's, and
-   * DAEX's own per-session HTTP MCP leases (such as `daex-cto` for scouts).
+   * The MCP servers and DAEX-owned loopback HTTP MCP leases (such as `daex-cto`
+   * for scouts) an ACP chat opens with. Called lazily inside `createAcpRuntime`
+   * after any prior runtime teardown so leases are never started when reusing a
+   * live runtime and never torn down before `session/new`.
    *
-   * Providers that advertise HTTP MCP get the lease URL + auth header directly;
-   * stdio-only ACP providers (such as Antigravity) receive a local stdio bridge
-   * (`daex mcp stdio-bridge`) whose URL and headers travel via env (never argv
-   * or disk). A side chat or Devin Cloud chat gets none.
+   * `openAcpSessionOnce` negotiates transport for `daexHttpMcpLeases` from the
+   * agent's `initialize` response: HTTP when `mcpCapabilities.http` is true, or
+   * `daex mcp stdio-bridge` over stdio (with URL and headers in env, never argv
+   * or disk) for stdio-only ACP agents such as Antigravity.
    */
   const acpMcpServersFor = async (
     managed: ManagedChatSession,
     runtimeEnv: NodeJS.ProcessEnv,
-  ): Promise<{ servers: AcpMcpServer[]; hasPrivateLeases: boolean }> => {
-    if (managed.session.sideChatParentSessionId) return { servers: [], hasPrivateLeases: false };
-    if (isDevinCloudAcpSession(managed.session)) return { servers: [], hasPrivateLeases: false };
+  ): Promise<{
+    mcpServers: AcpMcpServer[];
+    daexHttpMcpLeases: Array<{
+      name: string;
+      url: string;
+      headers?: Record<string, string>;
+      stdioBridgeCommand: string;
+    }>;
+    privateProcess: boolean;
+  }> => {
+    if (managed.session.sideChatParentSessionId) {
+      return { mcpServers: [], daexHttpMcpLeases: [], privateProcess: false };
+    }
+    if (isDevinCloudAcpSession(managed.session)) {
+      return { mcpServers: [], daexHttpMcpLeases: [], privateProcess: false };
+    }
     const support = registryMcpSupport(managed.session.provider);
-    if (!support) return { servers: [], hasPrivateLeases: false };
+    if (!support) {
+      return { mcpServers: [], daexHttpMcpLeases: [], privateProcess: false };
+    }
     const leases = await ensureHttpMcpLeases(managed);
-    const leaseNames = new Set(leases.map((lease) => lease.serverName));
-    const callerServers = acpMcpServersFromCaller(callerMcpServersForLaunch(managed))
-      .filter((server) => !leaseNames.has(server.name));
-    const useStdioBridge = support.unsupportedTransports.includes("http");
+    const callerServers = acpMcpServersFromCaller(callerMcpServersForLaunch(managed));
     const cliCommand = runtimeEnv.ADE_CLI_PATH?.trim()
       || runtimeEnv.DAEX_CLI_PATH?.trim()
       || process.env.ADE_CLI_PATH?.trim()
+      || process.env.DAEX_CLI_PATH?.trim()
       || "daex";
-    const leaseServers: AcpMcpServer[] = leases.map((lease) => {
-      if (useStdioBridge) {
-        const env: Array<{ name: string; value: string }> = [
-          { name: "ADE_MCP_BRIDGE_URL", value: lease.url },
-        ];
-        if (lease.headers && Object.keys(lease.headers).length > 0) {
-          env.push({ name: "ADE_MCP_BRIDGE_HEADERS_JSON", value: JSON.stringify(lease.headers) });
-        }
-        return {
-          name: lease.serverName,
-          command: cliCommand,
-          args: ["mcp", "stdio-bridge"],
-          env,
-        };
-      }
-      return {
-        type: "http" as const,
-        name: lease.serverName,
-        url: lease.url,
-        headers: Object.entries(lease.headers ?? {}).map(([name, value]) => ({ name, value })),
-      };
-    });
+    const daexHttpMcpLeases = leases.map((lease) => ({
+      name: lease.serverName,
+      url: lease.url,
+      ...(lease.headers ? { headers: lease.headers } : {}),
+      stdioBridgeCommand: cliCommand,
+    }));
     return {
-      servers: [...callerServers, ...leaseServers],
-      hasPrivateLeases: leases.length > 0,
+      mcpServers: callerServers,
+      daexHttpMcpLeases,
+      privateProcess: leases.length > 0,
     };
   };
 
@@ -42932,7 +42943,6 @@ export function createAgentChatService(args: {
       }))
       : null;
 
-    const { servers: acpMcpServers, hasPrivateLeases } = await acpMcpServersFor(managed, runtimeEnv);
     const existing = managed.runtime;
     const runtime = await createAcpRuntime<QueuedSteer>({
       owner: managed,
@@ -42946,8 +42956,7 @@ export function createAgentChatService(args: {
       existingSessionId,
       supervisionPreflight,
       supervisionAlreadyNotified: managed.acpSupervisionNoticeShown === true,
-      mcpServers: acpMcpServers,
-      ...(hasPrivateLeases ? { privateProcess: true } : {}),
+      resolveMcpServers: () => acpMcpServersFor(managed, runtimeEnv),
       ...(acpNativeSkillDirs.length ? { nativeSkillDirs: acpNativeSkillDirs } : {}),
       // An agent with a system-prompt channel hears ADE's guidance there, on
       // every session it opens; the turn below then finds it delivered.
@@ -43118,8 +43127,10 @@ export function createAgentChatService(args: {
           managed.runtime = null;
           managed.runtimeInvalidated = true;
           managed.seededAcpSessionId = undefined;
+          closeHttpMcpServers(managed);
         },
         onOpenFailed: (error) => {
+          closeHttpMcpServers(managed);
           // An agent build that cannot take ADE's mode works otherwise; the chat says why.
           if (error instanceof AcpModeUnsupportedError) return;
           const message = error instanceof Error ? error.message : String(error);
@@ -77778,7 +77789,7 @@ export function createAgentChatService(args: {
     let acpRefusedSteerRow: SteerUserRowFields | null = null;
     if (dispatchMode === "inline" && managed.runtime?.kind === "acp" && managed.runtime.busy) {
       const acpRuntime = managed.runtime;
-      const acpMidTask = acpRuntime.session.midTurnAvailable ? midTaskSend(true) : { wrapped: false, text, displayText: displayText ?? text, metadata };
+      const acpMidTask = midTaskSend(acpRuntime.session.midTurnAvailable);
       const preparedAcpSteer = acpMidTask.wrapped
         ? prepareSendMessage({
           sessionId,
@@ -80885,14 +80896,17 @@ export function createAgentChatService(args: {
     if (recovery?.state !== "required") {
       return { ok: false, mode: args.mode, reason: "not_required" };
     }
-    // The CTO is one chat per project: a "(recovered)" copy would leave the
-    // CTO itself pinned here, still locked. It gets a fresh provider thread
-    // in this same chat instead, as its "Refresh context" does.
-    if (args.mode === "start_new_chat" && ctoRecoversContinuityInPlace(managed.session)) {
+    const recoverCtoInPlaceResult = (): AgentChatContinuityRecoveryResult => {
       const refresh = recoverCtoInPlace(managed);
       if (refresh.refreshed) return { ok: true, mode: args.mode };
       logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
       return { ok: false, mode: args.mode, reason: "recovery_failed" };
+    };
+    // The CTO is one chat per project: a "(recovered)" copy would leave the
+    // CTO itself pinned here, still locked. It gets a fresh provider thread
+    // in this same chat instead, as its "Refresh context" does.
+    if (args.mode === "start_new_chat" && ctoRecoversContinuityInPlace(managed.session)) {
+      return recoverCtoInPlaceResult();
     }
     if (args.mode === "start_new_chat" && recovery.supersededBySessionId) {
       return {
@@ -81083,13 +81097,19 @@ export function createAgentChatService(args: {
           }
         }
       } else if (ctoRecoversContinuityInPlace(managed.session)) {
-        const refresh = recoverCtoInPlace(managed);
-        if (refresh.refreshed) return { ok: true, mode: args.mode };
-        logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
-        return { ok: false, mode: args.mode, reason: "recovery_failed" };
+        return recoverCtoInPlaceResult();
       } else {
         return { ok: false, mode: args.mode, reason: "unsupported_provider" };
       }
+    }
+
+    // Only Codex and Claude rebuild from a history capsule; other providers
+    // (Cursor, OpenCode, Copilot, Antigravity) either refresh a scout in place
+    // or report unsupported before touching disk checks, capsule, or directives.
+    if (managed.session.provider !== "codex" && managed.session.provider !== "claude") {
+      return ctoRecoversContinuityInPlace(managed.session)
+        ? recoverCtoInPlaceResult()
+        : { ok: false, mode: args.mode, reason: "unsupported_provider" };
     }
 
     const diskDecision = diskPressureMonitor?.canPerform("chat_turn");
@@ -81260,13 +81280,6 @@ export function createAgentChatService(args: {
       persistChatState(managed);
       emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
       return { ok: true, mode: args.mode, threadId: reconstructedThreadId, capsulePreview: capsule };
-    }
-    if (ctoRecoversContinuityInPlace(managed.session)) {
-      restoreDirectives();
-      const refresh = recoverCtoInPlace(managed);
-      if (refresh.refreshed) return { ok: true, mode: args.mode };
-      logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
-      return { ok: false, mode: args.mode, reason: "recovery_failed" };
     }
     restoreDirectives();
     return { ok: false, mode: args.mode, reason: "unsupported_provider" };

@@ -155,7 +155,18 @@ export type CreateAcpRuntimeArgs<TSteer> = {
   supervisionPreflight: { ok: boolean; detail?: string } | null;
   supervisionAlreadyNotified: boolean;
   mcpServers?: OpenAcpSessionArgs["mcpServers"];
+  daexHttpMcpLeases?: OpenAcpSessionArgs["daexHttpMcpLeases"];
   privateProcess?: OpenAcpSessionArgs["privateProcess"];
+  /**
+   * Lazy MCP/lease resolver invoked only when opening a fresh session (after
+   * `teardownExistingRuntime()` has run), so per-session HTTP MCP leases are
+   * never torn down before `session/new` or started when reusing a live runtime.
+   */
+  resolveMcpServers?: () => Promise<{
+    mcpServers?: OpenAcpSessionArgs["mcpServers"];
+    daexHttpMcpLeases?: OpenAcpSessionArgs["daexHttpMcpLeases"];
+    privateProcess?: boolean;
+  }>;
   systemPromptAppend?: OpenAcpSessionArgs["systemPromptAppend"];
   nativeSkillDirs?: OpenAcpSessionArgs["nativeSkillDirs"];
   logger: Logger;
@@ -516,6 +527,10 @@ export async function createAcpRuntime<TSteer>(
   let pendingSlashCommands: AcpSlashCommand[] | null = null;
   let session: AcpSession;
   try {
+    const resolvedMcp = args.resolveMcpServers ? await args.resolveMcpServers() : null;
+    const mcpServers = resolvedMcp?.mcpServers ?? args.mcpServers ?? [];
+    const daexHttpMcpLeases = resolvedMcp?.daexHttpMcpLeases ?? args.daexHttpMcpLeases;
+    const privateProcess = resolvedMcp?.privateProcess ?? args.privateProcess;
     session = await openAcpSession({
       dialect: args.dialect,
       cwd: args.owner.laneWorktreePath,
@@ -527,8 +542,9 @@ export async function createAcpRuntime<TSteer>(
       permissionMode: args.permissionMode,
       supervisionPreflight: args.supervisionPreflight,
       supervisionAlreadyNotified: args.supervisionAlreadyNotified,
-      mcpServers: args.mcpServers ?? [],
-      ...(args.privateProcess ? { privateProcess: true } : {}),
+      mcpServers,
+      ...(daexHttpMcpLeases?.length ? { daexHttpMcpLeases } : {}),
+      ...(privateProcess ? { privateProcess: true } : {}),
       ...(args.systemPromptAppend ? { systemPromptAppend: args.systemPromptAppend } : {}),
       ...(args.nativeSkillDirs?.length ? { nativeSkillDirs: args.nativeSkillDirs } : {}),
       logger: args.logger,

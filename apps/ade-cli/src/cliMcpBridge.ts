@@ -6,8 +6,8 @@
  * bearer tokens or headers to argv or disk.
  *
  * Configuration travels exclusively via environment variables:
- *   - `ADE_MCP_BRIDGE_URL` (or `DAEX_MCP_BRIDGE_URL`): loopback http(s) URL
- *   - `ADE_MCP_BRIDGE_HEADERS_JSON` (or `DAEX_MCP_BRIDGE_HEADERS_JSON`):
+ *   - `DAEX_MCP_BRIDGE_URL` / `ADE_MCP_BRIDGE_URL`: loopback http(s) URL
+ *   - `DAEX_MCP_BRIDGE_HEADERS_JSON` / `ADE_MCP_BRIDGE_HEADERS_JSON`:
  *     optional JSON object of extra HTTP headers (e.g. Authorization)
  */
 
@@ -15,6 +15,8 @@ import readline from "node:readline";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const DELETE_TIMEOUT_MS = 2_000;
+const EOF_DRAIN_TIMEOUT_MS = 3_000;
+const HEADER_CONTROL_CHARS = /[\r\n\u0000]/;
 
 export function parseLoopbackMcpBridgeUrl(rawUrl: string | undefined): URL {
   const trimmed = (rawUrl ?? "").trim();
@@ -50,10 +52,13 @@ export function parseMcpBridgeHeaders(rawJson: string | undefined): Record<strin
     throw new Error("ADE_MCP_BRIDGE_HEADERS_JSON must be a JSON object.");
   }
   const headers: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-    if (typeof value === "string" && key.trim()) {
-      headers[key] = value;
+  for (const [rawKey, value] of Object.entries(parsed as Record<string, unknown>)) {
+    const key = rawKey.trim();
+    if (!key || typeof value !== "string") continue;
+    if (HEADER_CONTROL_CHARS.test(key) || HEADER_CONTROL_CHARS.test(value)) {
+      throw new Error("Invalid control character in ADE_MCP_BRIDGE_HEADERS_JSON.");
     }
+    headers[key] = value;
   }
   return headers;
 }
@@ -83,6 +88,7 @@ function parseSseDataPayloads(body: string): unknown[] {
 export type RunMcpStdioBridgeOptions = {
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
+  stderr?: NodeJS.WritableStream;
   fetchImpl?: typeof fetch;
   url?: string;
   headers?: Record<string, string>;
@@ -90,18 +96,62 @@ export type RunMcpStdioBridgeOptions = {
 
 export async function runMcpStdioBridge(options: RunMcpStdioBridgeOptions = {}): Promise<void> {
   const url = parseLoopbackMcpBridgeUrl(
-    options.url ?? process.env.ADE_MCP_BRIDGE_URL ?? process.env.DAEX_MCP_BRIDGE_URL,
+    options.url ?? (process.env.DAEX_MCP_BRIDGE_URL?.trim() || process.env.ADE_MCP_BRIDGE_URL?.trim()),
   );
   const staticHeaders = options.headers ?? parseMcpBridgeHeaders(
-    process.env.ADE_MCP_BRIDGE_HEADERS_JSON ?? process.env.DAEX_MCP_BRIDGE_HEADERS_JSON,
+    process.env.DAEX_MCP_BRIDGE_HEADERS_JSON?.trim() || process.env.ADE_MCP_BRIDGE_HEADERS_JSON?.trim(),
   );
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
   let mcpSessionId: string | null = null;
+  let outputBroken = false;
+  const onOutputError = (err: NodeJS.ErrnoException): void => {
+    if (err?.code === "EPIPE" || err?.code === "ERR_STREAM_DESTROYED") {
+      outputBroken = true;
+    }
+  };
+  output.on("error", onOutputError);
+
   const writeLine = (payload: unknown): void => {
-    output.write(`${JSON.stringify(payload)}\n`);
+    if (outputBroken || !output.writable) return;
+    try {
+      output.write(`${JSON.stringify(payload)}\n`);
+    } catch {
+      outputBroken = true;
+    }
+  };
+
+  const logStderr = (detail: string): void => {
+    try {
+      if (stderr.writable) stderr.write(`[daex mcp stdio-bridge] ${detail}\n`);
+    } catch {
+      // Never crash on broken stderr.
+    }
+  };
+
+  const buildHeaders = (): Record<string, string> => {
+    const normalized = new Headers();
+    for (const [k, v] of Object.entries(staticHeaders)) {
+      normalized.set(k, v);
+    }
+    normalized.set("Content-Type", "application/json");
+    normalized.set("Accept", "application/json, text/event-stream");
+    if (mcpSessionId) {
+      normalized.set("Mcp-Session-Id", mcpSessionId);
+    }
+    const out: Record<string, string> = {};
+    normalized.forEach((value, key) => {
+      // Preserve conventional casing for callers/mocks inspecting plain objects.
+      if (key === "content-type") out["Content-Type"] = value;
+      else if (key === "accept") out.Accept = value;
+      else if (key === "mcp-session-id") out["Mcp-Session-Id"] = value;
+      else if (key === "authorization") out.Authorization = value;
+      else out[key] = value;
+    });
+    return out;
   };
 
   const emitResponseBody = (parsed: unknown, fallbackId: unknown): void => {
@@ -120,6 +170,8 @@ export async function runMcpStdioBridge(options: RunMcpStdioBridgeOptions = {}):
     }
   };
 
+  const shutdownController = new AbortController();
+
   const forwardMessage = async (msg: Record<string, unknown>): Promise<void> => {
     const id = msg.id;
     const method = typeof msg.method === "string" ? msg.method : "";
@@ -128,36 +180,25 @@ export async function runMcpStdioBridge(options: RunMcpStdioBridgeOptions = {}):
       return;
     }
 
-    const requestHeaders: Record<string, string> = {
-      ...staticHeaders,
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-    };
-    if (mcpSessionId) {
-      requestHeaders["Mcp-Session-Id"] = mcpSessionId;
-    }
-
     try {
       const response = await fetchImpl(url.toString(), {
         method: "POST",
-        headers: requestHeaders,
+        headers: buildHeaders(),
         body: JSON.stringify(msg),
+        redirect: "error",
+        signal: shutdownController.signal,
       });
       const responseSessionId = response.headers.get("mcp-session-id")?.trim();
       if (responseSessionId) {
         mcpSessionId = responseSessionId;
       }
       if (!response.ok) {
+        const text = (await response.text().catch(() => "")).trim();
+        const detail = text ? `HTTP ${response.status}: ${text.slice(0, 400)}` : `HTTP ${response.status}`;
         if (id !== undefined) {
-          const text = (await response.text().catch(() => "")).trim();
-          writeLine({
-            jsonrpc: "2.0",
-            id,
-            error: {
-              code: -32000,
-              message: text ? `HTTP ${response.status}: ${text.slice(0, 400)}` : `HTTP ${response.status}`,
-            },
-          });
+          writeLine({ jsonrpc: "2.0", id, error: { code: -32000, message: detail } });
+        } else {
+          logStderr(`notification ${method || "unknown"} failed: ${detail}`);
         }
         return;
       }
@@ -176,8 +217,8 @@ export async function runMcpStdioBridge(options: RunMcpStdioBridgeOptions = {}):
       const parsed = JSON.parse(bodyText) as unknown;
       emitResponseBody(parsed, id);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       if (id !== undefined) {
-        const message = error instanceof Error ? error.message : String(error);
         writeLine({
           jsonrpc: "2.0",
           id,
@@ -186,6 +227,8 @@ export async function runMcpStdioBridge(options: RunMcpStdioBridgeOptions = {}):
             message: `MCP stdio bridge error: ${message}`,
           },
         });
+      } else if (!shutdownController.signal.aborted) {
+        logStderr(`notification ${method || "unknown"} error: ${message}`);
       }
     }
   };
@@ -193,48 +236,60 @@ export async function runMcpStdioBridge(options: RunMcpStdioBridgeOptions = {}):
   const rl = readline.createInterface({ input, crlfDelay: Infinity });
   const inFlight = new Set<Promise<void>>();
 
-  for await (const rawLine of rl) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    let msg: unknown;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!msg || typeof msg !== "object" || Array.isArray(msg)) continue;
-    const record = msg as Record<string, unknown>;
-    const task = forwardMessage(record).finally(() => {
-      inFlight.delete(task);
-    });
-    inFlight.add(task);
-    // Keep initialize synchronous so `mcpSessionId` is captured before later calls.
-    if (record.method === "initialize") {
-      await task;
-    }
-  }
-
-  if (inFlight.size > 0) {
-    await Promise.allSettled([...inFlight]);
-  }
-
-  if (mcpSessionId) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
-    timer.unref?.();
-    try {
-      await fetchImpl(url.toString(), {
-        method: "DELETE",
-        headers: {
-          ...staticHeaders,
-          "Mcp-Session-Id": mcpSessionId,
-        },
-        signal: controller.signal,
+  try {
+    for await (const rawLine of rl) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let msg: unknown;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!msg || typeof msg !== "object" || Array.isArray(msg)) continue;
+      const record = msg as Record<string, unknown>;
+      const task = forwardMessage(record).finally(() => {
+        inFlight.delete(task);
       });
-    } catch {
-      // Best-effort session teardown on EOF.
-    } finally {
-      clearTimeout(timer);
+      inFlight.add(task);
+      // Keep the MCP handshake ordered: capture `Mcp-Session-Id` on initialize
+      // and ensure `notifications/initialized` lands before subsequent calls.
+      if (record.method === "initialize" || record.method === "notifications/initialized") {
+        await task;
+      }
     }
+
+    if (inFlight.size > 0) {
+      const drainTimer = setTimeout(() => shutdownController.abort(), EOF_DRAIN_TIMEOUT_MS);
+      drainTimer.unref?.();
+      try {
+        await Promise.allSettled([...inFlight]);
+      } finally {
+        clearTimeout(drainTimer);
+      }
+    }
+
+    if (mcpSessionId) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
+      timer.unref?.();
+      try {
+        const delHeaders = buildHeaders();
+        delete delHeaders["Content-Type"];
+        delete delHeaders.Accept;
+        await fetchImpl(url.toString(), {
+          method: "DELETE",
+          headers: delHeaders,
+          redirect: "error",
+          signal: controller.signal,
+        });
+      } catch {
+        // Best-effort session teardown on EOF.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  } finally {
+    output.off("error", onOutputError);
   }
 }

@@ -63,10 +63,9 @@ function looksLikeClaudeUsageLimitMessage(lower: string): boolean {
     || lower.includes("rate limit")
     || lower.includes("usage limit")
     || lower.includes("hit your limit")
-    || lower.includes("out of extra usage")
     || lower.includes("extra usage")
     || lower.includes("spending cap")
-    || lower.includes("429")
+    || /\b429\b/.test(lower)
   );
 }
 

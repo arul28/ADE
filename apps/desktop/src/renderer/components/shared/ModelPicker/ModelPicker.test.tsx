@@ -2691,10 +2691,12 @@ describe("ModelPicker", () => {
       expect(keys).toContain("provider:opencode");
     });
 
-    it("explains unsupported scout providers instead of showing 'No models found' or Settings", async () => {
+    it("explains unsupported scout providers without Sign-in banner, 'No models found', or Settings", async () => {
       const user = userEvent.setup();
       renderPicker({
         filter: (m) => m.family === "anthropic",
+        providerAuthStatus: { factory: "unauthed" },
+        onOpenSignIn: vi.fn(),
         unsupportedProviderReason: (family) =>
           family === "factory"
             ? {
@@ -2711,6 +2713,7 @@ describe("ModelPicker", () => {
       expect(emptyState).toBeTruthy();
       expect(emptyState?.textContent).toContain("Droid isn't supported for scouts");
       expect(document.body.textContent).not.toContain("No Droid models found");
+      expect(document.body.textContent).not.toContain("Sign in to Droid");
       expect(screen.queryByRole("button", { name: /Open Settings/i })).toBeNull();
     });
 

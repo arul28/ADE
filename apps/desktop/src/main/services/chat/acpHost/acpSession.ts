@@ -321,6 +321,19 @@ export type AcpPromptArgs = {
   isInterrupted?: () => boolean;
 };
 
+/**
+ * A DAEX-owned loopback HTTP MCP lease (such as `daex-cto`) delivered to an ACP
+ * session. Sent over HTTP when the agent advertises `mcpCapabilities.http`, or
+ * bridged over stdio via `daex mcp stdio-bridge` for stdio-only ACP agents
+ * (such as Antigravity) without writing bearer headers to argv or disk.
+ */
+export type AcpDaexHttpMcpLease = {
+  name: string;
+  url: string;
+  headers?: Record<string, string>;
+  stdioBridgeCommand: string;
+};
+
 export type OpenAcpSessionArgs = {
   dialect: AcpDialect;
   /** Lane worktree. Becomes the session cwd. */
@@ -357,6 +370,8 @@ export type OpenAcpSessionArgs = {
   requestedModelId?: string | null;
   /** MCP servers to offer. The caller already removed anything unsafe. */
   mcpServers?: AcpMcpServer[];
+  /** DAEX-owned loopback HTTP MCP leases to attach after `initialize` transport negotiation. */
+  daexHttpMcpLeases?: readonly AcpDaexHttpMcpLease[];
   /** Keep the agent process private to this session (e.g. per-session `daex-cto` MCP lease). */
   privateProcess?: boolean;
   /**
@@ -449,7 +464,16 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
   });
   const connection = leased.connection;
   const agentCapabilities = connection.initializeResult?.agentCapabilities ?? {};
-  const effectiveMcpServers = filterMcpServers(dialect, args.mcpServers ?? [], agentCapabilities.mcpCapabilities ?? null);
+  const leaseServers = buildDaexLeaseMcpServers(
+    args.daexHttpMcpLeases ?? [],
+    agentCapabilities.mcpCapabilities?.http === true,
+  );
+  const leaseNames = new Set(leaseServers.map((server) => server.name));
+  const effectiveMcpServers = [
+    ...filterMcpServers(dialect, args.mcpServers ?? [], agentCapabilities.mcpCapabilities ?? null)
+      .filter((server) => !leaseNames.has(server.name)),
+    ...leaseServers,
+  ];
 
   let sessionId = "";
   let suppressUpdates = false;
@@ -1107,6 +1131,34 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
 
 function metaRecord(meta: unknown): Readonly<Record<string, unknown>> | null {
   return meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as Record<string, unknown>) : null;
+}
+
+function buildDaexLeaseMcpServers(
+  leases: readonly AcpDaexHttpMcpLease[],
+  agentSupportsHttp: boolean,
+): AcpMcpServer[] {
+  return leases.map((lease): AcpMcpServer => {
+    if (agentSupportsHttp) {
+      return {
+        type: "http",
+        name: lease.name,
+        url: lease.url,
+        headers: Object.entries(lease.headers ?? {}).map(([name, value]) => ({ name, value })),
+      };
+    }
+    const env: Array<{ name: string; value: string }> = [
+      { name: "ADE_MCP_BRIDGE_URL", value: lease.url },
+    ];
+    if (lease.headers && Object.keys(lease.headers).length > 0) {
+      env.push({ name: "ADE_MCP_BRIDGE_HEADERS_JSON", value: JSON.stringify(lease.headers) });
+    }
+    return {
+      name: lease.name,
+      command: lease.stdioBridgeCommand,
+      args: ["mcp", "stdio-bridge"],
+      env,
+    };
+  });
 }
 
 function filterMcpServers(

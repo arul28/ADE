@@ -2529,8 +2529,8 @@ func botBrainNotice(_ brain: BotBrain?) -> String? {
     .map { "\($0) It uses its home's default model until you pick another." }
 }
 
-/// "Claude, Codex, Cursor, OpenCode or Copilot" (desktop `fallbackProviderListText`).
-private func botProviderListText(_ providers: [String]) -> String {
+/// "Claude, Codex, Cursor, OpenCode, Copilot or Antigravity" (desktop `fallbackProviderListText`).
+func botProviderListText(_ providers: [String]) -> String {
   let labels = providers.map { provider -> String in
     switch provider {
     case "copilot": return "Copilot"

@@ -379,6 +379,20 @@ vi.mock("node:child_process", () => ({
       });
       return proc;
     }
+    if (command === "/usr/bin/osascript" && args.some((a) => a.includes("SecKeychainGetStatus"))) {
+      const proc = Object.assign(new EventEmitter(), {
+        stdout: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
+        stderr: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
+        pid: undefined,
+        kill: vi.fn(),
+      });
+      queueMicrotask(() => {
+        proc.stdout.emit("data", Buffer.from("unlocked\n"));
+        proc.emit("exit", 0);
+        proc.emit("close", 0);
+      });
+      return proc;
+    }
     if (args.includes("serve")) {
       mockState.openCodeServeLaunches += 1;
       const proc = new EventEmitter() as EventEmitter & Record<string, any>;

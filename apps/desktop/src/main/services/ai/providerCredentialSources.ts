@@ -196,6 +196,22 @@ const inFlightKeychainProbes = new Map<string, Promise<"present" | "absent" | "u
 const inFlightKeychainReads = new Map<string, Promise<{ exitCode: number | null; stdout: string; stderr: string }>>();
 let inFlightUnlockCheck: Promise<"unlocked" | "locked" | "unreadable"> | null = null;
 
+async function coalesceInFlight<T>(
+  map: Map<string, Promise<T>>,
+  key: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const existing = map.get(key);
+  if (existing) return existing;
+  const promise = run();
+  map.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (map.get(key) === promise) map.delete(key);
+  }
+}
+
 /**
  * Checks `kSecUnlockStateStatus` (bit 0) on the user's default macOS keychain
  * via `SecKeychainGetStatus`. Never prompts `SecurityAgent`, never reads any
@@ -290,33 +306,31 @@ export async function probeClaudeKeychainLogin(
   const answerKey = `attributes\0${args.join("\0")}`;
   const bypassCache = options?.bypassCache === true;
   const checkUnlocked = options?.checkUnlocked === true;
-  if (checkUnlocked) {
+
+  let itemStatus: "present" | "absent" | "unreadable";
+  const kept = !bypassCache ? keptKeychainAnswer(answerKey) : null;
+  if (kept !== null) {
+    itemStatus = kept === 0 ? "present" : "absent";
+  } else {
+    itemStatus = await coalesceInFlight(inFlightKeychainProbes, answerKey, async () => {
+      const stampBefore = loginKeychainStamp();
+      const result = await runReapedCommand("/usr/bin/security", args, { timeoutMs: 3_000, maxBuffer: 64 * 1024 });
+      if (result.exitCode === 0 || result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
+        keepKeychainAnswer(answerKey, stampBefore, result.exitCode);
+      }
+      if (result.exitCode === 0) return "present";
+      if (result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) return "absent";
+      return "unreadable";
+    });
+  }
+  // Check unlock state ONLY after confirming a Claude keychain item exists:
+  // metadata reads return exit 44 ("absent") even while locked, so signed-out
+  // or API-key users on a locked/headless Mac must stay "absent", not "unreadable".
+  if (itemStatus === "present" && checkUnlocked) {
     const unlockState = await probeMacosLoginKeychainUnlockState();
     if (unlockState !== "unlocked") return "unreadable";
   }
-  if (!bypassCache) {
-    const kept = keptKeychainAnswer(answerKey);
-    if (kept !== null) return kept === 0 ? "present" : "absent";
-  }
-  const probeKey = `${answerKey}\0${bypassCache ? "fresh" : "cached"}`;
-  const existing = inFlightKeychainProbes.get(probeKey);
-  if (existing) return existing;
-  const run = (async (): Promise<"present" | "absent" | "unreadable"> => {
-    const stampBefore = loginKeychainStamp();
-    const result = await runReapedCommand("/usr/bin/security", args, { timeoutMs: 3_000, maxBuffer: 64 * 1024 });
-    if (result.exitCode === 0 || result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
-      keepKeychainAnswer(answerKey, stampBefore, result.exitCode);
-    }
-    if (result.exitCode === 0) return "present";
-    if (result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) return "absent";
-    return "unreadable";
-  })();
-  inFlightKeychainProbes.set(probeKey, run);
-  try {
-    return await run;
-  } finally {
-    if (inFlightKeychainProbes.get(probeKey) === run) inFlightKeychainProbes.delete(probeKey);
-  }
+  return itemStatus;
 }
 
 type ClaudeCredentialSourceRead = {
@@ -345,30 +359,20 @@ async function readClaudeCredentialSource(
     const missKey = `secret\0${secretArgs.join("\0")}`;
     try {
       // Only "no such item" is kept (see `keychainAnswers`); a found item is
-      // read again each time, since its secret is never kept here.
+      // read again each time, since its secret is never kept here. Capture
+      // `stampBefore` and cache exit-44 inside the leader promise so coalesced
+      // callers never stamp a stale miss onto a post-sign-in keychain file.
       const keptMiss = keptKeychainAnswer(missKey);
-      const stampBefore = keptMiss === null ? loginKeychainStamp() : null;
-      // `security` itself, reaped: a shell around it left `security` running
-      // when the timeout killed the shell. Coalesce concurrent reads for the
-      // same item so a locked keychain never piles up duplicate `security`
-      // processes against `securityd`.
-      const runSecretRead = async (): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => {
-        const active = inFlightKeychainReads.get(missKey);
-        if (active) return active;
-        const p = runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 256 * 1024 });
-        inFlightKeychainReads.set(missKey, p);
-        try {
-          return await p;
-        } finally {
-          if (inFlightKeychainReads.get(missKey) === p) inFlightKeychainReads.delete(missKey);
-        }
-      };
       const result = keptMiss !== null
         ? { exitCode: KEYCHAIN_ITEM_NOT_FOUND_EXIT, stdout: "", stderr: "" }
-        : await runSecretRead();
-      if (keptMiss === null && result.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
-        keepKeychainAnswer(missKey, stampBefore, KEYCHAIN_ITEM_NOT_FOUND_EXIT);
-      }
+        : await coalesceInFlight(inFlightKeychainReads, missKey, async () => {
+          const stampBefore = loginKeychainStamp();
+          const res = await runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 256 * 1024 });
+          if (res.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
+            keepKeychainAnswer(missKey, stampBefore, KEYCHAIN_ITEM_NOT_FOUND_EXIT);
+          }
+          return res;
+        });
       if (result.exitCode === 0 && result.stdout.trim()) {
         const credentials = parseClaudeCredentials(
           safeJsonParse<Record<string, unknown>>(result.stdout.trim(), {}),

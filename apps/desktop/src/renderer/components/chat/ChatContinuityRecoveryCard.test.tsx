@@ -162,14 +162,15 @@ describe("ChatContinuityRecoveryCard", () => {
     }
   });
 
-  it("uses scout wording and escalates from retry_original to recover_from_history on failure", async () => {
+  it("uses scout wording and stays escalated on recover_from_history after retry_original fails", async () => {
     recoverContinuity
       .mockResolvedValueOnce({ ok: false, mode: "retry_original", reason: "thread_not_found" })
+      .mockResolvedValueOnce({ ok: false, mode: "recover_from_history", reason: "recovery_failed" })
       .mockResolvedValueOnce({ ok: true, mode: "recover_from_history" });
 
     render(
       <ChatContinuityRecoveryCard
-        detail={{ ...lostThread, reason: "resume_failed" }}
+        detail={{ ...lostThread, reason: "unknown" }}
         sessionId="chat-1"
         turnActive={false}
         isScout
@@ -182,9 +183,14 @@ describe("ChatContinuityRecoveryCard", () => {
     fireEvent.click(tryAgain()!);
     await waitFor(() => expect(screen.getByRole("button", { name: /Reconnect from history/i })).toBeTruthy());
 
+    // A failed history attempt must stay on "Reconnect from history", never bouncing back to retry_original.
+    fireEvent.click(screen.getByRole("button", { name: /Reconnect from history/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Reconnect from history/i })).toHaveProperty("disabled", false));
+
     fireEvent.click(screen.getByRole("button", { name: /Reconnect from history/i }));
     await waitFor(() => expect(screen.getByTestId("continuity-reconnected")).toBeTruthy());
     expect(recoverContinuity).toHaveBeenNthCalledWith(1, { sessionId: "chat-1", mode: "retry_original" }, CHAT_PIN);
     expect(recoverContinuity).toHaveBeenNthCalledWith(2, { sessionId: "chat-1", mode: "recover_from_history" }, CHAT_PIN);
+    expect(recoverContinuity).toHaveBeenNthCalledWith(3, { sessionId: "chat-1", mode: "recover_from_history" }, CHAT_PIN);
   });
 });

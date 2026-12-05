@@ -2291,6 +2291,63 @@ describe("MCP injection", () => {
     const call = harness.agent.received.find((entry) => entry.method === ACP_METHOD.sessionNew);
     expect((call?.params as { mcpServers: unknown[] }).mcpServers).toHaveLength(1);
   });
+
+  it("bridges DAEX HTTP MCP leases over stdio when the agent does not advertise HTTP MCP", async () => {
+    const harness = makeHarness(qwenDialect, {
+      agentCapabilities: { loadSession: true },
+    });
+    await withDeadline(
+      "open",
+      harness.open({
+        daexHttpMcpLeases: [{
+          name: "daex-cto",
+          url: "http://127.0.0.1:43123/mcp",
+          headers: { Authorization: "Bearer tok-123" },
+          stdioBridgeCommand: "/opt/daex/bin/daex",
+        }],
+      }),
+    );
+    const call = harness.agent.received.find((entry) => entry.method === ACP_METHOD.sessionNew);
+    const servers = (call?.params as { mcpServers: Array<Record<string, unknown>> }).mcpServers;
+    expect(servers).toEqual([
+      {
+        name: "daex-cto",
+        command: "/opt/daex/bin/daex",
+        args: ["mcp", "stdio-bridge"],
+        env: [
+          { name: "ADE_MCP_BRIDGE_URL", value: "http://127.0.0.1:43123/mcp" },
+          { name: "ADE_MCP_BRIDGE_HEADERS_JSON", value: JSON.stringify({ Authorization: "Bearer tok-123" }) },
+        ],
+      },
+    ]);
+  });
+
+  it("sends DAEX HTTP MCP leases directly over HTTP when the agent advertises HTTP MCP", async () => {
+    const harness = makeHarness(qwenDialect, {
+      agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+    });
+    await withDeadline(
+      "open",
+      harness.open({
+        daexHttpMcpLeases: [{
+          name: "daex-cto",
+          url: "http://127.0.0.1:43123/mcp",
+          headers: { Authorization: "Bearer tok-123" },
+          stdioBridgeCommand: "/opt/daex/bin/daex",
+        }],
+      }),
+    );
+    const call = harness.agent.received.find((entry) => entry.method === ACP_METHOD.sessionNew);
+    const servers = (call?.params as { mcpServers: Array<Record<string, unknown>> }).mcpServers;
+    expect(servers).toEqual([
+      {
+        type: "http",
+        name: "daex-cto",
+        url: "http://127.0.0.1:43123/mcp",
+        headers: [{ name: "Authorization", value: "Bearer tok-123" }],
+      },
+    ]);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

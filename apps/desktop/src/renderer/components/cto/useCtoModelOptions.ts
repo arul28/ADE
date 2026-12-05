@@ -8,6 +8,7 @@ import {
   type ModelDescriptor,
 } from "../../../shared/modelRegistry";
 import { CTO_LIVE_REDIRECT_PROVIDERS, providerSupportsLiveRedirect } from "../../../shared/types/chat";
+import { BRAND } from "../../../shared/brand";
 import { fallbackProviderListText } from "../../../shared/chatFallbackChain";
 import type { AiProviderConnections, OpenProjectBinding } from "../../../shared/types";
 import { deriveConfiguredModelIds } from "../../lib/modelOptions";
@@ -33,18 +34,22 @@ const SCOUT_PROVIDER_BY_PICKER_FAMILY: Partial<Record<ProviderFamily, string>> =
   lmstudio: "opencode",
 };
 
+export function pickerFamilyChatProvider(family: ProviderFamily): string {
+  return SCOUT_PROVIDER_BY_PICKER_FAMILY[family] ?? family;
+}
+
 /**
  * Explains why a provider family cannot be picked as a scout's main model, or
  * `null` when that provider is eligible. Keeps scout pickers from showing the
  * misleading "No <Provider> models found" empty state for unsupported families.
  */
 export function ctoUnsupportedProviderReason(family: ProviderFamily): UnsupportedProviderNotice | null {
-  const provider = SCOUT_PROVIDER_BY_PICKER_FAMILY[family] ?? family;
+  const provider = pickerFamilyChatProvider(family);
   if (providerSupportsLiveRedirect(provider)) return null;
   const label = providerLabel(family);
   return {
-    title: `${label} isn't supported for scouts`,
-    body: `Scouts need a model that takes follow-ups mid-turn. Choose a model from ${CTO_ELIGIBLE_PROVIDERS_COPY}.`,
+    title: `${label} isn't supported for ${BRAND.BOTS_NOUN}`,
+    body: `${BRAND.BOTS_TAB_LABEL} need a model that takes follow-ups mid-turn. Choose a model from ${CTO_ELIGIBLE_PROVIDERS_COPY}.`,
   };
 }
 

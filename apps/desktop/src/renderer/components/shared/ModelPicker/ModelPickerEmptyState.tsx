@@ -57,13 +57,15 @@ export function ModelPickerEmptyState({
   if (family) {
     if (unsupportedReason) {
       return (
-        <div data-empty-state-mode="unsupported-provider" data-unsupported-family={family}>
-          <PickerEmptyMessage
-            icon={<ProviderLogo family={family} size={22} />}
-            title={unsupportedReason.title}
-            body={unsupportedReason.body}
-          />
-        </div>
+        <PickerEmptyMessage
+          icon={<ProviderLogo family={family} size={22} />}
+          title={unsupportedReason.title}
+          body={unsupportedReason.body}
+          dataAttributes={{
+            "data-empty-state-mode": "unsupported-provider",
+            "data-unsupported-family": family,
+          }}
+        />
       );
     }
     if (refreshErrorProvider) {
