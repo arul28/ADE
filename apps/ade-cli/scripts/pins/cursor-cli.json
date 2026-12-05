@@ -1,57 +1,57 @@
 {
   "tool": "cursor-cli",
-  "version": "2026.11.22-e9042b2",
+  "version": "2026.12.04-3564be9",
   "source": "downloads.cursor.com/lab (sha256 computed by tools:pin)",
   "targets": {
     "darwin-arm64": {
       "format": "archive",
       "package": "cursor-agent-darwin-arm64",
-      "version": "2026.11.22-e9042b2",
-      "url": "https://downloads.cursor.com/lab/2026.11.22-e9042b2/darwin/arm64/agent-cli-package.tar.gz",
+      "version": "2026.12.04-3564be9",
+      "url": "https://downloads.cursor.com/lab/2026.12.04-3564be9/darwin/arm64/agent-cli-package.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 1,
-      "sha256": "92f39e448218897538bd801cdb01d69106ab37a86aaf3dc0e6b55159c79b75e2",
-      "size": 175371496
+      "sha256": "9a4e9409f1c7505827289229a8c8327c2ab5796226402f094e1a8cc8e9c5d91d",
+      "size": 176059360
     },
     "darwin-x64": {
       "format": "archive",
       "package": "cursor-agent-darwin-x64",
-      "version": "2026.11.22-e9042b2",
-      "url": "https://downloads.cursor.com/lab/2026.11.22-e9042b2/darwin/x64/agent-cli-package.tar.gz",
+      "version": "2026.12.04-3564be9",
+      "url": "https://downloads.cursor.com/lab/2026.12.04-3564be9/darwin/x64/agent-cli-package.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 1,
-      "sha256": "16cc7314128243b24d74575cae5f7e1a215656d48115d55084e2d6725ef7c542",
-      "size": 183043905
+      "sha256": "8277f3e9690321c01152dbd2afaa6ae42e03bf5164409b89b6f23aac8d74088c",
+      "size": 183761641
     },
     "linux-arm64": {
       "format": "archive",
       "package": "cursor-agent-linux-arm64",
-      "version": "2026.11.22-e9042b2",
-      "url": "https://downloads.cursor.com/lab/2026.11.22-e9042b2/linux/arm64/agent-cli-package.tar.gz",
+      "version": "2026.12.04-3564be9",
+      "url": "https://downloads.cursor.com/lab/2026.12.04-3564be9/linux/arm64/agent-cli-package.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 1,
-      "sha256": "7b7dd0020fb9a2a9e1e7e3f39e2f9f512d1dd9577174ecda8aa82ac31dbc9565",
-      "size": 175834612
+      "sha256": "53792978c23e6fdd50f7153908a3e0a4afa41d861026c16fd745959eaaf5ee44",
+      "size": 176600020
     },
     "linux-x64": {
       "format": "archive",
       "package": "cursor-agent-linux-x64",
-      "version": "2026.11.22-e9042b2",
-      "url": "https://downloads.cursor.com/lab/2026.11.22-e9042b2/linux/x64/agent-cli-package.tar.gz",
+      "version": "2026.12.04-3564be9",
+      "url": "https://downloads.cursor.com/lab/2026.12.04-3564be9/linux/x64/agent-cli-package.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 1,
-      "sha256": "7663b1c5d1b56e095ef8e23bef38d66df6cfd665c4873470214e0e411f0f97b3",
-      "size": 177332730
+      "sha256": "49a6a2d2c1aa87ad1156d1e639bdefc679c698e90191f7ef591803824063bc68",
+      "size": 178078613
     },
     "win32-x64": {
       "format": "archive",
       "package": "cursor-agent-win32-x64",
-      "version": "2026.11.22-e9042b2",
-      "url": "https://downloads.cursor.com/lab/2026.11.22-e9042b2/windows/x64/agent-cli-package.zip",
+      "version": "2026.12.04-3564be9",
+      "url": "https://downloads.cursor.com/lab/2026.12.04-3564be9/windows/x64/agent-cli-package.zip",
       "archive": "zip",
       "stripComponents": 1,
-      "sha256": "4bf0afdadaa41c2cb58508cb50984656a35b9d494fc92944ed1132a8a067086f",
-      "size": 80038169
+      "sha256": "5283233b102e2e03062aae863cf93f94a036666aa449940e76980107cdfa7b6b",
+      "size": 80530993
     }
   }
 }
