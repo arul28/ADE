@@ -37,8 +37,8 @@ Folder names keep `ade` (`docs/features/ade-cloud/`, `docs/features/ade-mcp/`,
 | `apps/desktop/src/main/services/ai/` | `docs/features/chat/README.md` + `docs/features/agents/README.md` | `ade-perf-work` |
 | `apps/desktop/src/main/services/chat/` | `docs/features/chat/README.md` | `ade-perf-work` |
 | `apps/ade-cli/src/services/personalChats/`, `apps/desktop/src/main/services/chat/personalSession.ts` (keywords: personal chat, project-less chat, Chats page, assistant/embedded profile) | `docs/features/personal-chats/README.md` + `docs/features/chat/README.md` | `ade-perf-work` |
-| `apps/desktop/src/main/services/home/` (keywords: home page, widgets, Now Playing, weather, clipboard history) | `docs/plans/ade-dev-home.md` (§4 Widget home page) + `docs/features/music/README.md` for Now Playing | — |
-| `apps/desktop/src/main/services/music/` (keywords: Apple Music, Spotify, MusicKit, developer token, music host) | `docs/features/music/README.md` + `docs/plans/ade-dev-home.md` (§3) | — |
+| `apps/desktop/src/main/services/home/` (keywords: home page, widgets, Now Playing, weather, clipboard history) | `docs/features/music/README.md` for Now Playing | — |
+| `apps/desktop/src/main/services/music/` (keywords: Apple Music, Spotify, MusicKit, developer token, music host) | `docs/features/music/README.md` | — |
 | `apps/desktop/src/main/services/search/` (keywords: search, `daex search`, index) | `docs/features/search/README.md` | — |
 | `apps/desktop/src/main/services/automations/` | `docs/features/automations/README.md` | — |
 | `apps/desktop/src/main/services/computerUse/`, `services/appControl/` | `docs/features/computer-use/README.md` (+ `app-control.md`) | — |
@@ -71,9 +71,9 @@ Folder names keep `ade` (`docs/features/ade-cloud/`, `docs/features/ade-mcp/`,
 | `apps/desktop/src/renderer/components/chat/**`, Work tab panes (Tools, Git, Files, iOS, App Control, Browser) | `docs/features/chat/README.md` + relevant feature | `ade-perf-work` |
 | `apps/desktop/src/renderer/components/issues/**`, `apps/desktop/src/renderer/lib/issueNavigation.ts`, `apps/desktop/src/shared/issueRefs.ts` (keywords: issue viewer, Issues tool, issue sheet, Linear link, GitHub issue) | `docs/features/issues/README.md` + `docs/features/linear-integration/README.md` | `ade-perf-work` |
 | `apps/desktop/src/renderer/components/personalChats/**` | `docs/features/personal-chats/README.md` + `docs/features/chat/README.md` | `ade-perf-work` |
-| `apps/desktop/src/renderer/components/home/**` | `docs/plans/ade-dev-home.md` (§4 Widget home page) + `docs/features/music/README.md` for the Now Playing widget | — |
+| `apps/desktop/src/renderer/components/home/**` | `docs/features/music/README.md` for the Now Playing widget | — |
 | `apps/desktop/src/renderer/components/music/**` | `docs/features/music/README.md` | — |
-| `apps/desktop/src/renderer/components/browser/**` (the Browser top tab) | `docs/features/chat/README.md` ("The Browser top tab") + `docs/plans/ade-dev-home.md` (§2) | `ade-perf-work` |
+| `apps/desktop/src/renderer/components/browser/**` (the Browser top tab) | `docs/features/chat/README.md` ("The Browser top tab") | `ade-perf-work` |
 | `apps/desktop/src/renderer/components/app/**` (App shell) | `docs/ARCHITECTURE.md` (§7 UI framework) | `ade-perf-boot` |
 | `apps/desktop/src/renderer/components/cloudLane/**`, `apps/desktop/src/renderer/components/adeCloud/**`, `apps/desktop/src/renderer/state/adeCloud*.ts`, `cloudRestingRows.ts`, `cloudSaved*.ts`, `ownComputers.ts`, `crossMachineLanes.ts` (keywords: DAEX Cloud tab, resting lane, saved chat, queued message, offline hidden) | `docs/features/ade-cloud/README.md` + `docs/features/web-client/README.md` + `docs/ARCHITECTURE.md` (§1.1) | `ade-perf-work` |
 | `apps/desktop/src/renderer/components/<area>/**` | `docs/features/<same-area>/README.md` | match by area above |

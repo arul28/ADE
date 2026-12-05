@@ -1,7 +1,13 @@
 import tsParser from "@typescript-eslint/parser";
 import tsPlugin from "@typescript-eslint/eslint-plugin";
 import reactHooks from "eslint-plugin-react-hooks";
-import adeUi, { adeUiBrandRules, adeUiRecommendedRules } from "./eslint-rules/ade-ui.mjs";
+import adeUi, {
+  adeUiBrandRules,
+  adeUiMainWindowsRules,
+  adeUiRecommendedRules,
+  adeUiRendererInvariantRules,
+  adeUiSharedPerfRules,
+} from "./eslint-rules/ade-ui.mjs";
 
 export default [
   {
@@ -182,5 +188,43 @@ export default [
       "ade-ui": adeUi,
     },
     rules: adeUiBrandRules,
+  },
+  {
+    // Renderer invariants converted from agent prose: main-checkout naming
+    // (`laneDisplayName`) and keying hook deps on `pin?.key`. Ratcheted by
+    // lint-baseline.json.
+    files: ["src/renderer/**/*.{ts,tsx}"],
+    ignores: ["src/renderer/**/*.test.{ts,tsx}"],
+    plugins: {
+      "ade-ui": adeUi,
+    },
+    rules: adeUiRendererInvariantRules,
+  },
+  {
+    // Main-process Windows parity invariants converted from windows-quirks.md:
+    // no direct `env.PATH` access and `windowsHide: true` on child_process spawns.
+    // Ratcheted by lint-baseline.json.
+    files: ["src/main/**/*.ts"],
+    ignores: [
+      "src/main/**/*.test.ts",
+      "src/main/services/ai/cliExecutableResolver.ts",
+    ],
+    plugins: {
+      "ade-ui": adeUi,
+    },
+    rules: adeUiMainWindowsRules,
+  },
+  {
+    // Perf invariant converted from windows-quirks.md #12: avoid localeCompare
+    // with an options object (rebuilds Intl.Collator per call). Ratcheted.
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: [
+      "src/**/*.test.{ts,tsx}",
+      "src/shared/formatting.ts",
+    ],
+    plugins: {
+      "ade-ui": adeUi,
+    },
+    rules: adeUiSharedPerfRules,
   },
 ];

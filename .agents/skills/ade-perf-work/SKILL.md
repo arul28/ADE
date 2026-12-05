@@ -29,7 +29,7 @@ NO_DEVTOOLS=1 ADE_MODEL_OVERRIDE=gpt-5-codex \
   node scripts/perf-launch.mjs --tab work --run-id work-ui-audit-<date>-<n>
 ```
 
-Keep the Work audit matrix at `docs/perf/work-tab-action-inventory.md` current.
+Keep Work tab hot paths measured against `docs/perf/macos-baseline.md`.
 Rows start as source inventory. Promote them only when a real UI run, UI-derived
 probe, or focused fixture test covers that exact control/state. Do not describe a
 run as complete while rows are still `source`, `fixture-needed`,

@@ -200,3 +200,120 @@ tester.run("no-legacy-brand-name", rule("no-legacy-brand-name"), {
     { code: "<Banner model={{ id: 'x', tone: 'info', title: 'New in ADE' }} />;", errors: [{ messageId: "legacy" }] },
   ],
 });
+
+tester.run("no-locale-compare-with-options", rule("no-locale-compare-with-options"), {
+  valid: [
+    "a.localeCompare(b);",
+    "a.localeCompare(b, 'en');",
+    "compareTextInsensitive(a, b);",
+  ],
+  invalid: [
+    {
+      code: "a.localeCompare(b, undefined, { sensitivity: 'base' });",
+      errors: [{ messageId: "options" }],
+    },
+    {
+      code: "items.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));",
+      errors: [{ messageId: "options" }],
+    },
+  ],
+});
+
+tester.run("no-primary-lane-copy", rule("no-primary-lane-copy"), {
+  valid: [
+    "<p>Main checkout</p>;",
+    "const kind = 'primary lane';", // not rendered
+    "<div data-testid='primary lane' />;",
+  ],
+  invalid: [
+    { code: "<p>Switch to Primary lane</p>;", errors: [{ messageId: "copy" }] },
+    { code: "<button title='Open primary lane' />;", errors: [{ messageId: "copy" }] },
+    { code: "showToast({ tone: 'info', title: 'Primary lane updated' });", errors: [{ messageId: "copy" }] },
+  ],
+});
+
+tester.run("no-raw-lane-name", rule("no-raw-lane-name"), {
+  valid: [
+    "<span>{laneDisplayName(lane)}</span>;",
+    "<span>{user.name}</span>;",
+    "const raw = lane.name;",
+  ],
+  invalid: [
+    { code: "<span>{lane.name}</span>;", errors: [{ messageId: "raw" }] },
+    { code: "<span>{activeLane.name}</span>;", errors: [{ messageId: "raw" }] },
+    { code: "<>{item.lane?.name}</>;", errors: [{ messageId: "raw" }] },
+  ],
+});
+
+tester.run("no-pin-object-effect-dep", rule("no-pin-object-effect-dep"), {
+  valid: [
+    "useEffect(() => {}, [pin?.key]);",
+    "useCallback(() => {}, [runtimePin?.key]);",
+    "useMemo(() => 1, [other]);",
+  ],
+  invalid: [
+    { code: "useEffect(() => {}, [pin]);", errors: [{ messageId: "pinObj", data: { hook: "useEffect", name: "pin" } }] },
+    { code: "useCallback(() => {}, [a, runtimePin]);", errors: [{ messageId: "pinObj", data: { hook: "useCallback", name: "runtimePin" } }] },
+    { code: "React.useMemo(() => 1, [pin]);", errors: [{ messageId: "pinObj", data: { hook: "useMemo", name: "pin" } }] },
+  ],
+});
+
+tester.run("no-direct-env-path", rule("no-direct-env-path"), {
+  valid: [
+    "getPathEnvValue(process.env);",
+    "setPathEnvValue(env, next);",
+    "const p = obj.PATH;",
+  ],
+  invalid: [
+    { code: "const p = process.env.PATH;", errors: [{ messageId: "direct" }] },
+    { code: "env.PATH = '/usr/bin';", errors: [{ messageId: "direct" }] },
+    { code: "const p = childEnv.PATH;", errors: [{ messageId: "direct" }] },
+  ],
+});
+
+tester.run("no-missing-windows-hide", rule("no-missing-windows-hide"), {
+  valid: [
+    "import { spawn } from 'node:child_process';\nspawn('git', ['status'], { windowsHide: true });",
+    "import { execFileSync } from 'child_process';\nexecFileSync('git', ['status'], { cwd, windowsHide: true });",
+    "import { spawn } from 'node:child_process';\nspawn('git', ['status'], { ...opts });",
+    "spawn('not-imported', ['a'], { cwd });",
+  ],
+  invalid: [
+    {
+      code: "import { spawn } from 'node:child_process';\nspawn('git', ['status'], { cwd });",
+      errors: [{ messageId: "missing", data: { fn: "spawn" } }],
+    },
+    {
+      code: "import { execFile } from 'child_process';\nexecFile('git', ['status']);",
+      errors: [{ messageId: "missing", data: { fn: "execFile" } }],
+    },
+    {
+      code: "import * as cp from 'node:child_process';\ncp.spawnSync('git', ['status'], { encoding: 'utf8' });",
+      errors: [{ messageId: "missing", data: { fn: "spawnSync" } }],
+    },
+  ],
+});
+
+tester.run("no-cross-app-relative-import", rule("no-cross-app-relative-import"), {
+  valid: [
+    "import { isPathInside } from './pathCompare';",
+    "import { BRAND } from '../../../shared/brand';",
+  ],
+  invalid: [
+    {
+      code: "import { x } from '../../../../../ade-cli/src/lib/trustedWindowsTools';",
+      errors: [{ messageId: "crossApp" }],
+    },
+  ],
+});
+
+tester.run("no-handrolled-path-env-key", rule("no-handrolled-path-env-key"), {
+  valid: [
+    "const val = getPathEnvValue(env, 'win32');",
+    "if (k.toLowerCase() === 'home') {}",
+  ],
+  invalid: [
+    { code: "Object.keys(env).find((k) => k.toLowerCase() === 'path');", errors: [{ messageId: "handrolled" }] },
+    { code: "if ('PATH' === key.toUpperCase()) {}", errors: [{ messageId: "handrolled" }] },
+  ],
+});
