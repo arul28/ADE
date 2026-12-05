@@ -33,14 +33,48 @@ function runFixtureCmd(
   return res;
 }
 
-function createThrowawayKeychain(dir: string): string {
+type KeychainFixture = { dir: string; keychainPath?: string };
+type FixtureCmdRunner = typeof runFixtureCmd;
+
+function createThrowawayKeychain(
+  dir: string,
+  onCreated: (keychainPath: string) => void,
+  runCmd: FixtureCmdRunner = runFixtureCmd,
+): string {
   const keychainPath = path.join(dir, "throwaway.keychain-db");
   const password = "daex-throwaway-test-pass";
-  const created = runFixtureCmd("/usr/bin/security", ["create-keychain", "-p", password, keychainPath], { encoding: "utf8" });
+  const created = runCmd("/usr/bin/security", ["create-keychain", "-p", password, keychainPath], { encoding: "utf8" });
   expect(created.status).toBe(0);
-  const unlocked = runFixtureCmd("/usr/bin/security", ["unlock-keychain", "-p", password, keychainPath], { encoding: "utf8" });
+  // Register immediately after creation succeeds so cleanup always runs
+  // `delete-keychain` even if `unlock-keychain` subsequently fails or times out.
+  onCreated(keychainPath);
+  const unlocked = runCmd("/usr/bin/security", ["unlock-keychain", "-p", password, keychainPath], { encoding: "utf8" });
   expect(unlocked.status).toBe(0);
   return keychainPath;
+}
+
+function cleanupKeychainFixtures(
+  fixtures: KeychainFixture[],
+  runCmd: FixtureCmdRunner = runFixtureCmd,
+): void {
+  const cleanupErrors: Error[] = [];
+  for (const fixture of fixtures.splice(0)) {
+    try {
+      if (fixture.keychainPath) {
+        const del = runCmd("/usr/bin/security", ["delete-keychain", fixture.keychainPath], { encoding: "utf8" });
+        if (del.status !== 0) {
+          cleanupErrors.push(
+            new Error(`delete-keychain exited ${del.status}: ${String(del.stderr ?? "").trim()}`),
+          );
+        }
+      }
+    } catch (error) {
+      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      fs.rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  }
+  if (cleanupErrors.length > 0) throw cleanupErrors[0];
 }
 
 function seedItem(keychainPath: string, service: string, account: string, secret: Buffer): void {
@@ -90,35 +124,51 @@ function readItemGStderr(keychainPath: string, service: string, account: string)
 }
 
 describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychain)", () => {
-  const fixtures: Array<{ dir: string; keychainPath?: string }> = [];
+  const fixtures: KeychainFixture[] = [];
 
   afterEach(() => {
-    const cleanupErrors: Error[] = [];
-    for (const fixture of fixtures.splice(0)) {
-      try {
-        if (fixture.keychainPath) {
-          const del = runFixtureCmd("/usr/bin/security", ["delete-keychain", fixture.keychainPath], { encoding: "utf8" });
-          if (del.status !== 0) {
-            cleanupErrors.push(
-              new Error(`delete-keychain exited ${del.status}: ${String(del.stderr ?? "").trim()}`),
-            );
-          }
-        }
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-      } finally {
-        fs.rmSync(fixture.dir, { recursive: true, force: true });
-      }
-    }
-    if (cleanupErrors.length > 0) throw cleanupErrors[0];
+    cleanupKeychainFixtures(fixtures);
+  });
+
+  it("registers created Keychain path before unlock so unlock failure still runs delete-keychain cleanup", () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "daex-kc-cleanup-seam-")));
+    const localFixtures: KeychainFixture[] = [{ dir }];
+    const calls: string[][] = [];
+    const fakeRun = ((_cmd: string, args: string[]) => {
+      calls.push(args);
+      if (args[0] === "create-keychain") return { status: 0, stdout: "", stderr: "" };
+      if (args[0] === "unlock-keychain") throw new Error("unlock-keychain timed out");
+      if (args[0] === "delete-keychain") return { status: 0, stdout: "", stderr: "" };
+      return { status: 1, stdout: "", stderr: "unexpected" };
+    }) as unknown as FixtureCmdRunner;
+
+    expect(() => createThrowawayKeychain(dir, (kc) => { localFixtures[0]!.keychainPath = kc; }, fakeRun))
+      .toThrow("unlock-keychain timed out");
+    expect(localFixtures[0]!.keychainPath).toBe(path.join(dir, "throwaway.keychain-db"));
+
+    cleanupKeychainFixtures(localFixtures, fakeRun);
+    expect(calls.map((a) => a[0])).toEqual(["create-keychain", "unlock-keychain", "delete-keychain"]);
+    expect(fs.existsSync(dir)).toBe(false);
+
+    // Nonzero delete-keychain exit status fails cleanup while still removing the directory.
+    const dir2 = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "daex-kc-cleanup-fail-")));
+    const failFixtures: KeychainFixture[] = [{ dir: dir2, keychainPath: path.join(dir2, "throwaway.keychain-db") }];
+    const failingDelete = ((_cmd: string, args: string[]) => (
+      args[0] === "delete-keychain"
+        ? { status: 50, stdout: "", stderr: "security: delete failed" }
+        : { status: 0, stdout: "", stderr: "" }
+    )) as unknown as FixtureCmdRunner;
+    expect(() => cleanupKeychainFixtures(failFixtures, failingDelete)).toThrow("delete-keychain exited 50");
+    expect(fs.existsSync(dir2)).toBe(false);
   });
 
   it("carries a >12 KB login, repairs a truncated v1 item, preserves working logins, and keeps /usr/bin/security ACL", () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "daex-real-kc-")));
-    const fixture: { dir: string; keychainPath?: string } = { dir };
+    const fixture: KeychainFixture = { dir };
     fixtures.push(fixture);
-    const keychainPath = createThrowawayKeychain(dir);
-    fixture.keychainPath = keychainPath;
+    const keychainPath = createThrowawayKeychain(dir, (kc) => {
+      fixture.keychainPath = kc;
+    });
     const oldHome = path.join(dir, ".ade");
     const newHome = path.join(dir, ".daex");
     const account = claudeKeychainAccountName();

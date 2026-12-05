@@ -8220,6 +8220,91 @@ describe("per-account quota attribution", () => {
         expect(brokenFlag).toBe(false);
         expect(svcH.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
         expect(svcH.getUsageSnapshot().providerStatus?.claude?.state).toBe("ok");
+
+        // I. Ordering 1: Existing non-null failure bound to token A followed by a newer verified
+        // CLI failure on stable stored token B MUST update the bound failed token to B so the
+        // next recheck does NOT mistake B for a replacement and clear `signed_out`.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        mockState.securityExitCode = 44;
+        mockState.securitySecretExitCode = 44;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "failed-token-A", refreshToken: "ref-A", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        vi.stubGlobal("fetch", vi.fn(async () => ({
+          ok: false,
+          status: 401,
+          headers: { get: () => null },
+          json: async () => ({}),
+        })));
+        mockState.ptySpawn.mockReset();
+        mockState.ptySpawn.mockImplementation(() => {
+          throw new Error("Claude CLI sign-in is required.");
+        });
+        const svcI = makeSvc();
+        services.push(svcI);
+        // Bind existing failure to token A first.
+        await svcI.forceRefresh({ allowInteractiveAuth: true });
+        expect(brokenFlag).toBe(true);
+        // Now token B is written to the store (and is also rejected by HTTP 401 + CLI).
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "failed-token-B", refreshToken: "ref-B", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        clearClaudeCredentialCache();
+        await svcI.forceRefresh({ allowInteractiveAuth: true });
+        // Recheck seeing still-rejected token B MUST NOT treat B as a replacement!
+        const restoredAfterB = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
+        expect(restoredAfterB).toEqual([]);
+        expect(brokenFlag).toBe(true);
+        expect(svcI.getUsageSnapshot().accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+
+        // J. Ordering 2: An older in-flight CLI probe for token A that settles AFTER a newer
+        // concurrent failure bound to token B MUST leave token B's binding untouched (deterministic barrier).
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "stale-probe-token-A", refreshToken: "ref-A", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        let releaseStaleProbe!: () => void;
+        let markStaleProbeStarted!: () => void;
+        const staleProbeStarted = new Promise<void>((resolve) => { markStaleProbeStarted = resolve; });
+        mockState.onSecuritySpawn = (argv, finish) => {
+          if (!argv.includes("-w")) {
+            releaseStaleProbe = finish;
+            markStaleProbeStarted();
+            return;
+          }
+          queueMicrotask(finish);
+        };
+        const svcJ = makeSvc();
+        services.push(svcJ);
+        const stalePollA = svcJ.forceRefresh({ allowInteractiveAuth: true });
+        await staleProbeStarted;
+        // While token A's CLI probe is paused, a newer login (token B) arrives, recheck observes B,
+        // and a newer real-chat failure binds token B (bumping runtimeAuthFailureGenerations).
+        mockState.onSecuritySpawn = null;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "newer-failed-token-B", refreshToken: "ref-B", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
+        reportProviderAccountAuthFailure("claude", "work");
+        // Restore token A in the file just before releasing the stale probe so observedToken === tokenBeforeCli,
+        // specifically exercising the authGenBeforeAttempt guard (not credential_changed).
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "stale-probe-token-A", refreshToken: "ref-A", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        releaseStaleProbe();
+        await stalePollA;
+        // Now put newer-failed-token-B back in the store and recheck: because token B's binding was
+        // NOT overwritten by the stale probe for token A, recheck MUST NOT mistake B for a replacement!
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "newer-failed-token-B", refreshToken: "ref-B", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        const falseRestoredAfterStaleProbe = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
+        expect(falseRestoredAfterStaleProbe).toEqual([]);
+        expect(brokenFlag).toBe(true);
       } finally {
         listSpy.mockRestore();
         getSpy.mockRestore();

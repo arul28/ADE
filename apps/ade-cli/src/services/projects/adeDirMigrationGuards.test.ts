@@ -16,6 +16,8 @@ const securityCalls: Array<{ command: string; args: string[] }> = [];
 const written: string[] = [];
 /** Services whose every Keychain call fails (a locked or hung Keychain). */
 const failing = new Set<string>();
+/** Services whose `delete-generic-password` call fails (while reads succeed). */
+const failingDeletes = new Set<string>();
 /** Optional hook to simulate a write that lands corrupted/truncated. */
 let corruptWrittenService: string | null = null;
 /** Optional hook invoked right before a `find-generic-password` read returns (e.g. concurrent sign-in). */
@@ -52,6 +54,7 @@ function fakeKeychainCall(command: string, args: string[], input?: string): { st
   const service = args[args.indexOf("-s") + 1]!;
   if (failing.has(service)) return { status: 36, stdout: "", stderr: "" };
   if (subcommand === "delete-generic-password") {
+    if (failingDeletes.has(service)) return { status: 36, stdout: "", stderr: "" };
     const existed = keychain.delete(service);
     return { status: existed ? 0 : 44, stdout: "", stderr: "" };
   }
@@ -110,6 +113,7 @@ beforeEach(() => {
   securityCalls.length = 0;
   written.length = 0;
   failing.clear();
+  failingDeletes.clear();
   corruptWrittenService = null;
   onReadService = null;
   onWriteService = null;
@@ -358,15 +362,16 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     keychain.set(`${oldName("rollback-fail-log")}-overflow-a`, "staged-a");
     keychain.set(`${oldName("rollback-fail-log")}-overflow-b`, "old-b");
     keychain.set(`${newName("rollback-fail-log")}-overflow-b`, "conflicting-b");
-    // Once overflow-a is staged and conflict on overflow-b triggers rollback, fail rollback's delete of overflow-a.
-    onReadService = (service) => {
-      if (service === `${newName("rollback-fail-log")}-overflow-b`) {
-        failing.add(`${newName("rollback-fail-log")}-overflow-a`);
-        onReadService = null;
-      }
-    };
+    // Fail specifically on `delete-generic-password` so rollback's readRaw succeeds,
+    // confirms exact staged bytes, and actually attempts the delete.
+    failingDeletes.add(`${newName("rollback-fail-log")}-overflow-a`);
     const warn = vi.fn();
     await migrateMachineHomeAtStart({ env: {}, logger: { info: vi.fn(), warn } });
+    expect(
+      securityCalls.some(
+        (c) => c.args[0] === "delete-generic-password" && c.args.includes(`${newName("rollback-fail-log")}-overflow-a`),
+      ),
+    ).toBe(true);
     expect(warn).toHaveBeenCalledWith(
       "daex_dir.claude_keychain_carry_rollback_failed",
       expect.objectContaining({

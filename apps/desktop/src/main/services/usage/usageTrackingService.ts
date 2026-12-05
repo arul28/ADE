@@ -1491,6 +1491,7 @@ async function noteClaudeCliAuthFailure(
   instanceId: string,
   configHome: string | undefined,
   keychainFailed: boolean,
+  authGenBeforeAttempt: number,
   recoveryRevBeforeAttempt: number,
   tokenBeforeCli?: string,
 ): Promise<ClaudeCliAuthFailureOutcome> {
@@ -1509,10 +1510,16 @@ async function noteClaudeCliAuthFailure(
     // leave inconclusive rather than attributing the CLI failure to the wrong token.
     return "credential_changed";
   }
-  runtimeAuthFailureGenerations.set(accountId, (runtimeAuthFailureGenerations.get(accountId) ?? 0) + 1);
-  if (!runtimeAuthFailedTokens.has(accountId) || runtimeAuthFailedTokens.get(accountId) === null) {
-    runtimeAuthFailedTokens.set(accountId, observedToken);
+  // If a newer failure already landed while this CLI attempt/probe was in flight,
+  // leave that newer failure's bound token and generation untouched.
+  if ((runtimeAuthFailureGenerations.get(accountId) ?? 0) !== authGenBeforeAttempt) {
+    return "confirmed_signed_out";
   }
+  // Both failure generation and recovery revision are still current, so bind
+  // this confirmed failure to the verified rejected credential (`observedToken`,
+  // updating e.g. from an earlier token A failure to a newer verified token B failure).
+  runtimeAuthFailureGenerations.set(accountId, authGenBeforeAttempt + 1);
+  runtimeAuthFailedTokens.set(accountId, observedToken);
   noteAccountLogin(accountId, instanceId, "signed_out");
   return "confirmed_signed_out";
 }
@@ -1554,6 +1561,7 @@ async function refreshClaudeLoginInBackground(
         instanceId,
         configHome,
         keychainFailed,
+        authGen,
         recoveryRev,
         failedToken,
       );
@@ -1740,7 +1748,7 @@ async function pollClaudeInstance(
       if (cliResult.windows.length > 0) {
         markLiveLoginWorked(cliAuthGen);
       } else if (cliResult.errorKind === "auth") {
-        const outcome = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed, cliRecoveryRev);
+        const outcome = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed, cliAuthGen, cliRecoveryRev);
         if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
         if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
           return preserveAfterRecovery("cli");
@@ -1873,6 +1881,7 @@ async function pollClaudeInstance(
             instance.id,
             configHome,
             keychainFailed,
+            cliAuthGen,
             cliRecoveryRev,
             creds.accessToken,
           );
@@ -1931,6 +1940,7 @@ async function pollClaudeInstance(
             instance.id,
             configHome,
             keychainFailed,
+            cliAuthGen,
             cliRecoveryRev,
             creds.accessToken,
           );
@@ -1970,6 +1980,7 @@ async function pollClaudeInstance(
           instance.id,
           configHome,
           keychainFailed,
+          cliAuthGen,
           cliRecoveryRev,
           creds.accessToken,
         );
