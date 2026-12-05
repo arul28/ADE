@@ -902,17 +902,26 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   const { remoteMachine, onMachine, runRemote } = crossMachine;
 
   /**
-   * True when `sessionId` is a local background helper chat spawned by this
-   * scout inside the bots scope (`hasRuntimeProject === false`). Scoping to
-   * direct children (`orchestrationParentSessionId === deps.currentSessionId`)
-   * keeps scouts in the shared bots scope isolated from one another's chats.
+   * True when this scout runs in the shared bots scope with no attached
+   * default project (`hasRuntimeProject === false` and no `scoutProject`).
    */
-  const isOwnLocalBotHelper = (sessionId: string): boolean => {
-    if (deps.hasRuntimeProject !== false) return false;
-    const session = typeof deps.sessionService?.get === "function"
-      ? deps.sessionService.get(sessionId)
-      : null;
-    return Boolean(session && session.orchestrationParentSessionId === deps.currentSessionId);
+  const isProjectlessScout = (): boolean => (
+    deps.hasRuntimeProject === false
+    && !(deps.scoutProject?.()?.origin?.trim() || deps.scoutProject?.()?.name?.trim())
+  );
+
+  /**
+   * True when `sessionId` is a local background helper chat spawned by this
+   * scout inside the bots scope (`hasRuntimeProject === false`). Reads
+   * `orchestrationParentSessionId` from `getChatStatus` (managed/persisted chat
+   * summary — native session rows do not store spawn lineage), keeping scouts
+   * in the shared bots scope isolated from one another's chats.
+   */
+  const isOwnLocalBotHelper = async (sessionId: string): Promise<boolean> => {
+    const currentId = deps.currentSessionId?.trim();
+    if (deps.hasRuntimeProject !== false || !currentId) return false;
+    const summary = await deps.getChatStatus(sessionId);
+    return summary?.orchestrationParentSessionId?.trim() === currentId;
   };
 
   /**
@@ -925,7 +934,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     machine: string | undefined,
     project?: string | null,
   ) => (
-    !machine?.trim() && !project?.trim() && isOwnLocalBotHelper(sessionId)
+    !machine?.trim() && !project?.trim() && await isOwnLocalBotHelper(sessionId)
       ? null
       : await remoteMachine(machine, project)
   );
@@ -1148,10 +1157,9 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       project: projectArgSchema,
     }),
     execute: async ({ laneId, includeIdentity, includeArchived, machine, project }) => {
-      const localBotsScopeHelpersOnly = deps.hasRuntimeProject === false
+      const localBotsScopeHelpersOnly = isProjectlessScout()
         && !machine?.trim()
-        && !project?.trim()
-        && !(deps.scoutProject?.()?.origin?.trim() || deps.scoutProject?.()?.name?.trim());
+        && !project?.trim();
       if (!localBotsScopeHelpersOnly) {
         try {
           const target = await remoteMachine(machine, project);
@@ -1183,7 +1191,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       // In the shared bots scope, a projectless scout lists only its own helper
       // chats — never another scout's conversation or helpers.
       const chats = localBotsScopeHelpersOnly
-        ? rawChats.filter((chat) => chat.orchestrationParentSessionId === deps.currentSessionId || isOwnLocalBotHelper(chat.sessionId))
+        ? rawChats.filter((chat) => chat.orchestrationParentSessionId?.trim() === deps.currentSessionId)
         : rawChats;
       const withLifecycle = chats.map((chat) => {
         const lifecycle = readSessionLifecycle(deps, chat.sessionId);
@@ -1310,12 +1318,15 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
         }
         if (size) throw new Error("size is for machine \"cloud\" only.");
         // A read-only background helper (`permissionMode: "plan"`) with no
-        // remote machine or project runs locally on this scout's own workspace
-        // lane — without creating a new git worktree lane and without requiring
-        // a projectless scout to name a repository.
+        // remote machine or project runs locally on a projectless scout's own
+        // workspace lane — without creating a new git worktree lane and without
+        // requiring a projectless scout to name a repository. Project-attached
+        // scouts in the bots scope still route to their attached project so the
+        // helper can read that repository (and `spawnRemoteChat` reuses its
+        // primary lane rather than creating a new worktree).
         const isLocalReadOnlyHelper = permissionMode === "plan" && !machine?.trim() && !project?.trim();
         let executionLaneId: string;
-        if (deps.hasRuntimeProject === false && isLocalReadOnlyHelper) {
+        if (isProjectlessScout() && isLocalReadOnlyHelper) {
           if (laneId?.trim() && laneId.trim() !== deps.defaultLaneId) {
             throw new Error(
               "A read-only background helper for a scout without a project runs on your own workspace lane. "

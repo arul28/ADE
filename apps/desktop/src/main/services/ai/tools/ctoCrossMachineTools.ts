@@ -333,6 +333,23 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
    */
   const spawnRemoteChat = async (target: CtoMachineTarget, args: CtoRemoteChatSpawn) => {
     let remoteLaneId = args.laneId?.trim() || "";
+    if (!remoteLaneId && args.permissionMode === "plan") {
+      try {
+        const lanes = asRemoteLanes(await runRemote(target, {
+          domain: "lane",
+          action: "list",
+          args: { includeArchived: false },
+        }));
+        const primary = lanes.find((lane) => lane.laneType === "primary");
+        if (primary) remoteLaneId = primary.id;
+      } catch (error: unknown) {
+        captureError(error, {
+          tags: { area: "cto.spawn_plan_primary_lane" },
+          fingerprint: ["cto", "spawn_plan_primary_lane_unreadable"],
+          handled: true,
+        });
+      }
+    }
     if (!remoteLaneId) {
       const lane = await runRemote(target, {
         domain: "lane",

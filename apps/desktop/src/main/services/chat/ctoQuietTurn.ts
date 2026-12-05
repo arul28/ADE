@@ -384,12 +384,14 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     return false;
   }
   if (
-    state.silentWake
-    && (
-      event.type === "cto_learned"
-      || event.type === "approval_request"
-      || event.type === "ade_card"
-      || event.type === "error"
+    event.type === "error"
+    || (
+      state.silentWake
+      && (
+        event.type === "cto_learned"
+        || event.type === "approval_request"
+        || event.type === "ade_card"
+      )
     )
   ) {
     state.silentWake = false;
@@ -423,7 +425,7 @@ export function ctoPendingMidTaskReactTarget(
   provider: AgentChatProvider,
 ): string | null {
   let doneCount = 0;
-  const answeredByReplyNow = new Set<string>();
+  const answeredKeys = new Set<string>();
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!;
     if (event.type === "done") {
@@ -438,8 +440,12 @@ export function ctoPendingMidTaskReactTarget(
       }
       continue;
     }
-    if (event.type === "text" && event.phase === "partial_answer" && event.replyTo?.targetKey) {
-      answeredByReplyNow.add(event.replyTo.targetKey);
+    if (event.type === "text" && event.replyTo?.targetKey) {
+      answeredKeys.add(event.replyTo.targetKey);
+      continue;
+    }
+    if (event.type === "user_message_reaction" && event.targetKey && !event.fallback) {
+      answeredKeys.add(event.targetKey);
       continue;
     }
     if (event.type === "user_message" && ctoTurnReadsPersonMessage(event, provider)) {
@@ -448,7 +454,7 @@ export function ctoPendingMidTaskReactTarget(
         || (Boolean(event.steerId) && event.deliveryState === "accepted");
       if (!isMidTaskSteer) return null;
       const key = userMessageReactionKey(event);
-      return key && !answeredByReplyNow.has(key) ? key : null;
+      return key && !answeredKeys.has(key) ? key : null;
     }
   }
   return null;

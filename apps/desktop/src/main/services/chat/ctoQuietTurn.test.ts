@@ -291,6 +291,14 @@ describe("stepCtoQuietTurn", () => {
     expect(stagedNotStarted.silentWake).toBe(false);
     startCtoQuietTurn(stagedNotStarted);
     expect(stagedNotStarted.silentWake).toBe(true);
+
+    // An error before the staged wake starts clears silentWakePending so the
+    // next person turn is never silently suppressed.
+    const failedStaged = newCtoQuietTurnState();
+    failedStaged.silentWakePending = true;
+    expect(stepCtoQuietTurn(failedStaged, { type: "error", message: "dispatch failed", turnId: "t-err" }, "claude")).toBe(false);
+    expect(failedStaged.silentWakePending).toBe(false);
+    expect(failedStaged.silentWake).toBe(false);
   });
 
   it("recovers a mid-task steer target for react on the immediately following turn, and refuses after wakes or stale turns", () => {
@@ -324,13 +332,33 @@ describe("stepCtoQuietTurn", () => {
       { type: "subagent_result", taskId: "sub-1", status: "completed", summary: "Done", turnId: "t-2" },
     ], "claude")).toBeNull();
 
-    // Refuses if the mid-task steer was already answered via replyNow, or a second turn ended.
+    // Refuses if the mid-task steer was already answered via replyNow, a linked final reply,
+    // a prior reaction, or if a second turn ended.
     expect(ctoPendingMidTaskReactTarget([
       person("m-1", { text: "Check PR #12" }),
       midTaskSteer,
       { type: "text", text: "Got it.", phase: "partial_answer", replyTo: { targetKey: "steer:s-mid", preview: "Just thumbs up" }, turnId: "t-1" },
       done("t-1"),
     ], "claude")).toBeNull();
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      { type: "text", text: "Will do.", replyTo: { targetKey: "steer:s-mid", preview: "Just thumbs up" }, turnId: "t-1" },
+      done("t-1"),
+    ], "claude")).toBeNull();
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      { type: "user_message_reaction", targetKey: "steer:s-mid", emoji: "👍", turnId: "t-1" },
+      done("t-1"),
+    ], "claude")).toBeNull();
+    // A host-synthesized fallback reaction on Turn 1's `done` does NOT block Turn 2's real `react`.
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      { type: "user_message_reaction", targetKey: "steer:s-mid", emoji: "👍", fallback: true, turnId: "t-1" },
+      done("t-1"),
+    ], "claude")).toBe("steer:s-mid");
     expect(ctoPendingMidTaskReactTarget([
       person("m-1", { text: "Check PR #12" }),
       midTaskSteer,

@@ -29099,6 +29099,7 @@ export function createAgentChatService(args: {
             type: "user_message_reaction",
             targetKey: fallback.targetKey,
             emoji: fallback.emoji,
+            fallback: true,
             ...(decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
           }, options);
         } else {

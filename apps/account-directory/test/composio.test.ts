@@ -455,12 +455,14 @@ describe("Composio connections security and MCP gateway contract", () => {
       { id: "gmail_gold-pine", hint: "solo@gmail.com" },
     ]);
 
-    // Single-account response where `accounts[0]` omits `user_info` and the email lives on `current_user_info`.
+    // Single-account response where `accounts[0]` omits `user_info`, email lives on
+    // `current_user_info`, and duplicate IDs across fields deduplicate cleanly.
     expect(searchedAccounts([{
       toolkit: "gmail",
       current_user_info: { email: "fallback@gmail.com" },
       connected_account_id: "ca_fallback",
-      accounts: [{ id: "gmail_silver-oak" }],
+      connection_details: { connected_account_id: "ca_fallback", word_id: "gmail_silver-oak" },
+      accounts: [{ id: "gmail_silver-oak", connected_account_id: "ca_fallback" }],
     }])).toEqual([
       { id: "gmail_silver-oak", hint: "fallback@gmail.com" },
       { id: "ca_fallback", hint: "fallback@gmail.com" },

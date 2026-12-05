@@ -232,7 +232,12 @@ function nonEmptyId(value: unknown): string | null {
  */
 export function searchedAccounts(connectionStatuses: unknown): ComposioAccountStatus[] {
   if (!Array.isArray(connectionStatuses)) return [];
-  const out: ComposioAccountStatus[] = [];
+  const byId = new Map<string, string | null>();
+  const push = (id: string, hint: string | null) => {
+    const existing = byId.get(id);
+    if (existing !== undefined && (existing !== null || hint === null)) return;
+    byId.set(id, hint);
+  };
   for (const rawStatus of connectionStatuses) {
     const status = asRecord(rawStatus);
     if (!status) continue;
@@ -257,17 +262,11 @@ export function searchedAccounts(connectionStatuses: unknown): ComposioAccountSt
           asRecord(account.user_info),
           single ? statusUserInfo : null,
         );
-        out.push({ id: primaryId, hint });
+        push(primaryId, hint);
         const altId = nonEmptyId(account.connected_account_id);
-        if (altId && altId !== primaryId && hint) {
-          out.push({ id: altId, hint });
-        }
+        if (altId && hint) push(altId, hint);
         if (single && hint) {
-          for (const extraId of statusIds) {
-            if (extraId !== primaryId && extraId !== altId) {
-              out.push({ id: extraId, hint });
-            }
-          }
+          for (const extraId of statusIds) push(extraId, hint);
         }
       }
       continue;
@@ -277,15 +276,10 @@ export function searchedAccounts(connectionStatuses: unknown): ComposioAccountSt
     // `current_user_info` + `connected_account_id` / `connection_details`.
     const hint = accountHintFrom(statusUserInfo, details);
     if (hint && statusIds.length > 0) {
-      const seen = new Set<string>();
-      for (const id of statusIds) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        out.push({ id, hint });
-      }
+      for (const id of statusIds) push(id, hint);
     }
   }
-  return out;
+  return Array.from(byId, ([id, hint]) => ({ id, hint }));
 }
 
 /** One tool search takes this many queries. */

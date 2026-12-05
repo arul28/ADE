@@ -1950,6 +1950,8 @@ export type AgentChatEvent =
       type: "user_message_reaction";
       targetKey: string;
       emoji: CtoReactionEmoji;
+      /** True when DAEX synthesized this reaction as a silent-turn fallback on `done`. */
+      fallback?: true;
       turnId?: string;
     }
   | {
