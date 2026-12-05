@@ -344,10 +344,10 @@ function instanceRow(
       note: own?.note ?? null,
     });
   }
-  const missingGap = anyBroken
+  const rowGap = anyBroken
     ? gap("ended", "Needs a new sign-in", null, null, "with an old sign-in")
-    : gap("none", "Not signed in");
-  return { computer, held: [...held.values()], gap: held.size ? null : missingGap, lastKnown: false };
+    : held.size ? null : gap("none", "Not signed in");
+  return { computer, held: [...held.values()], gap: rowGap, lastKnown: false };
 }
 
 function askedRow(
@@ -439,7 +439,10 @@ function withLive(row: ComputerRow, provider: ProviderLoginProvider, live: LiveS
         ...(row.lastKnown ? cameBy(null) : null),
       }))
     : [{ ...(named ?? unnamed), kind: "account" as const, group: null, keys: [], ...cameBy(null), note: null }];
-  return { ...row, held, gap: null, lastKnown: false };
+  // Multi-account providers can have a broken account alongside a working one
+  // on this computer; keep the broken-account gap visible instead of clearing it.
+  const nextGap = isProviderInstanceProvider(provider) && row.gap?.kind === "ended" ? row.gap : null;
+  return { ...row, held, gap: nextGap, lastKnown: false };
 }
 
 /** What one computer has. `live`: what the provider itself says there. */
@@ -585,11 +588,13 @@ export function countedAccounts(accounts: readonly ProviderAccount[]): ProviderA
 export function providerWhere({ accounts, passPlaces, gaps }: ProviderAccounts, listed: readonly SignInComputer[]): ProviderWhere {
   const found = new Map<string, SignInComputer>();
   for (const { computer } of [...accounts.flatMap((account) => account.places), ...passPlaces]) found.set(computer.id, computer);
+  const hasWorkingOn = new Set(found.keys());
   return {
     accounts: countedAccounts(accounts).length,
     // The same order on every card.
     computers: [...listed.filter((computer) => found.delete(computer.id)), ...found.values()],
-    ended: gaps.some((entry) => entry.kind === "ended"),
+    ended: gaps.some((entry) => entry.kind === "ended"
+      && entry.computers.some(({ computer }) => computer.kind === "this" && !hasWorkingOn.has(computer.id))),
     checking: gaps.some((entry) => entry.kind === "checking"),
     unsure: gaps.some((entry) => entry.kind === "unsure"
       && entry.computers.some(({ computer }) => computer.kind === "own")),

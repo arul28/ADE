@@ -99,6 +99,7 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
       },
     }), "utf8");
     const longOverflow = Buffer.from(`overflow-chunk-café\n-${"C".repeat(5000)}`, "utf8");
+    const asciiHexOverflow = Buffer.from("deadbeef", "utf8");
     const repairLogin = Buffer.from(JSON.stringify({
       claudeAiOauth: { accessToken: `sk-ant-oat01-${"R".repeat(6000)}`, refreshToken: "ref-repair" },
     }), "utf8");
@@ -112,6 +113,7 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
 
     seedItem(keychainPath, oldSvc("long-fresh"), account, longLogin);
     seedItem(keychainPath, `${oldSvc("long-fresh")}-overflow-a`, account, longOverflow);
+    seedItem(keychainPath, `${oldSvc("long-fresh")}-overflow-b`, account, asciiHexOverflow);
 
     seedItem(keychainPath, oldSvc("truncated-repair"), account, repairLogin);
     seedItem(keychainPath, newSvc("truncated-repair"), account, truncated);
@@ -132,6 +134,9 @@ describe.skipIf(!isMac)("carryClaudeKeychainLogins (real throwaway macOS Keychai
     expect(carriedOverflow).not.toBeNull();
     const overflowHex = carriedOverflow!.toString("utf8").trim();
     expect(Buffer.from(overflowHex, "hex").toString("utf8")).toBe(longOverflow.toString("utf8"));
+
+    const carriedHexTextOverflow = readItem(keychainPath, `${newSvc("long-fresh")}-overflow-b`, account);
+    expect(carriedHexTextOverflow?.toString("utf8").trim()).toBe("deadbeef");
 
     const repairedMain = readItem(keychainPath, newSvc("truncated-repair"), account);
     expect(repairedMain).not.toBeNull();

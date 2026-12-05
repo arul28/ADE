@@ -16,7 +16,7 @@ import type { ProviderInstance, ProviderLoginStatus } from "../../../../../share
 import type { UsageSnapshot } from "../../../../../shared/types";
 import { ProviderAccountsPanel } from "./ProviderAccountsPanel";
 import { claudeLoginEndText } from "./AccountCard";
-import { providerAccounts, type ComputerRead, type SignInComputer } from "../computers/computerSignInsModel";
+import { providerAccounts, providerWhere, type ComputerRead, type SignInComputer } from "../computers/computerSignInsModel";
 import { accountBalanceIssueRoute } from "../../../app/AccountBalanceIndicator";
 import { SettingsMachineScopeProvider, settingsMachineScope } from "../../SettingsMachineScope";
 
@@ -883,5 +883,76 @@ describe("ProviderAccountsPanel", () => {
         computers: [expect.objectContaining({ computer: macbook })],
       }),
     ]);
+  });
+
+  it("keeps Needs a new sign-in visible when a computer has both a working account and a broken one, without stripping it from providerWhere", () => {
+    const macbook: SignInComputer = {
+      id: "local",
+      kind: "this",
+      name: "MacBook Pro",
+      online: true,
+      lastSeenAt: null,
+      machineKey: "mbp",
+      platform: "mac",
+    };
+    const studio: SignInComputer = {
+      id: "studio",
+      kind: "own",
+      name: "Mac Studio",
+      online: true,
+      lastSeenAt: null,
+      machineKey: "ms",
+      platform: "mac",
+    };
+    const emptyStatus = {
+      thisComputer: { capture: "on" as const, reason: null, message: null, label: null, cloudComputer: false, lastPassAt: null },
+      cloud: { enabled: false, inUse: {}, claude: { smartBalance: false } },
+      providers: [],
+      signIns: [],
+      applied: null,
+      claudePasses: [],
+      offHere: [],
+      codexAccounts: [],
+    };
+    const reads = new Map<string, ComputerRead>([
+      ["local", {
+        state: "ok",
+        status: emptyStatus,
+        instances: [
+          instance({ id: "claude", isDefault: true, signedIn: true, account: { email: "working@example.com" } }),
+          instance({ id: "work", signedIn: false, loginBroken: true, account: { email: "broken@example.com" } }),
+        ],
+      }],
+      ["studio", {
+        state: "ok",
+        status: emptyStatus,
+        instances: [
+          instance({ id: "work", signedIn: true, account: { email: "broken@example.com" } }),
+        ],
+      }],
+    ]);
+
+    const result = providerAccounts({
+      provider: "claude",
+      computers: [macbook, studio],
+      reads,
+      account: null,
+      names: () => "Mac Studio",
+      now: Date.now(),
+      live: { signedIn: true, account: "working@example.com" },
+    });
+
+    expect(result.accounts.find((entry) => entry.title === "working@example.com")?.places.map((p) => p.computer.id)).toEqual(["local"]);
+    expect(result.accounts.find((entry) => entry.title === "broken@example.com")?.places.map((p) => p.computer.id)).toEqual(["studio"]);
+    expect(result.gaps).toEqual([
+      expect.objectContaining({
+        kind: "ended",
+        label: "Needs a new sign-in",
+        computers: [expect.objectContaining({ computer: macbook })],
+      }),
+    ]);
+    const where = providerWhere(result, [macbook, studio]);
+    expect(where.ended).toBe(false);
+    expect(where.computers.map((c) => c.id)).toEqual(["local", "studio"]);
   });
 });

@@ -7424,6 +7424,82 @@ describe("per-account quota attribution", () => {
     vi.unstubAllEnvs();
   });
 
+  it("keeps signed_out across usage polls with a locally readable but revoked token until a live poll succeeds", async () => {
+    vi.stubEnv("ADE_USAGE_FORCE_POLL", "1");
+    writeClaudeAccount(workHome, "work@example.com");
+    const credentials = (token: string) => ({
+      claudeAiOauth: {
+        accessToken: token,
+        expiresAt: Date.now() + 60 * 60_000,
+      },
+    });
+    writeJson(path.join(workHome, ".credentials.json"), credentials("revoked"));
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: { headers: Record<string, string> }) => {
+      const token = init.headers.Authorization.replace("Bearer ", "");
+      sent.push(token);
+      return token === "revoked"
+        ? { ok: false, status: 401, headers: { get: () => null }, json: async () => ({}) }
+        : { ok: true, status: 200, headers: { get: () => null }, json: async () => claudeUsageBody(35) };
+    }));
+    mockState.ptySpawn.mockImplementation(() => {
+      throw new Error("claude is not installed");
+    });
+
+    const work: ProviderInstance = {
+      ...workInstance(),
+      provider: "claude",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      signedIn: true,
+      account: { email: "work@example.com" },
+    };
+    const service = createUsageTrackingService({
+      logger: logger as never,
+      dependencies: {
+        pollCodexUsage: vi.fn(async () => ({ windows: [] as never[], errors: [] as never[] })),
+        scanClaudeLogs: vi.fn(async () => [] as never[]),
+        scanCodexLogs: vi.fn(async () => [] as never[]),
+        scanCursorLogs: vi.fn(async () => [] as never[]),
+        scanCursorAgentLogs: vi.fn(async () => [] as never[]),
+        scanOpenClawLogs: vi.fn(async () => [] as never[]),
+        scanOpenCodeLogs: vi.fn(async () => [] as never[]),
+        scanDroidLogs: vi.fn(async () => [] as never[]),
+        scanCopilotLogs: vi.fn(async () => [] as never[]),
+        scanGeminiLogs: vi.fn(async () => [] as never[]),
+        listProviderInstances: (provider) => (provider === "claude" ? [work] : []),
+        providerInstanceStore: {
+          getProviderSettings: (provider: string) => ({
+            smartBalance: provider === "claude",
+            autoStartWindows: false,
+          }),
+          list: (provider?: string) => (provider === "claude" ? [work] : []),
+        },
+        pollClaudeUsage: (ctx) => _testing.pollClaudeUsage(logger as never, ctx, [work]),
+      },
+    });
+    try {
+      reportProviderAccountAuthFailure("claude", "work");
+      await service.forceRefresh({ allowInteractiveAuth: false });
+
+      // Local credentials read returned "ok" and HTTP returned 401 — signed_out MUST persist.
+      let snap = service.getUsageSnapshot();
+      expect(sent).toEqual(["revoked"]);
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
+
+      // Once a fresh valid token returns HTTP 200 with windows, signed_out clears to "ok".
+      writeJson(path.join(workHome, ".credentials.json"), credentials("renewed"));
+      await service.forceRefresh({ allowInteractiveAuth: false });
+      snap = service.getUsageSnapshot();
+      expect(sent).toEqual(["revoked", "renewed"]);
+      expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("ok");
+      expect(snap.windows.find((w) => w.accountId === "claude:work" && w.windowType === "five_hour")?.percentUsed).toBe(35);
+    } finally {
+      _testing.resetAccountRateLimitsForTest();
+      service.dispose();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps a signed-in account's last windows when a background pass cannot read its login", async () => {
     // The work account is signed in (`.claude.json`), but on macOS its login
     // lives only in a Keychain item a background poll must not open. Erasing

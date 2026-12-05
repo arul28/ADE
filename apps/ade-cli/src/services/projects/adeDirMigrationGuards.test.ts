@@ -18,43 +18,55 @@ const written: string[] = [];
 const failing = new Set<string>();
 /** Optional hook to simulate a write that lands corrupted/truncated. */
 let corruptWrittenService: string | null = null;
+/** Optional hook invoked right before a `find-generic-password` read returns (e.g. concurrent sign-in). */
+let onReadService: ((service: string) => void) | null = null;
 
-function fakeKeychainCall(command: string, args: string[], input?: string): { status: number; stdout: string } {
+function formatSecurityGStderr(value: string): string {
+  const raw = Buffer.from(value, "utf8");
+  const needsHex = raw.some((b) => b < 0x20 || b >= 0x7f || b === 0x22 || b === 0x5c);
+  return needsHex ? `password: 0x${raw.toString("hex").toUpperCase()}  "..."\n` : `password: "${value}"\n`;
+}
+
+function fakeKeychainCall(command: string, args: string[], input?: string): { status: number; stdout: string; stderr: string } {
   securityCalls.push({ command, args });
   if (command === "/usr/bin/osascript") {
     const payload = JSON.parse(String(input ?? "{}")) as { service?: string; account?: string; secretBase64?: string };
     if (!payload.service || !payload.account || typeof payload.secretBase64 !== "string") {
-      return { status: 1, stdout: "" };
+      return { status: 1, stdout: "", stderr: "" };
     }
-    if (failing.has(payload.service)) return { status: 5, stdout: "" };
-    if (keychain.has(payload.service)) return { status: 5, stdout: "" };
+    if (failing.has(payload.service)) return { status: 5, stdout: "", stderr: "" };
+    if (keychain.has(payload.service)) return { status: 5, stdout: "", stderr: "" };
     const decoded = Buffer.from(payload.secretBase64, "base64").toString("utf8");
     keychain.set(
       payload.service,
       corruptWrittenService === payload.service ? decoded.slice(0, 24) : decoded,
     );
     written.push(payload.service);
-    return { status: 0, stdout: "" };
+    return { status: 0, stdout: "", stderr: "" };
   }
   const subcommand = args[0];
   const service = args[args.indexOf("-s") + 1]!;
-  if (failing.has(service)) return { status: 36, stdout: "" };
+  if (failing.has(service)) return { status: 36, stdout: "", stderr: "" };
   if (subcommand === "delete-generic-password") {
     const existed = keychain.delete(service);
-    return { status: existed ? 0 : 44, stdout: "" };
+    return { status: existed ? 0 : 44, stdout: "", stderr: "" };
   }
+  onReadService?.(service);
   const value = keychain.get(service);
-  if (value === undefined) return { status: 44, stdout: "" };
+  if (value === undefined) return { status: 44, stdout: "", stderr: "" };
+  if (args.includes("-g")) {
+    return { status: 0, stdout: "keychain: \"login.keychain-db\"\n", stderr: formatSecurityGStderr(value) };
+  }
   const raw = Buffer.from(value, "utf8");
   const needsHex = raw.some((b) => b < 0x20 || b >= 0x7f);
-  return { status: 0, stdout: args.includes("-w") ? `${needsHex ? raw.toString("hex") : value}\n` : "" };
+  return { status: 0, stdout: args.includes("-w") ? `${needsHex ? raw.toString("hex") : value}\n` : "", stderr: "" };
 }
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const spawnSync = ((command: string, args: string[], options?: { input?: string }) =>
     command === "/usr/bin/security" || command === "/usr/bin/osascript"
-      ? { ...fakeKeychainCall(command, args, options?.input), stderr: "", pid: 0, output: [], signal: null }
+      ? { ...fakeKeychainCall(command, args, options?.input), pid: 0, output: [], signal: null }
       : actual.spawnSync(command, args, options as never)) as typeof actual.spawnSync;
   return { ...actual, default: { ...actual, spawnSync }, spawnSync };
 });
@@ -94,6 +106,7 @@ beforeEach(() => {
   written.length = 0;
   failing.clear();
   corruptWrittenService = null;
+  onReadService = null;
   forgetResolvedAdeDirs();
 });
 
@@ -125,16 +138,36 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
     expect(securityCalls).toEqual([]);
   });
 
-  it("copies a login's overflow items before the main item that points at them", async () => {
+  it("copies a login's overflow items (including UTF-8 and ASCII hex text) before the main item that points at them", async () => {
     movedHome(["org"]);
     keychain.set(oldName("org"), login("org"));
     keychain.set(`${oldName("org")}-overflow-a`, "sealed-part-café\nline2");
+    keychain.set(`${oldName("org")}-overflow-b`, "deadbeef");
 
     await start();
 
-    expect(written).toEqual([`${newName("org")}-overflow-a`, newName("org")]);
+    expect(written).toEqual([`${newName("org")}-overflow-a`, `${newName("org")}-overflow-b`, newName("org")]);
     expect(keychain.get(`${newName("org")}-overflow-a`)).toBe("sealed-part-café\nline2");
+    expect(keychain.get(`${newName("org")}-overflow-b`)).toBe("deadbeef");
     expect(keychain.get(newName("org"))).toBe(login("org"));
+  });
+
+  it("aborts replacing a broken item if a concurrent sign-in updates it before delete", async () => {
+    movedHome(["race"]);
+    keychain.set(oldName("race"), login("old"));
+    keychain.set(newName("race"), '{"claudeAiOauth":{"accessToken":"truncated');
+    let readsOfNew = 0;
+    onReadService = (service) => {
+      if (service !== newName("race")) return;
+      readsOfNew += 1;
+      // On the pre-delete re-read, simulate a fresh sign-in landing concurrently.
+      if (readsOfNew === 2) keychain.set(newName("race"), login("fresh-concurrent"));
+    };
+
+    await start();
+
+    expect(keychain.get(newName("race"))).toBe(login("fresh-concurrent"));
+    expect(written).toEqual([]);
   });
 
   it("tries again at the next start when the Keychain did not answer", async () => {

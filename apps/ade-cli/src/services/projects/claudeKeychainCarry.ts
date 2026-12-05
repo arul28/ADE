@@ -141,8 +141,9 @@ export type ClaudeKeychainCarryOptions = {
 };
 
 /**
- * Keychain operations for one run. `read` returns the item's raw `-w` bytes
- * (empty Buffer if the item exists with empty value) or null for no such item;
+ * Keychain operations for one run. `read` returns `-w` bytes for JSON items;
+ * `readRaw` returns exact item bytes from `security -g` (unambiguous for raw
+ * non-JSON overflow slices, including ASCII hex text like `"deadbeef"`).
  * `remove` deletes an item if present; `write` writes an item of arbitrary
  * length without placing secrets on any command line. Any error throws
  * {@link KeychainDidNotAnswer}.
@@ -160,13 +161,20 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     if (result.status === NOT_FOUND_EXIT) return null;
     throw new KeychainDidNotAnswer();
   };
+  const readRaw = (service: string, account: string): Buffer | null => {
+    const result = call(SECURITY, ["find-generic-password", "-a", account, "-s", service, "-g", ...kcArgs]);
+    if (result.status === NOT_FOUND_EXIT) return null;
+    if (result.status !== 0) throw new KeychainDidNotAnswer();
+    const parsed = parseSecurityGenericPasswordStderr(result.stderr ? Buffer.from(result.stderr) : Buffer.alloc(0));
+    if (parsed === null) throw new KeychainDidNotAnswer();
+    return parsed;
+  };
   const remove = (service: string, account: string): void => {
     const result = call(SECURITY, ["delete-generic-password", "-a", account, "-s", service, ...kcArgs]);
     if (result.status === 0 || result.status === NOT_FOUND_EXIT) return;
     throw new KeychainDidNotAnswer();
   };
-  const write = (service: string, account: string, secret: Buffer, options: { replace?: boolean } = {}): void => {
-    if (options.replace) remove(service, account);
+  const add = (service: string, account: string, secret: Buffer): void => {
     const payload = JSON.stringify({
       service,
       account,
@@ -176,40 +184,78 @@ function keychainForRun(deadline: number, keychainPath?: string) {
     const result = call(OSASCRIPT, ["-l", "JavaScript", "-e", JXA_ADD_KEYCHAIN_ITEM], payload);
     if (result.status !== 0) throw new KeychainDidNotAnswer();
   };
-  const writeAndVerifyJson = (service: string, account: string, secret: Buffer, options: { replace?: boolean } = {}): void => {
-    write(service, account, secret, options);
+  const writeAndVerifyJson = (
+    service: string,
+    account: string,
+    secret: Buffer,
+    options: { replace?: boolean; expectedBrokenRaw?: Buffer } = {},
+  ): boolean => {
+    if (options.replace) {
+      // Re-verify immediately before deleting so a concurrent sign-in under
+      // the new name is never removed. (macOS legacy Keychain items created by
+      // v1 `security -i` trust only `/usr/bin/security` in their ACL, so
+      // `SecItemUpdate` from JXA cannot overwrite them non-interactively.)
+      const currentRaw = read(service, account);
+      if (currentRaw !== null) {
+        if (options.expectedBrokenRaw && Buffer.compare(currentRaw, options.expectedBrokenRaw) !== 0) return false;
+        if (decodeKeychainSecret(currentRaw) !== null) return false;
+        remove(service, account);
+      }
+    }
+    add(service, account, secret);
     const verifyRaw = read(service, account);
     const verifyDecoded = verifyRaw ? decodeKeychainSecret(verifyRaw) : null;
     if (!verifyDecoded || Buffer.compare(verifyDecoded, secret) !== 0) {
       throw new KeychainDidNotAnswer();
     }
+    return true;
   };
-  const writeAndVerifyRaw = (service: string, account: string, secret: Buffer, options: { replace?: boolean } = {}): void => {
-    write(service, account, secret, options);
-    const verifyRaw = read(service, account);
-    if (verifyRaw === null || Buffer.compare(decodeKeychainRawBytes(verifyRaw), secret) !== 0) {
+  const writeAndVerifyRaw = (
+    service: string,
+    account: string,
+    secret: Buffer,
+    options: { replace?: boolean; expectedRaw?: Buffer } = {},
+  ): boolean => {
+    if (options.replace) {
+      const currentRaw = readRaw(service, account);
+      if (currentRaw !== null) {
+        if (options.expectedRaw && Buffer.compare(currentRaw, options.expectedRaw) !== 0) return false;
+        remove(service, account);
+      }
+    }
+    add(service, account, secret);
+    const verifyRaw = readRaw(service, account);
+    if (verifyRaw === null || Buffer.compare(verifyRaw, secret) !== 0) {
       throw new KeychainDidNotAnswer();
     }
+    return true;
   };
-  return { read, remove, write, writeAndVerifyJson, writeAndVerifyRaw };
+  return { read, readRaw, remove, writeAndVerifyJson, writeAndVerifyRaw };
 }
 
 /**
- * Decodes raw bytes printed by `security find-generic-password -w` for
- * non-JSON items (such as Claude Code overflow slices). `security -w` prints
- * UTF-8 text verbatim when all bytes are printable ASCII, and prints even-length
- * hex whenever the stored bytes contain control characters or non-ASCII bytes.
+ * Parses the `password:` line emitted on stderr by
+ * `security find-generic-password -g`. macOS prints `password: 0x<hex>  "..."`
+ * whenever the stored bytes contain non-ASCII, control characters, quotes, or
+ * backslashes, and `password: "<ascii>"` for plain printable ASCII — removing
+ * the hex-vs-ASCII ambiguity of `security -w`.
  */
-function decodeKeychainRawBytes(raw: Buffer): Buffer {
-  const text = raw.toString("utf8").replace(/\r?\n$/, "");
-  if (text.length > 0 && text.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(text)) {
-    const decoded = Buffer.from(text, "hex");
-    for (let i = 0; i < decoded.length; i += 1) {
-      const b = decoded[i]!;
-      if (b < 0x20 || b >= 0x7f) return decoded;
+export function parseSecurityGenericPasswordStderr(stderr: Buffer): Buffer | null {
+  const lines = stderr.toString("utf8").split(/\r?\n/);
+  for (const line of lines) {
+    if (!line.startsWith("password: ")) continue;
+    const value = line.slice("password: ".length);
+    if (value.startsWith("0x")) {
+      const match = /^0x([0-9a-fA-F]*)(?:\s|$)/.exec(value);
+      if (!match || match[1]!.length % 2 !== 0) return null;
+      return Buffer.from(match[1]!, "hex");
     }
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      return Buffer.from(value.slice(1, -1), "utf8");
+    }
+    return null;
   }
-  return Buffer.from(text, "utf8");
+  return null;
 }
 
 function copyOverflowSlots(
@@ -220,14 +266,17 @@ function copyOverflowSlots(
 ): boolean {
   let wroteAny = false;
   for (const slot of OVERFLOW_SLOTS) {
-    const oldOverflow = keychain.read(`${oldService}-overflow-${slot}`, account);
-    if (!oldOverflow) continue;
-    const expected = decodeKeychainRawBytes(oldOverflow);
+    const expected = keychain.readRaw(`${oldService}-overflow-${slot}`, account);
+    if (expected === null) continue;
     const to = `${newService}-overflow-${slot}`;
-    const existingOverflow = keychain.read(to, account);
-    if (existingOverflow !== null && Buffer.compare(decodeKeychainRawBytes(existingOverflow), expected) === 0) continue;
-    keychain.writeAndVerifyRaw(to, account, expected, { replace: existingOverflow !== null });
-    wroteAny = true;
+    const existingOverflow = keychain.readRaw(to, account);
+    if (existingOverflow !== null && Buffer.compare(existingOverflow, expected) === 0) continue;
+    if (keychain.writeAndVerifyRaw(to, account, expected, {
+      replace: existingOverflow !== null,
+      ...(existingOverflow !== null ? { expectedRaw: existingOverflow } : {}),
+    })) {
+      wroteAny = true;
+    }
   }
   return wroteAny;
 }
@@ -301,9 +350,14 @@ export function carryClaudeKeychainLogins(
       // items first so a reader never sees a pointer with missing parts.
       const replacingBroken = existingNewRaw !== null;
       copyOverflowSlots(keychain, oldService, newService, account);
-      keychain.writeAndVerifyJson(newService, account, oldSecret, { replace: replacingBroken });
-      result.carried += 1;
-      if (replacingBroken) result.repaired += 1;
+      const wrote = keychain.writeAndVerifyJson(newService, account, oldSecret, {
+        replace: replacingBroken,
+        ...(existingNewRaw !== null ? { expectedBrokenRaw: existingNewRaw } : {}),
+      });
+      if (wrote) {
+        result.carried += 1;
+        if (replacingBroken) result.repaired += 1;
+      }
     }
   } catch (error) {
     if (!(error instanceof KeychainDidNotAnswer)) throw error;
