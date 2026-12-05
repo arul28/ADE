@@ -17,6 +17,7 @@ import { isTailnetHostname } from "./tailnet";
 import { displayLegacyDefaultName } from "./legacyDefaultNames";
 import { appPackageChannelDisplayName, packageChannelNameSuffix } from "./packageChannel";
 import { BRAND } from "./brand";
+import { ConditionalEtagCache, jwtSubjectScope, type ConditionalEtagLookup } from "./conditionalEtagCache";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_MACHINES = 500;
@@ -776,6 +777,40 @@ export function createAccountDirectoryCorrelationId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function cloneMachinesResult(result: AdeAccountMachinesResult): AdeAccountMachinesResult {
+  return {
+    ...result,
+    machines: [...result.machines],
+    ...(result.forgotten ? { forgotten: [...result.forgotten] } : {}),
+    ...(result.removed ? { removed: [...result.removed] } : {}),
+    ...(result.wipes ? { wipes: [...result.wipes] } : {}),
+  };
+}
+
+const accountMachinesEtagCache = new ConditionalEtagCache<AdeAccountMachinesResult>({
+  maxEntries: 32,
+  clone: cloneMachinesResult,
+});
+
+/** Drop cached conditional `/account/machines` responses (call on sign-out or account switch). */
+export function clearAccountDirectoryEtagCache(): void {
+  accountMachinesEtagCache.clear();
+}
+
+/** Parse a verified `/account/machines` (or `/cloud/bootstrap.machines`) payload into a result. */
+export function parseAccountMachinesResultPayload(payload: unknown): AdeAccountMachinesResult {
+  const wipes = parseAccountMachineWipesPayload(payload);
+  const removed = parseRemovedAccountMachines(payload);
+  return {
+    state: "ok",
+    machines: parseAccountMachinesPayload(payload),
+    forgotten: parseForgottenAccountMachines(payload),
+    ...(removed.length > 0 ? { removed } : {}),
+    message: null,
+    ...(wipes.length > 0 ? { wipes } : {}),
+  };
+}
+
 export async function fetchAccountMachines(args: {
   baseUrl: string | null | undefined;
   accessToken: string;
@@ -802,6 +837,7 @@ export async function fetchAccountMachines(args: {
   const token = args.accessToken.trim();
   if (!token) return { state: "signed_out", machines: [], message: null };
   const correlationId = createAccountDirectoryCorrelationId();
+  const machinesUrl = `${baseUrl}/account/machines`;
 
   const controller = new AbortController();
   const onAbort = () => controller.abort(args.signal?.reason);
@@ -814,13 +850,24 @@ export async function fetchAccountMachines(args: {
     controller.abort();
   }, timeoutMs);
   try {
-    const requestMachines = (accessToken: string): Promise<Response> =>
-      (args.fetchImpl ?? fetch)(`${baseUrl}/account/machines`, {
+    const requestMachines = (accessToken: string): {
+      promise: Promise<Response>;
+      subject: string | null;
+      startEpoch: number;
+      lookup: ConditionalEtagLookup<AdeAccountMachinesResult> | null;
+    } => {
+      const subject = jwtSubjectScope(accessToken);
+      const startEpoch = accountMachinesEtagCache.currentEpoch();
+      // Capture cached entry before awaiting network so mid-flight LRU eviction
+      // cannot turn a 304 Not Modified response into an error.
+      const lookup = accountMachinesEtagCache.lookup(subject, machinesUrl);
+      const promise = (args.fetchImpl ?? fetch)(machinesUrl, {
         method: "GET",
         headers: {
           accept: "application/json",
           authorization: `Bearer ${accessToken}`,
           "x-ade-correlation-id": correlationId,
+          ...(lookup ? { "if-none-match": lookup.etag } : {}),
           ...(args.machineKey?.trim() ? { [ACCOUNT_MACHINE_KEY_HEADER]: args.machineKey.trim() } : {}),
         },
         credentials: "omit",
@@ -829,7 +876,10 @@ export async function fetchAccountMachines(args: {
         redirect: "error",
         signal: controller.signal,
       });
-    let response = await requestMachines(token);
+      return { promise, subject, startEpoch, lookup };
+    };
+    let attempt = requestMachines(token);
+    let response = await attempt.promise;
     if (response.status === 401 && args.refreshAccessToken) {
       await response.body?.cancel().catch(() => {});
       let refreshedToken: string | null = null;
@@ -840,8 +890,13 @@ export async function fetchAccountMachines(args: {
         // definitive session invalidation performed by the forced refresh.
       }
       if (refreshedToken) {
-        response = await requestMachines(refreshedToken);
+        attempt = requestMachines(refreshedToken);
+        response = await attempt.promise;
       }
+    }
+    if (response.status === 304 && attempt.lookup) {
+      await response.body?.cancel().catch(() => {});
+      return accountMachinesEtagCache.touch(attempt.lookup);
     }
     if (response.status === 403 && args.onMachineSignedOut) {
       const body: unknown = await response.clone().json().catch(() => null);
@@ -872,16 +927,15 @@ export async function fetchAccountMachines(args: {
       };
     }
     const payload = await readBoundedAccountDirectoryJson(response);
-    const wipes = parseAccountMachineWipesPayload(payload);
-    const removed = parseRemovedAccountMachines(payload);
-    return {
-      state: "ok",
-      machines: parseAccountMachinesPayload(payload),
-      forgotten: parseForgottenAccountMachines(payload),
-      ...(removed.length > 0 ? { removed } : {}),
-      message: null,
-      ...(wipes.length > 0 ? { wipes } : {}),
-    };
+    const result = parseAccountMachinesResultPayload(payload);
+    accountMachinesEtagCache.store(
+      attempt.subject,
+      machinesUrl,
+      response.headers.get("etag"),
+      result,
+      attempt.startEpoch,
+    );
+    return cloneMachinesResult(result);
   } catch {
     if (args.signal?.aborted) {
       return {

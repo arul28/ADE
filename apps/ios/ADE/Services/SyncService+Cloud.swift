@@ -1032,6 +1032,9 @@ extension SyncService {
     cloudServerReadTask?.cancel()
     cloudServerReadTask = nil
     cloudServerReadAt = nil
+    cloudServerReadCompletedAt = nil
+    bootstrappedCloudInstances = nil
+    bootstrappedCloudInstancesAt = nil
     cloudJoinedKeysAsked = []
     cloudServerReadFinished = false
     cloudServerLastReadFailed = false
@@ -1055,16 +1058,33 @@ extension SyncService {
     clearCloudWakeFailures()
   }
 
+  /// Seeds fresh cloud instances returned by `GET /cloud/bootstrap` so the
+  /// immediate follow-up `readCloudServer()` skips a duplicate `GET /cloud/instances`.
+  func seedBootstrappedCloudInstances(
+    _ instances: [CloudServerInstance]?,
+    instancesError: Bool,
+    owner: AccountPairingAuthorization
+  ) {
+    guard AccountService.shared.isPairingCommitAuthorized(owner) else { return }
+    guard !instancesError, let instances else { return }
+    bootstrappedCloudInstances = instances
+    bootstrappedCloudInstancesAt = Date()
+  }
+
   /// Reads the account's ADE Cloud computers and their saved chats from the
   /// account server, unless it was read in the last 30 seconds.
   func refreshCloudServerIfStale(force: Bool = false) {
     guard cloudServerReadTask == nil, AccountService.shared.isSignedIn else { return }
-    if !force, let at = cloudServerReadAt, Date().timeIntervalSince(at) < Self.cloudServerReadFloor { return }
+    let latestMark = [cloudServerReadAt, cloudServerReadCompletedAt].compactMap { $0 }.max()
+    if !force, let at = latestMark, Date().timeIntervalSince(at) < Self.cloudServerReadFloor { return }
     cloudServerReadAt = Date()
     cloudServerReadTask = Task { @MainActor [weak self] in
-      await self?.readCloudServer()
+      await self?.readCloudServer(force: force)
       // A cancelled read (an account change) leaves a newer read in place.
-      if !Task.isCancelled { self?.cloudServerReadTask = nil }
+      if !Task.isCancelled {
+        self?.cloudServerReadCompletedAt = Date()
+        self?.cloudServerReadTask = nil
+      }
     }
   }
 
@@ -1147,24 +1167,42 @@ extension SyncService {
     ].compactMap { $0 }.max()
   }
 
-  private func readCloudServer() async {
+  private func readCloudServer(force: Bool) async {
     guard let client = await cloudServerClient(),
           let owner = AccountService.shared.currentPairingAuthorization else { return }
     // Lanes deleted after this tick are newer than this read's answer.
     let startTick = cloudLaneDeleteTick
     // The account's state (hours, deleting soon, lanes without a computer)
     // reads beside the computers, on the same trigger.
-    async let accountState: Void = AccountCloudStore.shared.refresh(client: client, owner: owner)
+    let instancesReadStartedAt = Date()
+    async let accountState: Void = AccountCloudStore.shared.refresh(client: client, owner: owner, force: force)
     let instances: [CloudServerInstance]?
-    do {
-      instances = try await client.instances()
-    } catch CloudServerClient.Failure.noAccess {
-      instances = []
-    } catch {
-      // No answer (a server with no provider, the network): the saved chats
-      // still list; the last list stays for a wake.
-      cloudServerLog.error("cloud_server read=instances failed error=\(String(describing: error), privacy: .public)")
-      instances = nil
+    if !force,
+       let seeded = bootstrappedCloudInstances,
+       let seededAt = bootstrappedCloudInstancesAt,
+       Date().timeIntervalSince(seededAt) < 10 {
+      instances = seeded
+      bootstrappedCloudInstances = nil
+      bootstrappedCloudInstancesAt = nil
+    } else {
+      if force {
+        bootstrappedCloudInstances = nil
+        bootstrappedCloudInstancesAt = nil
+      }
+      do {
+        instances = try await client.instances()
+        if let seededAt = bootstrappedCloudInstancesAt, seededAt <= instancesReadStartedAt {
+          bootstrappedCloudInstances = nil
+          bootstrappedCloudInstancesAt = nil
+        }
+      } catch CloudServerClient.Failure.noAccess {
+        instances = []
+      } catch {
+        // No answer (a server with no provider, the network): the saved chats
+        // still list; the last list stays for a wake.
+        cloudServerLog.error("cloud_server read=instances failed error=\(String(describing: error), privacy: .public)")
+        instances = nil
+      }
     }
     let chats: [CloudSavedChatRow]?
     do {

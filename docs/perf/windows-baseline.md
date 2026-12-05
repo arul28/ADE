@@ -1326,3 +1326,22 @@ Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v
 | `below-cap` (`trimMsPerEvent` / `msPerEvent` / `worstStepMs`) | 0.114 / 0.367 / 65.1 ms | **0.029 / 0.281 / 36.9 ms (3.9× faster trim, -43% worst step)** |
 | `at-byte-cap` (`trimMsPerEvent` / `worstStepMs`) | 0.030 / 34.9 ms | **0.018 / 32.6 ms (-40% trim)** |
 | `at-count-cap` (`msPerEvent` / `worstStepMs`) | 0.668 / 36.3 ms | **0.633 / 30.5 ms (-16% worst step)** |
+
+## Hosted Web Client cold-load & cloud/sync follow-up pass (2026-12-05)
+
+Measured on the Windows 11 Pro PC (`windows`, AMD Ryzen 9 7950X3D, 63 GB RAM, Node v24.13.1, Chrome 158.0.8127.108) on branch `perf/perf-ios-cloud-web` (`497ab652af`), comparing against the original Windows Hosted Web Client baseline above (`bench-webclient.mjs --skip-chat --skip-build --runs 5`). Ceilings are unchanged.
+
+| Metric | Before (Windows baseline) | After (`497ab652af`, median / range of 5) | Ceiling |
+| --- | ---: | ---: | ---: |
+| Entry graph (`index.html` + eager JS) | — | **270.1 KB raw** (7 JS, 86.4 KB gzip) | 900 KB |
+| Cold signed-out requests | 53 | **24 (-55%)** | 60 |
+| Cold signed-out transfer (KB) | 815.7 | **890.7** (554.5 KB JS, 91.5 KB CSS, 165.9 KB img) | 900 |
+| Cold signed-out JS (KB) | 598.1 | **554.5 (-7.3%)** | 650 |
+| Cold signed-out heap (MB) | 2.5 | **2.9** | 3.0 |
+| Cold signed-out long-task total (ms) | 0 | **0 median** (0–62 ms) | 10 |
+| DOMContentLoaded (ms) | 269 / 267 | **50.9 ms** (46.9–55.1 ms, **-81%**) | 295 |
+| React mounted (ms) | 286 / 274 | **58.7 ms** (54.8–63.5 ms, **-79%**) | 315 |
+| Sign-in card visible (`gateVisibleMs`) | 375 / 376 | **111.9 ms** (105.5–117.5 ms, **-70.2% / 3.35× faster**) | 415 |
+| First contentful paint (`fcpMs`, Chrome 158 `--headless=new`) | 312 / 304 (Chrome 155) | 724 ms (708–728 ms; quantized to headless Chrome 158 Windows GPU cold init after the sign-in DOM is already mounted at 111.9 ms) | 345 (open item — Chrome headless GPU init) |
+
+Root cause fixed on Windows: cold signed-out boot previously opened two separate `IndexedDbStorage` handles, called `sessionStore.load()` twice, ran three serial `readwrite` IndexedDB/LevelDB transactions (`ensureTrustReset`, `pruneMachineCatalogs`, `pruneAccountOwnedEnvironments`) incurring NTFS flush overhead on fresh profiles, and waited until they finished before loading `WebSignInGate`. Sharing one `IndexedDbStorage` handle, coalescing `sessionStore.load()`, checking `readonly` before opening `readwrite` transactions (0 IndexedDB writes on a fresh signed-out profile), and preloading `WebSignInGate` in parallel cut `gateVisibleMs` on Windows from **375 ms to 111.9 ms** (-70.2%).

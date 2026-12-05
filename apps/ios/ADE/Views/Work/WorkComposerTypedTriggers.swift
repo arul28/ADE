@@ -2366,38 +2366,56 @@ final class WorkComposerSuggestionController: ObservableObject {
     WorkThreadEntityDirectory.shared.record(skillNames: [])
   }
 
+  private func applyHostSlashCommands(_ raw: [HostSlashCommand], provider: String) {
+    // `/side` is the phone's own row (`workSideChatSlashSuggestions`); a
+    // host that also lists it must not draw it twice.
+    let commands = raw.filter { WorkComposerSlashRegistry.normalizedName($0.name).lowercased() != "/side" }
+    self.hostSlashCommands = commands
+    // The transcript chips `/name` only for commands this chat can run.
+    WorkThreadEntityDirectory.shared.record(skillNames: commands.map(\.name))
+    if let match = self.activeMatch, match.kind == .slash {
+      self.suggestions = workSideChatSlashSuggestions(offered: self.offersSideChat, query: match.query)
+        + WorkComposerSlashRegistry.suggestions(
+          host: commands,
+          provider: provider,
+          query: match.query
+        )
+    }
+  }
+
   /// Fetch `chat.getSlashCommands` once per provider/lane. A host that does not
   /// advertise the command, or a fetch that fails (offline), leaves the static
   /// fallback in place and does not retry until the provider or lane changes.
   private func fetchSlashRegistryIfNeeded() {
     guard hostSlashCommands == nil, slashFetchTask == nil, !slashRegistryUnavailable else { return }
-    guard let syncService, syncService.supportsSlashCommandRegistry else {
+    guard let syncService else {
       slashRegistryUnavailable = true
+      return
+    }
+    // Resting DAEX Cloud chats must never send live slash-command probes, but
+    // must not latch `slashRegistryUnavailable` so waking the cloud computer
+    // still allows loading host slash commands.
+    if let sessionId, syncService.isRestingCloudChat(sessionId: sessionId) {
       return
     }
     let provider = provider
     let laneId = laneId
+    if let bundled = syncService.cachedBundledSlashCommands(sessionId: sessionId, provider: provider, laneId: laneId) {
+      applyHostSlashCommands(bundled, provider: provider)
+      return
+    }
+    guard syncService.supportsSlashCommandRegistry else {
+      slashRegistryUnavailable = true
+      return
+    }
     let generation = laneGeneration
     slashFetchTask = Task { [weak self] in
       defer { self?.slashFetchTask = nil }
       do {
-        // `/side` is the phone's own row (`workSideChatSlashSuggestions`); a
-        // host that also lists it must not draw it twice.
         let commands = try await syncService.getSlashCommands(provider: provider, laneId: laneId)
-          .filter { WorkComposerSlashRegistry.normalizedName($0.name).lowercased() != "/side" }
         guard let self, !Task.isCancelled else { return }
         guard self.laneGeneration == generation, self.provider == provider else { return }
-        self.hostSlashCommands = commands
-        // The transcript chips `/name` only for commands this chat can run.
-        WorkThreadEntityDirectory.shared.record(skillNames: commands.map(\.name))
-        if let match = self.activeMatch, match.kind == .slash {
-          self.suggestions = workSideChatSlashSuggestions(offered: self.offersSideChat, query: match.query)
-            + WorkComposerSlashRegistry.suggestions(
-              host: commands,
-              provider: provider,
-              query: match.query
-            )
-        }
+        self.applyHostSlashCommands(commands, provider: provider)
       } catch {
         guard let self, !Task.isCancelled else { return }
         self.slashRegistryUnavailable = true

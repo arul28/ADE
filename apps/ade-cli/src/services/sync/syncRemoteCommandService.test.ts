@@ -3276,6 +3276,52 @@ describe("lane share guest command policy", () => {
     expect(call.mock.calls[0]![1]?.author).toBeUndefined();
   });
 
+  it("serves chat.openBundle with redacted projectConfig and capped slashCommands", async () => {
+    const getChatEventHistory = vi.fn().mockResolvedValue({
+      sessionId: "chat-bundle-1",
+      events: [],
+      truncated: false,
+      sessionFound: true,
+    });
+    const getSessionSummary = vi.fn().mockResolvedValue({
+      sessionId: "chat-bundle-1",
+      title: "Bundled Chat",
+    });
+    const getSlashCommands = vi.fn().mockResolvedValue(
+      Array.from({ length: 205 }, (_, i) => ({ name: `/cmd-${i}`, source: "project" })),
+    );
+    const projectConfigGet = vi.fn().mockReturnValue({
+      shared: { ai: { apiKeys: { anthropic: "sk-ant-secret-123" }, defaultProvider: "claude" } },
+      local: { ai: { apiKeys: { openai: "sk-openai-secret-456" } } },
+      effective: { ai: { apiKeys: { anthropic: "sk-ant-secret-123" }, defaultProvider: "claude" } },
+    });
+    const { service } = createService({
+      agentChatService: { getChatEventHistory, getSessionSummary, getSlashCommands },
+      projectConfigService: { get: projectConfigGet },
+    });
+    expect(service.getSupportedActions()).toContain("chat.openBundle");
+
+    const result = await service.execute(makePayload("chat.openBundle", {
+      sessionId: "chat-bundle-1",
+      includeSummary: true,
+      includeProjectConfig: true,
+      includeSlashCommands: true,
+    })) as {
+      history: { sessionId: string };
+      summary: { title: string } | null;
+      projectConfig?: { effective?: { ai?: { defaultProvider?: string } } };
+      slashCommands?: unknown[];
+    };
+
+    expect(result.history.sessionId).toBe("chat-bundle-1");
+    expect(result.summary?.title).toBe("Bundled Chat");
+    expect(result.slashCommands).toHaveLength(200);
+    expect(result.projectConfig?.effective?.ai?.defaultProvider).toBe("claude");
+    const serializedConfig = JSON.stringify(result.projectConfig);
+    expect(serializedConfig).not.toContain("sk-ant-secret-123");
+    expect(serializedConfig).not.toContain("sk-openai-secret-456");
+  });
+
   // A guest's read must not write on the host: `work.getSession` hydrates a
   // closed CLI row's resume target (a session row write) only for the owner.
   it.each<[string, { readOnly?: boolean }, number]>([

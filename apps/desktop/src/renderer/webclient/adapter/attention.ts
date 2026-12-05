@@ -32,6 +32,7 @@ import {
   type DeeplinkTarget,
 } from "../../../shared/deeplinks";
 import { targetToWebUrl } from "../shell/webTargetPaths";
+import { ConditionalEtagCache, jwtSubjectScope, type ConditionalEtagLookup } from "../../../shared/conditionalEtagCache";
 import {
   browserAccountIsSignedIn,
   type BrowserAccountClient,
@@ -482,6 +483,13 @@ let relayNextAttemptAtMs = 0;
 /** `${userId}:${generation}` of the session the current backoff was earned under. */
 let relayBackoffSessionKey: string | null = null;
 
+const attentionSnapshotEtagCache = new ConditionalEtagCache<unknown>({ maxEntries: 16 });
+
+/** Drop cached conditional Activity snapshot responses (call on sign-out or account switch). */
+export function clearAttentionSnapshotEtagCache(): void {
+  attentionSnapshotEtagCache.clear();
+}
+
 /** Clear the push-relay backoff outright. Exported for the account-change path and tests. */
 export function resetRelayPushBackoff(): void {
   relayConsecutiveFailures = 0;
@@ -490,7 +498,10 @@ export function resetRelayPushBackoff(): void {
 }
 
 function noteRelaySuccess(): void {
-  resetRelayPushBackoff();
+  // Keep `relayBackoffSessionKey` intact so subsequent polls under the same
+  // session do not look like an account switch and wipe the ETag cache.
+  relayConsecutiveFailures = 0;
+  relayNextAttemptAtMs = 0;
 }
 
 function noteRelayFailure(): void {
@@ -515,6 +526,7 @@ function relayBackoffActive(): boolean {
 function syncRelayBackoffToSession(sessionKey: string | null): void {
   if (relayBackoffSessionKey === sessionKey) return;
   resetRelayPushBackoff();
+  clearAttentionSnapshotEtagCache();
   relayBackoffSessionKey = sessionKey;
 }
 
@@ -592,16 +604,29 @@ export function createAttentionNamespace(
       throw new Error(`${BRAND.NAME} Activity is temporarily unavailable; retrying shortly.`);
     }
     if (!lease) throw new Error("Sign in to use account-wide Activity.");
-    const requestOnce = async (forceRefresh: boolean): Promise<RelayResult> => {
+    const conditionalSnapshot = method === "GET" && path.startsWith("/attention/account/snapshot");
+    const requestUrl = `${relayBaseUrl()}${path}`;
+    const requestOnce = async (forceRefresh: boolean): Promise<{
+      result: RelayResult;
+      subject: string | null;
+      startEpoch: number;
+      lookup: ConditionalEtagLookup<unknown> | null;
+    }> => {
       const accessToken = await accountClient.getAccessToken({ forceRefresh });
       if (!accountClient.isSessionLeaseCurrent(lease)) {
         throw new Error(`The ${BRAND.NAME} account changed before Activity could load.`);
       }
-      const response = await fetch(`${relayBaseUrl()}${path}`, {
+      const subject = conditionalSnapshot ? jwtSubjectScope(accessToken) : null;
+      const startEpoch = attentionSnapshotEtagCache.currentEpoch();
+      // Capture cached entry before awaiting fetch so mid-flight LRU eviction
+      // cannot turn a 304 Not Modified response into an error.
+      const lookup = attentionSnapshotEtagCache.lookup(subject, requestUrl);
+      const response = await fetch(requestUrl, {
         method,
         headers: {
           accept: "application/json",
           authorization: `Bearer ${accessToken}`,
+          ...(lookup ? { "if-none-match": lookup.etag } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -609,13 +634,32 @@ export function createAttentionNamespace(
         cache: "no-store",
         referrerPolicy: "no-referrer",
       });
+      if (response.status === 304 && lookup) {
+        await response.body?.cancel().catch(() => undefined);
+        return {
+          result: { response, body: lookup.value },
+          subject,
+          startEpoch,
+          lookup,
+        };
+      }
       const parsed = await response.json().catch(() => null);
-      return { response, body: parsed };
+      return {
+        result: { response, body: parsed },
+        subject,
+        startEpoch,
+        lookup,
+      };
     };
-    let result: RelayResult;
+    let attempt: {
+      result: RelayResult;
+      subject: string | null;
+      startEpoch: number;
+      lookup: ConditionalEtagLookup<unknown> | null;
+    };
     try {
-      result = await requestOnce(false);
-      if (result.response.status === 401) result = await requestOnce(true);
+      attempt = await requestOnce(false);
+      if (attempt.result.response.status === 401) attempt = await requestOnce(true);
     } catch (error) {
       // Network-level failure: a rejected CORS preflight, DNS, or the socket.
       // There is no response to inspect, which is exactly why this needed to be
@@ -623,12 +667,24 @@ export function createAttentionNamespace(
       noteRelayFailure();
       throw error;
     }
+    if (!accountClient.isSessionLeaseCurrent(lease)) {
+      throw new Error(`The ${BRAND.NAME} account changed before Activity could load.`);
+    }
+    const { result, subject, startEpoch, lookup } = attempt;
+    if (result.response.status === 304 && lookup) {
+      const value = attentionSnapshotEtagCache.touch(lookup);
+      noteRelaySuccess();
+      return value ?? {};
+    }
     if (!result.response.ok) {
       // 5xx and 429 are transient; other 4xx mean this client is not going to
       // be served until something changes. Both back off — the difference is
       // only how fast they reach the cap, and that is not worth a second knob.
       noteRelayFailure();
       throw relayError(action, result);
+    }
+    if (result.body != null) {
+      attentionSnapshotEtagCache.store(subject, requestUrl, result.response.headers.get("etag"), result.body, startEpoch);
     }
     noteRelaySuccess();
     return result.body ?? {};

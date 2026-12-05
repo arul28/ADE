@@ -614,6 +614,42 @@ struct CloudServerClient {
   private struct CloudPhoneStopAnswer: Decodable { let stopped: Bool }
   private struct QueuedMessageList: Decodable { let messages: [CloudChatQueuedMessage] }
 
+  /// Combined cold-launch / foreground payload from `GET /cloud/bootstrap`.
+  struct Bootstrap: Decodable {
+    let machines: AccountMachineList
+    let account: CloudPhoneAccount
+    let instances: [CloudServerInstance]?
+    let instancesError: Bool
+
+    private enum CodingKeys: String, CodingKey { case machines, account, instances, instancesError }
+
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      let decodedMachines = try c.decode(AccountMachinesResponse.self, forKey: .machines)
+      machines = AccountMachineList(
+        machines: decodedMachines.machines,
+        forgotten: decodedMachines.forgotten,
+        removed: decodedMachines.removed,
+        wipes: decodedMachines.wipes
+      )
+      account = try c.decode(CloudPhoneAccount.self, forKey: .account)
+      instances = c.lenient(InstanceList.self, forKey: .instances)?.data
+      instancesError = c.lenient(Bool.self, forKey: .instancesError) ?? false
+    }
+  }
+
+  /// Combined conditional read (`GET /cloud/bootstrap`), collapsing machines +
+  /// account + instances into 1 Worker call. Returns `nil` on HTTP 404 (older Worker)
+  /// so callers fall back to the 3 individual routes.
+  func bootstrap(includeInstances: Bool = true) async throws -> Bootstrap? {
+    let query = includeInstances ? [] : [URLQueryItem(name: "instances", value: "0")]
+    do {
+      return try decode(Bootstrap.self, from: try await send("GET", "cloud/bootstrap", query: query, conditional: true))
+    } catch Failure.noAccess {
+      return nil
+    }
+  }
+
   func instances() async throws -> [CloudServerInstance] {
     try decode(InstanceList.self, from: try await send("GET", "cloud/instances")).data
   }
@@ -677,7 +713,7 @@ struct CloudServerClient {
   }
 
   func account() async throws -> CloudPhoneAccount {
-    try decode(CloudPhoneAccount.self, from: try await send("GET", "cloud/account"))
+    try decode(CloudPhoneAccount.self, from: try await send("GET", "cloud/account", conditional: true))
   }
 
   /// A tester picks who runs their ADE Cloud iPhones (`POST /cloud/phone/provider`):
@@ -1003,11 +1039,12 @@ struct CloudServerClient {
     body: Data? = nil,
     contentType: String = "application/json",
     timeout: TimeInterval = 12,
-    resendOnLostConnection: Bool = false
+    resendOnLostConnection: Bool = false,
+    conditional: Bool = false
   ) async throws -> Data {
     try await sendResponse(
       method, path, query: query, body: body, contentType: contentType,
-      timeout: timeout, resendOnLostConnection: resendOnLostConnection
+      timeout: timeout, resendOnLostConnection: resendOnLostConnection, conditional: conditional
     ).0
   }
 
@@ -1019,13 +1056,18 @@ struct CloudServerClient {
     body: Data? = nil,
     contentType: String = "application/json",
     timeout: TimeInterval = 12,
-    resendOnLostConnection: Bool = false
+    resendOnLostConnection: Bool = false,
+    conditional: Bool = false
   ) async throws -> (Data, HTTPURLResponse) {
     var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
     if !query.isEmpty { components?.queryItems = query }
     guard let url = components?.url else { throw Failure.transport }
     let correlationID = UUID().uuidString.lowercased()
-    func once(_ bearer: String) async throws -> (Data, HTTPURLResponse) {
+    func once(_ bearer: String) async throws -> (
+      data: Data,
+      http: HTTPURLResponse,
+      conditionalLookup: AccountConditionalETagCache.ConditionalLookup?
+    ) {
       var request = URLRequest(url: url)
       request.httpMethod = method
       request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -1034,6 +1076,11 @@ struct CloudServerClient {
       // Every call says this build knows Pricing v3: without it the server
       // answers as it does an older build (no `pricing`, Free's old ad rules).
       request.setValue(cloudPricingVersion, forHTTPHeaderField: cloudPricingHeader)
+      let conditionalLookup = AccountConditionalETagCache.shared.prepare(
+        request: &request,
+        bearerToken: bearer,
+        enabled: conditional
+      )
       if let body {
         request.httpBody = body
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
@@ -1051,22 +1098,33 @@ struct CloudServerClient {
           (data, response) = try await session.data(for: request)
         }
         guard let http = response as? HTTPURLResponse else { throw Failure.transport }
-        return (data, http)
+        return (data, http, conditionalLookup)
       } catch let failure as Failure {
         throw failure
       } catch {
         throw Failure.transport
       }
     }
-    var (data, http) = try await once(token)
-    if http.statusCode == 401, let refreshToken,
+    var attempt = try await once(token)
+    if attempt.http.statusCode == 401, let refreshToken,
        let fresh = await refreshToken().flatMap({ nonEmptyTrimmed($0) }) {
-      (data, http) = try await once(fresh)
+      attempt = try await once(fresh)
       // The fresh token serves this client's next requests too.
-      if http.statusCode != 401 { tokenStore.value = fresh }
+      if attempt.http.statusCode != 401 { tokenStore.value = fresh }
     }
-    if (200..<300).contains(http.statusCode) { return (data, http) }
-    throw cloudServerFailure(status: http.statusCode, body: data)
+    if attempt.http.statusCode == 304,
+       let cachedData = AccountConditionalETagCache.shared.recordNotModified(attempt.conditionalLookup) {
+      return (cachedData, attempt.http)
+    }
+    if (200..<300).contains(attempt.http.statusCode) {
+      AccountConditionalETagCache.shared.recordSuccess(
+        http: attempt.http,
+        data: attempt.data,
+        lookup: attempt.conditionalLookup
+      )
+      return (attempt.data, attempt.http)
+    }
+    throw cloudServerFailure(status: attempt.http.statusCode, body: attempt.data)
   }
 }
 

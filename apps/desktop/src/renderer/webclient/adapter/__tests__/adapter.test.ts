@@ -1805,6 +1805,38 @@ describe("createAdeWebAdapter", () => {
     adapter.dispose();
   });
 
+  it("calls chat.openBundle when advertised and throws unsupported_action when absent", async () => {
+    fake.descriptors = descriptors(["chat.openBundle", "chat.getChatEventHistory"]);
+    fake.commandResults.set("chat.openBundle", {
+      history: { sessionId: "chat-bundle-1", events: [], truncated: false, sessionFound: true },
+      aiStatus: { providers: {} },
+    });
+    const adapter = createAdeWebAdapter(fake.asClient());
+    adapter.bindProject(project, "project-1");
+
+    const bundled = await adapter.ade.agentChat.openBundle?.(
+      { sessionId: "chat-bundle-1", includeAiStatus: true },
+      TEST_PIN,
+    );
+    expect(bundled?.history.sessionId).toBe("chat-bundle-1");
+    expect(fake.chatSubscribeCalls.map((call) => call.sessionId)).toEqual(["chat-bundle-1"]);
+    expect(fake.commandCalls.some((call) => call.action === "chat.openBundle")).toBe(true);
+
+    fake.descriptors = descriptors(["chat.getChatEventHistory"]);
+    await expect(
+      adapter.ade.agentChat.openBundle?.({ sessionId: "chat-bundle-2" }, TEST_PIN),
+    ).rejects.toMatchObject({ code: "unsupported_action" });
+
+    // Before hello_ok delivers command descriptors, openBundle must return null
+    // instead of throwing unsupported_action and poisoning the pin cache.
+    fake.descriptors = [];
+    await expect(
+      adapter.ade.agentChat.openBundle?.({ sessionId: "chat-bundle-3" }, TEST_PIN),
+    ).resolves.toBeNull();
+
+    adapter.dispose();
+  });
+
   it("does not subscribe background chats after chat-table invalidation", async () => {
     vi.useFakeTimers();
     fake.descriptors = descriptors(["chat.listSessions"]);

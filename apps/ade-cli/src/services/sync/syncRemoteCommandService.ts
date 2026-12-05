@@ -5851,6 +5851,68 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     const historyOptions = Object.keys(options).length > 0 ? options : undefined;
     return await agentChatService.getChatEventHistory(sessionId, historyOptions);
   });
+  register("chat.openBundle", { viewerAllowed: true, observesAbort: true }, async (payload, context) => {
+    const agentChatService = requireService(args.agentChatService, "Agent chat service not available.");
+    const sessionId = requireString(payload.sessionId, "chat.openBundle requires sessionId.");
+    const laneId = asTrimmedString(payload.laneId) ?? undefined;
+    const maxEvents = asOptionalNumber(payload.maxEvents);
+    const maxBytes = asOptionalNumber(payload.maxBytes);
+    const afterOffset = asOptionalNumber(payload.afterOffset);
+    const historyGeneration = asOptionalNumber(payload.historyGeneration);
+    const includeSummary = payload.includeSummary === true;
+    const includeSessions = payload.includeSessions === true;
+    const includeAiStatus = payload.includeAiStatus === true;
+    const includeProjectConfig = payload.includeProjectConfig === true;
+    const includeSlashCommands = payload.includeSlashCommands === true;
+    const historyOptionsObj = {
+      ...(maxEvents != null ? { maxEvents } : {}),
+      ...(maxBytes != null ? { maxBytes } : {}),
+      ...(afterOffset != null && historyGeneration != null ? { afterOffset, historyGeneration } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    };
+    const historyOptions = Object.keys(historyOptionsObj).length > 0 ? historyOptionsObj : undefined;
+
+    const historyPromise = agentChatService.getChatEventHistory(sessionId, historyOptions);
+    const summaryPromise = includeSummary && typeof agentChatService.getSessionSummary === "function"
+      ? Promise.resolve().then(() => agentChatService.getSessionSummary(sessionId)).catch(() => null)
+      : Promise.resolve(undefined);
+    const sessionsPromise = includeSessions && typeof agentChatService.listSessions === "function"
+      ? Promise.resolve().then(() => agentChatService.listSessions(laneId)).catch(() => undefined)
+      : Promise.resolve(undefined);
+    const aiStatusPromise = includeAiStatus && args.aiIntegrationService
+      ? runAiStatusWithTimeout(
+        () => buildAiSettingsStatus(args.aiIntegrationService, { force: false }),
+        context.signal,
+      ).catch(() => undefined)
+      : Promise.resolve(undefined);
+    const projectConfigPromise = includeProjectConfig && args.projectConfigService
+      ? Promise.resolve()
+        .then(() => redactProjectConfigSnapshotForRemote(args.projectConfigService!.get()))
+        .catch(() => undefined)
+      : Promise.resolve(undefined);
+    const slashCommandsPromise = includeSlashCommands && typeof agentChatService.getSlashCommands === "function"
+      ? Promise.resolve()
+        .then(async () => (await agentChatService.getSlashCommands(parseAgentChatSlashCommandsArgs({ ...payload, sessionId }))).slice(0, 200))
+        .catch(() => undefined)
+      : Promise.resolve(undefined);
+
+    const [history, summary, sessions, aiStatus, projectConfig, slashCommands] = await Promise.all([
+      historyPromise,
+      summaryPromise,
+      sessionsPromise,
+      aiStatusPromise,
+      projectConfigPromise,
+      slashCommandsPromise,
+    ]);
+    return {
+      history,
+      ...(includeSummary ? { summary } : {}),
+      ...(sessions !== undefined ? { sessions } : {}),
+      ...(aiStatus !== undefined ? { aiStatus } : {}),
+      ...(projectConfig !== undefined ? { projectConfig } : {}),
+      ...(slashCommands !== undefined ? { slashCommands } : {}),
+    };
+  });
   register("chat.getTranscript", { viewerAllowed: true, observesAbort: true }, async (payload, context) => {
     const agentChatService = requireService(args.agentChatService, "Agent chat service not available.");
     const parsed = parseGetTranscriptArgs(payload);

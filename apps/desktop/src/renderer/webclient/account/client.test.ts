@@ -919,4 +919,66 @@ describe("BrowserAccountClient", () => {
     ]);
     for (const headers of sent.values()) expect(headers.get(CLOUD_PRICING_HEADER)).toBe(CLOUD_PRICING_VERSION);
   });
+
+  it("ignores stale applyBootstrapMachines payloads after sign-out or newer directory updates", async () => {
+    const assigned: string[] = [];
+    const location = browserLocation(assigned);
+    const token = accessToken();
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === "https://clerk.example/oauth/token") {
+        return new Response(JSON.stringify({ access_token: token, refresh_token: "refresh-secret", expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ machines: [] }), { status: 200 });
+    }) as typeof fetch;
+    const client = new BrowserAccountClient({
+      config: { issuer: "https://clerk.example", clientId: "client_ade", directoryBaseUrl: "https://directory.example", relayBaseUrls: ["wss://relay.example"] },
+      fetchImpl,
+      location,
+      history: { replaceState: () => {} },
+      storage: new MemorySessionStorage(),
+      sessionStore: new BrowserAccountSessionStore(new MemoryStorage()),
+    });
+    await completeSignIn(client, location, assigned);
+    const lease = client.captureSessionLease();
+    const epoch = client.directoryMachinesEpoch();
+    expect(lease).not.toBeNull();
+
+    // Matching lease & epoch applies cleanly.
+    await client.applyBootstrapMachines({
+      machines: [{
+        machineKey: "machine-a",
+        deviceId: "dev-a",
+        displayName: "Mac A",
+        online: true,
+        reachableEndpoints: [],
+      }],
+    }, lease, epoch);
+    expect(client.getSnapshot().machines.map((m) => m.machineKey)).toEqual(["machine-a"]);
+
+    // Older epoch is ignored so stale bootstrap never overwrites a fresher read.
+    await client.applyBootstrapMachines({
+      machines: [{
+        machineKey: "machine-stale",
+        deviceId: "dev-stale",
+        displayName: "Stale",
+        online: true,
+        reachableEndpoints: [],
+      }],
+    }, lease, epoch);
+    expect(client.getSnapshot().machines.map((m) => m.machineKey)).toEqual(["machine-a"]);
+
+    // Sign-out invalidates the prior lease so late bootstrap never repopulates machines.
+    await client.signOut();
+    await client.applyBootstrapMachines({
+      machines: [{
+        machineKey: "machine-leaked",
+        deviceId: "dev-leaked",
+        displayName: "Leaked",
+        online: true,
+        reachableEndpoints: [],
+      }],
+    }, lease);
+    expect(client.getSnapshot().machines).toEqual([]);
+  });
 });

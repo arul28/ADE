@@ -363,8 +363,9 @@ final class MachineFleet: ObservableObject {
       resumeGivenUpConnections()
       reconcile()
       scheduleProjectMachinesUpdate()
-      // Which computers came back or moved while the app was away.
-      Task { await AccountService.shared.loadMachines() }
+      // Which computers came back or moved while the app was away (debounced
+      // against active in-flight loads and the last completed read timestamp).
+      Task { await AccountService.shared.loadMachines(debounced: true) }
     }
   }
 

@@ -4,9 +4,21 @@ import type {
   AgentChatOpenBundleResult,
   OpenProjectBinding,
 } from "../../../shared/types";
-import { peekAgentChatSlashCommandsCache, seedAgentChatSlashCommandsCache } from "../../lib/agentChatSlashCommandsCache";
-import { peekAiStatusCached, seedAiStatusCache } from "../../lib/aiDiscoveryCache";
-import { peekProjectConfigCached, seedProjectConfigCache } from "../../lib/projectConfigCache";
+import {
+  peekAgentChatSlashCommandsCache,
+  registerPendingAgentChatSlashCommandsSeed,
+  seedAgentChatSlashCommandsCache,
+} from "../../lib/agentChatSlashCommandsCache";
+import {
+  peekAiStatusCached,
+  registerPendingAiStatusSeed,
+  seedAiStatusCache,
+} from "../../lib/aiDiscoveryCache";
+import {
+  peekProjectConfigCached,
+  registerPendingProjectConfigSeed,
+  seedProjectConfigCache,
+} from "../../lib/projectConfigCache";
 import { isAccountAnsweredPin } from "../../../shared/adeCloud/binding";
 import { isReadStillOwned, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import { accountReadStamp } from "../../state/accountScopedStorage";
@@ -21,9 +33,13 @@ registerAccountOwnedCache("remoteChatOpenBundle", () => {
 });
 
 const UNSUPPORTED_OPEN_BUNDLE_RE =
-  /not callable|not exposed|not available|unsupported|unknown action/i;
+  /not callable|not exposed|not available|is unavailable|unsupported|unknown action/i;
 
 export function isOpenBundleUnsupportedError(error: unknown): boolean {
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (code === "unsupported_action" || code === "unknown_action") return true;
+  }
   const message = error instanceof Error ? error.message : String(error);
   return UNSUPPORTED_OPEN_BUNDLE_RE.test(message);
 }
@@ -74,18 +90,43 @@ export async function readChatHistoryWithRemoteOpenBundle(args: {
     // Match `resolveAiStatusRuntimeScope`: foreign chats key AI status by the
     // remote pin's own rootPath rather than the local tab's projectRoot.
     const aiStatusProjectRoot = chatPin.rootPath || projectRoot;
+    const includeAiStatus = !peekAiStatusCached(aiStatusProjectRoot, chatPin);
+    const includeProjectConfig = Boolean(projectRoot) && !peekProjectConfigCached(projectRoot, chatPin);
+    const slashArgs = { projectRoot, sessionId };
+    const includeSlashCommands = !peekAgentChatSlashCommandsCache(slashArgs, chatPin);
+
+    let resolvePendingSeed = (): void => {};
+    const pendingSeed = new Promise<void>((resolve) => {
+      resolvePendingSeed = resolve;
+    });
+    const cleanups: Array<() => void> = [];
+    if (includeAiStatus) {
+      cleanups.push(registerPendingAiStatusSeed({
+        projectRoot: aiStatusProjectRoot,
+        pin: chatPin,
+        pending: pendingSeed,
+      }));
+    }
+    if (includeProjectConfig) {
+      cleanups.push(registerPendingProjectConfigSeed({
+        projectRoot,
+        pin: chatPin,
+        pending: pendingSeed,
+      }));
+    }
+    if (includeSlashCommands) {
+      cleanups.push(registerPendingAgentChatSlashCommandsSeed(slashArgs, chatPin, pendingSeed));
+    }
+
     try {
       const bundle = await api.openBundle({
         sessionId,
         ...(laneId ? { laneId } : {}),
         maxEvents,
         maxBytes,
-        includeAiStatus: !peekAiStatusCached(aiStatusProjectRoot, chatPin),
-        includeProjectConfig: Boolean(projectRoot) && !peekProjectConfigCached(projectRoot, chatPin),
-        includeSlashCommands: !peekAgentChatSlashCommandsCache({
-          projectRoot,
-          sessionId,
-        }, chatPin),
+        includeAiStatus,
+        includeProjectConfig,
+        includeSlashCommands,
       }, chatPin);
       if (bundle?.history) {
         if (isReadStillOwned(chatPin.key, accountStamp)) {
@@ -105,10 +146,7 @@ export async function readChatHistoryWithRemoteOpenBundle(args: {
           }
           if (bundle.slashCommands) {
             seedAgentChatSlashCommandsCache(
-              {
-                projectRoot,
-                sessionId,
-              },
+              slashArgs,
               chatPin,
               bundle.slashCommands,
             );
@@ -117,9 +155,12 @@ export async function readChatHistoryWithRemoteOpenBundle(args: {
         return bundle.history;
       }
     } catch (bundleError) {
-      if (isOpenBundleUnsupportedError(bundleError)) {
+      if (isReadStillOwned(chatPin.key, accountStamp) && isOpenBundleUnsupportedError(bundleError)) {
         openBundleUnsupportedPinKeys.add(chatPin.key);
       }
+    } finally {
+      for (const cleanup of cleanups) cleanup();
+      resolvePendingSeed();
     }
   }
   return api.getEventHistory({

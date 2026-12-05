@@ -1316,6 +1316,12 @@ struct WorkChatSessionView: View {
   /// composer stop button, and the streaming-markdown fast path.
   var isStreamingTurn: Bool { frame?.isStreamingTurn ?? false }
 
+  private func handleSessionIdChange() {
+    handoffSendGate.answer(.cancel)
+    providerSignedOutBeforeSendKey = nil
+    adeCloudClaudeRead = nil
+  }
+
   /// The sign-in card to show, keyed so a dismissed one stays hidden until a
   /// new reason brings it back: the failed turn whose signed-out agent it is
   /// for, else the machine's word that the agent has no login yet.
@@ -1352,10 +1358,24 @@ struct WorkChatSessionView: View {
   /// Best effort: an older or unreachable machine shows no card before a send,
   /// and the card still comes after a send that fails.
   func refreshProviderSignedOutBeforeSend() async {
-    guard let key = providerSignInStatusKey, let host = providerSignInHost, host.providerAccountsConnected else { return }
+    // Switching to a resting DAEX Cloud chat (or any chat without a live host)
+    // skips live AI status probes AND clears any previous machine's auth state
+    // so a stale "no-login" never blocks Send on a sleeping cloud chat.
+    guard !answersWakeCloudComputer,
+          let key = providerSignInStatusKey,
+          let host = providerSignInHost,
+          host.providerAccountsConnected else {
+      providerSignedOutBeforeSendKey = nil
+      return
+    }
     let provider = chatSummaryContext.provider
     let generation = WorkFreeModelsStatusStore.shared.generation(for: host)
-    let status = try? await host.runProviderAccountsCommand("ai.getStatus", args: [:])
+    let status: Any?
+    if let bundled = syncServiceReference.service?.cachedBundledAiStatus(for: host, sessionId: session.id) {
+      status = bundled
+    } else {
+      status = try? await host.runProviderAccountsCommand("ai.getStatus", args: [:])
+    }
     guard !Task.isCancelled else { return }
     // The same answer carries the machine's free models; keep it for the card.
     if let status { WorkFreeModelsStatusStore.shared.record(aiStatus: status, for: host, readAtGeneration: generation) }
@@ -3082,7 +3102,7 @@ struct WorkChatSessionView: View {
     // A prompt left open when the chat goes away would strand its send
     // forever; answer it for the person.
     .onDisappear { handoffSendGate.answer(.cancel) }
-    .onChange(of: session.id) { _, _ in handoffSendGate.answer(.cancel) }
+    .onChange(of: session.id) { _, _ in handleSessionIdChange() }
     .confirmationDialog(
       "This chat continues on \(handoffSendGate.prompt?.machine ?? "another machine")",
       isPresented: Binding(

@@ -592,3 +592,216 @@ private final class LockedCounter: @unchecked Sendable {
   var value: Int { lock.withLock { count } }
   func increment() { lock.withLock { count += 1 } }
 }
+
+private final class ConditionalETagStubProtocol: URLProtocol {
+  private static let lock = NSLock()
+  private static var handlerStorage: ((URLRequest) -> (Int, [String: String], Data))?
+  private static var recordedStorage: [URLRequest] = []
+
+  static var recorded: [URLRequest] {
+    lock.withLock { recordedStorage }
+  }
+
+  static func install(_ handler: @escaping (URLRequest) -> (Int, [String: String], Data)) {
+    lock.withLock {
+      recordedStorage = []
+      handlerStorage = handler
+    }
+  }
+
+  static func reset() {
+    lock.withLock {
+      recordedStorage = []
+      handlerStorage = nil
+    }
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let handler: ((URLRequest) -> (Int, [String: String], Data))? = Self.lock.withLock {
+      Self.recordedStorage.append(request)
+      return Self.handlerStorage
+    }
+    guard let handler, let url = request.url else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+      return
+    }
+    let (status, headers, data) = handler(request)
+    let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    if !data.isEmpty {
+      client?.urlProtocol(self, didLoad: data)
+    }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
+extension CloudAccountRequestTests {
+  private static func jwtWithSub(_ sub: String?) -> String {
+    func b64url(_ dict: [String: Any]) -> String {
+      let data = try! JSONSerialization.data(withJSONObject: dict)
+      return data.base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+    }
+    let header = b64url(["alg": "RS256", "typ": "JWT"])
+    let payload = b64url(sub.map { ["sub": $0] } ?? ["aud": "test"])
+    return "\(header).\(payload).sig"
+  }
+
+  func testConditionalETagCacheScopesByJwtSubAndSurvivesEviction() {
+    let cache = AccountConditionalETagCache(maxEntries: 2)
+    XCTAssertEqual(AccountConditionalETagCache.jwtSubjectScope(from: Self.jwtWithSub("user_a")), "user_a")
+    XCTAssertNil(AccountConditionalETagCache.jwtSubjectScope(from: Self.jwtWithSub(nil)))
+    XCTAssertNil(AccountConditionalETagCache.jwtSubjectScope(from: "not-a-jwt"))
+
+    cache.store(subject: "user_a", url: "https://a/1", etag: "\"e1\"", data: Data("one".utf8))
+    cache.store(subject: "user_b", url: "https://a/1", etag: "\"e2\"", data: Data("two".utf8))
+    XCTAssertEqual(cache.lookup(subject: "user_a", url: "https://a/1")?.etag, "\"e1\"")
+    XCTAssertEqual(cache.lookup(subject: "user_b", url: "https://a/1")?.etag, "\"e2\"")
+
+    // Pre-await capture survives LRU eviction while in flight, and touch restores it.
+    let captured = cache.lookup(subject: "user_a", url: "https://a/1")
+    cache.store(subject: "user_c", url: "https://a/3", etag: "\"e3\"", data: Data("three".utf8))
+    XCTAssertNil(cache.lookup(subject: "user_a", url: "https://a/1"))
+    if let captured {
+      cache.touch(subject: "user_a", url: "https://a/1", entry: captured)
+    }
+    XCTAssertEqual(cache.lookup(subject: "user_a", url: "https://a/1")?.etag, "\"e1\"")
+
+    cache.removeAll()
+    XCTAssertNil(cache.lookup(subject: "user_a", url: "https://a/1"))
+  }
+
+  func testCloudBootstrapConditional304And404Fallback() async throws {
+    AccountConditionalETagCache.shared.removeAll()
+    defer {
+      ConditionalETagStubProtocol.reset()
+      AccountConditionalETagCache.shared.removeAll()
+    }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ConditionalETagStubProtocol.self]
+    let session = URLSession(configuration: config)
+    let tokenA = Self.jwtWithSub("user_boot_a")
+    let tokenB = Self.jwtWithSub("user_boot_b")
+    let clientA = CloudServerClient(baseURL: URL(string: "https://boot.test")!, token: tokenA, session: session)
+    let clientB = CloudServerClient(baseURL: URL(string: "https://boot.test")!, token: tokenB, session: session)
+
+    let bootstrapJson = Data(#"{"machines":{"machines":[{"machineKey":"m-1","online":true,"reachableEndpoints":[]}]},"account":{"plan":"max","hours":{"state":"ok","usedMilli":0,"includedMilli":1000,"leftMilli":1000},"dueForDeletion":[]},"instances":{"data":[{"id":"inst-1","name":"box","status":"running","pastDue":false,"metadata":{}}]}}"#.utf8)
+    ConditionalETagStubProtocol.install { request in
+      if request.value(forHTTPHeaderField: "If-None-Match") == "\"boot-a\"" {
+        return (304, [:], Data())
+      }
+      if request.url?.query == "instances=0" {
+        return (404, [:], Data(#"{"error":{"code":"not_found"}}"#.utf8))
+      }
+      let tag = (request.value(forHTTPHeaderField: "Authorization")?.contains(tokenB) == true) ? "\"boot-b\"" : "\"boot-a\""
+      return (200, ["ETag": tag], bootstrapJson)
+    }
+
+    let first = try await clientA.bootstrap(includeInstances: true)
+    XCTAssertEqual(first?.machines.machines.map(\.machineKey), ["m-1"])
+    XCTAssertEqual(first?.instances?.map(\.id), ["inst-1"])
+
+    let second = try await clientA.bootstrap(includeInstances: true)
+    XCTAssertEqual(second?.machines.machines.map(\.machineKey), ["m-1"])
+
+    // Different account must not send user_boot_a's ETag.
+    _ = try await clientB.bootstrap(includeInstances: true)
+
+    // 404 returns nil for older Worker fallback.
+    let olderWorker = try await clientA.bootstrap(includeInstances: false)
+    XCTAssertNil(olderWorker)
+
+    let sentTags = ConditionalETagStubProtocol.recorded.map { $0.value(forHTTPHeaderField: "If-None-Match") }
+    XCTAssertEqual(sentTags, [nil, "\"boot-a\"", nil, nil])
+  }
+
+  func testAccountDirectoryAndAttentionRelayConditional304() async throws {
+    AccountConditionalETagCache.shared.removeAll()
+    defer {
+      ConditionalETagStubProtocol.reset()
+      AccountConditionalETagCache.shared.removeAll()
+    }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ConditionalETagStubProtocol.self]
+    let session = URLSession(configuration: config)
+    let token = Self.jwtWithSub("user_cond_1")
+
+    let machinesJson = Data(#"{"machines":[{"machineKey":"mac-1","online":true,"reachableEndpoints":[]}]}"#.utf8)
+    let snapshotJson = Data(#"{"contractVersion":1,"streamId":"s-1","revision":5,"generatedAt":"2026-12-04T00:00:00.000Z","items":[],"tombstones":[]}"#.utf8)
+    ConditionalETagStubProtocol.install { request in
+      let path = request.url?.path ?? ""
+      if path == "/account/machines" {
+        if request.value(forHTTPHeaderField: "If-None-Match") == "\"m-etag-1\"" {
+          return (304, [:], Data())
+        }
+        return (200, ["ETag": "\"m-etag-1\""], machinesJson)
+      }
+      if path == "/attention/account/snapshot" {
+        if request.value(forHTTPHeaderField: "If-None-Match") == "\"att-0-5-abc\"" {
+          return (304, [:], Data())
+        }
+        return (200, ["ETag": "\"att-0-5-abc\""], snapshotJson)
+      }
+      return (404, [:], Data())
+    }
+
+    let dirClient = AccountDirectoryClient(session: session)
+    let firstMachines = try await dirClient.fetchMachineList(baseURL: URL(string: "https://dir.test")!, token: token)
+    let secondMachines = try await dirClient.fetchMachineList(baseURL: URL(string: "https://dir.test")!, token: token)
+    XCTAssertEqual(firstMachines.machines.map(\.machineKey), ["mac-1"])
+    XCTAssertEqual(secondMachines.machines.map(\.machineKey), ["mac-1"])
+
+    let relayClient = AccountAttentionRelayClient(session: session)
+    let firstSnap = try await relayClient.fetchSnapshot(baseURL: URL(string: "https://relay.test")!, token: token, since: 0)
+    let secondSnap = try await relayClient.fetchSnapshot(baseURL: URL(string: "https://relay.test")!, token: token, since: 0)
+    XCTAssertEqual(firstSnap.revision, 5)
+    XCTAssertEqual(secondSnap.revision, 5)
+
+    let tags = ConditionalETagStubProtocol.recorded.map { $0.value(forHTTPHeaderField: "If-None-Match") }
+    XCTAssertEqual(tags, [nil, "\"m-etag-1\"", nil, "\"att-0-5-abc\""])
+
+    // Anti-resurrection: clearing the cache while a conditional request is in
+    // flight must prevent `recordSuccess` from re-inserting the old account's ETag.
+    var inFlightReq = URLRequest(url: URL(string: "https://dir.test/account/machines")!)
+    inFlightReq.httpMethod = "GET"
+    let lookup = AccountConditionalETagCache.shared.prepare(
+      request: &inFlightReq,
+      bearerToken: token,
+      enabled: true
+    )
+    AccountConditionalETagCache.shared.removeAll()
+    let okResp = HTTPURLResponse(
+      url: inFlightReq.url!,
+      statusCode: 200,
+      httpVersion: nil,
+      headerFields: ["ETag": "\"stale-after-signout\""]
+    )!
+    AccountConditionalETagCache.shared.recordSuccess(http: okResp, data: machinesJson, lookup: lookup)
+    XCTAssertNil(
+      AccountConditionalETagCache.shared.lookup(
+        subject: "user_cond_1",
+        url: "https://dir.test/account/machines"
+      )
+    )
+  }
+
+  func testOpenBundleUnsupportedErrorMatcherNeverMatchesNotFoundOrNotAllowed() {
+    func err(_ message: String) -> NSError {
+      NSError(domain: "ADE", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+    XCTAssertTrue(syncIsOpenBundleUnsupportedError(err("Action 'chat.openBundle' is not exposed")))
+    XCTAssertTrue(syncIsOpenBundleUnsupportedError(err("Action 'chat.openBundle' is not callable")))
+    XCTAssertTrue(syncIsOpenBundleUnsupportedError(err("Action 'chat.openBundle' is unavailable on this host")))
+    XCTAssertTrue(syncIsOpenBundleUnsupportedError(err("Unknown action: chat.openBundle")))
+    XCTAssertTrue(syncIsOpenBundleUnsupportedError(err("Unsupported action")))
+    XCTAssertFalse(syncIsOpenBundleUnsupportedError(err("Chat session 'abc' was not found")))
+    XCTAssertFalse(syncIsOpenBundleUnsupportedError(err("Action is not allowed for viewer")))
+  }
+}

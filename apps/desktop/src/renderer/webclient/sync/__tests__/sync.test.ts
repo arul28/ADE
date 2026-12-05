@@ -964,8 +964,8 @@ describe("browser sync endpoints and storage", () => {
       expect(open).toHaveBeenCalledTimes(2);
       expect(databases[0].close).toHaveBeenCalledOnce();
       expect(transactions).toEqual([
-        ["readwrite", "readonly"],
-        ["readwrite", "readonly"],
+        ["readonly", "readonly"],
+        ["readonly", "readonly"],
       ]);
     } finally {
       vi.unstubAllGlobals();

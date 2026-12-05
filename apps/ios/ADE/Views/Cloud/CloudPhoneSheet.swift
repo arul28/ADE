@@ -56,7 +56,14 @@ struct CloudIphoneSheet: View {
             accountStore.account?.pricing?.phone?.phoneId != phoneId || model.status?.isReady == true,
             let client = await syncService.cloudServerClient(),
             let owner = AccountService.shared.currentPairingAuthorization else { return }
-      await accountStore.refresh(client: client, owner: owner)
+      // Refresh only the conditional `/cloud/account` pricing read (304 when
+      // unchanged) rather than re-fetching access and lanes-without-computer
+      // every 30 s while the Cloud iPhone is live.
+      if accountStore.account != nil {
+        _ = await accountStore.readAccountForPage(client)
+      } else {
+        await accountStore.refresh(client: client, owner: owner)
+      }
     }
     .adeToast($model.toast)
   }

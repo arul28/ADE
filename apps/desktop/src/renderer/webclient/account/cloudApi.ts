@@ -2,10 +2,10 @@ import { createCloudApiClient, type CloudApiClient } from "../../../shared/cloud
 import type { BrowserAccountClient } from "./client";
 
 export type WebCloudApiHost =
-  | Pick<BrowserAccountClient, "cloudApiTransport">
+  | (Pick<BrowserAccountClient, "cloudApiTransport"> & Partial<Pick<BrowserAccountClient, "getSnapshot" | "onSessionCleared">>)
   | { cloudApi: () => CloudApiClient | null };
 
-const clients = new WeakMap<WebCloudApiHost, { baseUrl: string; client: CloudApiClient }>();
+const clients = new WeakMap<WebCloudApiHost, { baseUrl: string; userId: string | null; client: CloudApiClient }>();
 
 /**
  * DAEX Cloud's server API client for a signed-in browser session.
@@ -15,14 +15,24 @@ const clients = new WeakMap<WebCloudApiHost, { baseUrl: string; client: CloudApi
  * `cloudAdPriceWords.ts` (~46 KB raw) before anyone signs in.
  */
 export function webAccountCloudApi(accountClient: WebCloudApiHost): CloudApiClient | null {
-  if ("cloudApi" in accountClient && typeof accountClient.cloudApi === "function") {
+  if ("cloudApi" in accountClient) {
     return accountClient.cloudApi();
   }
-  const transport = (accountClient as Pick<BrowserAccountClient, "cloudApiTransport">).cloudApiTransport();
+  const transport = accountClient.cloudApiTransport();
   if (!transport) return null;
+  const userId = accountClient.getSnapshot?.().userId?.trim() || null;
   const cached = clients.get(accountClient);
-  if (cached?.baseUrl === transport.baseUrl) return cached.client;
+  if (cached?.baseUrl === transport.baseUrl) {
+    if (cached.userId !== userId) {
+      cached.client.clearEtagCache();
+      cached.userId = userId;
+    }
+    return cached.client;
+  }
   const client = createCloudApiClient(transport);
-  clients.set(accountClient, { baseUrl: transport.baseUrl, client });
+  accountClient.onSessionCleared?.(() => {
+    client.clearEtagCache();
+  });
+  clients.set(accountClient, { baseUrl: transport.baseUrl, userId, client });
   return client;
 }

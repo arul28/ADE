@@ -66,7 +66,7 @@ import {
   type WebSocketFactory,
 } from "./connection";
 import {
-  IndexedDbStorage,
+  sharedDefaultIndexedDbStorage,
   WebClientEnvStore,
   type WebClientEnvironmentRecord,
   type WebClientEnvironmentPruneResult,
@@ -398,7 +398,7 @@ export class AdeSyncClient {
     terminalInputMaxAttempts?: number;
     document?: Document | null;
   } = {}) {
-    this.envStore = new WebClientEnvStore(options.storage ?? new IndexedDbStorage());
+    this.envStore = new WebClientEnvStore(options.storage ?? sharedDefaultIndexedDbStorage());
     this.connection = options.connection ?? new SyncConnection({
       socketFactory: options.socketFactory,
       transportOpenTimeoutMs: options.transportOpenTimeoutMs,

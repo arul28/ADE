@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types";
 import { arePathsEqual } from "./pathUtils";
 import { cacheScopeKey } from "./tabBindingKey";
+import { createPendingSeedMap } from "./pendingSeedMap";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type StatusCacheEntry = {
@@ -69,6 +70,7 @@ export function aiStatusUpdatedRoot(event: Event): string | null {
 
 const aiStatusCache = new Map<string, StatusCacheEntry>();
 const providerModelsCache = new Map<string, ModelsCacheEntry>();
+const pendingAiStatusSeeds = createPendingSeedMap();
 
 function detailEvent<T>(type: string, detail: T): Event {
   if (typeof CustomEvent !== "undefined") {
@@ -161,6 +163,14 @@ export function seedAiStatusCache(args: {
   });
 }
 
+export function registerPendingAiStatusSeed(args: {
+  projectRoot: string | null | undefined;
+  pin?: OpenProjectBinding | null;
+  pending: Promise<void>;
+}): () => void {
+  return pendingAiStatusSeeds.register(statusCacheKey(args.projectRoot, args.pin), args.pending);
+}
+
 export async function getAiStatusCached(args: {
   projectRoot: string | null | undefined;
   /** Skip this cache and make the brain re-probe CLI auth and the shell PATH. */
@@ -173,26 +183,44 @@ export async function getAiStatusCached(args: {
 }): Promise<AiSettingsStatus> {
   const key = statusCacheKey(args.projectRoot, args.pin);
   const ttlMs = args.ttlMs ?? DEFAULT_AI_STATUS_TTL_MS;
-  const now = Date.now();
-  const existing = aiStatusCache.get(key);
   const requiresOpenCodeInventory = args.refreshOpenCodeInventory === true;
-
   const bypassCache = args.force === true || args.revalidate === true;
-  if (
-    !bypassCache
-    && existing?.value
-    && now - existing.timestamp < ttlMs
-    && (!requiresOpenCodeInventory || existing.includesOpenCodeInventory)
-  ) {
-    return existing.value;
+
+  const readFreshOrInFlight = (): Promise<AiSettingsStatus> | AiSettingsStatus | undefined => {
+    if (bypassCache) return undefined;
+    const entry = aiStatusCache.get(key);
+    if (
+      entry?.value
+      && Date.now() - entry.timestamp < ttlMs
+      && (!requiresOpenCodeInventory || entry.includesOpenCodeInventory)
+    ) {
+      return entry.value;
+    }
+    if (
+      entry?.inFlight
+      && (!requiresOpenCodeInventory || entry.inFlightIncludesOpenCodeInventory)
+    ) {
+      return entry.inFlight;
+    }
+    return undefined;
+  };
+
+  const immediate = readFreshOrInFlight();
+  if (immediate !== undefined) return immediate;
+
+  // If a cold-open `chat.openBundle` is already in flight for this scope, await
+  // it first so we reuse the seeded AI status instead of firing a duplicate RPC.
+  // Check synchronously so concurrent callers without a pending bundle do not
+  // yield before recording `inFlight`.
+  if (!bypassCache && !requiresOpenCodeInventory) {
+    const pendingSeed = pendingAiStatusSeeds.get(key);
+    if (pendingSeed) {
+      await pendingSeed.catch(() => undefined);
+      const seeded = readFreshOrInFlight();
+      if (seeded !== undefined) return seeded;
+    }
   }
-  if (
-    !bypassCache
-    && existing?.inFlight
-    && (!requiresOpenCodeInventory || existing.inFlightIncludesOpenCodeInventory)
-  ) {
-    return existing.inFlight;
-  }
+  const existing = aiStatusCache.get(key);
 
   // A read with no pin goes to the tab's copy as of when it lands. If the tab
   // moved to another copy meanwhile, the answer may be that copy's, so it is
@@ -342,4 +370,5 @@ export function invalidateAiDiscoveryCache(
 registerAccountOwnedCache("aiDiscoveryCache", () => {
   aiStatusCache.clear();
   providerModelsCache.clear();
+  pendingAiStatusSeeds.clear();
 });

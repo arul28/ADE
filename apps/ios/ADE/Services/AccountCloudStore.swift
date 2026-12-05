@@ -131,6 +131,10 @@ final class AccountCloudStore: ObservableObject {
   var generation: Int { accountGeneration }
   /// The last read of the kept lanes (`refreshLanesWithoutComputer`, or the account read).
   private var lanesReadAt: Date?
+  /// When `GET /cloud/bootstrap` last populated `account`, so a follow-up
+  /// `refresh(...)` in the same cold-launch/foreground burst skips `/cloud/account`.
+  private var bootstrappedAccountAt: Date?
+  private static let bootstrapReuseWindow: TimeInterval = 10
   /// Bumped by each kept-lane read as it starts (and by an account change).
   private var lanesReadSeq: UInt64 = 0
   /// A saved chat's paging, by thread key. No entry: never read this run.
@@ -169,16 +173,58 @@ final class AccountCloudStore: ObservableObject {
 
   // MARK: Reads
 
+  /// Watermark captured before starting a `GET /cloud/bootstrap` request so
+  /// concurrent user saves are not clobbered when the bootstrap answer lands.
+  struct SaveToken: Sendable {
+    let sponsoredSaves: Int
+    let providerSaves: Int
+  }
+
+  func captureSaveToken() -> SaveToken {
+    SaveToken(sponsoredSaves: sponsoredSaves, providerSaves: providerSaves)
+  }
+
+  /// Applies the account state already returned by `GET /cloud/bootstrap` so
+  /// the subsequent non-forced `refresh(...)` skips a redundant `GET /cloud/account` call.
+  func applyBootstrappedAccount(
+    _ incoming: CloudPhoneAccount,
+    owner: AccountPairingAuthorization,
+    savesAtStart: SaveToken
+  ) {
+    guard AccountService.shared.isPairingCommitAuthorized(owner) else { return }
+    var next = incoming
+    keepSavedAnswers(
+      &next,
+      sponsoredSavesAtStart: savesAtStart.sponsoredSaves,
+      providerSavesAtStart: savesAtStart.providerSaves
+    )
+    if next != account { account = next }
+    bootstrappedAccountAt = Date()
+  }
+
   /// Reads the account's ADE Cloud state: access, the account (hours, plan,
   /// the idle cleanup's warnings) and the lanes without a computer. Called
   /// with the account server read (`readCloudServer`); never on a timer.
   /// A read that fails keeps the last answer.
-  func refresh(client: CloudServerClient, owner: AccountPairingAuthorization) async {
+  func refresh(client: CloudServerClient, owner: AccountPairingAuthorization, force: Bool = true) async {
     let generation = accountGeneration
     let saves = sponsoredSaves
     let pickSaves = providerSaves
+    let reuseBootstrappedAccount: Bool
+    if force {
+      bootstrappedAccountAt = nil
+      reuseBootstrappedAccount = false
+    } else if account != nil,
+              let at = bootstrappedAccountAt,
+              Date().timeIntervalSince(at) < Self.bootstrapReuseWindow {
+      // One-shot consumption so subsequent refreshes always fetch fresh data.
+      bootstrappedAccountAt = nil
+      reuseBootstrappedAccount = true
+    } else {
+      reuseBootstrappedAccount = false
+    }
     async let accessRead = readAccess(client)
-    async let accountRead = readAccount(client)
+    async let accountRead: CloudPhoneAccount? = reuseBootstrappedAccount ? nil : readAccount(client)
     lanesReadSeq &+= 1
     let lanesSeq = lanesReadSeq
     async let lanesRead = readLanesWithoutComputer(client)
@@ -927,6 +973,7 @@ final class AccountCloudStore: ObservableObject {
     lanesWithoutComputerUnread = false
     lanesReadSeq &+= 1
     lanesReadAt = nil
+    bootstrappedAccountAt = nil
     queued = [:]
     newComputerSizes = [:]
     keptInstanceIds = []
