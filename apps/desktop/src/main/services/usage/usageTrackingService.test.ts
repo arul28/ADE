@@ -8305,6 +8305,89 @@ describe("per-account quota attribution", () => {
         const falseRestoredAfterStaleProbe = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
         expect(falseRestoredAfterStaleProbe).toEqual([]);
         expect(brokenFlag).toBe(true);
+
+        // K1. Expired-login CLI attempt (both foreground and background) on broken token A racing
+        // a fresh sign-in B saved during the CLI/probe MUST preserve A's binding (never poison B)
+        // so the next recheck immediately sees B !== A and clears `loginBroken`.
+        for (const allowInteractiveAuth of [true, false]) {
+          _testing.resetAccountRateLimitsForTest();
+          clearClaudeCredentialCache();
+          brokenFlag = false;
+          mockState.securityExitCode = 44;
+          mockState.securitySecretExitCode = 44;
+          writeJson(path.join(workHome, ".credentials.json"), {
+            claudeAiOauth: { accessToken: "expired-broken-A", refreshToken: "ref-A", expiresAt: Date.now() - 60_000 },
+          });
+          mockState.ptySpawn.mockReset();
+          mockState.ptySpawn.mockImplementation(() => {
+            throw new Error("Claude CLI sign-in is required.");
+          });
+          const svcK = makeSvc();
+          services.push(svcK);
+          // First confirm A is marked signed_out (bound to expired-broken-A).
+          await svcK.forceRefresh({ allowInteractiveAuth: true });
+          expect(brokenFlag).toBe(true);
+          // Reset cooldown only for background refresh retry while preserving failed token binding.
+          if (!allowInteractiveAuth) {
+            _testing.resetAccountRateLimitsForTest();
+            clearClaudeCredentialCache();
+            brokenFlag = false;
+            await svcK.forceRefresh({ allowInteractiveAuth: true });
+            expect(brokenFlag).toBe(true);
+          }
+          // Next expired-login attempt starts on expired-broken-A; while its CLI runs, another
+          // process saves a fresh sign-in `fresh-signin-B`.
+          let swappedToB = false;
+          mockState.ptySpawn.mockReset();
+          mockState.ptySpawn.mockImplementation(() => {
+            if (!swappedToB) {
+              swappedToB = true;
+              writeJson(path.join(workHome, ".credentials.json"), {
+                claudeAiOauth: { accessToken: "fresh-signin-B", refreshToken: "ref-B", expiresAt: Date.now() + 60 * 60_000 },
+              });
+            }
+            throw new Error("Claude CLI sign-in is required.");
+          });
+          await svcK.forceRefresh({ allowInteractiveAuth });
+          expect(swappedToB).toBe(true);
+          // Recheck sees `fresh-signin-B` !== `expired-broken-A` and MUST restore `ok`!
+          const restoredFreshB = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
+          expect(restoredFreshB).toEqual(["work"]);
+          expect(brokenFlag).toBe(false);
+        }
+
+        // K2. No-baseline (`tokenBeforeCli = undefined`) CLI auth failure racing fresh sign-in B
+        // while existing failure is bound to A MUST stay inconclusive (`credential_changed`) and
+        // preserve A's binding so the next recheck restores fresh B cleanly.
+        _testing.resetAccountRateLimitsForTest();
+        clearClaudeCredentialCache();
+        brokenFlag = false;
+        mockState.securityExitCode = 44;
+        mockState.securitySecretExitCode = 44;
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "known-broken-A", refreshToken: "ref-A", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
+        reportProviderAccountAuthFailure("claude", "work");
+        expect(brokenFlag).toBe(true);
+        // Fresh sign-in B lands in the store before the no-baseline CLI probe finishes.
+        writeJson(path.join(workHome, ".credentials.json"), {
+          claudeAiOauth: { accessToken: "fresh-unbaselined-B", refreshToken: "ref-B", expiresAt: Date.now() + 60 * 60_000 },
+        });
+        const noBaselineOutcome = await _testing.noteClaudeCliAuthFailure(
+          "claude:work",
+          "work",
+          workHome,
+          false,
+          1,
+          0,
+          undefined,
+        );
+        expect(noBaselineOutcome).toBe("credential_changed");
+        // Earlier binding `known-broken-A` was preserved, so recheck restores `fresh-unbaselined-B`!
+        const restoredAfterNoBaseline = await recheckSignedOutLogins({ provider: "claude", instanceId: "work" });
+        expect(restoredAfterNoBaseline).toEqual(["work"]);
+        expect(brokenFlag).toBe(false);
       } finally {
         listSpy.mockRestore();
         getSpy.mockRestore();

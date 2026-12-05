@@ -1505,9 +1505,17 @@ async function noteClaudeCliAuthFailure(
   if ((accountRecoveryRevisions.get(accountId) ?? 0) !== recoveryRevBeforeAttempt) {
     return "superseded_by_recovery";
   }
-  if (tokenBeforeCli !== undefined && observedToken !== null && observedToken !== tokenBeforeCli) {
-    // Store credential changed between the pre-CLI read and the post-CLI probe;
-    // leave inconclusive rather than attributing the CLI failure to the wrong token.
+  if (tokenBeforeCli !== undefined) {
+    if (observedToken !== null && observedToken !== tokenBeforeCli) {
+      // Store credential changed between the pre-CLI read and the post-CLI probe;
+      // leave inconclusive rather than attributing the CLI failure to the wrong token.
+      return "credential_changed";
+    }
+  } else if (observedToken !== null) {
+    // No pre-attempt baseline: we cannot prove the CLI rejected `observedToken`
+    // rather than an earlier credential that was replaced mid-attempt. Preserve
+    // any earlier binding and stay inconclusive so a fresh sign-in is never
+    // bound as failed.
     return "credential_changed";
   }
   // If a newer failure already landed while this CLI attempt/probe was in flight,
@@ -1519,7 +1527,9 @@ async function noteClaudeCliAuthFailure(
   // this confirmed failure to the verified rejected credential (`observedToken`,
   // updating e.g. from an earlier token A failure to a newer verified token B failure).
   runtimeAuthFailureGenerations.set(accountId, authGenBeforeAttempt + 1);
-  runtimeAuthFailedTokens.set(accountId, observedToken);
+  if (tokenBeforeCli !== undefined || !runtimeAuthFailedTokens.has(accountId)) {
+    runtimeAuthFailedTokens.set(accountId, observedToken);
+  }
   noteAccountLogin(accountId, instanceId, "signed_out");
   return "confirmed_signed_out";
 }
@@ -1670,6 +1680,7 @@ async function pollClaudeInstance(
       // honor the miss cache. Treating allowKeychain as "user initiated"
       // made every automatic poll of a missing login run `security` again.
       skipMissCache: context.reason === "user",
+      includeExpiredAccessToken: true,
       ...(configHome ? { configHome } : {}),
     }),
   );
@@ -1748,7 +1759,15 @@ async function pollClaudeInstance(
       if (cliResult.windows.length > 0) {
         markLiveLoginWorked(cliAuthGen);
       } else if (cliResult.errorKind === "auth") {
-        const outcome = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed, cliAuthGen, cliRecoveryRev);
+        const outcome = await noteClaudeCliAuthFailure(
+          accountId,
+          instance.id,
+          configHome,
+          keychainFailed,
+          cliAuthGen,
+          cliRecoveryRev,
+          login.accessToken,
+        );
         if (outcome === "store_unreadable") return inconclusiveKeychainError("cli");
         if (outcome === "superseded_by_recovery" || outcome === "credential_changed") {
           return preserveAfterRecovery("cli");
@@ -1756,7 +1775,15 @@ async function pollClaudeInstance(
       }
       return cliResult;
     }
-    const refreshed = await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome, keychainFailed);
+    const refreshed = await refreshClaudeLoginInBackground(
+      logger,
+      context,
+      instance.id,
+      accountId,
+      configHome,
+      keychainFailed,
+      login.accessToken,
+    );
     if (refreshed) return refreshed;
     if (!instance.isDefault) return null;
     return {
@@ -7668,6 +7695,7 @@ export const _testing = {
   resetDynamicTokenPricingForTest,
   setDynamicTokenPricingForTest,
   pollCodexViaCliRpc,
+  noteClaudeCliAuthFailure,
 };
 
 export {

@@ -104,6 +104,12 @@ export type ClaudeCredentialReadOptions = {
    * directory (see {@link claudeKeychainServiceName}).
    */
   configHome?: string;
+  /**
+   * When true, an `"expired"` read also includes the expired token's
+   * `accessToken` so callers that run a follow-up CLI refresh have an exact
+   * pre-attempt baseline for detecting concurrent sign-ins.
+   */
+  includeExpiredAccessToken?: boolean;
 };
 
 /**
@@ -649,7 +655,7 @@ export function cacheClaudeCredentials(
 export type ClaudeLoginRead =
   | { state: "ok"; credentials: ClaudeLocalAuthCredentials; keychainFailed?: boolean }
   /** `source` says where the expired login was found (the Keychain, or the file). */
-  | { state: "expired"; source?: ClaudeLocalAuthCredentials["source"]; keychainFailed?: boolean }
+  | { state: "expired"; source?: ClaudeLocalAuthCredentials["source"]; keychainFailed?: boolean; accessToken?: string }
   | { state: "signed_out" }
   | { state: "unreadable" };
 
@@ -704,6 +710,7 @@ export async function readClaudeLogin(
     state: "expired",
     ...(creds.source ? { source: creds.source } : {}),
     ...(keychainFailed ? { keychainFailed: true } : {}),
+    ...(options.includeExpiredAccessToken ? { accessToken: creds.accessToken } : {}),
   };
 }
 
