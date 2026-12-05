@@ -210,7 +210,20 @@ export async function migrateMachineHomeAtStart(args: {
     // lines hold counts only: a folder path names the person.
     try {
       const carry = carryClaudeKeychainLoginsOnce(legacyHome, currentHome);
-      if (carry?.carried) args.logger?.info?.("daex_dir.claude_keychain_carried", { carried: carry.carried });
+      if (carry?.carried) {
+        args.logger?.info?.("daex_dir.claude_keychain_carried", {
+          carried: carry.carried,
+          ...(carry.repaired ? { repaired: carry.repaired } : {}),
+        });
+      }
+      if (carry?.rollbackFailed) {
+        args.logger?.warn?.("daex_dir.claude_keychain_carry_rollback_failed", {
+          operation: "rollback_overflow_slot",
+          outcome: "keychain_did_not_answer",
+          rollbackFailed: carry.rollbackFailed,
+          attempts: carry.attempts,
+        });
+      }
       if (carry?.state === "trying") args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { attempts: carry.attempts });
       if (carry?.state === "gave-up") args.logger?.warn?.("daex_dir.claude_keychain_carry_gave_up", { attempts: carry.attempts });
     } catch (error) {

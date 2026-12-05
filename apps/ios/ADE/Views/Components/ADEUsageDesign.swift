@@ -678,6 +678,8 @@ struct ADEUsageAccountView: Identifiable, Equatable {
   var readingFrom: MobileUsageAccountMachine? = nil
   /// Signed in only on another machine: shown, never picked or spent from here.
   var notSignedInHere = false
+  /// Local login state on the host (`"ok"`, `"expired"`, `"signed_out"`).
+  var login: String? = nil
 }
 
 /// `first.last@host` → FL, `dev@host` → DE, machine label → its first two.
@@ -713,6 +715,7 @@ func adeUsagePoolAccounts(_ accounts: [MobileUsageAccount]?) -> [ADEUsageAccount
       if existing.readingFrom == nil { existing.readingFrom = account.readingFrom }
       // Signed in here if any copy of the login is.
       existing.notSignedInHere = existing.notSignedInHere && account.notSignedInHere == true
+      if existing.login == nil || account.login == "signed_out" { existing.login = account.login }
       pooled[key] = existing
       continue
     }
@@ -728,7 +731,8 @@ func adeUsagePoolAccounts(_ accounts: [MobileUsageAccount]?) -> [ADEUsageAccount
       instanceId: account.instanceId,
       label: account.label,
       readingFrom: account.readingFrom,
-      notSignedInHere: account.notSignedInHere == true
+      notSignedInHere: account.notSignedInHere == true,
+      login: account.login
     )
   }
   let freshness: (MobileUsageAccountMachine) -> Double = { machine in

@@ -95,4 +95,26 @@ describe("buildUsageLimitsReport", () => {
       "5-hour reset ×1: Usable once you reach a limit it refills",
     ]);
   });
+
+  it("keeps signed_out state even when another computer supplies live windows", () => {
+    const report = buildUsageLimitsReport(snapshot({
+      accounts: [{
+        id: "claude:claude",
+        provider: "claude",
+        instanceId: "claude",
+        email: "primary@example.com",
+        login: "signed_out",
+        readingFrom: { machineKey: "studio", label: "Mac Studio", checkedAt: "2026-10-23T11:55:00.000Z" },
+        machines: [{ label: "Mac Studio", checkedAt: "2026-10-23T11:55:00.000Z" }],
+      }],
+      windows: [
+        { provider: "claude", windowType: "five_hour", accountId: "claude:claude", percentUsed: 25, resetsAt: LATER, resetsInMs: 1 },
+      ],
+    }), { nowMs: NOW_MS });
+
+    expect(report.accounts[0]).toMatchObject({
+      state: "signed_out",
+      note: "signed out; can't take a chat until it signs in again (limits read on Mac Studio)",
+    });
+  });
 });

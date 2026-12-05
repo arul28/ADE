@@ -19,7 +19,20 @@ function settingsEntryFor(issue: AccountBalanceIssue): string {
 }
 
 /**
- * The top-bar pill for smart balance problems.
+ * Route to the provider's settings page on the active tab's machine, targeting
+ * the signed-out account's card when an issue names one.
+ */
+export function accountBalanceIssueRoute(issue: AccountBalanceIssue, machineId: string): string {
+  const base = settingsRouteFor(settingsEntryFor(issue), machineId);
+  const targetInstanceId = issue.kind === "signed_out" ? issue.instanceIds?.[0]?.trim() : "";
+  if (!targetInstanceId) return base;
+  const [pathAndQuery, hash = ""] = base.split("#");
+  const sep = pathAndQuery.includes("?") ? "&" : "?";
+  return `${pathAndQuery}${sep}account=${encodeURIComponent(targetInstanceId)}${hash ? `#${hash}` : ""}`;
+}
+
+/**
+ * The top-bar pill for signed-out accounts and smart balance problems.
  *
  * Smart balance fails quietly by nature: a chat that could not balance still
  * starts, on the default account. This pill is what makes that visible. It
@@ -34,12 +47,13 @@ export function AccountBalanceIndicator() {
 
   const label = issues.length > 1 ? `${first.title} +${issues.length - 1}` : first.title;
   const description = issues.map((issue) => issue.detail).join("\n\n");
+  const tooltipLabel = first.kind === "signed_out" ? "Account sign-in" : "Smart balance";
 
   return (
     <SmartTooltip
       forceEnabled
       side="bottom"
-      content={{ label: "Smart balance", description }}
+      content={{ label: tooltipLabel, description }}
       wrapperStyle={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
     >
       <button
@@ -62,7 +76,7 @@ export function AccountBalanceIndicator() {
         aria-label={`${label}. ${description}`}
         onClick={() => {
           // The snapshot, and so the problem, is the tab's own machine's.
-          window.location.hash = `#${settingsRouteFor(settingsEntryFor(first), chatSettingsMachineId({ pin: null }))}`;
+          window.location.hash = `#${accountBalanceIssueRoute(first, chatSettingsMachineId({ pin: null }))}`;
         }}
       >
         <WarningCircle size={12} weight="fill" aria-hidden="true" />

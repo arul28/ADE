@@ -266,7 +266,7 @@ struct ADEUsageLimitsProviderSection: View {
             VStack(alignment: .leading, spacing: 3) {
               Text(adeUsageAccountTitle(account))
                 .font(ADEUsageType.detailFont(.medium, scale: usageScale))
-                .foregroundStyle(account.notSignedInHere ? ADEColor.textSecondary : ADEColor.textPrimary)
+                .foregroundStyle(account.notSignedInHere || account.login == "signed_out" ? ADEColor.textSecondary : ADEColor.textPrimary)
               ADEUsageAccountCues(account: account)
               Text("No usage yet")
                 .font(ADEUsageType.microFont(scale: usageScale))
@@ -426,29 +426,48 @@ private struct ADEUsageAccountLimitRowView: View {
 
 /// The remote/sign-in tag, mirroring desktop `UsageAccountRow`: when a remote
 /// login has live bars (`hasReadings`), name the machine neutrally instead of
-/// showing a warning "Not signed in here" tag above live headroom bars.
+/// showing a warning "Not signed in here" tag above live headroom bars. When a
+/// login on this computer is known signed out, surface the amber "Not signed in"
+/// tag on both windowed and windowless rows (with any remote reading source
+/// named neutrally beside it).
 struct ADEUsageAccountCues: View {
   let account: ADEUsageAccountView
   var hasReadings: Bool = false
 
   var body: some View {
+    let readingLabel = account.readingFrom?.label.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if account.notSignedInHere {
-      let readingLabel = account.readingFrom?.label.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       let tagText = hasReadings
         ? (readingLabel.isEmpty ? "Other machine" : "On \(readingLabel)")
         : "Not signed in here"
       ADEKitTag(text: tagText, tone: hasReadings ? .neutral : .warn)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(adeUsageAccountCuesSpoken(account) ?? "")
+    } else if account.login == "signed_out" {
+      HStack(spacing: 6) {
+        ADEKitTag(text: "Not signed in", tone: .warn)
+        if hasReadings && !readingLabel.isEmpty {
+          ADEKitTag(text: "On \(readingLabel)", tone: .neutral)
+        }
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(adeUsageAccountCuesSpoken(account) ?? "")
     }
   }
 }
 
 /// The cue as a sentence for VoiceOver; nil for a login signed in here.
 func adeUsageAccountCuesSpoken(_ account: ADEUsageAccountView) -> String? {
-  guard account.notSignedInHere else { return nil }
   let reading = account.readingFrom?.label.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-  return "signed in on \(reading.isEmpty ? "another computer" : reading), not on this one"
+  if account.notSignedInHere {
+    return "signed in on \(reading.isEmpty ? "another computer" : reading), not on this one"
+  }
+  if account.login == "signed_out" {
+    return reading.isEmpty
+      ? "not signed in on this computer"
+      : "not signed in on this computer, readings from \(reading)"
+  }
+  return nil
 }
 
 /// A window read as headroom: the tinted fill IS the percent left, so a row

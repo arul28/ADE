@@ -303,7 +303,7 @@ function cloudRow(provider: ProviderLoginProvider, computer: SignInComputer, acc
   return row([], provider === "muse" ? gap("unsure", "Signs in separately", null, null, "with their own sign-in") : gap("none", "Not signed in"));
 }
 
-/** Claude and Codex: that computer's accounts, and how its own login got there. */
+/** Claude and Codex: that computer's working accounts, and how its own login got there. */
 function instanceRow(
   provider: ProviderLoginProvider,
   computer: SignInComputer,
@@ -313,8 +313,15 @@ function instanceRow(
   names: Names,
 ): ComputerRow {
   const held = new Map<string, HeldAccount>();
+  let anyBroken = false;
   for (const instance of instances) {
-    if (instance.provider !== provider || !(instance.signedIn || instance.loginBroken === true)) continue;
+    if (instance.provider !== provider) continue;
+    // A computer whose saved login is broken must never show as signed in.
+    if (instance.loginBroken === true) {
+      anyBroken = true;
+      continue;
+    }
+    if (!instance.signedIn) continue;
     const read = instanceAccountId(instance);
     const own = base != null && sameAccountId(base.id, read) ? base : null;
     const email = instance.account?.email?.trim() || null;
@@ -334,10 +341,13 @@ function instanceRow(
       group: null,
       keys: own?.keys ?? (extra ? [extra.key] : []),
       ...(own ? { how: own.how, own: own.own } : cameBy(copied)),
-      note: instance.loginBroken === true && !instance.signedIn ? "Needs a new sign-in." : own?.note ?? null,
+      note: own?.note ?? null,
     });
   }
-  return { computer, held: [...held.values()], gap: held.size ? null : gap("none", "Not signed in"), lastKnown: false };
+  const rowGap = anyBroken
+    ? gap("ended", "Needs a new sign-in", null, null, "with an old sign-in")
+    : held.size ? null : gap("none", "Not signed in");
+  return { computer, held: [...held.values()], gap: rowGap, lastKnown: false };
 }
 
 function askedRow(
@@ -429,7 +439,10 @@ function withLive(row: ComputerRow, provider: ProviderLoginProvider, live: LiveS
         ...(row.lastKnown ? cameBy(null) : null),
       }))
     : [{ ...(named ?? unnamed), kind: "account" as const, group: null, keys: [], ...cameBy(null), note: null }];
-  return { ...row, held, gap: null, lastKnown: false };
+  // Multi-account providers can have a broken account alongside a working one
+  // on this computer; keep the broken-account gap visible instead of clearing it.
+  const nextGap = isProviderInstanceProvider(provider) && row.gap?.kind === "ended" ? row.gap : null;
+  return { ...row, held, gap: nextGap, lastKnown: false };
 }
 
 /** What one computer has. `live`: what the provider itself says there. */
@@ -575,11 +588,13 @@ export function countedAccounts(accounts: readonly ProviderAccount[]): ProviderA
 export function providerWhere({ accounts, passPlaces, gaps }: ProviderAccounts, listed: readonly SignInComputer[]): ProviderWhere {
   const found = new Map<string, SignInComputer>();
   for (const { computer } of [...accounts.flatMap((account) => account.places), ...passPlaces]) found.set(computer.id, computer);
+  const hasWorkingOn = new Set(found.keys());
   return {
     accounts: countedAccounts(accounts).length,
     // The same order on every card.
     computers: [...listed.filter((computer) => found.delete(computer.id)), ...found.values()],
-    ended: gaps.some((entry) => entry.kind === "ended"),
+    ended: gaps.some((entry) => entry.kind === "ended"
+      && entry.computers.some(({ computer }) => computer.kind === "this" && !hasWorkingOn.has(computer.id))),
     checking: gaps.some((entry) => entry.kind === "checking"),
     unsure: gaps.some((entry) => entry.kind === "unsure"
       && entry.computers.some(({ computer }) => computer.kind === "own")),

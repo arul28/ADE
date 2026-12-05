@@ -585,6 +585,10 @@ import {
   type ProviderConversationHome,
 } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
 import {
+  reportProviderAccountAuthFailure,
+  reportProviderAccountAuthRestored,
+} from "../usage/usageTrackingService";
+import {
   isProviderInstanceProvider,
   PROVIDER_INSTANCE_ENV_KEY,
   providerAccountCanTakeChats,
@@ -10775,6 +10779,30 @@ function noteClaudeLoginEnd(managed: ManagedChatSession, metadata: ClaudeResultM
   } catch (error) {
     // A date for a settings line must never touch the turn that carried it.
     logger.warn("agent_chat.claude_login_end_save_failed", { error: getErrorMessage(error) });
+  }
+}
+
+/**
+ * Reports that this chat's specific Claude account failed authentication (or
+ * succeeded after a prior failure), so Settings, the account card, usage, and
+ * the top-bar chip update immediately on this computer — even when another
+ * computer can still read that account's usage.
+ */
+function noteClaudeSessionAuthState(
+  managed: ManagedChatSession,
+  broken: boolean,
+  logger: Logger,
+): void {
+  if (managed.session.provider !== "claude") return;
+  try {
+    const store = getMachineProviderInstanceStore();
+    const resolved = store.resolve("claude", managed.session.instanceId);
+    if (resolved.fellBack) return;
+    if (broken) reportProviderAccountAuthFailure("claude", resolved.instance.id);
+    else reportProviderAccountAuthRestored("claude", resolved.instance.id);
+  } catch (error) {
+    // Never disturb the chat turn if the machine instance store is unreadable.
+    logger.warn("agent_chat.claude_auth_state_update_failed", { error: getErrorMessage(error) });
   }
 }
 
@@ -38623,6 +38651,7 @@ export function createAgentChatService(args: {
       const metadata = extractClaudeResultMetadata(resultMsg);
       logClaudeStartupFailure(logger, managed, metadata, turnId);
       noteClaudeLoginEnd(managed, metadata, logger);
+      if (!resultMsg.is_error) noteClaudeSessionAuthState(managed, false, logger);
       const idleVersionRejection = detectClaudeVersionRejectionInMessage(resultMsg);
       if (idleVersionRejection) {
         void handleClaudeChatVersionRejection(managed, runtime, idleVersionRejection, { turnId, restart: null });
@@ -38985,6 +39014,7 @@ export function createAgentChatService(args: {
         if (login === "absent") {
           pendingClaudeKeychainRetry.delete(sessionId);
           reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
+          noteClaudeSessionAuthState(managed, true, logger);
           emitChatEvent(managed, { type: "error", message: CLAUDE_RUNTIME_AUTH_ERROR, turnId });
           return;
         }
@@ -41222,6 +41252,7 @@ export function createAgentChatService(args: {
           const metadata = extractClaudeResultMetadata(resultMsg);
           logClaudeStartupFailure(logger, managed, metadata, turnId);
           noteClaudeLoginEnd(managed, metadata, logger);
+          if (!resultMsg.is_error) noteClaudeSessionAuthState(managed, false, logger);
           resultCanonicalModel = metadata.canonicalModel;
           resultModelProvider = metadata.modelProvider;
           resultApiErrorStatus = metadata.apiErrorStatus;
@@ -41745,6 +41776,7 @@ export function createAgentChatService(args: {
             });
           }
           reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
+          noteClaudeSessionAuthState(managed, true, logger);
         } else if (!(runtime.sdkSessionId && isClaudeStaleSessionError(effectiveError))) {
           // A thread Claude no longer has (a restored or moved chat) is not
           // Claude failing: the recovery below opens a new thread.
@@ -57002,6 +57034,7 @@ export function createAgentChatService(args: {
           sdkSessionId: runtime.sdkSessionId,
         });
         reportProviderRuntimeReady("claude");
+        noteClaudeSessionAuthState(managed, false, logger);
         emitChatEvent(managed, {
           type: "system_notice",
           noticeKind: "info",
@@ -57010,18 +57043,35 @@ export function createAgentChatService(args: {
       } catch (error) {
         clearAssignedSessionId();
         if (warmupStopped()) return; // expected — teardown killed the warm query
-        if (isClaudeRuntimeAuthError(error)) {
-          reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
-          emitChatEvent(managed, {
-            type: "system_notice",
-            noticeKind: "auth",
-            message: CLAUDE_RUNTIME_AUTH_ERROR,
-          });
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const isUsageLimit = isClaudeSessionQuotaText(errorMessage) || isClaudeBillingRefusalText(errorMessage);
+        if (!isUsageLimit && isClaudeRuntimeAuthError(error)) {
+          // Never turn an unreadable/locked Keychain during prewarm into a confirmed sign-out.
+          const keychainUnreadable = (
+            await probeClaudeKeychainLogin(
+              sessionConfigHome(managed) ?? undefined,
+              { bypassCache: true, checkUnlocked: true },
+            ).catch(() => "unreadable" as const)
+          ) === "unreadable";
+          if (warmupStopped()) return;
+          if (keychainUnreadable) {
+            reportProviderRuntimeFailure("claude", CLAUDE_KEYCHAIN_UNREADABLE_ERROR);
+            emitChatEvent(managed, {
+              type: "system_notice",
+              noticeKind: "auth",
+              message: CLAUDE_KEYCHAIN_UNREADABLE_ERROR,
+            });
+          } else {
+            reportProviderRuntimeAuthFailure("claude", CLAUDE_RUNTIME_AUTH_ERROR);
+            noteClaudeSessionAuthState(managed, true, logger);
+            emitChatEvent(managed, {
+              type: "system_notice",
+              noticeKind: "auth",
+              message: CLAUDE_RUNTIME_AUTH_ERROR,
+            });
+          }
         } else {
-          reportProviderRuntimeFailure(
-            "claude",
-            error instanceof Error ? error.message : String(error),
-          );
+          reportProviderRuntimeFailure("claude", errorMessage);
         }
         const warmupVersionRejection = detectClaudeVersionRejectionInError(error);
         if (warmupVersionRejection) {

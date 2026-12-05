@@ -10066,6 +10066,9 @@ struct MobileUsageAccount: Codable, Equatable, Identifiable {
   /// so every login's room is in one place; it cannot take a chat here, and
   /// its resets are only offered when the host names `resetCreditsOn`.
   var notSignedInHere: Bool? = nil
+  /// Local login state on the host (`"ok"`, `"expired"`, `"signed_out"`).
+  /// Mirrors `UsageAccount.login`; optional for older hosts.
+  var login: String? = nil
 }
 
 /// Another machine holding banked resets that the host forwards spends to.
@@ -10094,6 +10097,7 @@ extension MobileUsageAccount {
     resetCreditsOn = (try? c.decodeIfPresent(MobileUsageResetCreditsOn.self, forKey: .resetCreditsOn)) ?? nil
     readingFrom = (try? c.decodeIfPresent(MobileUsageAccountMachine.self, forKey: .readingFrom)) ?? nil
     notSignedInHere = (try? c.decodeIfPresent(Bool.self, forKey: .notSignedInHere)) ?? nil
+    login = (try? c.decodeIfPresent(String.self, forKey: .login)) ?? nil
   }
 }
 

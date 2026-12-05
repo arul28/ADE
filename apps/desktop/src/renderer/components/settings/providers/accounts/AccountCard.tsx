@@ -38,14 +38,16 @@ export type ClaudeAccountSettingPatch = Pick<ProviderInstanceSettingsPatch, "mai
 
 /**
  * Only ever "around": the date can be a 30-day estimate and the login can end
- * up to 3 days sooner, and a past date means it has probably ended, not that it
- * has.
+ * up to 3 days sooner. A past estimate must never warn on an account that
+ * works; it only explains a signed-out account, while a future estimate shows
+ * only on a working account.
  */
-function claudeLoginEndText(endsAt: string | undefined, nowMs: number): string | null {
+export function claudeLoginEndText(endsAt: string | undefined, nowMs: number, signedOut = false): string | null {
   const ms = endsAt ? Date.parse(endsAt) : Number.NaN;
   if (!Number.isFinite(ms)) return null;
   const day = new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  return ms > nowMs ? `Sign-in ends around ${day}` : `Sign-in may have ended around ${day}`;
+  if (signedOut) return ms <= nowMs ? `Sign-in may have ended around ${day}` : null;
+  return ms > nowMs ? `Sign-in ends around ${day}` : null;
 }
 
 export function AccountCard({
@@ -65,6 +67,8 @@ export function AccountCard({
   compactionControl,
   onSetClaudeSetting,
   pass = null,
+  cardRef,
+  highlighted = false,
 }: {
   instance: ProviderInstance;
   limitRow: AccountLimitRow | null;
@@ -93,6 +97,10 @@ export function AccountCard({
    * and a way to ADE Cloud, in place of the sign-in end date.
    */
   pass?: { line: React.ReactNode; title: string } | null;
+  /** DOM ref for scrolling/focusing a deep-linked account card. */
+  cardRef?: React.Ref<HTMLDivElement>;
+  /** Transient highlight when opened from the top-bar signed-out chip. */
+  highlighted?: boolean;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -115,9 +123,11 @@ export function AccountCard({
     || pass?.title
     || (providerInstanceHasAccount(instance) ? PROVIDER_ACCOUNT_SIGNED_IN_NO_EMAIL : PROVIDER_ACCOUNT_NOT_SIGNED_IN);
   // The usage row carries its own signed-out pill when the poller saw the
-  // broken login; the header says it only when the row cannot.
-  const rowSaysSignedOut = limitRow?.account?.login === "signed_out";
-  const loginEnd = !pass && !signedOut && providerInstanceHasAccount(instance) ? claudeLoginEndText(instance.claudeLoginEndsAt, nowMs) : null;
+  // broken login on this computer; the header says it only when the row cannot.
+  const rowSaysSignedOut = limitRow?.account?.login === "signed_out" && !limitRow?.account?.notSignedInHere;
+  const loginEnd = !pass && providerInstanceHasAccount(instance)
+    ? claudeLoginEndText(instance.claudeLoginEndsAt, nowMs, signedOut)
+    : null;
   const longPromptCache = instance.subagentPromptCacheTtl === "1h";
   const mainPromptCache = instance.mainPromptCacheTtl ?? null;
   const stopsOnExtraUsage = instance.onExtraUsage === "stop";
@@ -219,9 +229,13 @@ export function AccountCard({
 
   return (
     <div
+      ref={cardRef}
+      tabIndex={-1}
       role="group"
       aria-label={`${name} account`}
+      data-account-instance-id={instance.id}
       data-in-use={inUse ? "true" : undefined}
+      className={highlighted ? "ade-settings-flash" : undefined}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocusWithin(true)}
@@ -280,6 +294,7 @@ export function AccountCard({
         {signedOut && !pass ? (
           <button
             type="button"
+            data-account-sign-in-button="true"
             onClick={() => onSignIn(instance)}
             style={outlineButton({ height: 26, padding: "0 10px", fontSize: 12 })}
           >

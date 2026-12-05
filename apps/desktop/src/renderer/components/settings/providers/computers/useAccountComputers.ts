@@ -139,7 +139,11 @@ export function useAccountComputers({ where, account, providerLabel, shown, onSi
       if (provider !== "claude" && !read.status.offHere) return row(held, `Update ${BRAND.NAME} there to change this`, true);
       const off = read.status.offHere?.find((entry) => (provider === "copilot" ? entry.provider === provider : account.keys.includes(entry.key) && !entry.removed));
       if (off) return row(false, provider === "copilot" ? `${BRAND.NAME} doesn't use it there` : "Signing out…");
-      return row(held, place?.how ?? "Not signed in");
+      const brokenHere = !held && read.instances?.some((entry) =>
+        entry.provider === provider
+        && entry.loginBroken === true
+        && accountOfInstance([account], entry, computer.id) === account);
+      return row(held, place?.how ?? (brokenHere ? "Needs a new sign-in" : "Not signed in"));
     }
     const away = computer.online ? "Can't be reached now" : "Offline";
     if (!copied || !computer.machineKey) return row(held, `${away}. Change it when it's back`, true);

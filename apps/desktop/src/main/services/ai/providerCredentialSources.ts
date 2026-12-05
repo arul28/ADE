@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createDecipheriv, createHash } from "node:crypto";
 import { isRecord, safeJsonParse } from "../shared/utils";
 import { runReapedCommand } from "../shared/runReapedCommand";
 import { pathKey } from "../shared/pathCompare";
+import { decodeKeychainSecret } from "../providerLogins/providerLoginKeychain";
 
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60_000;
 const CODEX_TOKEN_REFRESH_DAYS = 8;
@@ -103,6 +104,12 @@ export type ClaudeCredentialReadOptions = {
    * directory (see {@link claudeKeychainServiceName}).
    */
   configHome?: string;
+  /**
+   * When true, an `"expired"` read also includes the expired token's
+   * `accessToken` so callers that run a follow-up CLI refresh have an exact
+   * pre-attempt baseline for detecting concurrent sign-ins.
+   */
+  includeExpiredAccessToken?: boolean;
 };
 
 /**
@@ -175,6 +182,89 @@ function claudeCacheKey(configHome?: string): string {
 
 /** `security find-generic-password` exit code for "no such item". */
 const KEYCHAIN_ITEM_NOT_FOUND_EXIT = 44;
+const CLAUDE_OVERFLOW_KEY_BYTES = 32;
+const CLAUDE_OVERFLOW_IV_BYTES = 12;
+const CLAUDE_OVERFLOW_AUTH_TAG_BYTES = 16;
+
+type ClaudeOverflowPointer =
+  | { valid: true; slot: "a" | "b"; key: Buffer; organizationUuid?: string }
+  | { valid: false };
+
+function extractClaudeKeychainOverflowPointer(parsed: Record<string, unknown>): ClaudeOverflowPointer | null {
+  if (!("keychainOverflow" in parsed) || parsed.keychainOverflow == null) return null;
+  const ptr = parsed.keychainOverflow;
+  if (!isRecord(ptr)) return { valid: false };
+  if ((ptr.slot !== "a" && ptr.slot !== "b") || typeof ptr.key !== "string") return { valid: false };
+  const key = Buffer.from(ptr.key, "base64");
+  if (key.length !== CLAUDE_OVERFLOW_KEY_BYTES) return { valid: false };
+  return {
+    valid: true,
+    slot: ptr.slot,
+    key,
+    ...(typeof ptr.organizationUuid === "string" ? { organizationUuid: ptr.organizationUuid } : {}),
+  };
+}
+
+function decryptClaudeOverflowSections(key: Buffer, sealedText: string): Record<string, unknown> | null {
+  const trimmed = sealedText.trim();
+  if (!trimmed) return null;
+  // `security -w` prints plain base64 for printable ASCII, OR hex when the
+  // stored bytes contain a trailing newline or non-ASCII byte. Because hex
+  // digits are a subset of base64 characters, try both representations and
+  // accept ONLY a candidate that passes AES-256-GCM authentication.
+  const candidates: string[] = [];
+  if (/^[A-Za-z0-9+/=\s]+$/.test(trimmed)) candidates.push(trimmed);
+  if (/^(?:[0-9a-fA-F]{2})+$/.test(trimmed)) {
+    const unhexed = Buffer.from(trimmed, "hex").toString("utf8").trim();
+    if (/^[A-Za-z0-9+/=\s]+$/.test(unhexed)) candidates.push(unhexed);
+  }
+  for (const base64Text of candidates) {
+    try {
+      const sealed = Buffer.from(base64Text, "base64");
+      if (sealed.length < CLAUDE_OVERFLOW_IV_BYTES + CLAUDE_OVERFLOW_AUTH_TAG_BYTES) continue;
+      const iv = sealed.subarray(0, CLAUDE_OVERFLOW_IV_BYTES);
+      const authTag = sealed.subarray(sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
+      const ciphertext = sealed.subarray(CLAUDE_OVERFLOW_IV_BYTES, sealed.length - CLAUDE_OVERFLOW_AUTH_TAG_BYTES);
+      const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: CLAUDE_OVERFLOW_AUTH_TAG_BYTES });
+      decipher.setAuthTag(authTag);
+      const plaintext = decipher.update(ciphertext, undefined, "utf8") + decipher.final("utf8");
+      const parsed = JSON.parse(plaintext) as unknown;
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      // Try next candidate representation.
+    }
+  }
+  return null;
+}
+
+async function resolveClaudeKeychainOverflowCredentials(
+  service: string,
+  account: string,
+  mainParsed: Record<string, unknown>,
+  pointer: ClaudeOverflowPointer,
+): Promise<{ resolved: true; credentials: ClaudeLocalAuthCredentials | null } | { resolved: false }> {
+  if (!pointer.valid) return { resolved: false };
+  const overflowService = `${service}-overflow-${pointer.slot}`;
+  const overflowArgs = ["find-generic-password", "-a", account, "-s", overflowService, "-w"];
+  const readKey = `overflow\0${overflowArgs.join("\0")}`;
+  try {
+    const overflowRes = await coalesceInFlight(inFlightKeychainReads, readKey, () => (
+      runReapedCommand("/usr/bin/security", overflowArgs, { timeoutMs: 5_000, maxBuffer: 1024 * 1024 })
+    ));
+    if (overflowRes.exitCode !== 0 || !overflowRes.stdout.trim()) return { resolved: false };
+    const sections = decryptClaudeOverflowSections(pointer.key, overflowRes.stdout);
+    if (!sections) return { resolved: false };
+    if (pointer.organizationUuid !== undefined && pointer.organizationUuid !== mainParsed.organizationUuid) {
+      return { resolved: false };
+    }
+    return {
+      resolved: true,
+      credentials: parseClaudeCredentials(sections, "macos-keychain"),
+    };
+  } catch {
+    return { resolved: false };
+  }
+}
 
 /**
  * Keychain answers that only a keychain write can change, kept while the
@@ -333,6 +423,58 @@ export async function probeClaudeKeychainLogin(
   return itemStatus;
 }
 
+export type ClaudeKeychainSecretProbe =
+  | { state: "readable"; accessToken?: string }
+  | { state: "absent" }
+  | { state: "unreadable" };
+
+/**
+ * Verifies whether this Claude account's macOS Keychain secret is currently
+ * readable, genuinely absent (exit 44), or unreadable (locked Keychain, ACL
+ * denial, timeout, or unresolvable overflow pointer).
+ *
+ * Checks attributes and unlock status first so a locked Keychain never opens a
+ * `SecurityAgent` prompt, then performs a live `-w` secret read only when the
+ * item is present in an unlocked Keychain. Not macOS: `{ state: "readable" }`.
+ */
+export async function probeClaudeKeychainSecret(
+  configHome?: string,
+): Promise<ClaudeKeychainSecretProbe> {
+  if (process.platform !== "darwin") return { state: "readable" };
+  const attrState = await probeClaudeKeychainLogin(configHome, { bypassCache: true, checkUnlocked: true });
+  if (attrState === "unreadable") return { state: "unreadable" };
+  if (attrState === "absent") return { state: "absent" };
+
+  const service = claudeKeychainServiceName(configHome);
+  const account = claudeKeychainAccountName();
+  const secretArgs = ["find-generic-password", "-a", account, "-s", service, "-w"];
+  const readKey = `probe-secret\0${secretArgs.join("\0")}`;
+  try {
+    const res = await coalesceInFlight(inFlightKeychainReads, readKey, () => (
+      runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 1024 * 1024 })
+    ));
+    if (res.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) return { state: "absent" };
+    if (res.exitCode !== 0) return { state: "unreadable" };
+    if (!res.stdout.trim()) return { state: "readable" };
+
+    const decoded = decodeKeychainSecret(Buffer.from(res.stdout, "utf8"));
+    const rawJson = decoded ? decoded.toString("utf8") : res.stdout.trim();
+    const mainParsed = safeJsonParse<Record<string, unknown>>(rawJson, {});
+    let creds = parseClaudeCredentials(mainParsed, "macos-keychain");
+    if (!creds) {
+      const pointer = extractClaudeKeychainOverflowPointer(mainParsed);
+      if (pointer) {
+        const overflow = await resolveClaudeKeychainOverflowCredentials(service, account, mainParsed, pointer);
+        if (!overflow.resolved) return { state: "unreadable" };
+        creds = overflow.credentials;
+      }
+    }
+    return { state: "readable", ...(creds?.accessToken ? { accessToken: creds.accessToken } : {}) };
+  } catch {
+    return { state: "unreadable" };
+  }
+}
+
 type ClaudeCredentialSourceRead = {
   credentials: ClaudeLocalAuthCredentials | null;
   /**
@@ -367,17 +509,37 @@ async function readClaudeCredentialSource(
         ? { exitCode: KEYCHAIN_ITEM_NOT_FOUND_EXIT, stdout: "", stderr: "" }
         : await coalesceInFlight(inFlightKeychainReads, missKey, async () => {
           const stampBefore = loginKeychainStamp();
-          const res = await runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 256 * 1024 });
+          const res = await runReapedCommand("/usr/bin/security", secretArgs, { timeoutMs: 5_000, maxBuffer: 1024 * 1024 });
           if (res.exitCode === KEYCHAIN_ITEM_NOT_FOUND_EXIT) {
             keepKeychainAnswer(missKey, stampBefore, KEYCHAIN_ITEM_NOT_FOUND_EXIT);
           }
           return res;
         });
       if (result.exitCode === 0 && result.stdout.trim()) {
-        const credentials = parseClaudeCredentials(
-          safeJsonParse<Record<string, unknown>>(result.stdout.trim(), {}),
-          "macos-keychain",
-        );
+        // `security -w` prints hex when the secret contains non-ASCII bytes or
+        // newlines; decode before parsing so valid long/UTF-8 logins still read.
+        const decoded = decodeKeychainSecret(Buffer.from(result.stdout, "utf8"));
+        const rawJson = decoded ? decoded.toString("utf8") : result.stdout.trim();
+        const mainParsed = safeJsonParse<Record<string, unknown>>(rawJson, {});
+        let credentials = parseClaudeCredentials(mainParsed, "macos-keychain");
+        if (!credentials) {
+          const pointer = extractClaudeKeychainOverflowPointer(mainParsed);
+          if (pointer) {
+            const overflow = await resolveClaudeKeychainOverflowCredentials(
+              service,
+              claudeKeychainAccountName(),
+              mainParsed,
+              pointer,
+            );
+            if (!overflow.resolved) {
+              // Pointer-only login whose overflow part could not be read or
+              // decrypted: treat as unreadable rather than `signed_out`.
+              keychainFailed = true;
+            } else {
+              credentials = overflow.credentials;
+            }
+          }
+        }
         if (credentials) {
           // The Keychain holds the CLI's live login while the credentials file
           // can be a stale leftover from an older install. Cache every valid
@@ -414,6 +576,39 @@ async function readClaudeCredentialSource(
   }
 }
 
+export type ClaudeCredentialsFileProbe =
+  | { state: "readable"; accessToken?: string }
+  | { state: "absent" }
+  | { state: "unreadable"; errorCode: string };
+
+/**
+ * Probes Claude's `.credentials.json` file, distinguishing a genuine missing
+ * file (`ENOENT`/`ENOTDIR` -> `"absent"`), a valid JSON file (`"readable"`,
+ * including `{}`), and an unreadable or malformed/partial file
+ * (`EACCES`/`EBUSY`/`EIO`/`INVALID_JSON` -> `"unreadable"` with a sanitized
+ * error code — never paths or credential contents).
+ */
+export async function probeClaudeCredentialsFile(
+  configHome?: string,
+): Promise<ClaudeCredentialsFileProbe> {
+  const credentialsPath = claudeCredentialsFile(configHome);
+  try {
+    const raw = await fs.promises.readFile(credentialsPath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isRecord(parsed)) return { state: "unreadable", errorCode: "INVALID_JSON" };
+    const creds = parseClaudeCredentials(parsed, "claude-credentials-file");
+    return { state: "readable", ...(creds?.accessToken ? { accessToken: creds.accessToken } : {}) };
+  } catch (error) {
+    if (error instanceof SyntaxError) return { state: "unreadable", errorCode: "INVALID_JSON" };
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { state: "absent" };
+    return {
+      state: "unreadable",
+      errorCode: typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : "READ_ERROR",
+    };
+  }
+}
+
 export async function readClaudeCredentials(
   options: ClaudeCredentialReadOptions = {},
 ): Promise<ClaudeLocalAuthCredentials | null> {
@@ -437,6 +632,8 @@ export function isClaudeTokenExpiredOrExpiring(creds: ClaudeLocalAuthCredentials
 type ClaudeCredentialCacheEntry = {
   credentials: ClaudeLocalAuthCredentials | null;
   missUntilMs: number;
+  /** True when the cached credentials came from a file fallback after a Keychain secret read failed. */
+  keychainFailed?: boolean;
 };
 const claudeCredentialCache = new Map<string, ClaudeCredentialCacheEntry>();
 
@@ -469,8 +666,13 @@ export function invalidateCachedClaudeCredentials(configHome?: string): void {
 export function cacheClaudeCredentials(
   credentials: ClaudeLocalAuthCredentials,
   configHome?: string,
+  keychainFailed = false,
 ): void {
-  claudeCredentialCache.set(claudeCacheKey(configHome), { credentials, missUntilMs: 0 });
+  claudeCredentialCache.set(claudeCacheKey(configHome), {
+    credentials,
+    missUntilMs: 0,
+    ...(keychainFailed ? { keychainFailed: true } : {}),
+  });
 }
 
 /**
@@ -484,9 +686,9 @@ export function cacheClaudeCredentials(
  * - `unreadable`: the Keychain read failed, so this read proves nothing.
  */
 export type ClaudeLoginRead =
-  | { state: "ok"; credentials: ClaudeLocalAuthCredentials }
+  | { state: "ok"; credentials: ClaudeLocalAuthCredentials; keychainFailed?: boolean }
   /** `source` says where the expired login was found (the Keychain, or the file). */
-  | { state: "expired"; source?: ClaudeLocalAuthCredentials["source"] }
+  | { state: "expired"; source?: ClaudeLocalAuthCredentials["source"]; keychainFailed?: boolean; accessToken?: string }
   | { state: "signed_out" }
   | { state: "unreadable" };
 
@@ -506,7 +708,11 @@ export async function readClaudeLogin(
   const cacheKey = claudeCacheKey(options.configHome);
   const cached = claudeCredentialCache.get(cacheKey);
   if (cached?.credentials && !isClaudeTokenExpiredOrExpiring(cached.credentials)) {
-    return { state: "ok", credentials: cached.credentials };
+    return {
+      state: "ok",
+      credentials: cached.credentials,
+      ...(cached.keychainFailed ? { keychainFailed: true } : {}),
+    };
   }
 
   const skipMissCache = options.skipMissCache ?? (options.allowKeychain !== false);
@@ -521,14 +727,24 @@ export async function readClaudeLogin(
   claudeCacheEntry(cacheKey).missUntilMs = 0;
 
   if (!isClaudeTokenExpiredOrExpiring(creds)) {
-    cacheClaudeCredentials(creds, options.configHome);
-    return { state: "ok", credentials: creds };
+    cacheClaudeCredentials(creds, options.configHome, keychainFailed);
+    return { state: "ok", credentials: creds, ...(keychainFailed ? { keychainFailed: true } : {}) };
   }
-  claudeCacheEntry(cacheKey).credentials = null;
-  // Without a refresh token the CLI cannot renew it either.
-  return creds.refreshToken
-    ? { state: "expired", ...(creds.source ? { source: creds.source } : {}) }
-    : { state: "signed_out" };
+  const entry = claudeCacheEntry(cacheKey);
+  entry.credentials = null;
+  entry.keychainFailed = false;
+  // Without a refresh token the CLI cannot renew it either — unless the
+  // Keychain secret read itself failed, in which case the file fallback is
+  // inconclusive rather than a confirmed sign-out.
+  if (!creds.refreshToken) {
+    return keychainFailed ? { state: "unreadable" } : { state: "signed_out" };
+  }
+  return {
+    state: "expired",
+    ...(creds.source ? { source: creds.source } : {}),
+    ...(keychainFailed ? { keychainFailed: true } : {}),
+    ...(options.includeExpiredAccessToken ? { accessToken: creds.accessToken } : {}),
+  };
 }
 
 /**

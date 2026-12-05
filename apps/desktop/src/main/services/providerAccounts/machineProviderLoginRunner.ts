@@ -19,7 +19,7 @@ export function getMachineProviderLoginRunner(): ProviderLoginRunner {
       const store = getMachineProviderInstanceStore();
       // Read the saved login now (it may carry a stale signed-out mark), then
       // the config home's identity, which is what `signedIn` is built from.
-      await recheckSignedOutLogins({ provider: instance.provider, instanceId: instance.id }).catch(() => []);
+      await recheckSignedOutLogins({ provider: instance.provider, instanceId: instance.id, afterLogin: true }).catch(() => []);
       await store.refreshAccounts(instance.provider);
       const verified = store.get(instance.id);
       // A new login may be another account: every cached answer about this
