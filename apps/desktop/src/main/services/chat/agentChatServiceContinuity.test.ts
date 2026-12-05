@@ -5,6 +5,7 @@ import {
   createScheduledWorkDb,
   createService,
   detectAllAuth,
+  flushAllQueuedTranscriptWrites,
   fs,
   gzipSync,
   injectFsFault,
@@ -722,6 +723,7 @@ describe("durable chat metadata and transcript continuity", () => {
     }, { timeout: 10_000, interval: 25 });
     await completeCodexTurn(firstTurn);
     first.service.forceDisposeAll();
+    await flushAllQueuedTranscriptWrites();
     const lineCountBeforeRestart = fs.readFileSync(ledgerPath(), "utf8").trim().split("\n").length;
 
     const second = createService();
@@ -835,6 +837,10 @@ describe("explicit provider-thread continuity recovery", () => {
     mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
     await turn;
     first.service.forceDisposeAll();
+    // `forceDisposeAll()` fires `flushAllQueuedTranscriptWrites()` without
+    // awaiting it; drain the background libuv append before returning so tests
+    // that overwrite or replace `.jsonl` with `.jsonl.gz` cannot race with it.
+    await flushAllQueuedTranscriptWrites();
     mockState.codexRequestPayloads = [];
     return session;
   }
