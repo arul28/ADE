@@ -1,57 +1,57 @@
 {
   "tool": "antigravity",
-  "version": "1.5.20",
-  "source": "github google-antigravity/antigravity-cli 1.5.20 (GitHub digests, checked by download)",
+  "version": "1.5.25",
+  "source": "github google-antigravity/antigravity-cli 1.5.25 (GitHub digests, checked by download)",
   "targets": {
     "darwin-arm64": {
       "format": "archive",
       "package": "antigravity-cli-darwin-arm64",
-      "version": "1.5.20",
-      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_mac_arm64.tar.gz",
+      "version": "1.5.25",
+      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_mac_arm64.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 0,
-      "sha256": "361b26b1425890022e53d38c8ad5744fe769ead87cc1ec81c722f2c8d1ee7d2e",
-      "size": 85995047
+      "sha256": "e9ed99d5c5fda4dd3e426382e1b4d89965f52bfedea5883f9539225cb3f408c7",
+      "size": 90615429
     },
     "darwin-x64": {
       "format": "archive",
       "package": "antigravity-cli-darwin-x64",
-      "version": "1.5.20",
-      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_mac_x64.tar.gz",
+      "version": "1.5.25",
+      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_mac_x64.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 0,
-      "sha256": "57f24d7068cf49f023759a3f930cd9aabc40e973b754d300d2a7191bbec1e13a",
-      "size": 91584652
+      "sha256": "bd2b65c41a0d5790f162de3b47b5769612d2919a264ef0115aa7eada95fe4782",
+      "size": 96716938
     },
     "linux-arm64": {
       "format": "archive",
       "package": "antigravity-cli-linux-arm64",
-      "version": "1.5.20",
-      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_linux_arm64.tar.gz",
+      "version": "1.5.25",
+      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_linux_arm64.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 0,
-      "sha256": "561694715657ff8d3e790fd723de0a5e8be624e95f8b839f171cbafdf334ab9b",
-      "size": 94461381
+      "sha256": "b0b2245872d8d1663d62567ecb8c58138c92597aca8ebaabcdfa30b03bfb9115",
+      "size": 99467579
     },
     "linux-x64": {
       "format": "archive",
       "package": "antigravity-cli-linux-x64",
-      "version": "1.5.20",
-      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_linux_x64.tar.gz",
+      "version": "1.5.25",
+      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_linux_x64.tar.gz",
       "archive": "tar.gz",
       "stripComponents": 0,
-      "sha256": "7a29d559fed896471a846e067023eee84e4bed60654f1dd0c9e00f70671565eb",
-      "size": 103733851
+      "sha256": "1b46028b579c9e14ddff352caa5d921a4e9c6bd81cdfa936ab4c48ec5c217210",
+      "size": 108905425
     },
     "win32-x64": {
       "format": "archive",
       "package": "antigravity-cli-win32-x64",
-      "version": "1.5.20",
-      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_windows_x64.zip",
+      "version": "1.5.25",
+      "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_windows_x64.zip",
       "archive": "zip",
       "stripComponents": 0,
-      "sha256": "a5980b15ee373157734f78b897a37e27e3868af4341a3ef97f247ec6185c9d5f",
-      "size": 85815490
+      "sha256": "de7196fff446bd7cc853f14b31f7cb6976fd67efec94a8fc9ee16d92f7581093",
+      "size": 90892246
     }
   }
 }
