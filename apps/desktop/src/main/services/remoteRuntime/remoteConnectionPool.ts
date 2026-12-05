@@ -37,7 +37,11 @@ import { ATTACHMENT_PARTS_MIN_BYTES, createAttachmentUploadMeter, sendAttachment
 import { linkWantsSlowPath, type LinkMeter } from "./remoteLinkMeter";
 import type { RuntimeRpcClient } from "./runtimeRpcClient";
 import { subscribeMachineEvents, type MachineEventRequest } from "../bots/machineEventSubscription";
-import type { RemotePtyDataFilter } from "../pty/ptyDataSubscriptions";
+import {
+  attachRemotePtyDataFilter,
+  detachRemotePtyDataFilter,
+  type RemotePtyDataFilter,
+} from "../pty/ptyDataSubscriptions";
 import { bootstrapRemoteRuntime, ensureRemoteProject } from "./remoteBootstrap";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
 import { actionWaitsWhileRunning, chatWriteDedupeId, isReplaySafeAdeAction } from "../../../shared/adeActionAccess";
@@ -2477,6 +2481,7 @@ async function subscribeToRuntimeEvents(
   const removeDisconnectListener = client.onDisconnect(() => {
     if (closed) return;
     closed = true;
+    detachRemotePtyDataFilter(filter);
     removeNotificationListener();
     onEnded?.();
   });
@@ -2505,44 +2510,16 @@ async function subscribeToRuntimeEvents(
     subscriptionId = readSubscriptionId(value);
     if (filter && !closed) {
       const id = subscriptionId;
-      let sent = ptyDataIdsSignature(initialPtyDataIds);
-      // Calls still out, by list. An identical list waits for its own call
-      // even after a later list replaced `sent` and failed back to it.
-      const inFlight = new Map<string | null, Promise<void>>();
-      filter.onChange = (ptyIds) => {
-        const signature = ptyDataIdsSignature(ptyIds);
-        if (closed) return Promise.resolve();
-        // The same list asked for again while its call is out waits for that
-        // call: `sent` records a request, and a settle must not pass before
-        // the brain has it.
-        if (signature === sent) return inFlight.get(signature) ?? Promise.resolve();
-        const previous = sent;
-        sent = signature;
-        const call: Promise<void> = client.call("runtimeEvents.setPtyDataFilter", {
-          subscriptionId: id,
-          ptyDataIds: ptyIds,
-        }, { timeoutMs: REMOTE_RUNTIME_STREAM_EVENTS_TIMEOUT_MS }).then(
-          () => undefined,
-          (error: unknown) => {
-            // The brain kept the previous list: a later push of this one must
-            // go out again, or a terminal it now shows would get no output.
-            if (sent === signature) sent = previous;
-            throw error;
-          },
-        );
-        inFlight.set(signature, call);
-        const settleInFlight = () => {
-          if (inFlight.get(signature) === call) inFlight.delete(signature);
-        };
-        void call.then(settleInFlight, settleInFlight);
-        return call;
-      };
-      // The window may have changed its list while the subscribe was in flight.
-      // The list is on the brain when that call answers, so the wait for this
-      // subscription ends then.
-      void filter.onChange(filter.current())
-        .catch(() => undefined)
-        .finally(() => filter.markReady());
+      attachRemotePtyDataFilter(filter, {
+        initialPtyDataIds,
+        isClosed: () => closed,
+        apply: async (ptyIds) => {
+          await client.call("runtimeEvents.setPtyDataFilter", {
+            subscriptionId: id,
+            ptyDataIds: ptyIds,
+          }, { timeoutMs: REMOTE_RUNTIME_STREAM_EVENTS_TIMEOUT_MS });
+        },
+      });
     }
     onSubscribed?.(normalizeRuntimeEventsSubscribeResult(value, request.cursor));
     for (const notification of pendingNotifications) {
@@ -2553,10 +2530,7 @@ async function subscribeToRuntimeEvents(
     }
   } catch (error) {
     closed = true;
-    if (filter) {
-      filter.onChange = null;
-      filter.markReady();
-    }
+    detachRemotePtyDataFilter(filter);
     removeNotificationListener();
     removeDisconnectListener();
     throw error;
@@ -2565,10 +2539,7 @@ async function subscribeToRuntimeEvents(
   return () => {
     if (closed) return;
     closed = true;
-    if (filter) {
-      filter.onChange = null;
-      filter.markReady();
-    }
+    detachRemotePtyDataFilter(filter);
     removeNotificationListener();
     removeDisconnectListener();
     const id = subscriptionId;
@@ -2578,10 +2549,6 @@ async function subscribeToRuntimeEvents(
         .catch(() => {});
     }
   };
-}
-
-function ptyDataIdsSignature(ptyIds: string[] | null): string | null {
-  return ptyIds ? ptyIds.join("\0") : null;
 }
 
 function normalizeRuntimeEventsSubscribeResult(

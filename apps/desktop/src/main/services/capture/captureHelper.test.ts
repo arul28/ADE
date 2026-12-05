@@ -42,6 +42,11 @@ vi.mock("node:fs", () => ({
     rmSync: (filePath: unknown, options: unknown) => rmSyncMock(filePath, options),
     realpathSync: (filePath: unknown) => realpathSyncMock(filePath),
     mkdirSync: (filePath: unknown, options: unknown) => mkdirSyncMock(filePath, options),
+    promises: {
+      stat: async (filePath: unknown) => statSyncMock(filePath),
+      readFile: async (filePath: unknown) => readFileSyncMock(filePath),
+      rm: async (filePath: unknown, options: unknown) => rmSyncMock(filePath, options),
+    },
   },
 }));
 

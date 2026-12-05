@@ -4517,7 +4517,7 @@ async function setPtyDataSubscriptions(
     pinnedRuntimeEvents.updateOpenPinnedPtyDataSubscriptions(pin, ptyIds);
   } else subscribedPtyDataIds = ptyIds;
   ensureRemoteRuntimeEventPump();
-  await syncPtyDataSubscriptions(pin?.kind === "remote" ? pin.key : null);
+  await syncPtyDataSubscriptions(pin?.key ?? null);
 }
 
 function ensureRemoteRuntimeEventPump(): void {
@@ -6017,7 +6017,11 @@ const appControlEventFanout = createIpcEventFanout<AppControlEventPayload>(
 const builtInBrowserEventFanout =
   createIpcEventFanout<BuiltInBrowserEventPayload>(
     IPC.builtInBrowserEvent,
-    () => builtInBrowserStatusCache.clear(),
+    (event) => {
+      // Preview frames stream at up to 12 FPS and carry no browser status
+      // changes; clearing the status cache on every frame defeats caching.
+      if (event?.type !== "preview-frame") builtInBrowserStatusCache.clear();
+    },
   );
 const builtInBrowserAgentAccessEventFanout =
   createIpcEventFanout<BuiltInBrowserAgentAccessSnapshot>(IPC.builtInBrowserAgentAccessEvent);

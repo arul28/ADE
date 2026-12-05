@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import type { DemoArtifactMetadata, DemoEngine, DemoRect, DemoTrack, DemoTrackEvent } from "../../../shared/demoVideo/demoContract";
 import type { AndroidRecordingSegment } from "../../../shared/types/androidEmulator";
@@ -8,6 +7,7 @@ import { isStuckMediaProcessError } from "../demoVideo/demoChildStop";
 import { ensureFfmpegTools, ffmpegDownloadable, resolveFfmpegTools, runFfmpeg } from "../demoVideo/ffmpegDemoEngine";
 import { planPlainDemo } from "../../../shared/demoVideo/demoPlanner";
 import { resolveExecutableFromKnownLocations } from "../ai/cliExecutableResolver";
+import { ffmpegHasEncoder } from "../computerUse/proofPlayableVideo";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
 import { loadMp4Muxer } from "../shared/lazyPackages";
@@ -101,27 +101,12 @@ export function remapAndroidTrackToCanvas(track: DemoTrack | null, segments: rea
  * An ffmpeg on this machine that can join the parts: the demo engine's, else
  * any one with libx264 (a join needs no drawtext). Null when there is none.
  */
-let joinFfmpegCache: Promise<string | null> | null = null;
-/** Asked once per process, off the event loop: the brain keeps serving while ffmpeg lists its encoders. */
-function localJoinFfmpeg(logger: Logger | null): Promise<string | null> {
+async function localJoinFfmpeg(): Promise<string | null> {
   const demo = resolveFfmpegTools();
-  if (demo) return Promise.resolve(demo.ffmpegPath);
-  joinFfmpegCache ??= new Promise<string | null>((resolve) => {
-    const found = resolveExecutableFromKnownLocations("ffmpeg");
-    if (!found) {
-      resolve(null);
-      return;
-    }
-    execFile(found.path, ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 10_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      if (error) {
-        logger?.warn("android.recording_join_ffmpeg_probe_failed", { error: getErrorMessage(error) });
-        resolve(null);
-        return;
-      }
-      resolve(/\blibx264\b/u.test(stdout) ? found.path : null);
-    });
-  });
-  return joinFfmpegCache;
+  if (demo) return demo.ffmpegPath;
+  const found = resolveExecutableFromKnownLocations("ffmpeg");
+  if (!found) return null;
+  return (await ffmpegHasEncoder(found.path, "libx264")) ? found.path : null;
 }
 
 /** One ffmpeg run: each part scaled into the canvas with black bars, then all joined. */
@@ -291,7 +276,7 @@ async function joinSegments(args: {
   const swift = args.engines.find((engine) => engine.id === "swift" && engine.canRead(args.segments[0]!.path)) ?? null;
   // ffmpeg on the machine first (one run, no download); then ade-media on
   // macOS; then ADE's own ffmpeg, which may need a download.
-  const localFfmpeg = await localJoinFfmpeg(args.logger);
+  const localFfmpeg = await localJoinFfmpeg();
   if (localFfmpeg) {
     await joinWithFfmpeg(args.segments, args.rawPath, canvas, args.signal, localFfmpeg, args.logger);
   } else if (swift) {

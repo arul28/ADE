@@ -53,7 +53,12 @@ import { ipcInvokeTimeoutMs } from "../ipc/ipcTimeouts";
 import { IPC } from "../../../shared/ipc";
 import { conditionalActionResult } from "../../../../../ade-cli/src/conditionalActionResult";
 import { LANE_GIT_WRITE_ACTION_TIMEOUT_MS } from "../git/gitTimeouts";
-import type { RemotePtyDataFilter } from "../pty/ptyDataSubscriptions";
+import {
+  attachRemotePtyDataFilter,
+  openRemotePtyDataFilter,
+  setPtyDataSubscriptionsForSender,
+  type RemotePtyDataFilter,
+} from "../pty/ptyDataSubscriptions";
 
 type DisconnectListener = (error: Error) => void;
 
@@ -2562,5 +2567,48 @@ describe("RemoteConnectionPool", () => {
     }
     cleanup();
     expect(filter.onChange).toBeNull();
+  });
+
+  it("captures sender id before window destroy and invalidates filter signature after timeout/failure", async () => {
+    let destroyed = false;
+    const destroyListeners: Array<() => void> = [];
+    const sender = {
+      get id() {
+        if (destroyed) throw new Error("Object has been destroyed");
+        return 707;
+      },
+      once: (_event: string, listener: () => void) => {
+        destroyListeners.push(listener);
+      },
+    } as unknown as import("electron").WebContents;
+    setPtyDataSubscriptionsForSender(sender, new Set(["pty-a"]));
+    const opened = openRemotePtyDataFilter(sender, "local:/repo");
+    const sentLists: Array<string[] | null> = [];
+    let failNext = true;
+    attachRemotePtyDataFilter(opened.filter, {
+      initialPtyDataIds: ["pty-a"],
+      isClosed: () => false,
+      apply: async (ptyIds) => {
+        sentLists.push(ptyIds);
+        if (failNext) {
+          failNext = false;
+          throw new Error("RPC timeout");
+        }
+      },
+    });
+    await opened.filter.ready;
+    // Failed/timed-out push of `[]` must invalidate the known server signature so
+    // returning to `["pty-a"]` still sends the update rather than assuming the
+    // brain never applied `[]`.
+    await expect(opened.filter.onChange?.([])).rejects.toThrow("RPC timeout");
+    await opened.filter.onChange?.(["pty-a"]);
+    expect(sentLists).toEqual([[], ["pty-a"]]);
+
+    // Window close destroys WebContents before cleanup runs; release() and
+    // current() must never read `sender.id` lazily or throw.
+    destroyed = true;
+    for (const listener of destroyListeners) listener();
+    expect(() => opened.filter.current()).not.toThrow();
+    expect(() => opened.release()).not.toThrow();
   });
 });

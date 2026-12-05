@@ -43,6 +43,7 @@ import {
 } from "./appControlFrameGeometry";
 import { AppControlMenuItem, AppControlMenuLabel } from "./AppControlMenu";
 import { APP_CONTROL_FRAME_STALE_MS, useAppControlLiveFrame } from "./useAppControlLiveFrame";
+import { usePaneOffScreen } from "../../lib/parkedSurface";
 import {
   AppControlAgentCursor,
   AppControlObserveOverlay,
@@ -390,11 +391,14 @@ export function ChatAppControlPanel({
   // own hook; the panel keeps only what its JSX reads.
   // A pane that opens over a still app gets the lane's current picture at
   // once instead of waiting for the next paint.
+  const panelRootRef = useRef<HTMLDivElement | null>(null);
+  const panelParked = usePaneOffScreen(panelRootRef, { parked: true });
   const seedSession = status?.activeSession ?? snapshot?.session ?? null;
   const liveFrame = useAppControlLiveFrame(imageRef, {
     laneId: eventLaneId,
     targetId: seedSession?.status === "connected" ? seedSession.cdpTargetId ?? null : null,
     runtimePinRef,
+    parked: panelParked,
   });
   const {
     active: liveFrameActive,
@@ -827,22 +831,25 @@ export function ChatAppControlPanel({
 
   // Refresh the list of CDP targets while the session is connected so the
   // user can switch to a freshly-opened window without restarting App Control.
+  // Paused while parked in a hidden tab so background App Control panels do
+  // not poll CDP/remote targets.
   useEffect(() => {
     if (status?.activeSession?.status !== "connected") {
       setTargets([]);
       return undefined;
     }
+    if (panelParked) return undefined;
     let cancelled = false;
     void refreshTargets();
     const timer = window.setInterval(() => {
-      if (cancelled) return;
+      if (cancelled || document.visibilityState !== "visible") return;
       void refreshTargets();
     }, 2_500);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [refreshTargets, status?.activeSession?.status, status?.activeSession?.id]);
+  }, [panelParked, refreshTargets, status?.activeSession?.status, status?.activeSession?.id]);
 
   // Driver capabilities are static per machine, so this reads once per session
   // rather than on a timer.
@@ -1957,7 +1964,7 @@ export function ChatAppControlPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col font-sans text-[11px] text-fg/75" data-testid="app-control-panel">
+    <div ref={panelRootRef} className="flex h-full min-h-0 flex-col font-sans text-[11px] text-fg/75" data-testid="app-control-panel">
       {hasActiveSession ? (
         <AppControlToolbar
           appLabel={activeSession ? appName ?? "App" : "Pick an app"}

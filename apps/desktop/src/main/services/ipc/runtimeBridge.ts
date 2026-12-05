@@ -113,7 +113,41 @@ import {
   openRemotePtyDataFilter,
   ptyDataIdsForSender,
   shouldSendPtyDataToWebContents,
+  type RemotePtyDataFilter,
 } from "../pty/ptyDataSubscriptions";
+
+function withRemotePtyDataFilter(
+  sender: WebContents,
+  bindingKey: string,
+  carriesPtyData: boolean,
+  subscribe: (
+    onEvent: (event: RemoteRuntimeBufferedEvent, eventEpoch?: string | null) => void,
+    onEnded: () => void,
+    onSubscribed?: (result: RuntimeEventSubscriptionInit) => void,
+    ptyDataFilter?: RemotePtyDataFilter,
+  ) => Promise<() => void>,
+): (
+  onEvent: (event: RemoteRuntimeBufferedEvent, eventEpoch?: string | null) => void,
+  onEnded: () => void,
+  onSubscribed?: (result: RuntimeEventSubscriptionInit) => void,
+) => Promise<() => void> {
+  return async (onEvent, onEnded, onSubscribed) => {
+    const ptyFilter = carriesPtyData ? openRemotePtyDataFilter(sender, bindingKey) : null;
+    try {
+      const cleanup = await subscribe(onEvent, onEnded, onSubscribed, ptyFilter?.filter);
+      return () => {
+        try {
+          ptyFilter?.release();
+        } finally {
+          cleanup();
+        }
+      };
+    } catch (error) {
+      ptyFilter?.release();
+      throw error;
+    }
+  };
+}
 import {
   addAppControlFrameHoldsListener,
   heldRemoteAppControlFrames,
@@ -2542,23 +2576,26 @@ export function registerRuntimeBridge({
       const requestedRootPath = normalizeLocalRuntimeRootPath(arg?.rootPath);
       if (binding?.kind === "local" || requestedRootPath) {
         const bindingKey = localRuntimeEventBindingKey(binding, rootPath);
-        const subscribe = (
-          onEvent: (event: RemoteRuntimeBufferedEvent, eventEpoch?: string | null) => void,
-          onEnded: () => void,
-          onSubscribed?: (result: RuntimeEventSubscriptionInit) => void,
-        ) =>
-          localRuntimeConnectionPool.subscribeEventsForRoot(
-            rootPath,
-            {
-              cursor: request.cursor,
-              limit: request.limit,
-              category: request.category,
-              replay: request.replay,
-            },
-            onEvent,
-            onEnded,
-            onSubscribed,
-          );
+        const carriesPtyData = request.category === undefined || request.category === "pty";
+        const subscribe = withRemotePtyDataFilter(
+          event.sender,
+          bindingKey,
+          carriesPtyData,
+          (onEvent, onEnded, onSubscribed, ptyDataFilter) =>
+            localRuntimeConnectionPool.subscribeEventsForRoot(
+              rootPath,
+              {
+                cursor: request.cursor,
+                limit: request.limit,
+                category: request.category,
+                replay: request.replay,
+              },
+              onEvent,
+              onEnded,
+              onSubscribed,
+              ptyDataFilter ? { ptyDataFilter } : undefined,
+            ),
+        );
         const requestKey = runtimeEventRequestKey(bindingKey, request);
         const subscriptionInit = await ensureRuntimeEventSubscription(
           event.sender,
@@ -2609,15 +2646,12 @@ export function registerRuntimeBridge({
       // Terminal output crosses the link only for the terminals this window
       // shows; it drops the rest itself (`shouldForwardRuntimeEvent`).
       const carriesPtyData = request.category === undefined || request.category === "pty";
-      const sender = event.sender;
-      const subscribe = async (
-        onEvent: (event: RemoteRuntimeBufferedEvent, eventEpoch?: string | null) => void,
-        onEnded: () => void,
-        onSubscribed?: (result: RuntimeEventSubscriptionInit) => void,
-      ) => {
-        const ptyFilter = carriesPtyData ? openRemotePtyDataFilter(sender, bindingKey) : null;
-        try {
-          const cleanup = await remoteConnectionService.subscribeEvents(
+      const subscribe = withRemotePtyDataFilter(
+        event.sender,
+        bindingKey,
+        carriesPtyData,
+        (onEvent, onEnded, onSubscribed, ptyDataFilter) =>
+          remoteConnectionService.subscribeEvents(
             target.id,
             projectId,
             {
@@ -2629,17 +2663,9 @@ export function registerRuntimeBridge({
             onEvent,
             onEnded,
             onSubscribed,
-            { projectRootPath, ...(ptyFilter ? { ptyDataFilter: ptyFilter.filter } : {}) },
-          );
-          return () => {
-            ptyFilter?.release();
-            cleanup();
-          };
-        } catch (error) {
-          ptyFilter?.release();
-          throw error;
-        }
-      };
+            { projectRootPath, ...(ptyDataFilter ? { ptyDataFilter } : {}) },
+          ),
+      );
       if (request.replay === false) {
         const subscriptionInit = await ensureRuntimeEventSubscription(
           event.sender,
@@ -2657,7 +2683,7 @@ export function registerRuntimeBridge({
           ...(typeof subscriptionInit?.oldestCursor === "number" ? { oldestCursor: subscriptionInit.oldestCursor } : {}),
         };
       }
-      const ptyDataIds = carriesPtyData ? ptyDataIdsForSender(sender) : null;
+      const ptyDataIds = carriesPtyData ? ptyDataIdsForSender(event.sender) : null;
       const result = withRendererVisibleEvents(
         await remoteConnectionService.streamEvents(
           target.id,

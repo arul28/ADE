@@ -7,6 +7,11 @@ import {
 } from "../../../shared/machineScope";
 import { BOTS_SCOPE_PROJECT_ID, BOTS_SCOPE_ROOT_PATH, isBotsScopeRootPath } from "../../../shared/botScreen";
 import { appControlFrameDemandParams, type AppControlFrameDemand } from "../../../shared/appControlFrameDemand";
+import {
+  attachRemotePtyDataFilter,
+  detachRemotePtyDataFilter,
+  type RemotePtyDataFilter,
+} from "../pty/ptyDataSubscriptions";
 import { readWindowsProcessImages } from "../android/androidEmulatorImage";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -815,6 +820,13 @@ function readsChatCreateAndSendCapability(initializeResult: unknown): boolean {
     && (capabilities as { chatCreateAndSend?: unknown }).chatCreateAndSend === true);
 }
 
+function readsPtyDataFilterCapability(initializeResult: unknown): boolean {
+  if (!initializeResult || typeof initializeResult !== "object") return false;
+  const capabilities = (initializeResult as { capabilities?: unknown }).capabilities;
+  return Boolean(capabilities && typeof capabilities === "object"
+    && (capabilities as { ptyDataFilter?: unknown }).ptyDataFilter === true);
+}
+
 export function readLocalRuntimeInfo(value: unknown): {
   version: string | null;
   buildHash: string | null;
@@ -1312,6 +1324,8 @@ export class LocalRuntimeConnectionPool {
   private activeClient: RuntimeRpcClient | null = null;
   /** Connections whose brain advertised `chatCreateAndSend` in its initialize answer. */
   private readonly chatCreateAndSendClients = new WeakSet<RuntimeRpcClient>();
+  /** Connections whose brain advertised `ptyDataFilter` in its initialize answer. */
+  private readonly ptyDataFilterClients = new WeakSet<RuntimeRpcClient>();
   private activeRuntimePid: number | null = null;
   private activeRuntimeSyncPort: number | null = null;
   private activeRuntimePublishHealth: LocalRuntimeStatus["publishHealth"] = null;
@@ -3053,6 +3067,7 @@ export class LocalRuntimeConnectionPool {
     onEvent: (event: RemoteRuntimeBufferedEvent, eventEpoch?: string | null) => void,
     onEnded?: () => void,
     onSubscribed?: (result: RemoteRuntimeStreamEventsResult) => void,
+    options?: { ptyDataFilter?: RemotePtyDataFilter },
   ): Promise<() => void> {
     const project = await this.ensureProject(rootPath);
     const entry = await this.connect();
@@ -3076,8 +3091,23 @@ export class LocalRuntimeConnectionPool {
     let unsubscribe: () => void;
     try {
       await this.declareAppControlFrameDemand(entry.client, project.projectId);
-      unsubscribe = await subscribeToRuntimeEvents(entry.client, project.projectId, request, onEvent, onEnded, onSubscribed);
+      const supportedPtyDataFilter = this.ptyDataFilterClients.has(entry.client)
+        ? options?.ptyDataFilter
+        : undefined;
+      if (options?.ptyDataFilter && !supportedPtyDataFilter) {
+        options.ptyDataFilter.markReady();
+      }
+      unsubscribe = await subscribeToRuntimeEvents(
+        entry.client,
+        project.projectId,
+        request,
+        onEvent,
+        onEnded,
+        onSubscribed,
+        supportedPtyDataFilter,
+      );
     } catch (error) {
+      options?.ptyDataFilter?.markReady();
       release();
       throw error;
     }
@@ -4440,6 +4470,7 @@ export class LocalRuntimeConnectionPool {
     }
     const runtimeInfo = readLocalRuntimeInfo(initializeResult);
     if (readsChatCreateAndSendCapability(initializeResult)) this.chatCreateAndSendClients.add(client);
+    if (readsPtyDataFilterCapability(initializeResult)) this.ptyDataFilterClients.add(client);
     if (options.expectedPid != null && runtimeInfo.pid !== options.expectedPid) {
       closeRuntimeClient(client);
       throw new Error(
@@ -4729,7 +4760,9 @@ async function subscribeToRuntimeEvents(
   onEvent: (event: RemoteRuntimeBufferedEvent, eventEpoch?: string | null) => void,
   onEnded?: () => void,
   onSubscribed?: (result: RemoteRuntimeStreamEventsResult) => void,
+  ptyDataFilter?: RemotePtyDataFilter,
 ): Promise<() => void> {
+  const initialPtyDataIds = ptyDataFilter?.current() ?? null;
   const pendingNotifications: RuntimeEventNotification[] = [];
   let closed = false;
   let subscriptionId: string | null = null;
@@ -4749,6 +4782,7 @@ async function subscribeToRuntimeEvents(
   const removeDisconnectListener = client.onDisconnect(() => {
     if (closed) return;
     closed = true;
+    detachRemotePtyDataFilter(ptyDataFilter);
     removeNotificationListener();
     onEnded?.();
   });
@@ -4765,8 +4799,22 @@ async function subscribeToRuntimeEvents(
       includeHighVolumeEvents: true,
       ...(isRemoteRuntimeEventCategory(request.category) ? { category: request.category } : {}),
       ...(typeof request.replay === "boolean" ? { replay: request.replay } : {}),
+      ...(initialPtyDataIds ? { ptyDataIds: initialPtyDataIds } : {}),
     }, { timeoutMs: LOCAL_RUNTIME_EVENT_POLL_TIMEOUT_MS });
     subscriptionId = readSubscriptionId(value);
+    if (ptyDataFilter && !closed) {
+      const id = subscriptionId;
+      attachRemotePtyDataFilter(ptyDataFilter, {
+        initialPtyDataIds,
+        isClosed: () => closed,
+        apply: async (ptyIds) => {
+          await client.call("runtimeEvents.setPtyDataFilter", {
+            subscriptionId: id,
+            ptyDataIds: ptyIds,
+          }, { timeoutMs: LOCAL_RUNTIME_EVENT_POLL_TIMEOUT_MS });
+        },
+      });
+    }
     onSubscribed?.(normalizeRuntimeEventsSubscribeResult(value, request.cursor));
     for (const notification of pendingNotifications) {
       if (closed) break;
@@ -4776,6 +4824,7 @@ async function subscribeToRuntimeEvents(
     }
   } catch (error) {
     closed = true;
+    detachRemotePtyDataFilter(ptyDataFilter);
     removeNotificationListener();
     removeDisconnectListener();
     throw error;
@@ -4784,6 +4833,7 @@ async function subscribeToRuntimeEvents(
   return () => {
     if (closed) return;
     closed = true;
+    detachRemotePtyDataFilter(ptyDataFilter);
     removeNotificationListener();
     removeDisconnectListener();
     const id = subscriptionId;

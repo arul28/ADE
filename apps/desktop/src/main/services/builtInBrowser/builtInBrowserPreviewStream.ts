@@ -104,6 +104,8 @@ type StreamState = {
   outstandingCaptures: number;
   /** Frames dropped because the previous capture was still in flight. */
   skipped: number;
+  /** Last emitted frame dataUrl; suppresses redundant IPC/base64 broadcasts on static pages. */
+  lastEmittedDataUrl: string | null;
 };
 
 export type BuiltInBrowserPreviewStreams = {
@@ -136,6 +138,10 @@ export type BuiltInBrowserPreviewStreams = {
   stopOwner: (owner: string) => { tabId: string; subscribers: number; ended: boolean }[];
   /** Whether anybody is watching this tab right now. */
   hasWatchers: (tabId: string) => boolean;
+  /** Whether any owner other than `owner` is watching this tab right now. */
+  hasOtherOwner: (tabId: string, owner: string) => boolean;
+  /** Clears the remembered last emitted frame so the next capture always emits (e.g. after layout/scale changes). */
+  invalidateLastFrame: (tabId: string) => void;
   dispose: () => void;
   /** Test/diagnostic view of the loops currently running. */
   snapshot: () => { tabId: string; subscribers: number; fps: number; maxWidth: number; skipped: number }[];
@@ -224,6 +230,11 @@ export function createBuiltInBrowserPreviewStreams(
         // Subscribers can drop while a capture is in flight; emitting then would
         // be a frame for a card that has already unmounted.
         if (!frame || disposed || streams.get(state.tabId) !== state || seq !== state.captureSeq) return;
+        // Skip redundant emits when the captured frame is byte-identical to
+        // the previous frame (static pages). A new subscriber joining resets
+        // `lastEmittedDataUrl` so it receives an immediate frame on next tick.
+        if (frame.dataUrl === state.lastEmittedDataUrl) return;
+        state.lastEmittedDataUrl = frame.dataUrl;
         deps.emit({
           tabId: state.tabId,
           dataUrl: frame.dataUrl,
@@ -270,6 +281,8 @@ export function createBuiltInBrowserPreviewStreams(
       if (existing) {
         existing.subscribers += 1;
         claimOwner(existing, options.owner);
+        // Reset dedup cache so the newly joined subscriber receives an immediate frame.
+        existing.lastEmittedDataUrl = null;
         const nextFps = Math.max(existing.fps, fps);
         const nextWidth = Math.max(existing.maxWidth, maxWidth);
         const rearm = nextFps !== existing.fps;
@@ -290,6 +303,7 @@ export function createBuiltInBrowserPreviewStreams(
         captureSeq: 0,
         outstandingCaptures: 0,
         skipped: 0,
+        lastEmittedDataUrl: null,
       };
       streams.set(tabId, state);
       arm(state);
@@ -337,6 +351,18 @@ export function createBuiltInBrowserPreviewStreams(
     hasWatchers(tabId) {
       const state = streams.get(tabId);
       return Boolean(state && state.subscribers > 0);
+    },
+
+    hasOtherOwner(tabId, owner) {
+      const state = streams.get(tabId);
+      if (!state || state.subscribers <= 0) return false;
+      const excluded = state.owners.get(ownerKey(owner)) ?? 0;
+      return state.subscribers > excluded;
+    },
+
+    invalidateLastFrame(tabId) {
+      const state = streams.get(tabId);
+      if (state) state.lastEmittedDataUrl = null;
     },
 
     dispose() {

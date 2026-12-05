@@ -6,6 +6,7 @@ import { resolveExecutableFromKnownLocations } from "../ai/cliExecutableResolver
 import { ensureFfmpegTools, ffmpegDownloadable, resolveFfmpegTools, runFfmpeg } from "../demoVideo/ffmpegDemoEngine";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
+import { execFileAuto } from "../shared/offThreadSpawn";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -40,11 +41,14 @@ const encoderLists = new Map<string, Promise<string>>();
 export async function ffmpegHasEncoder(ffmpegPath: string, encoderName: string): Promise<boolean> {
   let list = encoderLists.get(ffmpegPath);
   if (!list) {
-    list = new Promise((resolve) => {
-      execFile(ffmpegPath, ["-hide_banner", "-encoders"], { timeout: 10_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-        resolve(error ? "" : String(stdout ?? ""));
-      });
-    });
+    list = execFileAuto(ffmpegPath, ["-hide_banner", "-encoders"], {
+      encoding: "utf8",
+      timeoutMs: 10_000,
+      maxBuffer: 4 * 1024 * 1024,
+    }).then(
+      (res) => (res.error || res.exitCode !== 0 ? "" : res.stdout),
+      () => "",
+    );
     encoderLists.set(ffmpegPath, list);
   }
   const escaped = encoderName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

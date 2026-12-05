@@ -165,7 +165,7 @@ export function createTerminalWatchService(deps: TerminalWatchServiceDeps) {
   const watches = new Map<string, Watch>();
   const byTerminal = new Map<string, Set<Watch>>();
   /** Shells a `command` watch is creating: output that lands before the id is known. */
-  const launchBuffers = new Set<Map<string, string[]>>();
+  const launchBuffers = new Set<Map<string, { chunks: string[]; chars: number }>>();
   let unsubscribeData: (() => void) | null = null;
   let unsubscribeExit: (() => void) | null = null;
   let unsubscribeSessions: (() => void) | null = null;
@@ -285,10 +285,14 @@ export function createTerminalWatchService(deps: TerminalWatchServiceDeps) {
     // A replace is the renderer's screen snapshot being restored, not output.
     if (event.replace || !event.data) return;
     for (const buffer of launchBuffers) {
-      const chunks = buffer.get(event.sessionId) ?? [];
-      if (chunks.reduce((sum, chunk) => sum + chunk.length, 0) < LAUNCH_BUFFER_MAX_CHARS) {
-        chunks.push(event.data);
-        buffer.set(event.sessionId, chunks);
+      let bucket = buffer.get(event.sessionId);
+      if (!bucket) {
+        bucket = { chunks: [], chars: 0 };
+        buffer.set(event.sessionId, bucket);
+      }
+      if (bucket.chars < LAUNCH_BUFFER_MAX_CHARS) {
+        bucket.chunks.push(event.data);
+        bucket.chars += event.data.length;
       }
     }
     const set = byTerminal.get(event.sessionId);
@@ -710,7 +714,7 @@ export function createTerminalWatchService(deps: TerminalWatchServiceDeps) {
         assertCapacity(chatSessionId, null);
         // Capture output from the first byte: the shell may print before the
         // create call returns its id.
-        const buffer = new Map<string, string[]>();
+        const buffer = new Map<string, { chunks: string[]; chars: number }>();
         launchBuffers.add(buffer);
         syncSubscriptions();
         try {
@@ -732,7 +736,7 @@ export function createTerminalWatchService(deps: TerminalWatchServiceDeps) {
               matcher,
               lifetimeMs,
               armedBy,
-              initialOutput: buffer.get(created.sessionId) ?? [],
+              initialOutput: buffer.get(created.sessionId)?.chunks ?? [],
             });
           } catch (error) {
             // The chat filled its watches while the shell started: a shell

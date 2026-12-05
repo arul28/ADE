@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileAuto } from "../shared/offThreadSpawn";
 import type {
   AndroidAcceleration,
   AndroidSdkSource,
@@ -311,17 +311,17 @@ const ACCEL_TRANSIENT_TTL_MS = 30_000;
 const ACCEL_CHECK_TIMEOUT_MS = 20_000;
 
 function runAccelCheck(emulatorPath: string): Promise<AccelCheckResult> {
-  return new Promise<AccelCheckResult>((resolve) => {
-    execFile(emulatorPath, ["-accel-check"], { timeout: ACCEL_CHECK_TIMEOUT_MS, windowsHide: true }, (error, stdout, stderr) => {
-      // A numeric code is the emulator's own exit; anything else (killed on
-      // the timeout, ENOENT, EACCES) means it never answered.
-      const exitCode = error ? (typeof error.code === "number" ? error.code : null) : 0;
-      if (error && exitCode === null) {
-        resolve({ value: { kind: null, usable: false, detail: `emulator -accel-check did not run: ${error.message}` }, transient: true });
-        return;
-      }
-      resolve({ value: parseAccelCheck(`${stdout}\n${stderr}`, exitCode), transient: false });
-    });
+  return execFileAuto(emulatorPath, ["-accel-check"], {
+    encoding: "utf8",
+    timeoutMs: ACCEL_CHECK_TIMEOUT_MS,
+  }).then((res) => {
+    // A numeric exit code is the emulator's own answer; anything else (killed on
+    // timeout, ENOENT, EACCES) means it never answered.
+    if (res.error || res.exitCode === null) {
+      const message = res.error?.message ?? (res.timedOut ? "timed out" : "process exited without a code");
+      return { value: { kind: null, usable: false, detail: `emulator -accel-check did not run: ${message}` }, transient: true };
+    }
+    return { value: parseAccelCheck(`${res.stdout}\n${res.stderr}`, res.exitCode), transient: false };
   });
 }
 

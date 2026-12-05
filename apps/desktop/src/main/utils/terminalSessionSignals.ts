@@ -919,7 +919,7 @@ export function runtimeStateFromOsc133Chunk(
   onMarker?: (marker: "A" | "B" | "C" | "D") => void,
 ): TerminalRuntimeState {
   let next = previous;
-  if (!chunk) return next;
+  if (!chunk || !chunk.includes("\x1b]133;")) return next;
   for (const match of chunk.matchAll(OSC_133_REGEX)) {
     const marker = (match[1] ?? "").toUpperCase();
     onMarker?.(marker as "A" | "B" | "C" | "D");

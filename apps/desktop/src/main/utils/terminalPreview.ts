@@ -98,7 +98,9 @@ function scanEscape(input: string, start: number): EscapeScan {
     if (i >= input.length) return { kind: "incomplete" };
     const finalCode = input.charCodeAt(i);
     const length = i + 1 - start;
-    if (finalCode < FINAL_MIN || finalCode > FINAL_MAX) return { kind: "ignored", length };
+    // SGR ('m') only changes text styling and never moves the cursor or alters
+    // cells, so ignore it here without slicing params or allocating arrays.
+    if (finalCode === 0x6d || finalCode < FINAL_MIN || finalCode > FINAL_MAX) return { kind: "ignored", length };
     return { kind: "csi", length, params: input.slice(start + 2, paramsEnd), final: input[i] ?? "" };
   }
 
@@ -125,6 +127,147 @@ function parseParams(raw: string): number[] {
 function clampCol(col: number): number {
   if (!Number.isFinite(col) || col < 0) return 0;
   return Math.min(MAX_COL, Math.floor(col));
+}
+
+const FAST_PATH_MIN_INPUT_CHARS = 256;
+
+function trimPendingEscape(pending: string): string {
+  if (pending.length <= MAX_PENDING_CHARS) return pending;
+  const tail = pending.slice(-MAX_PENDING_CHARS);
+  const escAt = tail.lastIndexOf("\u001b");
+  return escAt === -1 ? "" : tail.slice(escAt);
+}
+
+function truncatePreview(preview: string | null, maxChars: number): string | null {
+  if (!preview || preview.length <= maxChars) return preview;
+  return `${preview.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+/**
+ * True when every ESC before `endExclusive` is a complete SGR sequence
+ * (`ESC [ <params> <intermediates> m`). Guarantees no cursor motion (`H`/`f`/`d`),
+ * no screen/line clear, no multi-line string escape, and no ESC-swallowed `\n`.
+ */
+function hasOnlyCompleteSgrEscapes(input: string, endExclusive: number): boolean {
+  let pos = input.indexOf("\u001b");
+  while (pos !== -1 && pos < endExclusive) {
+    if (pos + 2 >= endExclusive || input.charCodeAt(pos + 1) !== 0x5b) return false;
+    let i = pos + 2;
+    while (i < endExclusive) {
+      const code = input.charCodeAt(i);
+      if (code >= 0x30 && code <= 0x3f) {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    while (i < endExclusive) {
+      const code = input.charCodeAt(i);
+      if (code >= 0x20 && code <= 0x2f) {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    if (i >= endExclusive || input.charCodeAt(i) !== 0x6d) return false;
+    pos = input.indexOf("\u001b", i + 1);
+  }
+  return true;
+}
+
+function parseSgrOnlyRange(
+  input: string,
+  start: number,
+  end: number,
+  allowTrailingIncomplete: boolean,
+): { ok: true; text: string; col: number; pending: string } | { ok: false } {
+  const lineCells: string[] = [];
+  let lineCol = 0;
+  let linePending = "";
+  for (let idx = start; idx < end; idx += 1) {
+    const ch = input[idx]!;
+    if (ch === "\u001b") {
+      const scan = scanEscape(input, idx);
+      if (scan.kind === "incomplete") {
+        if (!allowTrailingIncomplete) return { ok: false };
+        linePending = input.slice(idx);
+        break;
+      }
+      if (scan.kind === "csi") return { ok: false };
+      idx += scan.length - 1;
+      continue;
+    }
+    if (ch === "\r") {
+      lineCol = 0;
+      continue;
+    }
+    if (ch === "\b") {
+      lineCol = clampCol(lineCol - 1);
+      continue;
+    }
+    if (ch === "\t") {
+      lineCol = clampCol(lineCol + 8 - (lineCol % 8));
+      continue;
+    }
+    const code = ch.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) continue;
+    if (lineCol < MAX_LINE_CELLS) {
+      while (lineCells.length < lineCol) lineCells.push(" ");
+      lineCells[lineCol] = ch;
+    }
+    lineCol = clampCol(lineCol + 1);
+  }
+  return { ok: true, text: lineCells.join(""), col: lineCol, pending: linePending };
+}
+
+/**
+ * Backwards-scan fast path for multi-line plain/SGR-only bursts (build logs,
+ * `seq`, test output): when `row === null` and every escape before the final
+ * newline is pure SGR, each `\n` resets `cells` and `col = 0`, so scanning
+ * backwards from the last `\n` until one previewable line is found yields the
+ * exact same result as the forward pass in O(last line) instead of O(chunk).
+ */
+function tryDerivePlainSgrPreview(
+  input: string,
+  maxChars: number,
+  previewable: (line: string) => boolean,
+): { nextLine: string; preview: string | null; nextCursor: PreviewCursorState } | null {
+  if (input.length < FAST_PATH_MIN_INPUT_CHARS) return null;
+  const lastNl = input.lastIndexOf("\n");
+  if (lastNl <= 0) return null;
+  if (!hasOnlyCompleteSgrEscapes(input, lastNl + 1)) return null;
+
+  const tail = parseSgrOnlyRange(input, lastNl + 1, input.length, true);
+  if (!tail.ok) return null;
+
+  let fastPreview: string | null = null;
+  const tailNorm = normalizePreviewLine(tail.text);
+  if (previewable(tailNorm)) {
+    fastPreview = tailNorm;
+  } else {
+    let cursorEnd = lastNl;
+    while (cursorEnd > 0) {
+      const prevNl = input.lastIndexOf("\n", cursorEnd - 1);
+      // The first line may continue `args.previousLine`; fall back to the
+      // forward pass if we reach it without finding a previewable line.
+      if (prevNl < 0) return null;
+      const parsed = parseSgrOnlyRange(input, prevNl + 1, cursorEnd, false);
+      if (!parsed.ok) return null;
+      const norm = normalizePreviewLine(parsed.text);
+      if (previewable(norm)) {
+        fastPreview = norm;
+        break;
+      }
+      cursorEnd = prevNl;
+    }
+  }
+  if (fastPreview === null) return null;
+
+  return {
+    nextLine: tail.text,
+    preview: truncatePreview(fastPreview, maxChars),
+    nextCursor: { col: clampCol(tail.col), row: null, pending: trimPendingEscape(tail.pending) },
+  };
 }
 
 export function derivePreviewFromChunk(args: {
@@ -252,6 +395,12 @@ export function derivePreviewFromChunk(args: {
   };
 
   const input = `${previousCursor?.pending ?? ""}${args.chunk ?? ""}`;
+
+  if (row === null) {
+    const fast = tryDerivePlainSgrPreview(input, maxChars, previewable);
+    if (fast) return fast;
+  }
+
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i] ?? "";
     if (ch === "\u001b") {
@@ -302,18 +451,12 @@ export function derivePreviewFromChunk(args: {
   // the sequence body then parses as ordinary characters — up to 2 KB of
   // escape-garbage written into the preview as literal text. No ESC in the
   // tail means nothing recoverable is left, so drop it.
-  if (pending.length > MAX_PENDING_CHARS) {
-    const tail = pending.slice(-MAX_PENDING_CHARS);
-    const escAt = tail.lastIndexOf("\u001b");
-    pending = escAt === -1 ? "" : tail.slice(escAt);
-  }
+  pending = trimPendingEscape(pending);
 
   const currentLine = normalizePreviewLine(cells.join(""));
   if (previewable(currentLine)) preview = currentLine;
 
-  if (preview && preview.length > maxChars) {
-    preview = `${preview.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-  }
+  preview = truncatePreview(preview, maxChars);
 
   return {
     nextLine: cells.join(""),

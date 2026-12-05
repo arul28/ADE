@@ -14,19 +14,24 @@ export function normalizePtyDataSubscriptions(value: unknown): Set<string> {
   return ids;
 }
 
-export function setPtyDataSubscriptionsForSender(
-  sender: WebContents,
-  ptyIds: Set<string>,
-): void {
-  const webContentsId = sender.id;
-  subscriptionsByWebContentsId.set(webContentsId, ptyIds);
+function ensureWebContentsCleanup(sender: WebContents, webContentsId: number): void {
   if (cleanupRegistered.has(webContentsId)) return;
+  if (typeof sender.once !== "function") return;
   cleanupRegistered.add(webContentsId);
   sender.once("destroyed", () => {
     cleanupRegistered.delete(webContentsId);
     subscriptionsByWebContentsId.delete(webContentsId);
     remoteFiltersByWebContentsId.delete(webContentsId);
   });
+}
+
+export function setPtyDataSubscriptionsForSender(
+  sender: WebContents,
+  ptyIds: Set<string>,
+): void {
+  const webContentsId = sender.id;
+  subscriptionsByWebContentsId.set(webContentsId, ptyIds);
+  ensureWebContentsCleanup(sender, webContentsId);
 }
 
 export function shouldSendPtyDataToWebContents(
@@ -38,13 +43,72 @@ export function shouldSendPtyDataToWebContents(
   return Boolean(subscriptions?.has(ptyId));
 }
 
+function ptyDataIdsForWebContentsId(webContentsId: number): string[] | null {
+  const subscriptions = subscriptionsByWebContentsId.get(webContentsId);
+  return subscriptions ? [...subscriptions].sort() : null;
+}
+
 /**
  * The terminals a window shows, as the list a brain takes (`ptyDataIds`), or
  * null while the window has not said (it gets every terminal's output).
  */
 export function ptyDataIdsForSender(sender: WebContents): string[] | null {
-  const subscriptions = subscriptionsByWebContentsId.get(sender.id);
-  return subscriptions ? [...subscriptions].sort() : null;
+  return ptyDataIdsForWebContentsId(sender.id);
+}
+
+function ptyDataIdsSignature(ptyIds: string[] | null): string | null {
+  return ptyIds ? ptyIds.join("\0") : null;
+}
+
+const UNKNOWN_PTY_DATA_SIGNATURE = Symbol("unknown");
+
+/**
+ * Wires `filter.onChange` for an established `runtimeEvents.subscribe` stream
+ * and flushes any list change that arrived while the subscribe was in flight,
+ * deduplicating identical signatures and invalidating the known server state
+ * on RPC error (including timeouts where the brain may still have applied it).
+ */
+export function attachRemotePtyDataFilter(
+  filter: RemotePtyDataFilter,
+  options: {
+    initialPtyDataIds: string[] | null;
+    isClosed: () => boolean;
+    apply: (ptyIds: string[] | null) => Promise<void>;
+  },
+): void {
+  let sent: string | null | typeof UNKNOWN_PTY_DATA_SIGNATURE = ptyDataIdsSignature(options.initialPtyDataIds);
+  // Calls still out, by list. An identical list waits for its own call even
+  // after a later list replaced `sent` and failed back to unknown.
+  const inFlight = new Map<string | null, Promise<void>>();
+  filter.onChange = (ptyIds) => {
+    const signature = ptyDataIdsSignature(ptyIds);
+    if (options.isClosed()) return Promise.resolve();
+    if (signature === sent) return inFlight.get(signature) ?? Promise.resolve();
+    sent = signature;
+    const call: Promise<void> = options.apply(ptyIds).then(
+      () => undefined,
+      (error: unknown) => {
+        if (sent === signature) sent = UNKNOWN_PTY_DATA_SIGNATURE;
+        throw error;
+      },
+    );
+    inFlight.set(signature, call);
+    const settleInFlight = () => {
+      if (inFlight.get(signature) === call) inFlight.delete(signature);
+    };
+    void call.then(settleInFlight, settleInFlight);
+    return call;
+  };
+  void filter.onChange(filter.current())
+    .catch(() => undefined)
+    .finally(() => filter.markReady());
+}
+
+/** Detaches a filter's sender hook and unblocks any pending `ready` waiter. */
+export function detachRemotePtyDataFilter(filter: RemotePtyDataFilter | undefined): void {
+  if (!filter) return;
+  filter.onChange = null;
+  filter.markReady();
 }
 
 /**
@@ -82,6 +146,10 @@ export function openRemotePtyDataFilter(
   sender: WebContents,
   bindingKey: string,
 ): { filter: RemotePtyDataFilter; release: () => void } {
+  // Capture id up front: Electron throws "Object has been destroyed" when
+  // reading `sender.id` inside a `destroyed` handler or after window close.
+  const webContentsId = sender.id;
+  ensureWebContentsCleanup(sender, webContentsId);
   let resolveReady: (() => void) | null = null;
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve;
@@ -92,26 +160,25 @@ export function openRemotePtyDataFilter(
   const entry: RemoteFilterEntry = {
     bindingKey,
     filter: {
-      current: () => ptyDataIdsForSender(sender),
+      current: () => ptyDataIdsForWebContentsId(webContentsId),
       onChange: null,
       ready,
       markReady,
     },
   };
-  let entries = remoteFiltersByWebContentsId.get(sender.id);
+  let entries = remoteFiltersByWebContentsId.get(webContentsId);
   if (!entries) {
     entries = new Set();
-    remoteFiltersByWebContentsId.set(sender.id, entries);
+    remoteFiltersByWebContentsId.set(webContentsId, entries);
   }
   entries.add(entry);
   return {
     filter: entry.filter,
     release: () => {
-      entry.filter.onChange = null;
-      entry.filter.markReady();
-      const current = remoteFiltersByWebContentsId.get(sender.id);
+      detachRemotePtyDataFilter(entry.filter);
+      const current = remoteFiltersByWebContentsId.get(webContentsId);
       current?.delete(entry);
-      if (current?.size === 0) remoteFiltersByWebContentsId.delete(sender.id);
+      if (current?.size === 0) remoteFiltersByWebContentsId.delete(webContentsId);
     },
   };
 }
@@ -136,7 +203,10 @@ export async function pushRemotePtyDataFilters(
   const settling: Promise<void>[] = [];
   for (const entry of [...entries]) {
     const applied = entry.filter.onChange?.(ptyIds)?.catch(() => {});
-    if (entry.bindingKey !== settleBindingKey) continue;
+    const shouldSettle = settleBindingKey !== null
+      ? entry.bindingKey === settleBindingKey
+      : entry.bindingKey.startsWith("local:");
+    if (!shouldSettle) continue;
     settling.push(applied ?? entry.filter.ready);
   }
   if (!settling.length) return;

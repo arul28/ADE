@@ -16,6 +16,7 @@ import {
 import { FLOATS_OVER_BROWSER_ATTR } from "../../ui/overlayState";
 import { publishBrowserPageRect } from "../../app/toast/cornerNoticeDock";
 import { logRendererDebugEvent } from "../../../lib/debugLog";
+import { isInParkedSurface, observeSurfaceUnparked } from "../../../lib/parkedSurface";
 import type { BrowserFrame } from "./browserPanelTypes";
 
 /**
@@ -122,6 +123,7 @@ function measureNativeBrowserBounds(
   );
   const visible = (
     element.isConnected
+    && !isInParkedSurface(element)
     && style.display !== "none"
     && style.visibility !== "hidden"
     && clamped.width >= 16
@@ -152,7 +154,12 @@ const OVERLAY_CONTENT_SELECTOR = `[data-radix-popper-content-wrapper], [data-rad
  * candidate in the document on every animation and transition event. An
  * invisible candidate never reaches either.
  */
-function readBrowserOverlayCandidate(element: HTMLElement): boolean {
+type OverlayCandidateWithRect = {
+  element: HTMLElement;
+  rect: BrowserViewRect;
+};
+
+function readBrowserOverlayCandidate(element: HTMLElement): OverlayCandidateWithRect | null {
   const style = window.getComputedStyle(element);
   const visibility = {
     pointerEvents: style.pointerEvents,
@@ -162,15 +169,17 @@ function readBrowserOverlayCandidate(element: HTMLElement): boolean {
     hidden: element.hidden,
     ariaHidden: element.getAttribute("aria-hidden") === "true",
   };
-  if (!isBrowserOverlayCandidateVisible(visibility)) return false;
-  return isBrowserOverlayCandidate({
+  if (!isBrowserOverlayCandidateVisible(visibility)) return null;
+  const rect = element.getBoundingClientRect();
+  const isCandidate = isBrowserOverlayCandidate({
     ...visibility,
-    rect: element.getBoundingClientRect(),
+    rect,
     role: element.getAttribute("role"),
     position: style.position,
     ariaModal: element.getAttribute("aria-modal") === "true",
     matchesOverlaySelector: element.matches(OVERLAY_CONTENT_SELECTOR),
   });
+  return isCandidate ? { element, rect } : null;
 }
 
 function overlayCandidateOwnsPoint(element: HTMLElement, x: number, y: number): boolean {
@@ -179,8 +188,11 @@ function overlayCandidateOwnsPoint(element: HTMLElement, x: number, y: number): 
   return topElement === element || (topElement != null && element.contains(topElement));
 }
 
-function overlayCandidatePaintsOverSurface(element: HTMLElement, surfaceRect: BrowserViewRect): boolean {
-  const overlap = rectIntersection(surfaceRect, element.getBoundingClientRect());
+function overlayCandidatePaintsOverSurface(
+  candidate: OverlayCandidateWithRect,
+  surfaceRect: BrowserViewRect,
+): boolean {
+  const overlap = rectIntersection(surfaceRect, candidate.rect);
   if (!overlap) return false;
   const points = [
     [overlap.left + overlap.width / 2, overlap.top + overlap.height / 2],
@@ -189,24 +201,39 @@ function overlayCandidatePaintsOverSurface(element: HTMLElement, surfaceRect: Br
     [overlap.left + 1, overlap.bottom - 1],
     [overlap.right - 1, overlap.bottom - 1],
   ];
-  return points.some(([x, y]) => overlayCandidateOwnsPoint(element, x, y));
+  return points.some(([x, y]) => overlayCandidateOwnsPoint(candidate.element, x, y));
 }
 
-function collectBrowserOverlayCandidates(surface: HTMLElement): HTMLElement[] {
-  return Array.from(document.body.querySelectorAll<HTMLElement>(OVERLAY_CANDIDATE_SELECTOR)).filter((element) => {
-    if (element === surface || surface.contains(element) || element.contains(surface)) return false;
-    return readBrowserOverlayCandidate(element);
-  });
-}
-
-function browserSurfaceHasExternalOverlay(surface: HTMLElement): boolean {
-  if (!surface.isConnected || !document.body) return false;
-  const surfaceRect = surface.getBoundingClientRect();
-  if (surfaceRect.width < 4 || surfaceRect.height < 4) return false;
-  for (const element of collectBrowserOverlayCandidates(surface)) {
-    if (overlayCandidatePaintsOverSurface(element, surfaceRect)) return true;
+function collectBrowserOverlayCandidates(surface: HTMLElement): OverlayCandidateWithRect[] {
+  const result: OverlayCandidateWithRect[] = [];
+  for (const element of document.body.querySelectorAll<HTMLElement>(OVERLAY_CANDIDATE_SELECTOR)) {
+    if (element === surface || surface.contains(element) || element.contains(surface)) continue;
+    const candidate = readBrowserOverlayCandidate(element);
+    if (candidate) result.push(candidate);
   }
-  return false;
+  return result;
+}
+
+function inspectBrowserSurfaceOverlays(surface: HTMLElement): {
+  occluded: boolean;
+  candidates: HTMLElement[];
+} {
+  if (!surface.isConnected || !document.body || isInParkedSurface(surface)) {
+    return { occluded: false, candidates: [] };
+  }
+  const surfaceRect = surface.getBoundingClientRect();
+  if (surfaceRect.width < 4 || surfaceRect.height < 4) {
+    return { occluded: false, candidates: [] };
+  }
+  const withRects = collectBrowserOverlayCandidates(surface);
+  let occluded = false;
+  for (const candidate of withRects) {
+    if (overlayCandidatePaintsOverSurface(candidate, surfaceRect)) {
+      occluded = true;
+      break;
+    }
+  }
+  return { occluded, candidates: withRects.map((entry) => entry.element) };
 }
 
 export type NativeBrowserViewBoundsOptions = {
@@ -603,20 +630,40 @@ export function useNativeBrowserViewBounds({
         reportBounds(false, { force: true });
       });
     };
+    const clearParkedOverlayState = () => {
+      if (observedOverlays.size > 0 && resizeObserver) {
+        for (const overlay of observedOverlays) resizeObserver.unobserve(overlay);
+        observedOverlays.clear();
+      }
+      // Reset occlusion flag without forcing a bounds report while parked so
+      // a hidden surface never re-exposes the native browser view.
+      browserOverlayOccludedRef.current = false;
+    };
     const checkForOverlay = () => {
       animationFrame = null;
-      setOverlayOccluded(browserSurfaceHasExternalOverlay(element));
-      refreshObservedOverlays();
+      // Do zero global DOM overlay work while this browser panel sits inside a
+      // parked (`content-visibility: hidden`) surface.
+      if (isInParkedSurface(element)) {
+        clearParkedOverlayState();
+        return;
+      }
+      const { occluded, candidates } = inspectBrowserSurfaceOverlays(element);
+      setOverlayOccluded(occluded);
+      refreshObservedOverlays(candidates);
     };
     const scheduleCheck = () => {
+      if (isInParkedSurface(element)) {
+        clearParkedOverlayState();
+        return;
+      }
       if (animationFrame != null) return;
       animationFrame = window.requestAnimationFrame(checkForOverlay);
     };
     const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleCheck);
     const observedOverlays = new Set<HTMLElement>();
-    const refreshObservedOverlays = () => {
+    const refreshObservedOverlays = (candidates: HTMLElement[]) => {
       if (!resizeObserver || !document.body) return;
-      const nextOverlays = new Set(collectBrowserOverlayCandidates(element));
+      const nextOverlays = new Set(candidates);
       for (const overlay of observedOverlays) {
         if (nextOverlays.has(overlay)) continue;
         resizeObserver.unobserve(overlay);
@@ -635,6 +682,7 @@ export function useNativeBrowserViewBounds({
       childList: true,
       subtree: true,
     });
+    const stopUnparkObserver = observeSurfaceUnparked(element, scheduleCheck);
     scheduleCheck();
     window.addEventListener("resize", scheduleCheck);
     window.addEventListener("scroll", scheduleCheck, true);
@@ -642,6 +690,7 @@ export function useNativeBrowserViewBounds({
       document.addEventListener(eventName, scheduleCheck, true);
     }
     return () => {
+      stopUnparkObserver();
       observer.disconnect();
       resizeObserver?.disconnect();
       window.removeEventListener("resize", scheduleCheck);

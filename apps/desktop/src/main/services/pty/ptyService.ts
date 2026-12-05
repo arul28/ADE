@@ -492,6 +492,7 @@ const PTY_DATA_BATCH_INTERVAL_MS = 50;
 // the very next flush races the user's perception, so batch on a much shorter
 // window for a brief period following any write to the PTY.
 const PTY_DATA_INTERACTIVE_BATCH_INTERVAL_MS = 8;
+const PTY_DATA_LEADING_FLUSH_MAX_CHARS = 512;
 const PTY_DATA_INTERACTIVE_WINDOW_MS = 1_000;
 const PTY_DATA_BATCH_MAX_CHARS = 64 * 1024;
 const PTY_DATA_SUMMARY_INTERVAL_MS = 10_000;
@@ -964,15 +965,18 @@ function sanitizeGeneratedCliTitle(raw: string): string {
   return rejected.has(collapsed) ? "" : title;
 }
 
+const OSC_WINDOW_TITLE_PATTERN = /\x1b\](?:0|2);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+
 function extractLatestOscWindowTitle(entry: PtyEntry, data: string): string {
+  if (!entry.runtimeWindowTitleScanBuffer && !data.includes("\x1b]")) return "";
   const combined = `${entry.runtimeWindowTitleScanBuffer}${data}`.slice(-2048);
-  const titlePattern = /\x1b\](?:0|2);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+  OSC_WINDOW_TITLE_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
   let latestRawTitle = "";
   let latestEnd = 0;
-  while ((match = titlePattern.exec(combined))) {
+  while ((match = OSC_WINDOW_TITLE_PATTERN.exec(combined))) {
     latestRawTitle = match[1] ?? "";
-    latestEnd = titlePattern.lastIndex;
+    latestEnd = OSC_WINDOW_TITLE_PATTERN.lastIndex;
   }
 
   const partialStart = combined.lastIndexOf("\x1b]");
@@ -1141,6 +1145,10 @@ type PtyEntry = {
   processOutputData: ((data: string) => void) | null;
   /** Epoch ms of the last user write; shortens the data batch window. */
   lastUserInputAt: number;
+  /** Epoch ms of the last interactive `pty.write` keystroke (enables 0 ms leading-edge echo). */
+  lastDirectUserWriteAt: number;
+  /** Epoch ms of the last leading-edge interactive flush, so burst output still batches. */
+  lastInteractiveFlushAt: number;
   /** Monotonic generation used to detect user takeover of deferred input. */
   userInputGeneration: number;
   /** `userInputGeneration` at the last submitted line (Enter). */
@@ -1592,6 +1600,11 @@ type TerminalSnapshotMirror = {
   writeDisabled: boolean;
   /** Writes the headless terminal has not parsed yet; it parses on a later tick. */
   pendingWrites: number;
+  /** Async periodic disk write currently in flight, coalesced with `writeDirty`. */
+  writeInFlight: boolean;
+  writeDirty: boolean;
+  /** Monotonic generation preventing an older async rename from overwriting a newer sync final snapshot. */
+  writeGeneration: number;
 };
 
 function cleanShellSpec(file: string): ShellSpec {
@@ -3697,6 +3710,23 @@ export function createPtyService({
   };
 
   /**
+   * Plain-text screen lines without per-cell color/style object allocations.
+   * `IBufferLine.translateToString(true)` already returns ANSI-free characters,
+   * so text-only screen inspectors avoid allocating `cols * rows` cell objects
+   * and running regex ANSI stripping on every check.
+   */
+  const visiblePlainScreenText = (terminal: HeadlessTerminalInstance): string => {
+    const buffer = terminal.buffer.active;
+    const start = Math.max(0, buffer.viewportY);
+    const lines: string[] = [];
+    for (let y = 0; y < terminal.rows; y += 1) {
+      const line = buffer.getLine(start + y);
+      lines.push(line ? line.translateToString(true) : "");
+    }
+    return lines.join("\n");
+  };
+
+  /**
    * Muse (1.4.15 and later) asks on every Windows start to set up its sandbox
    * accounts, before its composer, and sends no signal for it. Say on the Work
    * row what it waits for, without the optional screen check (Jev).
@@ -3704,7 +3734,7 @@ export function createPtyService({
   const raiseMuseSandboxSetupAttention = (entry: PtyEntry): boolean => {
     if (entry.toolTypeHint !== "muse") return false;
     const screen = (entry.terminalSnapshot
-      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
+      ? visiblePlainScreenText(entry.terminalSnapshot.terminal)
       : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry))).toLowerCase();
     if (!museSandboxSetupOnScreen(screen)) return false;
     const session = sessionService.get(entry.sessionId);
@@ -3740,7 +3770,7 @@ export function createPtyService({
     }
     entry.cliDeviceSignInCheckedAt = now;
     const screen = (entry.terminalSnapshot
-      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
+      ? visiblePlainScreenText(entry.terminalSnapshot.terminal)
       : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry))).toLowerCase();
     const shown = screens.needles.some((needle) => screen.includes(needle));
     if (shown === (entry.cliDeviceSignInShown === true)) return shown;
@@ -3798,7 +3828,7 @@ export function createPtyService({
     }
     entry.vendorPromptCheckedAt = now;
     const screen = entry.terminalSnapshot
-      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
+      ? visiblePlainScreenText(entry.terminalSnapshot.terminal)
       : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry));
     const message = vendorFirstRunPromptOnScreen(provider, screen);
     const shown = message != null;
@@ -3911,9 +3941,7 @@ export function createPtyService({
     // A plain terminal's screen goes out only when the user keeps plain terminals in the check.
     if (!isTrackedCli && projectConfigService?.get().effective.ai?.chat?.smartPlainTerminalsEnabled === false) return;
     const screenText = entry.terminalSnapshot
-      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal)
-        .map((row) => stripAnsi(row.text))
-        .join("\n")
+      ? visiblePlainScreenText(entry.terminalSnapshot.terminal)
       : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry));
     const request = buildCliStatusRequest(screenText, {
       isTrackedCli,
@@ -3993,7 +4021,17 @@ export function createPtyService({
       });
       const serializeAddon = new SerializeAddon();
       terminal.loadAddon(serializeAddon as Parameters<HeadlessTerminalInstance["loadAddon"]>[0]);
-      return { terminal, serializeAddon, flushTimer: null, lastErrorAt: 0, writeDisabled: false, pendingWrites: 0 };
+      return {
+        terminal,
+        serializeAddon,
+        flushTimer: null,
+        lastErrorAt: 0,
+        writeDisabled: false,
+        pendingWrites: 0,
+        writeInFlight: false,
+        writeDirty: false,
+        writeGeneration: 0,
+      };
     } catch (err) {
       logger.warn("pty.terminal_snapshot_init_failed", { err: String(err) });
       return null;
@@ -4026,11 +4064,27 @@ export function createPtyService({
     };
   };
 
+  const recordSnapshotWriteFailure = (
+    entry: PtyEntry,
+    mirror: NonNullable<PtyEntry["terminalSnapshot"]>,
+    err: unknown,
+  ): void => {
+    const now = Date.now();
+    if (now - mirror.lastErrorAt > 10_000) {
+      mirror.lastErrorAt = now;
+      logger.warn("pty.terminal_snapshot_write_failed", { sessionId: entry.sessionId, err: String(err) });
+    }
+    if (isNoSpaceError(err)) {
+      mirror.writeDisabled = true;
+    }
+  };
+
   const writeTerminalSnapshot = (entry: PtyEntry): void => {
     if (!entry.tracked) return;
     const mirror = entry.terminalSnapshot;
     if (!mirror) return;
     if (mirror.writeDisabled) return;
+    mirror.writeGeneration += 1;
     let tmpPath: string | null = null;
     try {
       // Inside the try: it reads the session row, and a drive that is not
@@ -4050,15 +4104,57 @@ export function createPtyService({
           // Best effort; snapshot persistence must never block live terminal output.
         }
       }
-      const now = Date.now();
-      if (now - mirror.lastErrorAt > 10_000) {
-        mirror.lastErrorAt = now;
-        logger.warn("pty.terminal_snapshot_write_failed", { sessionId: entry.sessionId, err: String(err) });
-      }
-      if (isNoSpaceError(err)) {
-        mirror.writeDisabled = true;
-      }
+      recordSnapshotWriteFailure(entry, mirror, err);
     }
+  };
+
+  const writeTerminalSnapshotAsync = (entry: PtyEntry): void => {
+    if (!entry.tracked || entry.disposed) return;
+    const mirror = entry.terminalSnapshot;
+    if (!mirror || mirror.writeDisabled) return;
+    if (mirror.writeInFlight) {
+      mirror.writeDirty = true;
+      return;
+    }
+    let snapshot: TerminalSerializedSnapshot | null = null;
+    try {
+      snapshot = buildTerminalSnapshot(entry);
+    } catch (err) {
+      recordSnapshotWriteFailure(entry, mirror, err);
+      return;
+    }
+    if (!snapshot) return;
+    const serializedJson = `${JSON.stringify(snapshot)}\n`;
+    const finalPath = safeTerminalSnapshotPathFor(entry.sessionId);
+    const tmpPath = `${finalPath}.${process.pid}.${randomUUID()}.tmp`;
+    const generation = ++mirror.writeGeneration;
+    mirror.writeInFlight = true;
+    mirror.writeDirty = false;
+    void fs.promises
+      .mkdir(terminalSnapshotDir, { recursive: true })
+      .then(() => fs.promises.writeFile(tmpPath, serializedJson, "utf8"))
+      .then(async () => {
+        if (mirror.writeGeneration !== generation || entry.disposed) {
+          await fs.promises.unlink(tmpPath).catch(() => {});
+          return;
+        }
+        await fs.promises.rename(tmpPath, finalPath);
+      })
+      .catch(async (err) => {
+        try {
+          await fs.promises.unlink(tmpPath);
+        } catch {
+          // Best effort; snapshot persistence must never block live terminal output.
+        }
+        recordSnapshotWriteFailure(entry, mirror, err);
+      })
+      .finally(() => {
+        mirror.writeInFlight = false;
+        if (mirror.writeDirty && !entry.disposed && !mirror.writeDisabled) {
+          mirror.writeDirty = false;
+          scheduleTerminalSnapshotWrite(entry);
+        }
+      });
   };
 
   const scheduleTerminalSnapshotWrite = (entry: PtyEntry, delayMs = TERMINAL_SNAPSHOT_DEBOUNCE_MS): void => {
@@ -4067,7 +4163,7 @@ export function createPtyService({
     if (mirror.flushTimer) return;
     mirror.flushTimer = setTimeout(() => {
       mirror.flushTimer = null;
-      writeTerminalSnapshot(entry);
+      writeTerminalSnapshotAsync(entry);
     }, delayMs);
     mirror.flushTimer.unref?.();
   };
@@ -6803,7 +6899,7 @@ export function createPtyService({
     if (entry.cliPromptLine || entry.cliPromptInPaste) return false;
     if (phase === "working" && entry.cliTurn && isExactCliTurnSource(entry.cliTurn.source)) return false;
     const screen = entry.terminalSnapshot
-      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
+      ? visiblePlainScreenText(entry.terminalSnapshot.terminal)
       : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry));
     return cliScreenShowsSelectionMenu(screen);
   };
@@ -7479,7 +7575,21 @@ export function createPtyService({
       return;
     }
     if (entry.pendingDataTimer) return;
-    const interactive = Date.now() - entry.lastUserInputAt < PTY_DATA_INTERACTIVE_WINDOW_MS;
+    const now = Date.now();
+    const interactive = now - entry.lastUserInputAt < PTY_DATA_INTERACTIVE_WINDOW_MS;
+    const directKeystrokeEcho = now - entry.lastDirectUserWriteAt < PTY_DATA_INTERACTIVE_WINDOW_MS;
+    // Leading-edge interactive flush for direct user keystrokes (`pty.write`):
+    // emit the first small echo chunk with 0 ms added delay while keeping
+    // subsequent burst chunks (and programmatic `writeTerminal`) coalesced.
+    if (
+      directKeystrokeEcho
+      && entry.pendingDataChars <= PTY_DATA_LEADING_FLUSH_MAX_CHARS
+      && now - entry.lastInteractiveFlushAt >= PTY_DATA_INTERACTIVE_BATCH_INTERVAL_MS
+    ) {
+      entry.lastInteractiveFlushAt = now;
+      flushQueuedPtyData(entry, ids);
+      return;
+    }
     entry.pendingDataTimer = setTimeout(() => {
       flushQueuedPtyData(entry, ids);
     }, interactive ? PTY_DATA_INTERACTIVE_BATCH_INTERVAL_MS : PTY_DATA_BATCH_INTERVAL_MS);
@@ -10962,6 +11072,8 @@ export function createPtyService({
         pendingOutputHighSurrogate: "",
         processOutputData: null,
         lastUserInputAt: 0,
+        lastDirectUserWriteAt: 0,
+        lastInteractiveFlushAt: 0,
         userInputGeneration: 0,
         submittedInputGeneration: 0,
         // A relaunch in an ended App Control shell is the agent's again: its
@@ -12652,6 +12764,7 @@ export function createPtyService({
         if (terminalReport) {
           entry.pty.write(data);
         } else {
+          entry.lastDirectUserWriteAt = Date.now();
           markPtyUserInput(entry, data);
           claimAgentShellForUser(entry, data);
           entry.pty.write(data);
@@ -12989,9 +13102,6 @@ export function createPtyService({
         throw new Error(`Session '${terminalId}' is an agent chat session, not a terminal.`);
       }
       const live = liveEntryBySessionId(terminalId);
-      if (live) {
-        flushTerminalSnapshot(live[1]);
-      }
       const maxBytes = typeof args.maxBytes === "number" && Number.isFinite(args.maxBytes)
         ? Math.max(1, Math.min(MAX_TRANSCRIPT_BYTES, Math.floor(args.maxBytes)))
         : TERMINAL_SNAPSHOT_TRANSCRIPT_FALLBACK_BYTES;
@@ -13000,7 +13110,23 @@ export function createPtyService({
           raw: true,
           alignToLineBoundary: true,
         });
-      const snapshot = readStoredTerminalSnapshot(terminalId);
+      // For a live terminal, read its serialized snapshot directly from the
+      // in-memory mirror instead of blocking the event loop with a synchronous
+      // disk write + immediate read-back, while keeping the periodic async
+      // disk snapshot scheduled for persistence.
+      let snapshot: TerminalSerializedSnapshot | null = null;
+      if (live) {
+        if (live[1].recentOutputTail.length > 0) {
+          snapshot = buildTerminalSnapshot(live[1]);
+          if (snapshot) scheduleTerminalSnapshotWrite(live[1]);
+        }
+        if (!snapshot) {
+          flushTerminalSnapshot(live[1]);
+        }
+      }
+      if (!snapshot) {
+        snapshot = readStoredTerminalSnapshot(terminalId);
+      }
       if (snapshot) {
         let transcript: string | null = null;
         if (session.status !== "running") {

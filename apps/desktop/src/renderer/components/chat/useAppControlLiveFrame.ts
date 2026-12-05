@@ -55,6 +55,8 @@ export type AppControlLiveFrameSeed = {
   /** The connected window, or null while nothing is connected. */
   targetId: string | null;
   runtimePinRef: RefObject<OpenProjectBinding | null>;
+  /** True while the panel sits inside a parked (`content-visibility: hidden`) surface. */
+  parked?: boolean;
 };
 
 export function useAppControlLiveFrame(
@@ -73,16 +75,18 @@ export function useAppControlLiveFrame(
   const pendingSrcRef = useRef<string | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastAtRef = useRef<number | null>(null);
+  const frameSeqRef = useRef(0);
+  const parked = seed?.parked === true;
 
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
 
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || parked) return undefined;
     const timer = window.setInterval(() => setHealthTick((value) => value + 1), 2_000);
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [active, parked]);
 
   // Live frames reach this view only while it holds its lane: over the relay
   // on the web client, over IPC from main on the desktop.
@@ -90,7 +94,9 @@ export function useAppControlLiveFrame(
   // would admit every lane's frames. Its first picture comes from the seed.
   // The pin goes with the hold: a lane on another machine has its frames read
   // from there while held. Keyed on the pin's key, never the pin object.
-  const holdLaneId = seed?.laneId ?? null;
+  // Release the hold while parked so background tabs do not keep CDP
+  // screencast encoding or remote WAN frame polling alive.
+  const holdLaneId = parked ? null : (seed?.laneId ?? null);
   const holdPinRef = seed?.runtimePinRef ?? null;
   const holdPinKey = holdPinRef?.current?.key ?? null;
   useEffect(
@@ -109,6 +115,7 @@ export function useAppControlLiveFrame(
 
   const onFrame = useCallback((frame: AppControlScreencastFrame, activeTargetId: string | null) => {
     if (frame.cdpTargetId !== activeTargetId) return;
+    frameSeqRef.current += 1;
     const src = `data:${frame.mimeType};base64,${frame.data}`;
     srcRef.current = src;
     lastAtRef.current = Date.now();
@@ -161,27 +168,29 @@ export function useAppControlLiveFrame(
     pendingSrcRef.current = null;
   }, []);
 
-  // One read when a window connects (or the viewer mounts over one): the
-  // lane's newest frame, or a fresh capture. A frame event that lands first
-  // wins, and a later one replaces this at once.
+  // One read when a window connects, mounts over one, or unparks over a static
+  // app whose screencast stopped while parked. A live frame event that arrives
+  // first wins (bumps `frameSeqRef`), and a later one replaces this at once.
   const seedLaneId = seed?.laneId ?? null;
   const seedTargetId = seed?.targetId ?? null;
   const seedPinRef = seed?.runtimePinRef ?? null;
   useEffect(() => {
+    if (parked) return undefined;
     const read = window.ade?.appControl?.getLatestFrame;
     const seedPin = seedPinRef?.current ?? null;
     if (!seedLaneId || !seedTargetId || !seedPin || typeof read !== "function") return undefined;
     let cancelled = false;
+    const seqBeforeRead = frameSeqRef.current;
     void read({ laneId: seedLaneId }, seedPin)
       .then((frame) => {
-        if (cancelled || !frame || activeRef.current) return;
+        if (cancelled || !frame || frameSeqRef.current !== seqBeforeRead) return;
         onFrame(frame, seedTargetId);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [onFrame, seedLaneId, seedPinRef, seedTargetId]);
+  }, [onFrame, parked, seedLaneId, seedPinRef, seedTargetId]);
 
   const clear = useCallback(() => {
     setStaleSrc(null);

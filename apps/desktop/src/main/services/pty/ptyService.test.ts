@@ -179,6 +179,12 @@ const mocks = vi.hoisted(() => {
           close: vi.fn(async () => {}),
         };
       }),
+      mkdir: vi.fn(async (dirPath: string, options?: unknown) => {
+        mocks.mkdirSync(dirPath, options);
+      }),
+      writeFile: vi.fn(async (filePath: string, data: unknown) => {
+        mocks.writeFileSync(filePath, data);
+      }),
       rename: vi.fn(async (from: string, to: string) => {
         if (fileContents.has(from)) fileContents.set(to, fileContents.get(from) ?? "");
         if (fileStats.has(from)) fileStats.set(to, { ...fileStats.get(from) });

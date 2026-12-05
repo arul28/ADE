@@ -20,6 +20,7 @@ import {
   runtimeStateFromOsc133Chunk,
   sanitizeResumeTargetId,
 } from "./terminalSessionSignals";
+import { createPreviewCursorState, derivePreviewFromChunk } from "./terminalPreview";
 
 describe("terminalSessionSignals", () => {
   it("extracts and normalizes concrete Claude resume commands from backticks", () => {
@@ -622,5 +623,37 @@ describe("agentCliStateFromChunk", () => {
     const second = agentCliStateFromChunk(first.carry, `${cut.slice(12)} after`);
     expect(second.states).toEqual(["idle"]);
     expect(second.carry).toBe("");
+  });
+});
+
+describe("derivePreviewFromChunk", () => {
+  it("preserves cursor row across large chunks with CSI positioning and fast-paths pure SGR bursts", () => {
+    const padding = "x".repeat(260);
+    const positioned = derivePreviewFromChunk({
+      previousLine: "",
+      previousPreview: null,
+      previousCursor: createPreviewCursorState(),
+      chunk: `\u001b[1;1H${padding}\nhello`,
+    });
+    expect(positioned.nextCursor.row).toBe(2);
+    expect(positioned.preview).toBe("hello");
+
+    const moved = derivePreviewFromChunk({
+      previousLine: positioned.nextLine,
+      previousPreview: positioned.preview,
+      previousCursor: positioned.nextCursor,
+      chunk: "\u001b[3;1HX",
+    });
+    expect(moved.nextLine).toBe("X");
+    expect(moved.nextCursor.row).toBe(3);
+
+    const sgrBurst = derivePreviewFromChunk({
+      previousLine: "",
+      previousPreview: null,
+      previousCursor: createPreviewCursorState(),
+      chunk: `${"\u001b[32mcompiling module.ts ok\u001b[0m\n".repeat(12)}\u001b[1mfinal status line\u001b[0m`,
+    });
+    expect(sgrBurst.preview).toBe("final status line");
+    expect(sgrBurst.nextCursor.row).toBeNull();
   });
 });

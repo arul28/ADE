@@ -180,7 +180,10 @@ function AndroidDevicePaneOnMachine({
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [bodyWidth, setBodyWidth] = useState(720);
-  const hidden = usePaneOffScreen(bodyRef);
+  const hidden = usePaneOffScreen(bodyRef, { parked: true });
+  /** Temporarily wakes a parked pane's stream to satisfy an incoming `ade android render` request. */
+  const [renderWake, setRenderWake] = useState(false);
+  const streamHidden = hidden && !renderWake;
 
   const [status, setStatus] = useState<AndroidEmulatorStatus | null>(null);
   const [statusError, setStatusError] = useState<AndroidErrorDescription | null>(null);
@@ -329,7 +332,7 @@ function AndroidDevicePaneOnMachine({
     laneId,
     avdName: streamWanted ? avdName : null,
     enabled: streamWanted,
-    hidden,
+    hidden: streamHidden,
     runtimePinRef,
     onError: onStreamError,
   });
@@ -617,7 +620,7 @@ function AndroidDevicePaneOnMachine({
   const bootOnModel = threeD && bodySpec !== null && (paneState === "starting" || (booting && paneState !== "picker"));
   const boot = useAndroidBootScreen({
     active: bootOnModel,
-    hidden,
+    hidden: streamHidden,
     screenAspect: screenAspect || 9 / 20,
     tint: (bodySpec ? androidBodyColor(bodySpec) : ANDROID_DEFAULT_BODY_COLOR).body,
     label: pendingLook ? `Making ${pendingLook.entry.name}` : `Starting ${deviceName}`,
@@ -628,6 +631,8 @@ function AndroidDevicePaneOnMachine({
     deviceName,
     runtimePinRef,
     live: paneState === "live",
+    canWakeForRender: hidden && streamWanted,
+    onRenderWakeChange: setRenderWake,
     threeD,
     setThreeD: () => setViewMode("3d"),
     onError: (caught) => setError(describeAndroidError(caught)),

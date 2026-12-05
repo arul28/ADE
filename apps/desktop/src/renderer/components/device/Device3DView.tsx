@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { CanvasTexture, MeshBasicMaterial, PerspectiveCamera, Scene, Texture, Vector3 } from "three";
 import { cn } from "../ui/cn";
+import { isInParkedSurface, observeSurfaceUnparked } from "../../lib/parkedSurface";
 import { deviceEaseFactor, createDeviceOrbit, type DeviceOrbit } from "./deviceOrbit";
 import { createDeviceRenderPass, type DeviceRenderer } from "./deviceRenderPass";
 import type { DeviceOrientation } from "../../../shared/types/deviceOrientation";
@@ -399,12 +400,19 @@ function createViewer(
 
   const invalidate = () => {
     if (disposed || raf) return;
+    // Skip scheduling WebGL blits/renders while this view sits inside a parked
+    // (`content-visibility: hidden`) surface; `stopUnpark` invalidates on return.
+    if (!renderingOffscreen && isInParkedSurface(canvas)) return;
     raf = requestAnimationFrame(draw);
   };
+  const stopUnpark = observeSurfaceUnparked(canvas, () => {
+    if (!disposed) invalidate();
+  });
 
   function draw() {
     raf = 0;
     if (disposed || renderingOffscreen || !viewport.width || !viewport.height) return;
+    if (isInParkedSurface(canvas)) return;
     try {
       if (
         drawingBuffer.width !== viewport.width
@@ -932,6 +940,7 @@ function createViewer(
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopUnpark();
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       if (restoreTimer) clearTimeout(restoreTimer);
