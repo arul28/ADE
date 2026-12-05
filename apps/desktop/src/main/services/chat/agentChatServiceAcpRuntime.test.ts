@@ -1575,4 +1575,105 @@ describe("acp chat runtime", () => {
     await vi.waitFor(() => expect(turnsDone()).toBe(4));
     expect(serversPerStart).toHaveLength(starts);
   });
+
+  it("promotes a staged Antigravity steer inline via dispatchSteer and restores cleanly on refusal", async () => {
+    const held: Array<() => void> = [];
+    const receivedPrompts: string[] = [];
+    let refuseSecondPrompt = false;
+    const agent = createMockAcpAgent({
+      agentCapabilities: { loadSession: true },
+    });
+    agent.on("session/new", () => ({
+      result: {
+        sessionId: "agy-steer-1",
+        configOptions: [{
+          id: "model",
+          name: "Model",
+          type: "select",
+          currentValue: "gemini-4-neon",
+          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+        }],
+      },
+    }));
+    agent.on("session/set_config_option", () => ({ result: {} }));
+    agent.on("session/prompt", async (params) => {
+      const serialized = JSON.stringify(params);
+      receivedPrompts.push(serialized);
+      if (serialized.includes("hold")) {
+        await new Promise<void>((resolve) => { held.push(resolve); });
+        return { result: { stopReason: "end_turn" } };
+      }
+      if (refuseSecondPrompt && serialized.includes("refused-follow-up")) {
+        return { error: { code: -32000, message: "waiting for permission answer" } };
+      }
+      return { result: { stopReason: "end_turn" } };
+    });
+
+    const pool = createAcpSessionPool();
+    acpTeardown.push(() => pool.disposeAll("test teardown"));
+    const events: AgentChatEventEnvelope[] = [];
+    const harness = createService({
+      onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      acpSpawnOverride: () => agent.child,
+      acpSessionPool: pool,
+    });
+    acpTeardown.push(() => { void harness.service.disposeAll(); });
+    const turnsDone = () => events.filter((envelope) => envelope.event.type === "done").length;
+
+    const { id: sessionId } = await harness.service.createSession({
+      laneId: "lane-1",
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      modelId: "antigravity/gemini-4-neon",
+    });
+
+    // 1. Start a held turn, queue a follow-up, then promote it inline via dispatchSteer.
+    void harness.service.sendMessage({ sessionId, text: "hold turn 1" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    const staged = await harness.service.steer({ sessionId, text: "inline-promoted-follow-up" });
+    expect(staged.queued).toBe(true);
+
+    const promoted = await harness.service.dispatchSteer({
+      sessionId,
+      steerId: staged.steerId,
+      mode: "inline",
+    });
+    expect(typeof promoted.dispatchedAt).toBe("number");
+    expect(receivedPrompts.some((p) => p.includes("inline-promoted-follow-up"))).toBe(true);
+
+    held[0]!();
+    await vi.waitFor(() => expect(turnsDone()).toBe(1));
+
+    // 2. On late refusal, prompt-style ACP restages the message (no loss/duplication) so it runs next.
+    refuseSecondPrompt = true;
+    void harness.service.sendMessage({ sessionId, text: "hold turn 2" });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+
+    const stagedRefused = await harness.service.steer({ sessionId, text: "refused-follow-up" });
+    expect(stagedRefused.queued).toBe(true);
+    await harness.service.dispatchSteer({
+      sessionId,
+      steerId: stagedRefused.steerId,
+      mode: "inline",
+    });
+
+    // Wait for late refusal to fire and disable midTurnAvailable, then verify a
+    // subsequent inline dispatch declines synchronously without losing the row.
+    await vi.waitFor(() => {
+      const notices = events.filter((e) => e.event.type === "system_notice");
+      expect(notices.some((e) => /couldn't go into the running turn/i.test((e.event as any).message ?? ""))).toBe(true);
+    });
+    const declinedResult = await harness.service.dispatchSteer({
+      sessionId,
+      steerId: stagedRefused.steerId,
+      mode: "inline",
+    });
+    expect(declinedResult.dispatchedAt).toBeNull();
+
+    refuseSecondPrompt = false;
+    held[1]!();
+    await vi.waitFor(() => expect(turnsDone()).toBe(3));
+    expect(receivedPrompts.filter((p) => p.includes("refused-follow-up")).length).toBeGreaterThanOrEqual(2);
+  });
 });

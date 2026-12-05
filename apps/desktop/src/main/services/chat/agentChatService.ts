@@ -69861,6 +69861,7 @@ export function createAgentChatService(args: {
     let handedBack = false;
     /** Put the message back on DAEX's queue, sent after the turn. */
     const restage = (): void => {
+      reopenSteerSettlement(managed, steerId);
       const queued = enqueueSteerOrDrop(
         managed,
         runtime,
@@ -79381,6 +79382,84 @@ export function createAgentChatService(args: {
           }));
         },
       });
+    }
+    // ACP (Antigravity, Qwen, Grok, Devin): promote a staged row inline into
+    // the running turn via `tryAcpInlineSteer`. If declined or refused, put the
+    // row back at its queue slot (or drain if the turn ended meanwhile) so the
+    // message is never duplicated or lost.
+    if (runtime.kind === "acp" && mode === "inline") {
+      const acpQueue = runtime.pendingSteers;
+      const acpIdx = acpQueue.findIndex((entry) => entry.steerId === steerId);
+      if (acpIdx === -1) return { dispatchedAt: null };
+      if (runtime.dispatchingSteerIds.has(steerId)) {
+        throw new Error("This queued message is already being dispatched.");
+      }
+      if (!runtime.busy) {
+        const drained = await deliverNextQueuedSteer(managed, runtime);
+        return {
+          dispatchedAt: drained && !acpQueue.some((entry) => entry.steerId === steerId) ? Date.now() : null,
+        };
+      }
+      const [promoted] = acpQueue.splice(acpIdx, 1);
+      claimSteerSettlement(managed, steerId);
+      runtime.dispatchingSteerIds.add(steerId);
+      const acceptedRow = takeAcceptedSteerRow(managed, steerId);
+      const restorePromoted = (): void => {
+        if (!acpQueue.some((entry) => entry.steerId === steerId)) {
+          acpQueue.splice(Math.min(acpIdx, acpQueue.length), 0, promoted);
+          reopenSteerSettlement(managed, steerId);
+          restoreAcceptedSteerRow(managed, steerId, acceptedRow);
+          emitSteerUserRow(managed, promoted, "queued", runtime.activeTurnId ?? undefined);
+          persistChatState(managed);
+        }
+      };
+      let inline: "delivered" | "declined" | "refused" = "declined";
+      try {
+        const prepared = prepareSendMessage({
+          sessionId,
+          text: promoted.text,
+          ...(promoted.displayText != null && promoted.displayText !== promoted.text
+            ? { displayText: promoted.displayText }
+            : {}),
+          attachments: promoted.attachments,
+          contextAttachments: promoted.contextAttachments,
+          ...(promoted.metadata ? { metadata: promoted.metadata } : {}),
+          reasoningEffort: promoted.reasoningEffort,
+          executionMode: promoted.executionMode,
+          interactionMode: promoted.interactionMode,
+        });
+        if (!prepared) {
+          restorePromoted();
+          return { dispatchedAt: null };
+        }
+        inline = await tryAcpInlineSteer(managed, runtime, prepared, steerId);
+      } catch (error) {
+        restorePromoted();
+        logger.warn("agent_chat.dispatch_steer_failed", {
+          sessionId,
+          steerId,
+          mode,
+          provider: runtime.provider,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      } finally {
+        runtime.dispatchingSteerIds.delete(steerId);
+      }
+      if (inline === "delivered") {
+        persistChatState(managed);
+        return { dispatchedAt: Date.now() };
+      }
+      restorePromoted();
+      emitInlineSteerFallbackNotice(managed, runtime);
+      persistChatState(managed);
+      if (managed.runtime === runtime && !runtime.busy && acpQueue.length > 0) {
+        const drained = await deliverNextQueuedSteer(managed, runtime);
+        if (drained && !acpQueue.some((entry) => entry.steerId === steerId)) {
+          return { dispatchedAt: Date.now() };
+        }
+      }
+      return { dispatchedAt: null };
     }
     // ACP (Kimi): a staged row promoted to "interrupt" stops the running turn
     // and runs as the next one, the same redirect a new message takes.
