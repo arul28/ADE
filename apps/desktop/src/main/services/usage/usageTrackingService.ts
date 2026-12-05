@@ -1595,6 +1595,20 @@ async function pollClaudeInstance(
   }
   const keychainFailed = login.state === "unreadable"
     || ((login.state === "ok" || login.state === "expired") && login.keychainFailed === true);
+  // When the macOS Keychain could not be read, never forward raw `401` or CLI
+  // `authentication error` text into `buildProviderWindows`, which would
+  // otherwise upgrade the inconclusive store error to a false `unauthed` prompt.
+  const inconclusiveKeychainError = (
+    source: "oauth" | "cli",
+    retryAfterMs?: number,
+  ): FreshUsageProviderPollResult => ({
+    windows: [],
+    source,
+    extraUsage: null,
+    errors: ["claude: Keychain could not be read"],
+    errorKind: "unavailable",
+    ...(retryAfterMs != null ? { retryAfterMs } : {}),
+  });
   const markLiveLoginWorked = (requestAuthGen: number): void => {
     // Never let an in-flight usage response that started before a confirmed
     // runtime auth failure erase that newer signed-out mark.
@@ -1617,7 +1631,7 @@ async function pollClaudeInstance(
         markLiveLoginWorked(cliAuthGen);
       } else if (cliResult.errorKind === "auth") {
         const storeUnreadable = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed);
-        if (storeUnreadable) return { ...cliResult, errorKind: "unavailable" };
+        if (storeUnreadable) return inconclusiveKeychainError("cli");
       }
       return cliResult;
     }
@@ -1645,7 +1659,7 @@ async function pollClaudeInstance(
         markLiveLoginWorked(cliAuthGen);
       } else if (cliResult.errorKind === "auth" && keychainFailed) {
         // Keep an unreadable Keychain inconclusive instead of publishing `unauthed`.
-        return { ...cliResult, errorKind: "unavailable" };
+        return inconclusiveKeychainError("cli");
       }
       return cliResult;
     }
@@ -1669,7 +1683,8 @@ async function pollClaudeInstance(
     // Not cached either, so the next poll re-reads the login and sees the
     // token the CLI writes when it replaces this one.
     invalidateCachedClaudeCredentials(configHome);
-    return await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome, keychainFailed) ?? rejected();
+    return await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome, keychainFailed)
+      ?? (keychainFailed ? inconclusiveKeychainError("oauth") : rejected());
   }
 
   try {
@@ -1717,7 +1732,7 @@ async function pollClaudeInstance(
         }
         if (fallback.errorKind === "auth") {
           const storeUnreadable = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed);
-          if (storeUnreadable) return { ...fallback, errorKind: "unavailable" };
+          if (storeUnreadable) return inconclusiveKeychainError("cli");
         }
       } else if (result.status === 401) {
         // Re-reading the login returns the same rejected token, so it never
@@ -1725,12 +1740,15 @@ async function pollClaudeInstance(
         const refreshed = await refreshClaudeLoginInBackground(logger, context, instance.id, accountId, configHome, keychainFailed);
         if (refreshed) return refreshed;
       }
+      if (result.status === 401 && keychainFailed) {
+        return inconclusiveKeychainError("oauth", result.retryAfterMs);
+      }
       return {
         windows: [],
         source: "oauth",
         extraUsage: null,
         errors: [`claude: API returned ${result.status}`],
-        errorKind: result.status === 401 && keychainFailed ? "unavailable" : httpErrorKind,
+        errorKind: httpErrorKind,
         ...(result.retryAfterMs != null ? { retryAfterMs: result.retryAfterMs } : {}),
       };
     }
@@ -1776,7 +1794,7 @@ async function pollClaudeInstance(
       }
       if (fallback.errorKind === "auth") {
         const storeUnreadable = await noteClaudeCliAuthFailure(accountId, instance.id, configHome, keychainFailed);
-        if (storeUnreadable) return { ...fallback, errorKind: "unavailable" };
+        if (storeUnreadable) return inconclusiveKeychainError("cli");
       }
     }
     return {
@@ -1879,7 +1897,8 @@ async function pollCodexInstance(
         ...fallback,
         source: "cli",
         errors: [`codex: API returned ${result.status}`, ...fallback.errors],
-        errorKind: fallback.errorKind ?? errorKindForHttpStatus(result.status),
+        // Preserve confirmed HTTP 401 auth rejection even when the CLI RPC fallback is unavailable/times out.
+        errorKind: result.status === 401 ? "auth" : (fallback.errorKind ?? errorKindForHttpStatus(result.status)),
         ...(result.retryAfterMs != null ? { retryAfterMs: result.retryAfterMs } : {}),
       };
     }
@@ -4291,21 +4310,10 @@ function buildProviderWindows(
   }
 
   const name = USAGE_PROVIDER_LABEL[provider] ?? provider;
-  // Explicit inconclusive/transport error kinds (`unavailable`, `rate_limited`,
-  // `timeout`, `network`) must not be upgraded to `unauthed` by matching raw
-  // error strings (such as a CLI `authentication error` when the Keychain was
-  // unreadable). Genuine `auth`, `forbidden` (403), `unknown`, and untyped
-  // errors keep their existing reconnect classification.
-  const inconclusiveNonAuth = errorKind === "unavailable"
-    || errorKind === "rate_limited"
-    || errorKind === "timeout"
-    || errorKind === "network";
-  const unauthed = errorKind === "auth"
-    || (!inconclusiveNonAuth && errors.some((entry) => /no .*credentials/i.test(entry)));
+  const unauthed = errorKind === "auth" || errors.some((entry) => /no .*credentials/i.test(entry));
   // A 401/403 means we reached the API but auth was rejected (expired token,
   // failed refresh) — that's "reconnect", not "couldn't reach".
-  const authExpired = !inconclusiveNonAuth
-    && errors.some((entry) => /\b(401|403)\b|authentication|invalid.*credential/i.test(entry));
+  const authExpired = errors.some((entry) => /\b(401|403)\b|authentication|invalid.*credential/i.test(entry));
 
   const carriedWindows = filterUnexpiredCarriedWindows(prevWindows, polledAt);
   if (unauthed || authExpired) {

@@ -7729,6 +7729,34 @@ describe("per-account quota attribution", () => {
       snap = genuineAuthFailService.getUsageSnapshot();
       expect(snap.accounts?.find((a) => a.id === "claude:work")?.login).toBe("signed_out");
       expect(snap.providerStatus?.claude?.state).toBe("unauthed");
+
+      // 7. Confirmed Codex HTTP 401 with an unavailable CLI RPC fallback MUST still
+      // preserve `errorKind: "auth"` and publish `unauthed` (reconnect prompt).
+      const codexHome = path.join(tempHome, "codex-auth-401");
+      fs.mkdirSync(codexHome, { recursive: true });
+      writeJson(path.join(codexHome, "auth.json"), {
+        tokens: { access_token: "revoked-codex-token" },
+      });
+      mockState.resolveCodexExecutable.mockReturnValue(null);
+      vi.stubGlobal("fetch", vi.fn(async () => ({
+        ok: false,
+        status: 401,
+        headers: { get: () => null },
+        json: async () => ({}),
+      })));
+      const codexInst = { id: "codex", label: "Codex", configHome: codexHome, isDefault: true };
+      const codexPoll = await _testing.pollCodexUsage(logger as never, { reason: "user" }, [codexInst]);
+      expect(codexPoll.errorKind).toBe("auth");
+      const codexBuilt = buildProviderWindows(
+        "codex",
+        codexPoll.windows,
+        codexPoll.errors,
+        [],
+        null,
+        new Date().toISOString(),
+        { source: codexPoll.source, errorKind: codexPoll.errorKind },
+      );
+      expect(codexBuilt.status.state).toBe("unauthed");
     } finally {
       Object.defineProperty(process, "platform", { value: realPlatform });
       mockState.securityExitCode = 44;
