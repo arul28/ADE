@@ -272,7 +272,7 @@ async function assertPackagedResolutionClaudeUsageFallback({
   await execFileAsync("git", ["config", "user.name", "Verify"], gitOpts);
   await fs.writeFile(path.join(isoProj, "README.md"), "# verify\n", "utf8");
   await execFileAsync("git", ["add", "README.md"], gitOpts);
-  await execFileAsync("git", ["-c", "commit.gpgSign=false", "commit", "-q", "-m", "init"], gitOpts);
+  await execFileAsync("git", ["-c", "commit.gpgSign=false", "-c", "core.hooksPath=", "commit", "-q", "-m", "init"], gitOpts);
 
   await fs.writeFile(path.join(daexHome, "projects.json"), JSON.stringify({ version: 1, projects: [] }), "utf8");
   await fs.writeFile(
