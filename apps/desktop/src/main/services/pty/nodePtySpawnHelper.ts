@@ -34,6 +34,59 @@ function resolveNodePtyPackageRoot(): string | null {
   }
 }
 
+function rewriteAsarUnpacked(filePath: string): string {
+  return filePath
+    .replace(/app\.asar(?!\.unpacked)/, "app.asar.unpacked")
+    .replace(/node_modules\.asar(?!\.unpacked)/, "node_modules.asar.unpacked");
+}
+
+function isRegularFile(stat: fs.Stats): boolean {
+  return typeof stat.isFile === "function" ? stat.isFile() : (stat.mode & 0o170000) !== 0o040000;
+}
+
+function isMissingPathError(err: unknown): boolean {
+  const code = err && typeof err === "object" && "code" in err ? (err as NodeJS.ErrnoException).code : undefined;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+function hasNativeAddonInDir(dir: string): boolean {
+  for (const addonPath of [path.join(dir, "pty.node"), rewriteAsarUnpacked(path.join(dir, "pty.node"))]) {
+    try {
+      if (isRegularFile(fs.statSync(addonPath))) {
+        return true;
+      }
+    } catch {
+      // keep checking
+    }
+  }
+  return false;
+}
+
+function repairSpawnHelperAt(helperPath: string): NodePtySpawnHelperExecutableResult {
+  try {
+    const stat = fs.statSync(helperPath);
+    if (!isRegularFile(stat)) {
+      return {
+        status: "failed",
+        path: helperPath,
+        error: `ENOENT: spawn-helper is not a regular file '${helperPath}'`,
+      };
+    }
+    const mode = typeof stat.mode === "number" ? stat.mode : 0;
+    if ((mode & 0o111) !== 0) {
+      return { status: "already_executable", path: helperPath };
+    }
+    fs.chmodSync(helperPath, mode | 0o111);
+    return { status: "chmod_applied", path: helperPath };
+  } catch (err) {
+    return {
+      status: "failed",
+      path: helperPath,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export function ensureNodePtySpawnHelperExecutable({
   packageRoot,
   platform = process.platform,
@@ -57,26 +110,53 @@ export function ensureNodePtySpawnHelperExecutable({
     return { status: "skipped", reason: "package_root_unresolved" };
   }
 
-  // Inside a packaged app the package resolves into app.asar, which holds no
-  // runnable file and can't be chmodded (ENOTDIR). node-pty itself spawns the
-  // unpacked copy, so that is the one to check: the same rewrite it makes.
-  const helperPath = path
-    .join(root, "prebuilds", prebuildDir, "spawn-helper")
-    .replace(/app\.asar(?!\.unpacked)/, "app.asar.unpacked")
-    .replace(/node_modules\.asar(?!\.unpacked)/, "node_modules.asar.unpacked");
-  try {
-    const stat = fs.statSync(helperPath);
-    const mode = typeof stat.mode === "number" ? stat.mode : 0;
-    if ((mode & 0o111) !== 0) {
-      return { status: "already_executable", path: helperPath };
+  // Match node-pty's own native module search order (build/Release -> build/Debug
+  // -> prebuilds/<platform>-<arch>), and apply the same app.asar.unpacked /
+  // node_modules.asar.unpacked rewrite node-pty uses when spawning spawn-helper.
+  const candidateDirs = [
+    path.join(root, "build", "Release"),
+    path.join(root, "build", "Debug"),
+    path.join(root, "prebuilds", prebuildDir),
+  ];
+
+  // First prefer the directory containing the pty.node addon that node-pty will
+  // actually load, so source-built layouts (build/Release) repair their helper
+  // even when prebuilds/ is absent or differs.
+  for (const dir of candidateDirs) {
+    if (hasNativeAddonInDir(dir)) {
+      return repairSpawnHelperAt(rewriteAsarUnpacked(path.join(dir, "spawn-helper")));
     }
-    fs.chmodSync(helperPath, mode | 0o111);
-    return { status: "chmod_applied", path: helperPath };
-  } catch (err) {
-    return {
-      status: "failed",
-      path: helperPath,
-      error: err instanceof Error ? err.message : String(err),
-    };
   }
+
+  // Fallback when pty.node is not directly stat-able (for example mocked unit
+  // tests that only stub spawn-helper paths): repair the first existing helper.
+  let lastHelperPath = rewriteAsarUnpacked(path.join(root, "prebuilds", prebuildDir, "spawn-helper"));
+  let lastError = `ENOENT: no such file or directory, stat '${lastHelperPath}'`;
+  for (const dir of candidateDirs) {
+    const helperPath = rewriteAsarUnpacked(path.join(dir, "spawn-helper"));
+    lastHelperPath = helperPath;
+    try {
+      const stat = fs.statSync(helperPath);
+      if (!isRegularFile(stat)) {
+        continue;
+      }
+      const mode = typeof stat.mode === "number" ? stat.mode : 0;
+      if ((mode & 0o111) !== 0) {
+        return { status: "already_executable", path: helperPath };
+      }
+      fs.chmodSync(helperPath, mode | 0o111);
+      return { status: "chmod_applied", path: helperPath };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (!isMissingPathError(err)) {
+        return { status: "failed", path: helperPath, error: lastError };
+      }
+    }
+  }
+
+  return {
+    status: "failed",
+    path: lastHelperPath,
+    error: lastError,
+  };
 }

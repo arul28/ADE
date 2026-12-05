@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,14 +62,60 @@ async function assertVersion(command, args, expectedVersion) {
  * runs under Electron's Node rather than the CI Node used here; a green gate
  * is a preflight, not proof of the packaged runtime.
  */
+async function pickNodePtyRuntime({ desktopRoot, packageRoot }) {
+  const candidates = [
+    // Prefer apps/ade-cli's copy for host Node: dist:linux runs rebuild:native
+    // before build -> ade:build, rebuilding apps/desktop/node_modules/node-pty
+    // for Electron's V8 ABI while verify-built-cli runs under ordinary Node.
+    { dir: path.join(packageRoot, "node_modules", "node-pty"), execPath: process.execPath, extraEnv: {} },
+    { dir: path.join(desktopRoot, "node_modules", "node-pty"), execPath: process.execPath, extraEnv: {} },
+  ];
+  try {
+    const desktopRequire = createRequire(path.join(desktopRoot, "package.json"));
+    const electronBinary = desktopRequire("electron");
+    if (typeof electronBinary === "string" && electronBinary.length > 0) {
+      candidates.push({
+        dir: path.join(desktopRoot, "node_modules", "node-pty"),
+        execPath: electronBinary,
+        extraEnv: { ELECTRON_RUN_AS_NODE: "1" },
+      });
+    }
+  } catch {
+    // electron is not installed in standalone runtime-binary jobs
+  }
+
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      await fs.access(candidate.dir);
+    } catch {
+      continue;
+    }
+    try {
+      await execFileAsync(candidate.execPath, ["-e", "require(process.argv[1])", candidate.dir], {
+        cwd: packageRoot,
+        env: { ...process.env, ...candidate.extraEnv },
+        timeout: 10_000,
+        windowsHide: true,
+      });
+      return { runtime: candidate, lastError: null };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  return { runtime: null, lastError };
+}
+
 async function assertPackagedResolutionCliHelp() {
   const desktopRoot = path.join(packageRoot, "..", "desktop");
   const lock = JSON.parse(await fs.readFile(path.join(desktopRoot, "package-lock.json"), "utf8"));
   const productionNames = Object.keys(lock.packages ?? {})
     .filter((key) => /^node_modules\/(@[^/]+\/)?[^/]+$/.test(key) && !lock.packages[key].dev)
     .map((key) => key.slice("node_modules/".length));
+  const nodePtySelection = await pickNodePtyRuntime({ desktopRoot, packageRoot });
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ade-cli-pkg-"));
   const createdLinks = [];
+  let primaryError = null;
   try {
     const nodeModules = path.join(tempRoot, "shipped-node-modules");
     const appDir = path.join(tempRoot, "app");
@@ -81,7 +128,10 @@ async function assertPackagedResolutionCliHelp() {
     const notInstalled = [];
     for (const name of productionNames) {
       let source = null;
-      for (const candidate of [path.join(desktopRoot, "node_modules", name), path.join(packageRoot, "node_modules", name)]) {
+      const candidates = name === "node-pty" && nodePtySelection.runtime
+        ? [nodePtySelection.runtime.dir]
+        : [path.join(desktopRoot, "node_modules", name), path.join(packageRoot, "node_modules", name)];
+      for (const candidate of candidates) {
         try {
           await fs.access(candidate);
           source = candidate;
@@ -139,16 +189,40 @@ async function assertPackagedResolutionCliHelp() {
         "[ade-cli:build] skipping packaged-resolution Claude usage PTY check: node-pty is not installed " +
           "in apps/desktop or apps/ade-cli on this host",
       );
+    } else if (!nodePtySelection.runtime) {
+      const detail = nodePtySelection.lastError instanceof Error ? nodePtySelection.lastError.message : String(nodePtySelection.lastError ?? "");
+      throw new Error(
+        `[ade-cli:build] node-pty is installed but could not load in host Node or Electron for packaged-resolution Claude usage PTY check: ${detail}`,
+      );
     } else {
-      await assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCliPath, nodeModules, notInstalled, tempRoot });
+      await assertPackagedResolutionClaudeUsageFallback({
+        appDir,
+        isolatedCliPath,
+        nodeModules,
+        notInstalled,
+        tempRoot,
+        runtimeExecPath: nodePtySelection.runtime.execPath,
+        runtimeExtraEnv: nodePtySelection.runtime.extraEnv,
+      });
     }
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
     // Remove the links themselves before the tree, so no rm implementation
     // can be tempted to descend into apps/desktop/node_modules through one.
     for (const link of createdLinks) {
       await fs.unlink(link).catch(() => {});
     }
-    await fs.rm(tempRoot, { recursive: true, force: true });
+    try {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (cleanupError) {
+      if (primaryError) {
+        console.warn(`[ade-cli:build] warning: failed to remove ${tempRoot} after primary error:`, cleanupError);
+      } else {
+        throw cleanupError;
+      }
+    }
   }
 }
 
@@ -162,7 +236,15 @@ async function assertPackagedResolutionCliHelp() {
  * bypasses `NODE_PATH` and only fails when an expired Claude login triggers
  * the CLI fallback inside the packaged brain (observed in v1.2.139-beta.5).
  */
-async function assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCliPath, nodeModules, notInstalled, tempRoot }) {
+async function assertPackagedResolutionClaudeUsageFallback({
+  appDir,
+  isolatedCliPath,
+  nodeModules,
+  notInstalled,
+  tempRoot,
+  runtimeExecPath,
+  runtimeExtraEnv,
+}) {
   const isoHome = path.join(tempRoot, "h");
   const daexHome = path.join(isoHome, ".daex");
   const acctHome = path.join(daexHome, "provider-homes", "claude", "exp-acct");
@@ -170,12 +252,27 @@ async function assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCli
   await fs.mkdir(acctHome, { recursive: true });
   await fs.mkdir(isoProj, { recursive: true });
 
-  await execFileAsync("git", ["init", "-q"], { cwd: isoProj, windowsHide: true });
-  await execFileAsync("git", ["config", "user.email", "verify@example.com"], { cwd: isoProj, windowsHide: true });
-  await execFileAsync("git", ["config", "user.name", "Verify"], { cwd: isoProj, windowsHide: true });
+  // Strip inherited Git repo-redirection vars so fixture Git commands can never
+  // touch the caller's repository config or index (cwd alone does not isolate them).
+  const gitEnv = { ...process.env };
+  for (const key of [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG_PARAMETERS",
+  ]) {
+    delete gitEnv[key];
+  }
+  const gitOpts = { cwd: isoProj, env: gitEnv, windowsHide: true };
+  await execFileAsync("git", ["init", "-q"], gitOpts);
+  await execFileAsync("git", ["config", "user.email", "verify@example.com"], gitOpts);
+  await execFileAsync("git", ["config", "user.name", "Verify"], gitOpts);
   await fs.writeFile(path.join(isoProj, "README.md"), "# verify\n", "utf8");
-  await execFileAsync("git", ["add", "README.md"], { cwd: isoProj, windowsHide: true });
-  await execFileAsync("git", ["commit", "-q", "-m", "init"], { cwd: isoProj, windowsHide: true });
+  await execFileAsync("git", ["add", "README.md"], gitOpts);
+  await execFileAsync("git", ["-c", "commit.gpgSign=false", "commit", "-q", "-m", "init"], gitOpts);
 
   await fs.writeFile(path.join(daexHome, "projects.json"), JSON.stringify({ version: 1, projects: [] }), "utf8");
   await fs.writeFile(
@@ -215,10 +312,27 @@ async function assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCli
   );
 
   const fakeScript = path.join(tempRoot, "fake-claude.cjs");
+  // Emit usage windows only after receiving `/usage` on stdin so the verifier
+  // proves the full PTY write -> read round-trip instead of an eager exit.
   await fs.writeFile(
     fakeScript,
-    "process.stdout.write('Current session  14% used  Resets 3pm (UTC)\\r\\nCurrent week (all models)  28% used  Resets Dec 9 at 12pm (UTC)\\r\\n');\n" +
-      "setTimeout(() => process.exit(0), 250);\n",
+    [
+      'let buf = "";',
+      "let responded = false;",
+      "const timer = setTimeout(() => process.exit(1), 10000);",
+      'process.stdin.setEncoding("utf8");',
+      "process.stdin.resume();",
+      'process.stdin.on("data", (chunk) => {',
+      "  buf += chunk;",
+      '  if (!responded && buf.includes("/usage")) {',
+      "    responded = true;",
+      "    clearTimeout(timer);",
+      "    process.stdout.write('Current session  14% used  Resets 3pm (UTC)\\r\\nCurrent week (all models)  28% used  Resets Dec 9 at 12pm (UTC)\\r\\n');",
+      "    setTimeout(() => process.exit(0), 150);",
+      "  }",
+      "});",
+      "",
+    ].join("\n"),
     "utf8",
   );
   const fakeClaude = path.join(tempRoot, process.platform === "win32" ? "fake-claude.cmd" : "fake-claude");
@@ -247,19 +361,25 @@ async function assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCli
     ADE_USAGE_FORCE_POLL: "1",
     CLAUDE_CODE_EXECUTABLE_PATH: fakeClaude,
   });
+  const serverEnv = { ...cleanEnv, ...runtimeExtraEnv };
 
   let serveOutput = "";
-  const srv = spawn(process.execPath, [isolatedCliPath, "--role", "cto", "serve", "--no-sync", "--socket", sockPath], {
+  const srv = spawn(runtimeExecPath, [isolatedCliPath, "--role", "cto", "serve", "--no-sync", "--socket", sockPath], {
     cwd: isoProj,
-    env: cleanEnv,
+    env: serverEnv,
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
     windowsHide: true,
+  });
+  const exitPromise = new Promise((resolve) => {
+    srv.once("exit", () => resolve(true));
+    srv.once("error", () => resolve(true));
   });
   srv.stdout.on("data", (chunk) => { serveOutput += String(chunk); });
   srv.stderr.on("data", (chunk) => { serveOutput += String(chunk); });
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let probeError = null;
   try {
     let ready = false;
     for (let i = 0; i < 60; i += 1) {
@@ -323,6 +443,9 @@ async function assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCli
           }),
       );
     }
+  } catch (error) {
+    probeError = error;
+    throw error;
   } finally {
     if (srv.exitCode === null && srv.signalCode === null && srv.pid) {
       if (process.platform === "win32") {
@@ -332,9 +455,26 @@ async function assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCli
         try { srv.kill(); } catch {}
       } else {
         try { process.kill(-srv.pid, "SIGTERM"); } catch {}
-        await sleep(300);
-        try { process.kill(-srv.pid, "SIGKILL"); } catch {}
+        const exitedGracefully = await Promise.race([exitPromise, sleep(1500).then(() => false)]);
+        if (!exitedGracefully) {
+          try { process.kill(-srv.pid, "SIGKILL"); } catch {}
+        }
       }
+      const exited = srv.exitCode !== null || srv.signalCode !== null
+        ? true
+        : await Promise.race([exitPromise, sleep(5000).then(() => false)]);
+      srv.stdout?.destroy();
+      srv.stderr?.destroy();
+      if (!exited) {
+        const tail = serveOutput.slice(-1200);
+        console.error(`[ade-cli:build] packaged-resolution brain (pid ${srv.pid}) did not exit within 5s after termination:\n${tail}`);
+        if (!probeError) {
+          throw new Error(`[ade-cli:build] packaged-resolution brain (pid ${srv.pid}) did not exit within 5s after termination`);
+        }
+      }
+    } else {
+      srv.stdout?.destroy();
+      srv.stderr?.destroy();
     }
   }
 }
