@@ -439,12 +439,14 @@ function NoCloudAndLineupCard({ className, view }: { className?: string; view: P
       detail: view.freeSmallFree || !view.v3 || view.withAds ? "Small free unlimited · Docker & Android" : "Free on paid plans · Docker & Android",
       accent: "text-[color:var(--color-lamp)]",
     },
-    {
-      icon: <AppleMark className="h-4 w-4" />,
-      name: "Mac VMs",
-      detail: freeMacMin != null ? `6 CPUs, Xcode · ${formatCount(freeMacMin)} min on Free` : "6 CPUs, Xcode builds on demand",
-      accent: "text-[#c4b5fd]",
-    },
+    ...(mac
+      ? [{
+          icon: <AppleMark className="h-4 w-4" />,
+          name: "Mac VMs",
+          detail: `6 CPUs, Xcode · ${formatCount(freeMacMin ?? 0)} min on Free`,
+          accent: "text-[#c4b5fd]",
+        }]
+      : []),
     {
       icon: <Smartphone className="h-4 w-4" />,
       name: "iOS Cloud Simulators",

@@ -12,6 +12,7 @@ import {
 } from "../../lib/marketingAnalytics";
 import { CopyButton } from "../CopyButton";
 import { cn } from "../../lib/cn";
+import { usePricingView } from "../../lib/pricingView";
 import { useInstallDialog } from "../install/InstallDialogProvider";
 import { AppleMark, LinuxMark, WindowsMark } from "./marks";
 import { guessPhone, guessPlatform } from "./SiteNav";
@@ -97,6 +98,7 @@ export function Hero() {
  */
 export function InstallBlock({ position, animated, compact }: { position: string; animated?: boolean; compact?: boolean }) {
   const { openInstall, openPhone } = useInstallDialog();
+  const view = usePricingView();
   const platform = guessPlatform();
   const windows = platform === "windows";
   const linux = platform === "linux";
@@ -115,7 +117,7 @@ export function InstallBlock({ position, animated, compact }: { position: string
             className={primaryButton}
           >
             <CloudMark className="h-[18px] shrink-0" />
-            <span>Get free Mac VMs, Linux VMs, or iOS cloud simulators</span>
+            <span>{view.mac ? "Get free Mac VMs, Linux VMs, or iOS cloud simulators" : "Get free Linux VMs or iOS cloud simulators"}</span>
             <ArrowRight className="h-4 w-4 shrink-0" strokeWidth={2.4} />
           </a>
         </div>
