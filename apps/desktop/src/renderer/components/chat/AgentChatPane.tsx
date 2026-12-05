@@ -24494,13 +24494,16 @@ export function AgentChatPane({
   // A CTO an older build moved to a "(recovered)" chat is still the CTO, and
   // its card has no action left: its next message gets a fresh provider
   // thread in this chat (`prepareSendMessage`), so Send stays on.
+  const isScoutContinuity = ctoRecoversContinuityInPlace(renderedSession);
   const ctoRecoversOnSend = continuityRecovery?.state === "required"
     && Boolean(continuityRecovery.supersededBySessionId)
-    && ctoRecoversContinuityInPlace(renderedSession);
+    && isScoutContinuity;
   const continuityRecoverySendBlockReason = continuityRecovery?.state === "required" && !ctoRecoversOnSend
     ? continuityRecovery.supersededBySessionId
       ? "This chat continues in a new chat. Send from there."
-      : "This chat couldn't reconnect. Choose Try again or Start a new chat in the card above."
+      : isScoutContinuity
+        ? `This ${BRAND.BOT_NOUN} couldn't reconnect. Choose Try again or Start fresh thread in the card above.`
+        : "This chat couldn't reconnect. Choose Try again or Start a new chat in the card above."
     : null;
   const continuityRecoveryChip = ctoRecoversOnSend ? (
     <StatusChip
@@ -24515,7 +24518,13 @@ export function AgentChatPane({
       icon={<Warning size={10} weight="bold" />}
       label="Send is off"
       tooltip={continuityRecoverySendBlockReason}
-      detail={continuityRecovery?.supersededBySessionId ? "Moved to a new chat" : "Reconnect this chat first"}
+      detail={
+        continuityRecovery?.supersededBySessionId
+          ? "Moved to a new chat"
+          : isScoutContinuity
+            ? `Reconnect this ${BRAND.BOT_NOUN} first`
+            : "Reconnect this chat first"
+      }
       testId="chat-continuity-send-blocked-chip"
     />
   ) : null;
@@ -26128,6 +26137,7 @@ export function AgentChatPane({
                         onApproval={handleListApproval}
                         onQuietTurnRecovery={chatScope ? undefined : handleQuietTurnRecovery}
                         onRecoverContinuity={chatScope ? undefined : recoverContinuity}
+                        isScoutContinuity={isScoutContinuity}
                         onRunUnprocessedMessage={handleRunUnprocessedMessage}
                         onEditUnprocessedMessage={listEditUnprocessedMessage}
                         onDismissUnprocessedMessage={handleDismissUnprocessedMessage}

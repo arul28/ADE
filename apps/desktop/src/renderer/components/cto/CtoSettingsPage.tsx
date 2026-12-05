@@ -99,6 +99,7 @@ import { AutosaveTextArea, CTO_SETTINGS_GROUP } from "./ctoSettingsUi";
 import {
   CTO_ELIGIBLE_PROVIDERS_COPY,
   ctoModelSupportsLiveRedirect,
+  ctoUnsupportedProviderReason,
 } from "./useCtoModelOptions";
 import { CtoContextWindowRow, CtoFusionProfileRow } from "./CtoCopilotRows";
 import { BRAND } from "../../../shared/brand";
@@ -758,6 +759,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
                   value={mainModelId}
                   availableModelIds={availableModelIds}
                   filter={ctoModelSupportsLiveRedirect}
+                  unsupportedProviderReason={ctoUnsupportedProviderReason}
                   disabled={switchingModel}
                   runtimePin={pin}
                   fastMode={fastModeAllowed ? currentFastMode : false}

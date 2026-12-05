@@ -813,6 +813,8 @@ struct WorkActiveSendCapability: Equatable {
     // flag tells the phone which brain it has yet.
     case "grok":
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "Grok", interruptContinues: false)
+    case "antigravity":
+      return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "Antigravity", interruptContinues: false)
     default:
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "the agent", interruptContinues: false)
     }
@@ -936,7 +938,7 @@ func workBoardColumnLabel(_ column: String) -> String {
 /// interrupt-and-resend, OpenCode through its inbox (an inline message lands
 /// at the next step) and Copilot through an immediate send. Pi and Muse steer in
 /// a plain chat but are not CTO providers until they pass the CTO's live check.
-let ctoLiveRedirectProviders: [String] = ["claude", "codex", "cursor", "opencode", "copilot"]
+let ctoLiveRedirectProviders: [String] = ["claude", "codex", "cursor", "opencode", "copilot", "antigravity"]
 
 /// True when `provider` can redirect a turn already in flight, so it is allowed
 /// to be the CTO.

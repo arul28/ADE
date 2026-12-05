@@ -10,6 +10,7 @@ import {
   fallbackChainRefusalText,
   fallbackChainTriggers,
   fallbackModelLabel,
+  fallbackProviderListText,
   isMissingFallbackAccount,
   missingFallbackAccountEmail,
   providerReportsUsageLimit,
@@ -19,7 +20,7 @@ import {
   type AgentChatFallbackChainView,
   type AgentChatFallbackTrigger,
 } from "../../../../shared/chatFallbackChain";
-import { resolveProviderGroupForModel, type ModelDescriptor } from "../../../../shared/modelRegistry";
+import { resolveProviderGroupForModel, type ModelDescriptor, type ProviderFamily } from "../../../../shared/modelRegistry";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import {
   PROVIDER_INSTANCE_PROVIDERS,
@@ -34,6 +35,9 @@ import { plainErrorText } from "../../../lib/plainError";
 import { pinnedProviderInstances } from "../../settings/providers/accounts/useProviderInstances";
 import { ModelPicker } from "../../shared/ModelPicker/ModelPicker";
 import { resolveModelDescriptorWithRuntimeCatalog } from "../../shared/ModelPicker/modelCatalog";
+import { providerLabel } from "../../shared/ModelPicker/modelFacts";
+import type { UnsupportedProviderNotice } from "../../shared/ModelPicker/ModelPickerEmptyState";
+import { pickerFamilyChatProvider } from "../../cto/useCtoModelOptions";
 import { ReasoningEffortPicker } from "../../shared/ModelPicker/ReasoningEffortPicker";
 import { ProviderLogo } from "../../shared/ProviderLogos";
 import { Dialog } from "../../ui/dialog";
@@ -306,6 +310,16 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
   const stepModelFilter = useCallback((model: ModelDescriptor): boolean =>
     stepCanRunModel(model)
     && (!allowedStepProviders || allowedStepProviders.includes(resolveProviderGroupForModel(model))), [allowedStepProviders]);
+  const stepUnsupportedProviderReason = useCallback((family: ProviderFamily): UnsupportedProviderNotice | null => {
+    if (!allowedStepProviders) return null;
+    const provider = pickerFamilyChatProvider(family);
+    if (allowedStepProviders.includes(provider)) return null;
+    const label = providerLabel(family);
+    return {
+      title: `${label} isn't supported here`,
+      body: `Choose a backup model from ${fallbackProviderListText(allowedStepProviders)}.`,
+    };
+  }, [allowedStepProviders]);
 
   const incomplete = steps.some((step) => !step.modelId || missingAccountEmail(step) != null);
   const hadChain = Boolean(view?.fallbackChain?.steps.length);
@@ -574,6 +588,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                         // so Custom picks and key-bound rows would be dropped.
                         listsHarnessPresets={false}
                         filter={stepModelFilter}
+                        unsupportedProviderReason={stepUnsupportedProviderReason}
                         runtimePin={pin}
                         compact
                       />

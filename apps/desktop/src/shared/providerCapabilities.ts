@@ -1259,18 +1259,22 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       skills: CHAT_SKILLS.antigravity,
       steer: {
         // agy 1.5.0 added "steering a running turn by sending another prompt"
-        // to `agy acp` (`antigravity.ts` `midTurnMessage`).
+        // to `agy acp` (`antigravity.ts` `midTurnMessage`). Checked live on
+        // 1.5.20 (2026-12-04) with `daex mcp stdio-bridge` for `daex-cto`.
         inline: {
           level: "partial",
           via: "a concurrent `session/prompt`, which `agy acp` takes as a steer of the running turn",
           gap:
-            "Not yet checked in a signed-in live turn. agy refuses it while the turn waits on a permission or "
+            "agy refuses it while the turn waits on a permission or "
             + "question answer; a refused message is sent after the turn, and the tries stop for the chat.",
           attachments: true,
         },
         interrupt: ACP_INTERRUPT_UNCHECKED,
         queueReorder: DAEX_QUEUE,
-        liveRedirect: none("The inline steer has not passed a live check, let alone one as the CTO."),
+        liveRedirect: {
+          level: "native",
+          via: "concurrent `session/prompt` mid-turn steer + `daex mcp stdio-bridge` for `daex-cto` (checked live 2026-12-04)",
+        },
       },
       // agy 1.5.10's `session/cancel` also stops the session's subagents and
       // background tasks, so every Stop of an open turn does; the Stop menu's

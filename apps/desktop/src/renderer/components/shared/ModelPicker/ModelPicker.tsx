@@ -17,6 +17,7 @@ import { cn } from "../../ui/cn";
 import { usePortalContainer } from "../../ui/portalContainer";
 import { Z_LAYERS } from "../../ui/zLayers";
 import { ModelPickerContent, type ModelPickerSelection } from "./ModelPickerContent";
+import type { UnsupportedProviderNotice } from "./ModelPickerEmptyState";
 import type { AuthStatus } from "./ModelPickerRail";
 import {
   createUnknownModelPlaceholder,
@@ -96,6 +97,8 @@ export type ModelPickerProps = {
   availableModelIds?: string[];
   catalogMode?: "all" | "available-only";
   filter?: (model: ModelDescriptor) => boolean;
+  /** Explains why a provider family is excluded by this picker (e.g. scout eligibility). */
+  unsupportedProviderReason?: (family: ProviderFamily) => UnsupportedProviderNotice | null;
   models?: readonly ModelDescriptor[];
   providerAuthStatus?: Partial<Record<ProviderFamily, AuthStatus>>;
   /**
@@ -265,6 +268,7 @@ export const ModelPicker = memo(function ModelPicker({
   availableModelIds,
   catalogMode,
   filter,
+  unsupportedProviderReason,
   models,
   providerAuthStatus,
   providerRuntimeMissing,
@@ -803,6 +807,7 @@ export const ModelPicker = memo(function ModelPicker({
                 } : {})}
                 {...(onCopilotContextTierChange ? { copilotContextTier, onCopilotContextTierChange } : {})}
                 {...(filter ? { registryFilter: filter } : {})}
+                {...(unsupportedProviderReason ? { unsupportedProviderReason } : {})}
                 {...(onOpenSignIn ? { onOpenSignIn: handleOpenSignIn } : {})}
                 {...(hideSignInFamilies ? { hideSignInFamilies } : {})}
                 {...(runtimePin ? { runtimePin } : {})}

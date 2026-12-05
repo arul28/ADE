@@ -1,9 +1,16 @@
 import type { ReactNode } from "react";
 import type { AuthType, ProviderFamily } from "../../../../shared/modelRegistry";
 import type { AgentChatModelCatalogRefreshProvider, OpenProjectBinding } from "../../../../shared/types";
+import { ProviderLogo } from "../ProviderLogos";
 import { railSelectionFamily, type AuthStatus, type RailSelection } from "./ModelPickerRail";
+import { PickerEmptyMessage } from "./PickerEmptyMessage";
 import { ProviderEmptyState } from "./providerEmptyState";
 import { ProviderToolGate } from "./ProviderToolGate";
+
+export type UnsupportedProviderNotice = {
+  title: string;
+  body: string;
+};
 
 export type ModelPickerEmptyStateProps = {
   selection: RailSelection;
@@ -23,6 +30,8 @@ export type ModelPickerEmptyStateProps = {
   cli?: boolean;
   /** A download the page watched landed: read the machine's models again. */
   onProviderToolReady?: () => void;
+  /** When set, this provider is intentionally excluded by the caller (e.g. scout eligibility). */
+  unsupportedReason?: UnsupportedProviderNotice | null;
 };
 
 export function ModelPickerEmptyState({
@@ -40,11 +49,25 @@ export function ModelPickerEmptyState({
   runtimePin,
   cli = false,
   onProviderToolReady,
+  unsupportedReason = null,
 }: ModelPickerEmptyStateProps) {
   // The provider pages. The harnesses tab and the Free page draw their own
   // empty states, so they never reach here.
   const family = searchActive ? null : railSelectionFamily(selection);
   if (family) {
+    if (unsupportedReason) {
+      return (
+        <PickerEmptyMessage
+          icon={<ProviderLogo family={family} size={22} />}
+          title={unsupportedReason.title}
+          body={unsupportedReason.body}
+          dataAttributes={{
+            "data-empty-state-mode": "unsupported-provider",
+            "data-unsupported-family": family,
+          }}
+        />
+      );
+    }
     if (refreshErrorProvider) {
       return (
         <ProviderRefreshError

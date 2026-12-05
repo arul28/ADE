@@ -119,9 +119,6 @@ export type CodexAppServerPool = {
   unloadReleasedThread(args: { threadId: string; except?: CodexAppServerHost | null; timeoutMs: number }): Promise<{ found: number; unloaded: boolean }>;
 };
 
-/** Process-wide notifications a later chat would have seen at its own process's startup. */
-const REPLAYED_STARTUP_METHODS = new Set(["configWarning", "deprecationNotice"]);
-const REPLAYED_STARTUP_MAX = 16;
 /** How long a line for a thread nobody owns yet waits for its chat's thread/start to return. */
 const UNCLAIMED_THREAD_LINE_TTL_MS = 10_000;
 const UNCLAIMED_THREAD_LINE_MAX = 500;
@@ -146,7 +143,6 @@ export function createCodexAppServerPool(args: {
     const clients: CodexAppServerClient[] = [];
     type ResponseRoute = { owner: CodexAppServerClient | null; onResponse: (line: CodexAppServerLine) => void };
     const responseRoutes = new Map<string, ResponseRoute>();
-    const replayed: CodexAppServerLine[] = [];
     const releasedThreadIds = new Set<string>();
     const closeWaiters = new Map<string, Set<(closed: boolean) => void>>();
     const settleCloseWaiters = (threadId: string | null, closed: boolean) => {
@@ -276,7 +272,6 @@ export function createCodexAppServerPool(args: {
         else refuseServerRequest(line, null);
         return;
       }
-      if (REPLAYED_STARTUP_METHODS.has(line.method) && replayed.length < REPLAYED_STARTUP_MAX) replayed.push(line);
       for (const client of [...clients]) client.deliver(line);
     });
 
@@ -408,7 +403,6 @@ export function createCodexAppServerPool(args: {
       attach: (client) => {
         if (clients.includes(client)) return;
         clients.push(client);
-        for (const line of replayed) client.deliver(line);
       },
       detach: (client, released = []) => {
         const index = clients.indexOf(client);

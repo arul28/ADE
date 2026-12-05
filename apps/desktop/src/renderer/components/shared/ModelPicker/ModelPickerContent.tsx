@@ -44,7 +44,7 @@ import {
   type RailEntry,
   type RailSelection,
 } from "./ModelPickerRail";
-import { ModelPickerEmptyState, ProviderRefreshError } from "./ModelPickerEmptyState";
+import { ModelPickerEmptyState, ProviderRefreshError, type UnsupportedProviderNotice } from "./ModelPickerEmptyState";
 import { useModelFavorites } from "./useModelFavorites";
 import { useModelRecents } from "./useModelRecents";
 import { useAuthOnlyFilter } from "./useAuthOnlyFilter";
@@ -238,6 +238,8 @@ export type ModelPickerContentProps = {
   cursorAvailabilityMode?: "chat" | "cli" | "all";
   allowRegistryExpansion?: boolean;
   registryFilter?: (model: ModelDescriptor) => boolean;
+  /** Explains why a provider family is excluded by this picker (e.g. scout eligibility). */
+  unsupportedProviderReason?: (family: ProviderFamily) => UnsupportedProviderNotice | null;
   /**
    * Fast mode is a single bit on the surface, and it belongs to whichever model
    * is selected — so only the selected row ever draws an "on" chip. Without
@@ -323,6 +325,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   cursorAvailabilityMode = allowCliOnlyModels ? "cli" : "chat",
   allowRegistryExpansion = true,
   registryFilter,
+  unsupportedProviderReason,
   fastMode = false,
   onFastModeChange,
   onFastModeLocked,
@@ -549,11 +552,14 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   const handleSelectRail = useCallback((next: RailSelection) => {
     railPickedRef.current = true;
     // Free models come from OpenCode's catalog, so the Free page refreshes it.
+    // Skip catalog refresh for provider rails that are unsupported on this picker.
     const family = railSelectionCatalogFamily(next);
-    if (family) onProviderRailSelect?.(family);
+    const railFamily = railSelectionFamily(next);
+    const isUnsupportedRail = railFamily != null && unsupportedProviderReason?.(railFamily) != null;
+    if (family && !isUnsupportedRail) onProviderRailSelect?.(family);
     setSelection(next);
     searchRef.current?.focus({ preventScroll: true });
-  }, [onProviderRailSelect]);
+  }, [onProviderRailSelect, unsupportedProviderReason]);
 
   // authOnly ("Only models I can use") hides models whose family isn't ready;
   // when off, all models are shown (a signed-out one is tagged "Not signed in").
@@ -676,6 +682,9 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   // or OpenCode's for the Free page.
   const activeCatalogFamily = searchActive ? null : railSelectionCatalogFamily(selection);
 
+  const activeUnsupportedReason = !searchActive && activeProviderFamily
+    ? unsupportedProviderReason?.(activeProviderFamily) ?? null
+    : null;
   // A fresh picker can open directly on a provider selected by the persisted
   // draft model. Refresh that provider once on mount so the first list is based
   // on the current ACP verdict, not yesterday's curated fallback rows.
@@ -683,16 +692,15 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   useEffect(() => {
     if (initialProviderRefreshRequestedRef.current) return;
     initialProviderRefreshRequestedRef.current = true;
-    if (activeCatalogFamily) onProviderRailSelect?.(activeCatalogFamily);
-  }, [activeCatalogFamily, onProviderRailSelect]);
-
+    if (activeCatalogFamily && !activeUnsupportedReason) onProviderRailSelect?.(activeCatalogFamily);
+  }, [activeCatalogFamily, activeUnsupportedReason, onProviderRailSelect]);
   const activeRefreshProvider = activeCatalogFamily ? refreshProviderForFamily(activeCatalogFamily) : null;
   const activeProviderRefreshing = activeRefreshProvider != null && refreshingProvider === activeRefreshProvider;
   const activeProviderRefreshFailed = activeRefreshProvider != null && refreshErrorProvider === activeRefreshProvider;
   // A provider page whose list the host reads at run time offers Refresh: the
   // person can ask for it again (after a sign-in, a new plan) instead of
   // waiting for the cache to age out.
-  const showProviderRefresh = !harnessesActive && !freeActive && activeRefreshProvider != null;
+  const showProviderRefresh = !harnessesActive && !freeActive && !activeUnsupportedReason && activeRefreshProvider != null;
 
   // However the picker learns OpenCode arrived (its own download, a status
   // re-read, the chat pane's), the catalog it read without OpenCode is stale:
@@ -1173,6 +1181,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
     && opencodeMissing;
   const showSetupBanner =
     activeProviderFamily != null
+    && !activeUnsupportedReason
     && onOpenSignIn != null
     && effectiveAuth[activeProviderFamily] === "unauthed"
     && !hideSignInFamilies?.includes(activeProviderFamily)
@@ -1188,6 +1197,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   // the download, before any sign-in prompt. Not mounted for a ready provider.
   const showToolGateBanner =
     activeProviderFamily != null
+    && !activeUnsupportedReason
     && !isEmpty
     && !familyIsReady(activeProviderFamily)
     && familyToolProvider(activeProviderFamily, { cli: allowCliOnlyModels }) != null
@@ -1487,6 +1497,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                 runtimePin={runtimePin}
                 cli={allowCliOnlyModels}
                 onProviderToolReady={handleProviderToolReady}
+                unsupportedReason={activeUnsupportedReason}
                 {...(onOpenSignIn
                   && (!activeProviderFamily || !hideSignInFamilies?.includes(activeProviderFamily))
                   ? { onOpenSignIn }

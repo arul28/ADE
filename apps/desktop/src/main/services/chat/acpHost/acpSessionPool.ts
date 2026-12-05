@@ -140,10 +140,13 @@ export type AcquireAcpConnectionArgs = {
    */
   poolEnvKeys: readonly string[];
   /**
-   * Unique per ADE chat session. Used only when the dialect demands one process
-   * per session.
+   * Unique per ADE chat session. Used when the dialect demands one process per
+   * session or when `privateProcess` is true (e.g. a session with per-session
+   * DAEX MCP leases like `daex-cto`).
    */
   sessionToken: string;
+  /** Keep this process private to `sessionToken` even on a pooled dialect. */
+  privateProcess?: boolean;
   logger?: Logger;
   idleTtlMs?: number;
   handshakeTimeoutMs?: number;
@@ -226,6 +229,7 @@ export function createAcpSessionPool(): AcpSessionPool {
       connection.dispose("handshake failed");
       throw error;
     }
+    const isPrivate = args.dialect.oneProcessPerSession || args.privateProcess === true;
     generationCounter += 1;
     const entry: PoolEntry = {
       providerId: args.dialect.providerId,
@@ -233,7 +237,7 @@ export function createAcpSessionPool(): AcpSessionPool {
       generation: generationCounter,
       refCount: 0,
       idleTimer: null,
-      idleTtlMs: args.dialect.oneProcessPerSession ? 0 : args.idleTtlMs ?? ACP_IDLE_TTL_MS,
+      idleTtlMs: isPrivate ? 0 : args.idleTtlMs ?? ACP_IDLE_TTL_MS,
     };
     connection.onExit(() => {
       dropEntry(poolKey, entry, "agent process exited");
@@ -244,12 +248,13 @@ export function createAcpSessionPool(): AcpSessionPool {
 
   return {
     acquire: async (args: AcquireAcpConnectionArgs) => {
+      const isPrivate = args.dialect.oneProcessPerSession || args.privateProcess === true;
       const poolKey = buildAcpPoolKey({
         providerId: args.dialect.providerId,
         cwd: args.spawnPlan.cwd,
         envHash: hashPoolEnv(args.spawnPlan.env, args.poolEnvKeys),
         invocationHash: hashSpawnInvocation(args.spawnPlan),
-        privateToken: args.dialect.oneProcessPerSession ? args.sessionToken : null,
+        privateToken: isPrivate ? args.sessionToken : null,
         loginGeneration: args.loginGeneration ?? 0,
       });
 

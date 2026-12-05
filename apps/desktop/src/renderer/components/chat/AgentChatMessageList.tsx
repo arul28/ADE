@@ -3328,6 +3328,7 @@ function renderEvent(
     onApproval?: (itemId: string, decision: AgentChatApprovalDecision, responseText?: string | null, answers?: Record<string, string | string[]>) => void;
     onQuietTurnRecovery?: (args: AgentChatRecoverCodexTurnArgs) => Promise<AgentChatRecoverCodexTurnResult>;
     onRecoverContinuity?: (args: AgentChatRecoverContinuityArgs) => Promise<AgentChatContinuityRecoveryResult>;
+    isScoutContinuity?: boolean;
     onRetryProviderFailure?: (turnId: string | null) => Promise<string | null>;
     /** Re-runs compaction through the pane's guarded compact action. */
     onRetryCompaction?: () => void;
@@ -4692,6 +4693,7 @@ function renderEvent(
           detail={event.detail}
           sessionId={options?.sessionId ?? null}
           turnActive={Boolean(options?.sessionTurnActive)}
+          isScout={options?.isScoutContinuity === true}
           onRecoverContinuity={options?.onRecoverContinuity}
         />
       );
@@ -6096,6 +6098,7 @@ type EventRowProps = SpawnedChatProviderProps & {
   onApproval?: (itemId: string, decision: AgentChatApprovalDecision, responseText?: string | null, answers?: Record<string, string | string[]>) => void;
   onQuietTurnRecovery?: (args: AgentChatRecoverCodexTurnArgs) => Promise<AgentChatRecoverCodexTurnResult>;
   onRecoverContinuity?: (args: AgentChatRecoverContinuityArgs) => Promise<AgentChatContinuityRecoveryResult>;
+  isScoutContinuity?: boolean;
   onRetryProviderFailure?: (turnId: string | null) => Promise<string | null>;
   /** Re-runs compaction through the pane's guarded compact action. */
   onRetryCompaction?: () => void;
@@ -6195,6 +6198,7 @@ const EventRow = React.memo(function EventRow({
   onApproval,
   onQuietTurnRecovery,
   onRecoverContinuity,
+  isScoutContinuity,
   onRetryProviderFailure,
   onRetryCompaction,
   latestCompactionKey,
@@ -6354,6 +6358,7 @@ const EventRow = React.memo(function EventRow({
             onApproval,
             onQuietTurnRecovery,
             onRecoverContinuity,
+            isScoutContinuity,
             onRetryProviderFailure,
             onRetryCompaction,
             latestCompactionKey,
@@ -7064,6 +7069,7 @@ function AgentChatMessageListMain({
   onApproval,
   onQuietTurnRecovery,
   onRecoverContinuity,
+  isScoutContinuity,
   onRetryProviderFailure,
   onRetryCompaction,
   latestCompactionKey,
@@ -7156,6 +7162,7 @@ function AgentChatMessageListMain({
   onApproval?: (itemId: string, decision: AgentChatApprovalDecision, responseText?: string | null, answers?: Record<string, string | string[]>) => void;
   onQuietTurnRecovery?: (args: AgentChatRecoverCodexTurnArgs) => Promise<AgentChatRecoverCodexTurnResult>;
   onRecoverContinuity?: (args: AgentChatRecoverContinuityArgs) => Promise<AgentChatContinuityRecoveryResult>;
+  isScoutContinuity?: boolean;
   onRetryProviderFailure?: (turnId: string | null) => Promise<string | null>;
   /** Re-runs compaction through the pane's guarded compact action. */
   onRetryCompaction?: () => void;
@@ -10467,6 +10474,7 @@ function AgentChatMessageListMain({
           onApproval={handleApproval}
           onQuietTurnRecovery={onQuietTurnRecovery}
           onRecoverContinuity={onRecoverContinuity}
+          isScoutContinuity={isScoutContinuity}
           onRetryProviderFailure={onRetryProviderFailure}
           onRetryCompaction={onRetryCompaction}
           latestCompactionKey={latestCompactionKey}
@@ -10555,6 +10563,7 @@ function AgentChatMessageListMain({
         onApproval={handleApproval}
         onQuietTurnRecovery={onQuietTurnRecovery}
         onRecoverContinuity={onRecoverContinuity}
+        isScoutContinuity={isScoutContinuity}
         onRetryProviderFailure={onRetryProviderFailure}
         onRetryCompaction={onRetryCompaction}
         latestCompactionKey={latestCompactionKey}
@@ -10619,7 +10628,7 @@ function AgentChatMessageListMain({
         turnWorkInFold={turnWorkInFold}
       />
     );
-  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, handleOpenReactionMenu, handleJumpToReplyTarget, replyToShownRowKeys, replyToJumpPending, replyToUnavailableRowKey, ctoTurnTrackedSpawns, ctoStallNudgeOutcomes, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
+  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, isScoutContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, handleOpenReactionMenu, handleJumpToReplyTarget, replyToShownRowKeys, replyToJumpPending, replyToUnavailableRowKey, ctoTurnTrackedSpawns, ctoStallNudgeOutcomes, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
 
   // Compute the bottom spacer height for virtualized mode.
   const bottomSpacerHeight = useMemo(() => {

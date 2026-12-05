@@ -6,7 +6,7 @@ import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
 import { familyToolProvider, ProviderToolGate } from "../shared/ModelPicker/ProviderToolGate";
 import { TechnicalDetailsFold } from "../app/errorSurfaceKit";
 import { CtoAvatar } from "./avatar/CtoAvatar";
-import { CTO_ELIGIBLE_PROVIDERS_COPY, ctoModelSupportsLiveRedirect } from "./useCtoModelOptions";
+import { CTO_ELIGIBLE_PROVIDERS_COPY, ctoModelSupportsLiveRedirect, ctoUnsupportedProviderReason } from "./useCtoModelOptions";
 
 /**
  * The CTO's welcome: it is asleep until it has a model. Picking one wakes it
@@ -129,6 +129,7 @@ export function CtoWelcome({
               availableModelIds={availableModelIds}
               runtimePin={runtimePin}
               filter={ctoModelSupportsLiveRedirect}
+              unsupportedProviderReason={ctoUnsupportedProviderReason}
               disabled={switchingModel || loadingModels || waking}
               onChange={onPick}
               onOpenSignIn={onOpenProviderSettings}

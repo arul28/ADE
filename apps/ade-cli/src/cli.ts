@@ -900,6 +900,7 @@ import { lazyRecord } from "./help/lazyRecord";
 import { DOCTOR_HELP, SETTINGS_HELP, STATUS_HELP, SYNC_HELP } from "./help/systemHelp";
 import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
+import { runMcpStdioBridge } from "./cliMcpBridge";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
 import { ADE_DIR_NAMES, defaultHomeSpellings, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
@@ -1493,6 +1494,7 @@ export type CliPlan =
   | { kind: "serve"; rest: string[] }
   | { kind: "rpc-stdio"; rest: string[] }
   | { kind: "apps-mcp-stdio"; rest: string[] }
+  | { kind: "mcp-stdio-bridge" }
   | { kind: "pty-host-worker" }
   | { kind: "usage-ledger-worker" }
   | { kind: "sdk-worker"; worker: SdkWorkerName }
@@ -26422,6 +26424,9 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
     // `ade mcp servers` is the MCP registry (Settings › Integrations › MCP servers); every
     // other `ade mcp` word is ADE MCP.
     const word = args.find((arg) => !arg.startsWith("-"));
+    if (word === "stdio-bridge") {
+      return { kind: "mcp-stdio-bridge" };
+    }
     if (word === "servers" || word === "server") {
       args.splice(args.indexOf(word), 1);
       return buildMcpServersPlan(args);
@@ -47357,6 +47362,10 @@ async function runParsedCli(
     }
     if (plan.kind === "rpc-stdio") {
       await runNativeRpcStdio(parsed.options);
+      return { output: "", exitCode: 0 };
+    }
+    if (plan.kind === "mcp-stdio-bridge") {
+      await runMcpStdioBridge();
       return { output: "", exitCode: 0 };
     }
     if (plan.kind === "apps-mcp-stdio") {

@@ -67,9 +67,10 @@ factory). The CTO set is delivered as:
 |---|---|
 | Claude | In-process SDK MCP server `daex-cto` (without `allowManagedMcpServersOnly`, so the user's MCP servers survive) |
 | Codex | Dynamic-tool namespace `daex_cto` in `refreshCodexDynamicTools` |
-| Cursor, Droid, OpenCode, Copilot, Pi, Muse | A dedicated HTTP MCP lease (`ensureHttpMcpServer(managed, "cto")`) with a bearer header |
+| Cursor, Droid, OpenCode, Copilot, Pi, Muse, HTTP-capable ACP | A dedicated HTTP MCP lease (`ensureHttpMcpServer(managed, "cto")`) with a bearer header |
+| Antigravity (stdio-only ACP) | The same HTTP MCP lease reached through `daex mcp stdio-bridge` over stdio (env-passed loopback URL + auth headers) in a private `agy acp` process |
 
-Only Claude, Codex, Cursor, OpenCode and Copilot can be the CTO
+Only Claude, Codex, Cursor, OpenCode, Copilot and Antigravity can be the CTO
 (`CTO_LIVE_REDIRECT_PROVIDERS`). What transports advertise is
 `createCtoAdvertisedToolMap`: the runtime map through
 `applyCtoToolPackVisibility`, which trims an unloaded pack's tools to a

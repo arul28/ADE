@@ -2691,6 +2691,32 @@ describe("ModelPicker", () => {
       expect(keys).toContain("provider:opencode");
     });
 
+    it("explains unsupported scout providers without Sign-in banner, 'No models found', or Settings", async () => {
+      const user = userEvent.setup();
+      renderPicker({
+        filter: (m) => m.family === "anthropic",
+        providerAuthStatus: { factory: "unauthed" },
+        onOpenSignIn: vi.fn(),
+        unsupportedProviderReason: (family) =>
+          family === "factory"
+            ? {
+                title: "Droid isn't supported for scouts",
+                body: "Scouts need a model that takes follow-ups mid-turn.",
+              }
+            : null,
+      });
+
+      await user.click(screen.getByRole("button", { name: /Select model/i }));
+      await user.click(screen.getByRole("tab", { name: /Droid/i }));
+
+      const emptyState = document.querySelector('[data-empty-state-mode="unsupported-provider"]');
+      expect(emptyState).toBeTruthy();
+      expect(emptyState?.textContent).toContain("Droid isn't supported for scouts");
+      expect(document.body.textContent).not.toContain("No Droid models found");
+      expect(document.body.textContent).not.toContain("Sign in to Droid");
+      expect(screen.queryByRole("button", { name: /Open Settings/i })).toBeNull();
+    });
+
     it("keeps the Cursor rail on Windows x64 and on macOS", async () => {
       for (const [platform, arch] of [["win32", "x64"], ["darwin", "arm64"]] as const) {
         const user = userEvent.setup();

@@ -57,8 +57,25 @@ function normalizeErrorMessage(error: unknown): string {
   return text.length > 0 ? text : DEFAULT_RUNTIME_FAILURE;
 }
 
+function looksLikeClaudeUsageLimitMessage(lower: string): boolean {
+  return (
+    lower.includes("rate_limit")
+    || lower.includes("rate limit")
+    || lower.includes("usage limit")
+    || lower.includes("hit your limit")
+    || lower.includes("extra usage")
+    || lower.includes("spending cap")
+    || /\b429\b/.test(lower)
+  );
+}
+
 export function isClaudeRuntimeAuthError(input: unknown): boolean {
   const lower = normalizeErrorMessage(input).toLowerCase();
+  // Never misclassify a Claude usage/rate-limit message as a sign-out even if
+  // the provider text mentions signing in to manage billing or usage.
+  if (looksLikeClaudeUsageLimitMessage(lower) && !lower.includes("401") && !lower.includes("authentication_failed")) {
+    return false;
+  }
   return (
     lower.includes("not authenticated")
     || lower.includes("not logged in")
