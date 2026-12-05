@@ -15,9 +15,9 @@ export type NodePtySpawnHelperExecutableResult =
   | { status: "chmod_applied"; path: string }
   | { status: "failed"; path?: string; error: string };
 
-const requireFromRuntime = createRequire(
-  typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url),
-);
+const requireFromRuntime: NodeRequire = !process.env.VITEST && typeof require === "function"
+  ? require
+  : createRequire(typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url));
 
 function resolveNodePtyPrebuildDir(platform: NodeJS.Platform, arch: string): string | null {
   if (platform !== "darwin") return null;

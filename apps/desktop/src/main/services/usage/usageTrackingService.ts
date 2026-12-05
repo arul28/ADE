@@ -131,6 +131,8 @@ import { resolveCodexExecutable } from "../ai/codexExecutable";
 import { requireInstalledPinnedProviderExecutable } from "../ai/pinnedProviderTools";
 import { CODEX_APP_SERVER_STARTUP_ARGS, providerSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
 import { resolveCliSpawnInvocation, terminateProcessTree } from "../shared/processExecution";
+import { loadNodePty } from "../shared/lazyPackages";
+import { ensureNodePtySpawnHelperExecutable } from "../pty/nodePtySpawnHelper";
 import { offThreadSpawnEnabled, OffThreadChild, spawnOffThread, terminateOffThreadChildTree } from "../shared/offThreadSpawn";
 import { stripAnsi } from "../../../shared/ansiStrip";
 import {
@@ -654,8 +656,13 @@ function parseClaudeCliUsage(text: string): UsageWindow[] {
 }
 
 async function captureClaudeCliUsage(logger: Logger, configHome?: string): Promise<string> {
-  const module = await import("node-pty");
-  const nodePty = ((module as unknown as { default?: typeof module }).default ?? module);
+  const spawnHelperRepair = ensureNodePtySpawnHelperExecutable();
+  if (spawnHelperRepair.status === "failed") {
+    throw new Error(
+      `node-pty spawn-helper (${spawnHelperRepair.path ?? "spawn-helper"}) is not executable: ${spawnHelperRepair.error}`,
+    );
+  }
+  const nodePty = await loadNodePty();
   const resolved = requireInstalledPinnedProviderExecutable("claude", () => resolveClaudeCodeExecutable());
   const env = {
     ...process.env,
@@ -664,6 +671,7 @@ async function captureClaudeCliUsage(logger: Logger, configHome?: string): Promi
     ...(configHome ? { [PROVIDER_INSTANCE_ENV_KEY.claude]: configHome } : {}),
   };
   const invocation = resolveCliSpawnInvocation(resolved.path, [], env);
+  const ptyArgs = invocation.windowsVerbatimArguments ? invocation.args.join(" ") : invocation.args;
   const cwd = path.join(resolveDefaultAdeHome(null), "cache", "claude-usage-probe");
   await fs.promises.mkdir(cwd, { recursive: true });
 
@@ -672,7 +680,7 @@ async function captureClaudeCliUsage(logger: Logger, configHome?: string): Promi
     let settled = false;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     const answeredPrompts = new Set<string>();
-    const terminal = nodePty.spawn(invocation.command, invocation.args, {
+    const terminal = nodePty.spawn(invocation.command, ptyArgs, {
       name: "xterm-256color",
       cols: 100,
       rows: 40,

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -67,7 +67,7 @@ async function assertPackagedResolutionCliHelp() {
   const productionNames = Object.keys(lock.packages ?? {})
     .filter((key) => /^node_modules\/(@[^/]+\/)?[^/]+$/.test(key) && !lock.packages[key].dev)
     .map((key) => key.slice("node_modules/".length));
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ade-cli-packaged-resolution-"));
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ade-cli-pkg-"));
   const createdLinks = [];
   try {
     const nodeModules = path.join(tempRoot, "shipped-node-modules");
@@ -134,6 +134,14 @@ async function assertPackagedResolutionCliHelp() {
     if (!stdout.includes("Agent-focused command-line interface for DAEX")) {
       throw new Error("[ade-cli:build] packaged-resolution CLI help output did not include the DAEX banner text");
     }
+    if (notInstalled.includes("node-pty")) {
+      console.warn(
+        "[ade-cli:build] skipping packaged-resolution Claude usage PTY check: node-pty is not installed " +
+          "in apps/desktop or apps/ade-cli on this host",
+      );
+    } else {
+      await assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCliPath, nodeModules, notInstalled, tempRoot });
+    }
   } finally {
     // Remove the links themselves before the tree, so no rm implementation
     // can be tempted to descend into apps/desktop/node_modules through one.
@@ -141,6 +149,193 @@ async function assertPackagedResolutionCliHelp() {
       await fs.unlink(link).catch(() => {});
     }
     await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Prove that the packaged CommonJS brain (`cli.cjs` with sidecar-only
+ * `NODE_PATH`, no local `node_modules`) can actually resolve `node-pty` and
+ * spawn the Claude CLI `/usage` fallback path without live credentials.
+ *
+ * `assertPackagedResolutionCliHelp` only exercises module-scope requires on
+ * `--help`; a lazy `await import("node-pty")` inside `captureClaudeCliUsage`
+ * bypasses `NODE_PATH` and only fails when an expired Claude login triggers
+ * the CLI fallback inside the packaged brain (observed in v1.2.139-beta.5).
+ */
+async function assertPackagedResolutionClaudeUsageFallback({ appDir, isolatedCliPath, nodeModules, notInstalled, tempRoot }) {
+  const isoHome = path.join(tempRoot, "h");
+  const daexHome = path.join(isoHome, ".daex");
+  const acctHome = path.join(daexHome, "provider-homes", "claude", "exp-acct");
+  const isoProj = path.join(tempRoot, "p");
+  await fs.mkdir(acctHome, { recursive: true });
+  await fs.mkdir(isoProj, { recursive: true });
+
+  await execFileAsync("git", ["init", "-q"], { cwd: isoProj, windowsHide: true });
+  await execFileAsync("git", ["config", "user.email", "verify@example.com"], { cwd: isoProj, windowsHide: true });
+  await execFileAsync("git", ["config", "user.name", "Verify"], { cwd: isoProj, windowsHide: true });
+  await fs.writeFile(path.join(isoProj, "README.md"), "# verify\n", "utf8");
+  await execFileAsync("git", ["add", "README.md"], { cwd: isoProj, windowsHide: true });
+  await execFileAsync("git", ["commit", "-q", "-m", "init"], { cwd: isoProj, windowsHide: true });
+
+  await fs.writeFile(path.join(daexHome, "projects.json"), JSON.stringify({ version: 1, projects: [] }), "utf8");
+  await fs.writeFile(
+    path.join(daexHome, "provider-instances.json"),
+    JSON.stringify({
+      version: 1,
+      instances: [
+        {
+          id: "exp-acct",
+          provider: "claude",
+          label: "Expired Acct",
+          configHome: acctHome,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          account: { email: "verify.claude@example.com" },
+        },
+      ],
+    }),
+    "utf8",
+  );
+  await fs.writeFile(
+    path.join(acctHome, ".claude.json"),
+    JSON.stringify({ oauthAccount: { emailAddress: "verify.claude@example.com" } }),
+    "utf8",
+  );
+  // Expired synthetic token forces `pollClaudeInstance` onto the CLI PTY fallback
+  // without ever touching the real Anthropic OAuth endpoint or any live account.
+  await fs.writeFile(
+    path.join(acctHome, ".credentials.json"),
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "synthetic-expired-token",
+        refreshToken: "synthetic-refresh-token",
+        expiresAt: 1_700_000_000_000,
+      },
+    }),
+    "utf8",
+  );
+
+  const fakeScript = path.join(tempRoot, "fake-claude.cjs");
+  await fs.writeFile(
+    fakeScript,
+    "process.stdout.write('Current session  14% used  Resets 3pm (UTC)\\r\\nCurrent week (all models)  28% used  Resets Dec 9 at 12pm (UTC)\\r\\n');\n" +
+      "setTimeout(() => process.exit(0), 250);\n",
+    "utf8",
+  );
+  const fakeClaude = path.join(tempRoot, process.platform === "win32" ? "fake-claude.cmd" : "fake-claude");
+  if (process.platform === "win32") {
+    await fs.writeFile(fakeClaude, `@echo off\r\n"${process.execPath}" "${fakeScript}"\r\n`, "utf8");
+  } else {
+    await fs.writeFile(fakeClaude, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}"\n`, { mode: 0o755 });
+  }
+
+  const sockPath = process.platform === "win32"
+    ? `\\\\.\\pipe\\ade-cli-pkg-usage-${process.pid}-${Date.now()}`
+    : path.join(tempRoot, "u.sock");
+
+  const cleanEnv = {};
+  for (const key of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "COMSPEC", "ComSpec", "WINDIR", "PATHEXT", "TEMP", "TMP", "TMPDIR"]) {
+    if (process.env[key] !== undefined) cleanEnv[key] = process.env[key];
+  }
+  Object.assign(cleanEnv, {
+    HOME: isoHome,
+    USERPROFILE: isoHome,
+    USER: "daex-verify-iso",
+    LOGNAME: "daex-verify-iso",
+    NODE_PATH: nodeModules,
+    ADE_CLI_NO_DELEGATE: "1",
+    ADE_TAILSCALE_SERVE: "0",
+    ADE_USAGE_FORCE_POLL: "1",
+    CLAUDE_CODE_EXECUTABLE_PATH: fakeClaude,
+  });
+
+  let serveOutput = "";
+  const srv = spawn(process.execPath, [isolatedCliPath, "--role", "cto", "serve", "--no-sync", "--socket", sockPath], {
+    cwd: isoProj,
+    env: cleanEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+    windowsHide: true,
+  });
+  srv.stdout.on("data", (chunk) => { serveOutput += String(chunk); });
+  srv.stderr.on("data", (chunk) => { serveOutput += String(chunk); });
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    let ready = false;
+    for (let i = 0; i < 60; i += 1) {
+      if (srv.exitCode !== null) break;
+      if (process.platform !== "win32") {
+        try {
+          await fs.access(sockPath);
+          ready = true;
+          break;
+        } catch {
+          // keep waiting
+        }
+      } else {
+        try {
+          await execFileAsync(process.execPath, [isolatedCliPath, "--socket", sockPath, "usage", "snapshot", "--json"], {
+            cwd: isoProj,
+            env: cleanEnv,
+            timeout: 5_000,
+            windowsHide: true,
+          });
+          ready = true;
+          break;
+        } catch {
+          // keep waiting
+        }
+      }
+      await sleep(250);
+    }
+    if (!ready) {
+      const missing = serveOutput.match(/Cannot find module '([^']+)'/)?.[1];
+      const bare = missing?.replace(/^(@[^/]+\/[^/]+|[^/]+).*$/, "$1");
+      if (missing && bare && notInstalled.includes(bare)) {
+        console.warn(
+          `[ade-cli:build] skipping packaged-resolution Claude usage PTY check: shipped dependency "${bare}" is not installed ` +
+            "in apps/desktop or apps/ade-cli on this host",
+        );
+        return;
+      }
+      throw new Error(`[ade-cli:build] packaged-resolution brain failed to start for Claude usage PTY check:\n${serveOutput.slice(0, 1200)}`);
+    }
+    if (process.platform !== "win32") {
+      await sleep(300);
+    }
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [isolatedCliPath, "--socket", sockPath, "--role", "cto", "usage", "refresh", "--json"],
+      { cwd: isoProj, env: cleanEnv, timeout: 25_000, windowsHide: true },
+    );
+    const parsed = JSON.parse(stdout);
+    const claudeWindows = (parsed.windows ?? []).filter((w) => w.provider === "claude");
+    const fiveHour = claudeWindows.find((w) => w.windowType === "five_hour");
+    const weekly = claudeWindows.find((w) => w.windowType === "weekly");
+    if (!fiveHour || !weekly || fiveHour.percentUsed !== 14 || weekly.percentUsed !== 28 || parsed.providerStatus?.claude?.state !== "ok") {
+      throw new Error(
+        "[ade-cli:build] packaged-resolution Claude CLI usage fallback did not load node-pty and parse fake Claude output: " +
+          JSON.stringify({
+            providerStatus: parsed.providerStatus?.claude,
+            windows: claudeWindows,
+            errors: parsed.errors,
+            appDir,
+          }),
+      );
+    }
+  } finally {
+    if (srv.exitCode === null && srv.signalCode === null && srv.pid) {
+      if (process.platform === "win32") {
+        const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows";
+        const taskkillExe = path.join(systemRoot, "System32", "taskkill.exe");
+        await execFileAsync(taskkillExe, ["/F", "/T", "/PID", String(srv.pid)], { windowsHide: true }).catch(() => {});
+        try { srv.kill(); } catch {}
+      } else {
+        try { process.kill(-srv.pid, "SIGTERM"); } catch {}
+        await sleep(300);
+        try { process.kill(-srv.pid, "SIGKILL"); } catch {}
+      }
+    }
   }
 }
 
