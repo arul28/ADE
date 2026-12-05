@@ -419,6 +419,10 @@ describe("agent machine bridge", () => {
     target.externalWakeNotices = false;
     expect(await bridge.deliverWake("machine-old", notice)).toBe("delivered");
     expect(delivered()).toHaveLength(1);
+
+    // A deleted/removed machine confirmed absent from the account returns
+    // `parent_gone` immediately instead of throwing and retrying every minute.
+    expect(await bridge.deliverWake("machine-deleted-forever", notice)).toBe("parent_gone");
   });
 
   // A subagent's report is what its parent waits on: a parent on a sleeping

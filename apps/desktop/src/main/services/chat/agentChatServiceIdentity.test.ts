@@ -2719,4 +2719,102 @@ describe("CTO quiet turns (noReply and react)", () => {
     expect(service.reactToCtoMessage({ sessionId: session.id, emoji: "👍" }).reacted).toBe(false);
     expect(service.endCtoTurnQuietly({ sessionId: session.id }).quiet).toBe(false);
   });
+
+  it("allows react on a mid-task steer when Claude handles it in the immediately following idle turn", async () => {
+    const events: AgentChatEventEnvelope[] = [];
+    let releaseTurn1!: () => void;
+    const turn1Gate = new Promise<void>((resolve) => { releaseTurn1 = resolve; });
+    let releaseIdle!: () => void;
+    const releaseIdlePromise = new Promise<void>((resolve) => { releaseIdle = resolve; });
+    let releaseTurn2!: () => void;
+    const turn2Gate = new Promise<void>((resolve) => { releaseTurn2 = resolve; });
+    let streamCall = 0;
+    let steerReceived = false;
+
+    const send = vi.fn(async (prompt: unknown) => {
+      const text = typeof prompt === "string" ? prompt : JSON.stringify(prompt);
+      if (text.includes("Sounds good, keep me posted")) steerReceived = true;
+    });
+    const stream = vi.fn(() => (async function* () {
+      streamCall += 1;
+      if (streamCall === 1) {
+        yield { type: "system", subtype: "init", session_id: "sdk-midtask-react", slash_commands: [] };
+        yield { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 1 } };
+        return;
+      }
+      // Turn 1: streams initial reply, waits until mid-task steer arrives, then finishes.
+      yield { type: "system", subtype: "init", session_id: "sdk-midtask-react", slash_commands: [] };
+      yield { type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "PR #42 checks are green." }] } };
+      await turn1Gate;
+      yield { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 1 } };
+      // Wait for Turn 1 to hand off to the idle reader before emitting Turn 2.
+      await releaseIdlePromise;
+      yield {
+        type: "stream_event",
+        event: { type: "message_start", message: { id: "msg-2", usage: { input_tokens: 1, output_tokens: 1 } } },
+      };
+      await turn2Gate;
+      yield { type: "assistant", message: { id: "msg-2b", content: [{ type: "text", text: "Noted." }] } };
+      yield { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 1 } };
+    })());
+    const sdkHandle = {
+      send,
+      stream,
+      close: vi.fn(),
+      sessionId: "sdk-midtask-react",
+      setPermissionMode: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    vi.mocked(claudeSdkCreateSessionCompat).mockReturnValue(sdkHandle);
+    vi.mocked(claudeSdkResumeSessionCompat).mockReturnValue(sdkHandle);
+
+    const { service } = createService({ onEvent: (envelope: AgentChatEventEnvelope) => events.push(envelope) });
+    const session = await service.createSession({
+      laneId: "lane-1",
+      provider: "claude",
+      model: "claude-sonnet-5",
+      modelId: "anthropic/claude-sonnet-5",
+      identityKey: "cto",
+    });
+
+    // Start Turn 1 and wait until it has streamed initial text.
+    const turn1Promise = service.sendMessage({ sessionId: session.id, text: "Check PR #42" });
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.event.type === "text" && e.event.text.includes("PR #42"))).toBe(true);
+    }, { timeout: 1500 });
+
+    // Person sends a mid-task inline steer right before Turn 1 finishes.
+    const steerResult = await service.steer({
+      sessionId: session.id,
+      text: "Sounds good, keep me posted",
+      dispatchMode: "inline",
+      sentByUser: true,
+    });
+    await vi.waitFor(() => { expect(steerReceived).toBe(true); }, { timeout: 1500 });
+
+    // Finish Turn 1 before Claude processes the pushed steer.
+    releaseTurn1();
+    await turn1Promise;
+    await vi.waitFor(() => {
+      expect(events.filter((e) => e.event.type === "done").length).toBeGreaterThanOrEqual(1);
+    }, { timeout: 1500 });
+    releaseIdle();
+    await vi.waitFor(() => {
+      expect(events.filter((e) => e.event.type === "status" && e.event.turnStatus === "started").length).toBeGreaterThanOrEqual(2);
+    }, { timeout: 1500 });
+
+    // Calling react in Turn 2 must succeed and target the mid-task steer.
+    expect(service.reactToCtoMessage({ sessionId: session.id, emoji: "👍" })).toEqual({ reacted: true });
+    releaseTurn2();
+    await vi.waitFor(() => {
+      expect(events.filter((e) => e.event.type === "done").length).toBeGreaterThanOrEqual(2);
+    }, { timeout: 1500 });
+
+    const reactions = events.flatMap((e) => (e.event.type === "user_message_reaction" ? [e.event] : []));
+    expect(reactions).toContainEqual(expect.objectContaining({
+      targetKey: `steer:${steerResult.steerId}`,
+      emoji: "👍",
+    }));
+    // Text written after react("👍") in Turn 2 is dropped.
+    expect(events.some((e) => e.event.type === "text" && e.event.text.includes("Noted."))).toBe(false);
+  });
 });

@@ -459,11 +459,141 @@ describe("createCtoOperatorTools", () => {
       await (tools.spawnChat as any).execute({ modelId, laneId: "lane-main", permissionMode: "plan" });
       await (tools.spawnChat as any).execute({ modelId, laneId: "lane-work", permissionMode: "full-auto" });
       await (tools.spawnChat as any).execute({ modelId });
+      // A read-only helper (`permissionMode: "plan"`) omitting laneId reuses the scout's own lane instead of creating a worktree.
+      await (tools.spawnChat as any).execute({ modelId, permissionMode: "plan" });
       expect((deps.createChat as any).mock.calls.map(([args]: any[]) => [args.laneId, args.permissionMode ?? null])).toEqual([
         ["lane-main", "plan"],
         ["lane-work", "full-auto"],
         ["lane-fresh", null],
+        ["lane-1", "plan"],
       ]);
+    });
+
+    it("lets a projectless scout start and manage local read-only background helpers without a project while isolating other scouts", async () => {
+      // Native session rows do NOT carry orchestrationParentSessionId — lineage
+      // lives in the chat summary returned by getChatStatus / listChats.
+      const nativeRows = new Map<string, any>([
+        ["other-scout-chat", { id: "other-scout-chat" }],
+        ["helper-1", { id: "helper-1" }],
+      ]);
+      const summaries = new Map<string, any>([
+        ["other-scout-chat", { sessionId: "other-scout-chat", orchestrationParentSessionId: "scout-b", status: "idle" }],
+        ["helper-1", { sessionId: "helper-1", orchestrationParentSessionId: "cto-current", status: "idle" }],
+      ]);
+      const deps = buildDeps({
+        hasRuntimeProject: false,
+        scoutProject: () => null,
+        defaultLaneId: "bots-primary",
+        sessionService: {
+          get: vi.fn((id: string) => nativeRows.get(id) ?? null),
+        } as any,
+        listChats: vi.fn().mockResolvedValue([
+          { sessionId: "helper-1", orchestrationParentSessionId: "cto-current", laneId: "bots-primary", status: "idle" },
+          { sessionId: "other-scout-chat", orchestrationParentSessionId: "scout-b", laneId: "bots-primary", status: "idle" },
+        ]),
+        createChat: vi.fn().mockResolvedValue({
+          id: "helper-1",
+          laneId: "bots-primary",
+          provider: "codex",
+          model: "gpt-5.6-sol",
+          modelId: "openai/gpt-5.6-sol",
+          permissionMode: "plan",
+          spawnKind: "subagent",
+        }),
+        getChatStatus: vi.fn(async (id: string) => summaries.get(id) ?? null),
+        getChatTranscript: vi.fn().mockResolvedValue({ entries: [{ role: "assistant", text: "All clear." }] }),
+      });
+      const tools = createCtoOperatorTools(deps);
+
+      // Write-capable spawnChat without a project still refuses.
+      const refusedWrite = await (tools.spawnChat as any).execute({ modelId: "openai/gpt-5.6-sol", title: "Edit repo" });
+      expect(refusedWrite.success).toBe(false);
+      expect(String(refusedWrite.error)).toContain("pass project");
+
+      // Read-only background helper succeeds locally on the bots-scope lane without calling resolveExecutionLane.
+      const spawned = await (tools.spawnChat as any).execute({
+        modelId: "openai/gpt-5.6-sol",
+        permissionMode: "plan",
+        title: "Check logs",
+        initialPrompt: "Inspect the error log.",
+      });
+      expect(spawned.success).toBe(true);
+      expect(deps.resolveExecutionLane).not.toHaveBeenCalled();
+      expect(deps.createChat).toHaveBeenCalledWith(expect.objectContaining({
+        laneId: "bots-primary",
+        permissionMode: "plan",
+        orchestrationParentSessionId: "cto-current",
+      }));
+
+      // The scout can list, inspect, read, message, steer, and interrupt its own local helper without naming a project.
+      const listed = await (tools.listChats as any).execute({});
+      expect(listed.success).toBe(true);
+      expect(listed.chats.map((c: any) => c.sessionId)).toEqual(["helper-1"]);
+
+      const status = await (tools.getChatStatus as any).execute({ sessionId: "helper-1" });
+      expect(status.success).toBe(true);
+      const transcript = await (tools.getChatTranscript as any).execute({ sessionId: "helper-1" });
+      expect(transcript.success).toBe(true);
+      const sent = await (tools.sendChatMessage as any).execute({ sessionId: "helper-1", text: "Also check stderr." });
+      expect(sent.success).toBe(true);
+      const interrupted = await (tools.interruptChat as any).execute({ sessionId: "helper-1" });
+      expect(interrupted.success).toBe(true);
+
+      // Another scout's chat in the same bots scope is NOT reachable locally.
+      const otherStatus = await (tools.getChatStatus as any).execute({ sessionId: "other-scout-chat" });
+      expect(otherStatus.success).toBe(false);
+      expect(String(otherStatus.error)).toContain("pass project");
+    });
+
+    it("routes a project-attached bots-scope scout's plan helper to its attached project primary lane without creating a worktree", async () => {
+      const target = {
+        machineId: "home-id",
+        name: "MacBook",
+        isThisMachine: true,
+        project: { name: "ADE", origin: "https://github.com/arul28/ADE" },
+      };
+      const runAction = vi.fn(async (_machine: unknown, req: { domain: string; action: string; args?: Record<string, unknown> }) => {
+        if (req.domain === "lane" && req.action === "list") {
+          return [
+            { id: "lane-primary", name: "main", laneType: "primary" },
+            { id: "lane-feature", name: "feature", laneType: "feature" },
+          ];
+        }
+        if (req.domain === "chat" && req.action === "createSession") {
+          return { id: "remote-helper-1", laneId: req.args?.laneId, permissionMode: "plan" };
+        }
+        return {};
+      });
+      const crossMachine = {
+        homeMachine: () => target,
+        resolveMachine: vi.fn(async () => target),
+        listMachines: vi.fn(async () => ({ state: "ok", projectOrigin: null, machines: [] })),
+        runAction,
+        listActions: vi.fn(async () => ({ count: 0, actions: [] })),
+        peekRoster: () => null,
+      };
+      const deps = buildDeps({
+        hasRuntimeProject: false,
+        scoutProject: () => ({ name: "ADE", origin: "https://github.com/arul28/ADE" }),
+        defaultLaneId: "bots-primary",
+        crossMachine: crossMachine as any,
+      });
+      const tools = createCtoOperatorTools(deps);
+
+      const spawned = await (tools.spawnChat as any).execute({
+        modelId: "openai/gpt-5.6-sol",
+        permissionMode: "plan",
+        title: "Check repo",
+        initialPrompt: "Inspect recent commits.",
+      });
+      expect(spawned.success).toBe(true);
+      expect(deps.createChat).not.toHaveBeenCalled();
+      expect(runAction).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ domain: "lane", action: "create" }));
+      expect(runAction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        domain: "chat",
+        action: "createSession",
+        args: expect.objectContaining({ laneId: "lane-primary", permissionMode: "plan" }),
+      }));
     });
 
     it("accepts only the two spawn kinds at the schema layer, defaulting to subagent", () => {

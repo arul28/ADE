@@ -48,7 +48,7 @@ import { resolveAdeLayout } from "../../../../desktop/src/shared/adeLayout";
 import { samePathOnPlatform } from "../../../../desktop/src/shared/pathContainment";
 import { parseForeignCallerSessionId } from "../../../../desktop/src/shared/runtimeClientNames";
 import type { PermissionLevel } from "../../../../desktop/src/shared/permissionLadder";
-import { errorMessage, isRecord } from "../account/machineBridge";
+import { MachineNotFoundError, errorMessage, isRecord } from "../account/machineBridge";
 
 /** What one machine sends another to wake a parent there. */
 export type RemoteWakePayload = {
@@ -591,8 +591,16 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
       try {
         result = await deliver(entry);
       } catch (error) {
-        logger?.warn("cross_scope_chats.delivery_error", { key: entry.key, error: errorMessage(error) });
-        result = "failed";
+        if (error instanceof MachineNotFoundError) {
+          logger?.info("cross_scope_chats.target_machine_gone", {
+            key: entry.key,
+            machineKey: entry.target.kind === "remote" ? entry.target.machineKey : null,
+          });
+          result = "parent_gone";
+        } else {
+          logger?.warn("cross_scope_chats.delivery_error", { key: entry.key, error: errorMessage(error) });
+          result = "failed";
+        }
       }
       await settle(entry, result);
       return result;

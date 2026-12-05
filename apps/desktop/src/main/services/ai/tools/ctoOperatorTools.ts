@@ -901,6 +901,44 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   const sentByCto = ctoSentByMetadata(deps.currentSessionId);
   const { remoteMachine, onMachine, runRemote } = crossMachine;
 
+  /**
+   * True when this scout runs in the shared bots scope with no attached
+   * default project (`hasRuntimeProject === false` and no `scoutProject`).
+   */
+  const isProjectlessScout = (): boolean => (
+    deps.hasRuntimeProject === false
+    && !(deps.scoutProject?.()?.origin?.trim() || deps.scoutProject?.()?.name?.trim())
+  );
+
+  /**
+   * True when `sessionId` is a local background helper chat spawned by this
+   * scout inside the bots scope (`hasRuntimeProject === false`). Reads
+   * `orchestrationParentSessionId` from `getChatStatus` (managed/persisted chat
+   * summary — native session rows do not store spawn lineage), keeping scouts
+   * in the shared bots scope isolated from one another's chats.
+   */
+  const isOwnLocalBotHelper = async (sessionId: string): Promise<boolean> => {
+    const currentId = deps.currentSessionId?.trim();
+    if (deps.hasRuntimeProject !== false || !currentId) return false;
+    const summary = await deps.getChatStatus(sessionId);
+    return summary?.orchestrationParentSessionId?.trim() === currentId;
+  };
+
+  /**
+   * Resolves a chat tool's target machine, allowing a bots-scope scout to
+   * inspect, steer, interrupt, or read proof from its own local helper chats
+   * without naming a project.
+   */
+  const remoteMachineForChat = async (
+    sessionId: string,
+    machine: string | undefined,
+    project?: string | null,
+  ) => (
+    !machine?.trim() && !project?.trim() && await isOwnLocalBotHelper(sessionId)
+      ? null
+      : await remoteMachine(machine, project)
+  );
+
   /** A new chat's account name from the cached usage snapshot; null when it has none or the read fails. */
   const accountLabelFor = async (session: { provider?: string | null; instanceId?: string | null }): Promise<string | null> => {
     const instanceId = session.instanceId?.trim();
@@ -1119,32 +1157,42 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       project: projectArgSchema,
     }),
     execute: async ({ laneId, includeIdentity, includeArchived, machine, project }) => {
-      try {
-        const target = await remoteMachine(machine, project);
-        if (target) {
-          // Settle/snooze lifecycle is read from the home machine's session
-          // store, so rows from another machine carry the summary alone.
-          const raw = await runRemote(target, {
-            domain: "chat",
-            action: "listSessions",
-            args: {
-              ...(laneId?.trim() ? { laneId: laneId.trim() } : {}),
-              includeIdentity,
-              includeAutomation: false,
-              includeArchived,
-            },
-          });
-          const chats = asRemoteChats(raw);
-          return { success: true, ...onMachine(target), count: chats.length, chats };
+      const localBotsScopeHelpersOnly = isProjectlessScout()
+        && !machine?.trim()
+        && !project?.trim();
+      if (!localBotsScopeHelpersOnly) {
+        try {
+          const target = await remoteMachine(machine, project);
+          if (target) {
+            // Settle/snooze lifecycle is read from the home machine's session
+            // store, so rows from another machine carry the summary alone.
+            const raw = await runRemote(target, {
+              domain: "chat",
+              action: "listSessions",
+              args: {
+                ...(laneId?.trim() ? { laneId: laneId.trim() } : {}),
+                includeIdentity,
+                includeAutomation: false,
+                includeArchived,
+              },
+            });
+            const chats = asRemoteChats(raw);
+            return { success: true, ...onMachine(target), count: chats.length, chats };
+          }
+        } catch (error) {
+          return { success: false, error: getErrorMessage(error) };
         }
-      } catch (error) {
-        return { success: false, error: getErrorMessage(error) };
       }
-      const chats = await deps.listChats(laneId?.trim() || undefined, {
+      const rawChats = await deps.listChats(laneId?.trim() || undefined, {
         includeIdentity,
         includeAutomation: false,
         includeArchived,
       });
+      // In the shared bots scope, a projectless scout lists only its own helper
+      // chats — never another scout's conversation or helpers.
+      const chats = localBotsScopeHelpersOnly
+        ? rawChats.filter((chat) => chat.orchestrationParentSessionId?.trim() === deps.currentSessionId)
+        : rawChats;
       const withLifecycle = chats.map((chat) => {
         const lifecycle = readSessionLifecycle(deps, chat.sessionId);
         return lifecycle ? { ...chat, lifecycle } : chat;
@@ -1167,8 +1215,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       "The result's access field is the level the chat really runs at (plan, ask, auto-edit, full-auto or unknown). " +
       "This creates a full DAEX chat with UI, streaming, tool approval, and service integration. " +
       "Use this when the user asks for 'a chat' or 'an agent'. If they explicitly want a terminal or CLI tool, use createTerminal instead. " +
-      "It is for real work (code changes, long investigations), or a read-only background helper (permissionMode 'plan' on your own lane) " +
-      "when your harness has no background subagent that reports back. NOT for a quick question: to find out what is on a machine " +
+      "Weigh cost before opening a new lane and chat: for small checks use a quick read or a read-only background helper " +
+      "(permissionMode 'plan' with laneId and project omitted runs locally in your own workspace without creating a lane, for both project-backed and projectless scouts); " +
+      "for small follow-ups closely related to an active chat, prefer steerChat instead. " +
+      "Use spawnChat for independent real work (code changes, long investigations), or a read-only background helper when your harness has no background subagent that reports back. " +
+      "NOT for a quick question: to find out what is on a machine " +
       "(lanes, chats, status, files), call the read tools yourself (listLanes, listChats, getChatStatus, runMachineAction) with machine. " +
       "Pass machine to start it on another of the account's machines (call listMachines first): the chat runs on the machine that owns its lane. " +
       "A chat on another machine cannot wake you, so a one-time check-in on your own thread is scheduled for checkBackMinutes later.",
@@ -1266,38 +1317,59 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           }, size, project);
         }
         if (size) throw new Error("size is for machine \"cloud\" only.");
-        const target = await remoteMachine(machine, project);
-        if (target) {
-          return await crossMachine.spawnRemoteChat(target, {
-            laneId,
-            title,
-            initialPrompt,
-            provider: resolved.provider,
-            model: resolved.model,
-            modelId: selectedModelId,
-            reasoningEffort: reasoningEffort ?? deps.defaultReasoningEffort ?? null,
-            permissionMode,
-            droidPermissionMode,
-            ...(instanceId ? { instanceId } : {}),
-            ...(credentialId ? { credentialId } : {}),
-            checkBackMinutes,
-          });
-        }
-        const executionLaneId = await deps.resolveExecutionLane({
-          requestedLaneId: laneId?.trim() || undefined,
-          purpose: title?.trim() || "implementation chat",
-          freshLaneName: title?.trim() || "implementation chat",
-          freshLaneDescription: "Dedicated implementation lane launched from the CTO coordinator chat.",
-        });
-        // The main checkout takes only a read-only helper; work that may edit goes to a lane of its own.
-        // Without a laneId the resolver made a new lane, so only a named one needs the check.
-        if (laneId?.trim() && permissionMode !== "plan") {
-          const lanes = await deps.laneService.list({ includeArchived: false, includeStatus: false });
-          if (lanes.find((lane) => lane.id === executionLaneId)?.laneType === "primary") {
+        // A read-only background helper (`permissionMode: "plan"`) with no
+        // remote machine or project runs locally on a projectless scout's own
+        // workspace lane — without creating a new git worktree lane and without
+        // requiring a projectless scout to name a repository. Project-attached
+        // scouts in the bots scope still route to their attached project so the
+        // helper can read that repository (and `spawnRemoteChat` reuses its
+        // primary lane rather than creating a new worktree).
+        const isLocalReadOnlyHelper = permissionMode === "plan" && !machine?.trim() && !project?.trim();
+        let executionLaneId: string;
+        if (isProjectlessScout() && isLocalReadOnlyHelper) {
+          if (laneId?.trim() && laneId.trim() !== deps.defaultLaneId) {
             throw new Error(
-              "The main checkout takes only a read-only helper (permissionMode \"plan\"). "
-              + "For work that may edit files, leave out laneId so a new lane is made, or pass another lane.",
+              "A read-only background helper for a scout without a project runs on your own workspace lane. "
+              + "Omit laneId, or pass project to run inside a repository.",
             );
+          }
+          executionLaneId = deps.defaultLaneId;
+        } else {
+          const target = await remoteMachine(machine, project);
+          if (target) {
+            return await crossMachine.spawnRemoteChat(target, {
+              laneId,
+              title,
+              initialPrompt,
+              provider: resolved.provider,
+              model: resolved.model,
+              modelId: selectedModelId,
+              reasoningEffort: reasoningEffort ?? deps.defaultReasoningEffort ?? null,
+              permissionMode,
+              droidPermissionMode,
+              ...(instanceId ? { instanceId } : {}),
+              ...(credentialId ? { credentialId } : {}),
+              checkBackMinutes,
+            });
+          }
+          executionLaneId = isLocalReadOnlyHelper && !laneId?.trim()
+            ? deps.defaultLaneId
+            : await deps.resolveExecutionLane({
+                requestedLaneId: laneId?.trim() || undefined,
+                purpose: title?.trim() || "implementation chat",
+                freshLaneName: title?.trim() || "implementation chat",
+                freshLaneDescription: "Dedicated implementation lane launched from the CTO coordinator chat.",
+              });
+          // The main checkout takes only a read-only helper; work that may edit goes to a lane of its own.
+          // Without a laneId the resolver made a new lane, so only a named one needs the check.
+          if (laneId?.trim() && permissionMode !== "plan") {
+            const lanes = await deps.laneService.list({ includeArchived: false, includeStatus: false });
+            if (lanes.find((lane) => lane.id === executionLaneId)?.laneType === "primary") {
+              throw new Error(
+                "The main checkout takes only a read-only helper (permissionMode \"plan\"). "
+                + "For work that may edit files, leave out laneId so a new lane is made, or pass another lane.",
+              );
+            }
           }
         }
         const session = await deps.createChat({
@@ -1385,7 +1457,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     }),
     execute: async ({ sessionId, text, machine, project }) => {
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         if (target) {
           await runRemote(target, { domain: "chat", action: "sendMessage", args: { sessionId, text, metadata: sentByCto } });
           return { success: true, ...onMachine(target), sessionId };
@@ -1407,7 +1479,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     }),
     execute: async ({ sessionId, machine, project }) => {
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         if (target) {
           await runRemote(target, { domain: "chat", action: "interrupt", args: { sessionId } });
           return { success: true, ...onMachine(target), sessionId };
@@ -1431,7 +1503,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     }),
     execute: async ({ sessionId, machine, project }) => {
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         if (target) {
           const session = asRemoteChat(await runRemote(target, {
             domain: "chat",
@@ -1511,7 +1583,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       if (!broker) return unavailable("Showing proof");
       const selection = turnId ? { turnId } : all ? "all" as const : "latest" as const;
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         const result = target
           ? await importRemoteChatProof({
               broker,
@@ -1684,7 +1756,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     }),
     execute: async ({ sessionId, limit, maxChars, machine, project }) => {
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         if (target) {
           const raw = await runRemote(target, {
             domain: "chat",
@@ -2902,7 +2974,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     }),
     execute: async ({ sessionId, instruction, machine, project }) => {
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         // A steer without a dispatch mode is staged until the running turn
         // ends, which can be minutes. Ask for the live mode first, and stage
         // only when the chat's provider refuses it; the provider check runs
@@ -2951,7 +3023,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     }),
     execute: async ({ sessionId, steerId, machine, project }) => {
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         if (target) {
           await runRemote(target, { domain: "chat", action: "cancelSteer", args: { sessionId, steerId } });
           return { success: true, ...onMachine(target), sessionId };
@@ -4216,9 +4288,9 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
 
   defineLazyTool(tools, "replyTo", () => core({
     description:
-      "Mark which earlier person message your next reply answers, when you are not simply answering their newest "
-      + "message (for example, after a mid-task message or another reply landed in between). Shows a faint ↩ preview "
-      + "line above your reply that jumps to that message on click.",
+      "Mark which earlier person message your next reply directly answers, when another message landed in between. "
+      + "Shows a faint ↩ preview line above your reply that jumps to that message on click. "
+      + "Never use replyTo for late notices, child reports, routine/schedule updates, or background completions — those stand on their own.",
     inputSchema: z.object({
       target: z.string().trim().min(1).max(200)
         .describe("The message key (steer:/message:/turn:) or a short phrase from the person's message."),
@@ -4285,7 +4357,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     execute: async ({ sessionId, line, machine, project }) => {
       if (!deps.setNeed) return { success: false, error: "\"Waiting on you\" lines are not available on this runtime." };
       try {
-        const target = await remoteMachine(machine, project);
+        const target = await remoteMachineForChat(sessionId, machine, project);
         const result = await deps.setNeed({
           childSessionId: sessionId,
           line,

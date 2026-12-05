@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCrossScopeChats, type CrossScopeChatsDeps } from "./crossScopeChats";
+import { MachineNotFoundError } from "../account/machineBridge";
 import {
   configureExternalChatStore,
   rememberChildWakeToken,
@@ -451,5 +452,28 @@ describe("cross-scope chat wakes", () => {
     expect(unsaved.pendingFor("scout-chat")).toEqual([]);
     expect(relay.noteAsk("scout-chat", routed)).toBe(true);
     expect(relay.pendingFor("scout-chat").map((entry) => entry.requestId)).toEqual(["routed"]);
+  });
+
+  it("drops remote wakes permanently on MachineNotFoundError instead of retrying every minute", async () => {
+    const project = fakeRuntime(["child-1"]);
+    const deliverRemote = vi.fn(async () => {
+      throw new MachineNotFoundError("deleted-box", 'No machine on your DAEX account matches "deleted-box".');
+    });
+    const { service, advance } = setup({ project, deliverRemote });
+    rememberExternalChat("remote:deleted-box:parent-1", { machineKey: "deleted-box", machineName: "Old Box", permissionLevel: "full-auto" });
+    rememberChildWakeToken("child-1", "tok-deleted");
+
+    service.router.route(wake("remote:deleted-box:parent-1"));
+    await service.pump();
+    expect(deliverRemote).toHaveBeenCalledTimes(1);
+    expect(project.chats.noteExternalParentUnreachable).toHaveBeenCalledWith(expect.objectContaining({
+      childSessionId: "child-1",
+      reason: "parent_gone",
+    }));
+
+    // Even hours later, the deleted-machine entry is gone and never retried.
+    advance(10 * 60_000);
+    await service.pump();
+    expect(deliverRemote).toHaveBeenCalledTimes(1);
   });
 });

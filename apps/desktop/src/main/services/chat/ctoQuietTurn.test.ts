@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { AgentChatEvent, AgentChatProvider } from "../../../shared/types/chat";
 import {
   ctoNoReplyRefusal,
+  ctoPendingMidTaskReactTarget,
   ctoSilentPersonTurnFallback,
   ctoTurnEndsQuiet,
   newCtoQuietTurnState,
+  noteCtoSteerStarted,
   resolveCtoFinalReplyTarget,
   startCtoQuietTurn,
   stepCtoQuietTurn,
@@ -289,5 +291,110 @@ describe("stepCtoQuietTurn", () => {
     expect(stagedNotStarted.silentWake).toBe(false);
     startCtoQuietTurn(stagedNotStarted);
     expect(stagedNotStarted.silentWake).toBe(true);
+
+    // An error before the staged wake starts clears silentWakePending so the
+    // next person turn is never silently suppressed.
+    const failedStaged = newCtoQuietTurnState();
+    failedStaged.silentWakePending = true;
+    expect(stepCtoQuietTurn(failedStaged, { type: "error", message: "dispatch failed", turnId: "t-err" }, "claude")).toBe(false);
+    expect(failedStaged.silentWakePending).toBe(false);
+    expect(failedStaged.silentWake).toBe(false);
+  });
+
+  it("recovers a mid-task steer target for react on the immediately following turn, and refuses after wakes or stale turns", () => {
+    const midTaskSteer: AgentChatEvent = {
+      type: "user_message",
+      text: "Just thumbs up confirmations from now on",
+      steerId: "s-mid",
+      deliveryState: "inline",
+      metadata: { ctoMidTask: true },
+    };
+
+    // Mid-task message arrived right before Turn 1 ended; Turn 2 is now running to handle it.
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      done("t-1"),
+      { type: "status", turnStatus: "started", turnId: "t-2" },
+    ], "claude")).toBe("steer:s-mid");
+
+    // Refuses if Turn 2 was woken by a child report, schedule, or background subagent completion.
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      done("t-1"),
+      { type: "user_message", text: "Child finished", metadata: { hostContinuation: { reason: "cto_child_report" } } },
+    ], "claude")).toBeNull();
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      done("t-1"),
+      { type: "subagent_result", taskId: "sub-1", status: "completed", summary: "Done", turnId: "t-2" },
+    ], "claude")).toBeNull();
+
+    // Refuses if the mid-task steer was already answered via replyNow, a linked final reply,
+    // a prior reaction, or if a second turn ended.
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      { type: "text", text: "Got it.", phase: "partial_answer", replyTo: { targetKey: "steer:s-mid", preview: "Just thumbs up" }, turnId: "t-1" },
+      done("t-1"),
+    ], "claude")).toBeNull();
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      { type: "text", text: "Will do.", replyTo: { targetKey: "steer:s-mid", preview: "Just thumbs up" }, turnId: "t-1" },
+      done("t-1"),
+    ], "claude")).toBeNull();
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      { type: "user_message_reaction", targetKey: "steer:s-mid", emoji: "👍", turnId: "t-1" },
+      done("t-1"),
+    ], "claude")).toBeNull();
+    // A host-synthesized fallback reaction on Turn 1's `done` does NOT block Turn 2's real `react`.
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      { type: "user_message_reaction", targetKey: "steer:s-mid", emoji: "👍", fallback: true, turnId: "t-1" },
+      done("t-1"),
+    ], "claude")).toBe("steer:s-mid");
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      midTaskSteer,
+      done("t-1"),
+      done("t-2"),
+    ], "claude")).toBeNull();
+
+    // Never matches an ordinary (non-mid-task) opening message from a completed turn.
+    expect(ctoPendingMidTaskReactTarget([
+      person("m-1", { text: "Check PR #12" }),
+      done("t-1"),
+    ], "claude")).toBeNull();
+
+    // Explicit `noteCtoSteerStarted` (Claude command_lifecycle: started) restores reactTarget and replyTarget.
+    const state = newCtoQuietTurnState();
+    noteCtoSteerStarted(state, { targetKey: "steer:s-mid", preview: "Just thumbs up confirmations" });
+    expect(state.reactTarget).toBe("steer:s-mid");
+    expect(state.personWroteInTurn).toBe(true);
+    expect(resolveCtoFinalReplyTarget(state)).toEqual({
+      targetKey: "steer:s-mid",
+      preview: "Just thumbs up confirmations",
+    });
+  });
+
+  it("clears stale replyTarget when a non-person wake arrives after the person's message was answered or ended", () => {
+    const state = newCtoQuietTurnState();
+    stepCtoQuietTurn(state, person("m-1", { text: "Start the deploy check" }), "claude");
+    stepCtoQuietTurn(state, said("Checking now.", "t-1"), "claude");
+    expect(resolveCtoFinalReplyTarget(state)).toEqual({ targetKey: "message:m-1", preview: "Start the deploy check" });
+
+    // A late child report / wake arrives after m-1 was already answered: no stale replyTo link!
+    stepCtoQuietTurn(state, {
+      type: "user_message",
+      text: "Child finished deploy check",
+      metadata: { hostContinuation: { reason: "cto_child_report" } },
+    }, "claude");
+    expect(resolveCtoFinalReplyTarget(state)).toBeNull();
   });
 });

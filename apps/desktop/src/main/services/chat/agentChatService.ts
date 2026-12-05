@@ -1238,10 +1238,12 @@ import {
   clipReplyToPreview,
   ctoLookingReactTarget,
   ctoNoReplyRefusal,
+  ctoPendingMidTaskReactTarget,
   ctoSilentPersonTurnFallback,
   ctoTurnEndsQuiet,
   isCtoReviewMessage,
   newCtoQuietTurnState,
+  noteCtoSteerStarted,
   resolveCtoFinalReplyTarget,
   startCtoQuietTurn,
   stepCtoQuietTurn,
@@ -26752,11 +26754,12 @@ export function createAgentChatService(args: {
     // Likewise a reaction target: a later wake turn must not react to a
     // message an earlier turn read. And a review message whose turn never
     // started (a failed dispatch) must not silence the next turn.
+    // Leave `silentWake` for `stepCtoQuietTurn(done)` (which clears it after
+    // stamping `done.quiet`) and `silentWakePending` for `startCtoQuietTurn`
+    // (a staged reaction wake can outlive the previous turn's idle transition).
     if (managed.ctoTurn) {
       managed.ctoTurn.reactTarget = null;
       managed.ctoTurn.reviewPending = false;
-      managed.ctoTurn.silentWake = false;
-      managed.ctoTurn.silentWakePending = false;
     }
     if (managed.session.identityKey === "cto") {
       const learned = emitCtoLearnedRow(managed);
@@ -29096,6 +29099,7 @@ export function createAgentChatService(args: {
             type: "user_message_reaction",
             targetKey: fallback.targetKey,
             emoji: fallback.emoji,
+            fallback: true,
             ...(decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
           }, options);
         } else {
@@ -31161,6 +31165,19 @@ export function createAgentChatService(args: {
       ...(known.steerId ? { steerId: known.steerId } : {}),
       ...(turnId ? { turnId } : {}),
     });
+    if (
+      status === "started"
+      && managed.session.identityKey === "cto"
+      && known.steerId
+      && known.steer
+      && (known.steer.sentByUser === true || isPersonAuthoredUserMessage(known.steer.metadata))
+    ) {
+      managed.ctoTurn ??= newCtoQuietTurnState();
+      noteCtoSteerStarted(managed.ctoTurn, {
+        targetKey: `steer:${known.steerId}`,
+        preview: clipReplyToPreview(known.steer.displayText?.trim() || known.steer.text),
+      });
+    }
     if (status === "completed" || status === "cancelled" || status === "discarded") {
       runtime.knownQueuedMessages.delete(commandUuid);
     }
@@ -76247,14 +76264,23 @@ export function createAgentChatService(args: {
     }
     const turn = runningCtoTurn(args.sessionId, "react");
     if ("note" in turn) return { reacted: false, note: turn.note };
-    // A turn that read the person reacts to what it read. Any other turn (a
-    // helper's report, a wake, the first turn after a restart) may only swap
-    // a 👀 it left standing, read from the transcript so a restart keeps it.
-    const targetKey = turn.managed.ctoTurn?.reactTarget
-      ?? ctoLookingReactTarget(
-        readRecentTranscriptEnvelopes(turn.managed).map((entry) => entry.event),
-        turn.managed.session.provider,
-      );
+    // A turn that read the person reacts to what it read. When a mid-task
+    // message landed right as the previous turn ended and is now being
+    // processed on the immediately following turn, `ctoPendingMidTaskReactTarget`
+    // recovers it. Any other turn (a helper's report, a wake, the first turn
+    // after a restart) may only swap a 👀 it left standing, read from the
+    // transcript so a restart keeps it.
+    const ctoTurn = turn.managed.ctoTurn;
+    const inTurnTarget = ctoTurn?.reactTarget
+      ?? (ctoTurn?.personWroteInTurn
+        ? (ctoTurn.midTaskTargets[ctoTurn.midTaskTargets.length - 1]?.targetKey ?? ctoTurn.replyTarget?.targetKey ?? null)
+        : null);
+    let targetKey = inTurnTarget;
+    if (!targetKey) {
+      const recentEvents = readRecentTranscriptEnvelopes(turn.managed).map((entry) => entry.event);
+      targetKey = ctoPendingMidTaskReactTarget(recentEvents, turn.managed.session.provider)
+        ?? ctoLookingReactTarget(recentEvents, turn.managed.session.provider);
+    }
     if (!targetKey) {
       return {
         reacted: false,
@@ -85203,6 +85229,17 @@ export function createAgentChatService(args: {
   const deleteBotChats = async (botId: string): Promise<number> => {
     if (!isBotId(botId) || !scoutKey(botId)) return 0;
     let deleted = 0;
+    // Delete any local helper child chats owned by this scout first, while the
+    // scout's own session still exists so `sessionScoutOwnerNow` can walk the
+    // parent chain.
+    const allSessions = await listSessions(undefined, { includeIdentity: true, includeArchived: true });
+    const ownChildren = allSessions.filter(
+      (entry) => entry.identityKey !== "cto" && sessionScoutOwnerNow(entry.sessionId) === botId,
+    );
+    for (const child of ownChildren) {
+      await deleteSession({ sessionId: child.sessionId }, { remember: false });
+      deleted += 1;
+    }
     for (const session of await listBotSessions(botId)) {
       await deleteSession({ sessionId: session.sessionId }, { remember: false });
       deleted += 1;

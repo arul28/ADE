@@ -44,6 +44,7 @@ import {
   MachineAccountSignedOutError,
   MachineCallTimeoutError,
   MachineConnectionDroppedError,
+  MachineNotFoundError,
   MachineUnreachableError,
   clampMachineCallTimeout,
   createMachineConnectionPool,
@@ -866,7 +867,22 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     machineKey: string,
     payload: unknown,
   ): Promise<ExternalWakeDeliveryResult> => {
-    const acquired = await acquireWaking(await pool.selectMachine(machineKey), {
+    let selected: AdeAccountMachine;
+    try {
+      selected = await pool.selectMachine(machineKey);
+    } catch (error) {
+      // The live account directory confirmed this machine is gone (deleted or
+      // removed from the account). Stop retrying instead of spamming every minute.
+      if (error instanceof MachineNotFoundError) {
+        options.logger?.info("agent_cross_machine.wake_target_gone", {
+          machineKey,
+          reason: "machine_not_found",
+        });
+        return "parent_gone";
+      }
+      throw error;
+    }
+    const acquired = await acquireWaking(selected, {
       mayWake: true,
       wake: (target) => wakeIfSleepingCloudMachine(target).catch((error: unknown) => {
         options.logger?.warn("agent_cross_machine.wake_delivery_start_failed", { machineKey, error: errorMessage(error) });
